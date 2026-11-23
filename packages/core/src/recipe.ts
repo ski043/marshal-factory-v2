@@ -106,7 +106,10 @@ const run = (text: string) => `bash -c "$(echo ${b64(text)} | base64 -d)"`;
 
 const UV_PYTHON_DIR = "/opt/uv-python";
 
-const pythonIs = (pin: string) => `grep -q '^Python ${pin.replaceAll(".", "\\.")}\\(\\.\\|$\\)'`;
+/** A grep that passes when a `--version` line is the pin or a patch of it: 1.2 matches 1.2.4, not 1.20. */
+export const versionIs = (prefix: string, pin: string) => `grep -q '^${prefix}${pin.replaceAll(".", "\\.")}\\(\\.\\|$\\)'`;
+
+const pythonIs = (pin: string) => versionIs("Python ", pin);
 
 /** Fails the build when python3 on PATH is not the pinned version, whatever the install did. */
 export const pythonPinCheck = (pin: string) =>
@@ -121,7 +124,7 @@ function runtimeSteps(runtimes: Recipe["runtimes"]) {
     );
   }
   if (runtimes?.bun) {
-    steps.push(`if ! bun --version 2>/dev/null | grep -q '^${runtimes.bun.replaceAll(".", "\\.")}'; then curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash -s bun-v${runtimes.bun} || exit 12; fi`);
+    steps.push(`if ! bun --version 2>/dev/null | ${versionIs("", runtimes.bun)}; then curl -fsSL https://bun.sh/install | BUN_INSTALL=/usr/local bash -s bun-v${runtimes.bun} || exit 12; fi`);
   }
   if (runtimes?.python) {
     const pin = runtimes.python;
