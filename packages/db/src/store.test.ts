@@ -4,6 +4,7 @@ import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import journal from "../drizzle/meta/_journal.json";
 import { attemptStarted, defineEvent, deliveryRecorded, jobClaimed } from "./catalog";
 import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
@@ -142,11 +143,13 @@ describeDb("event log on Postgres", () => {
     const deliveryKey = newDeliveryStream();
     await pg.db.transaction(async (tx) => {
       await append(tx, deliveryKey, [delivery("claimed", { job })]);
+      await append(tx, jobStream(job), [{ type: jobClaimed, source: "test", payload: { key: "FAC-1", title: "t", repo: "acme/web" } }]);
       await append(tx, attemptStream(job, AttemptNumber.parse(1)), [{ type: attemptStarted, source: "test", payload: {} }]);
     });
     const rows = await readJob(pg.db, job);
     expect(rows.map((event) => [event.stream, event.job])).toEqual([
       [deliveryKey, job],
+      [jobStream(job), job],
       [attemptStream(job, AttemptNumber.parse(1)), job],
     ]);
     expect(JobId.safeParse(rows[0]?.job).success).toBe(true);
@@ -172,7 +175,7 @@ describeDb("event log on Postgres", () => {
       const check = createDatabase(fresh.url, 1);
       try {
         const { rows } = await check.pool.query<{ n: number }>("select count(*)::int as n from drizzle.__drizzle_migrations");
-        expect(rows[0]?.n).toBe(1);
+        expect(rows[0]?.n).toBe(journal.entries.length);
         expect(await check.db.select().from(events)).toEqual([]);
       } finally {
         await check.end();

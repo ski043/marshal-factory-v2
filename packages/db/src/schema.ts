@@ -1,4 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
+import type { Source, Stage } from "@factory/core";
 import { sql } from "drizzle-orm";
 import { bigserial, customType, index, integer, jsonb, pgTable, text, timestamp, unique } from "drizzle-orm/pg-core";
 
@@ -22,3 +23,17 @@ export const events = pgTable(
   },
   (t) => [unique("events_stream_version").on(t.stream, t.streamVersion), index("events_job_order").on(t.job, t.tx, t.seq).where(sql`${t.job} is not null`)],
 );
+
+/** Projection of the job streams; rebuilt from events by `bun run db:rebuild`. */
+export const jobs = pgTable("jobs", {
+  id: text("id").primaryKey(),
+  source: text("source").$type<Source>().notNull(),
+  key: text("key").notNull(),
+  title: text("title").notNull(),
+  repo: text("repo").notNull(),
+  stage: text("stage").$type<Stage>().notNull(),
+  stageAt: timestamp("stage_at", { withTimezone: true }).notNull(),
+  stageEventId: text("stage_event_id"),
+  /** 0 until the first attempt starts. */
+  attempt: integer("attempt").notNull(),
+});

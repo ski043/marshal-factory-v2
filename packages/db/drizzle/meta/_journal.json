@@ -8,6 +8,13 @@
       "when": 1795474369124,
       "tag": "0000_event_log",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1795474608989,
+      "tag": "0001_jobs",
+      "breakpoints": true
     }
   ]
 }

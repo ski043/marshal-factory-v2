@@ -1,7 +1,7 @@
 export * from "./catalog";
 export { migrate } from "./migrate";
 export { createDatabase, type Database, type Db, type Queryable, type Tx } from "./pool";
-export { type Projection, PROJECTIONS } from "./projections";
+export { type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projections";
 export { JOB_START, type JobCursor, type LogEvent, readJob, readStream } from "./read";
 export * as schema from "./schema";
 export * from "./streams";
