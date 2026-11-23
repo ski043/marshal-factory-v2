@@ -35,7 +35,6 @@ describeDb("jobs projection", () => {
 
   const startAttempt = (tx: Tx, id: JobId, n: number) => append(tx, attemptStream(id, AttemptNumber.parse(n)), [{ type: attemptStarted, source, payload: {} }], { expectedVersion: 0 });
 
-  /** What a workflow task does: read the job, let decideStage judge the move, append only what it applies. */
   async function moveStage(id: JobId, move: StageMove) {
     return pg.db.transaction(async (tx) => {
       const [current] = await tx.select().from(jobs).where(eq(jobs.id, id));

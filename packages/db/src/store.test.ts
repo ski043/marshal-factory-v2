@@ -31,7 +31,6 @@ describeDb("event log on Postgres", () => {
     await database?.drop();
   });
 
-  /** Runs work in a transaction on its own connection and holds it open until commit(). */
   async function hold(work: (tx: Tx) => Promise<unknown>): Promise<{ commit(): Promise<void> }> {
     const { promise: released, resolve: release } = Promise.withResolvers<void>();
     const { promise: started, resolve: ready } = Promise.withResolvers<void>();

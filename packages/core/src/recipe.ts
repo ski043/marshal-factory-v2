@@ -1,10 +1,6 @@
 import { z } from "zod";
 import { matchesAny } from "./globs";
 
-// A repo's setup recipe, committed at RECIPE_PATH: what a sandbox installs and runs so the repo's
-// checks pass. The factory builds a warm image from it, so a job's sandbox starts with the system
-// packages, runtimes and dependency caches in place. Secrets are named here, never valued.
-
 export const RECIPE_PATH = ".factory/setup.json";
 
 /**
@@ -64,7 +60,7 @@ export type Recipe = z.infer<typeof recipeSchema>;
 
 export type RecipeParse = { ok: true; recipe: Recipe } | { ok: false; error: string };
 
-/** The recipe in a setup.json's text, or why it is not one. Services are not supported yet. */
+/** The recipe in a setup.json's text, or why it is not one. */
 export function parseRecipe(text: string): RecipeParse {
   let json: unknown;
   try {
@@ -108,10 +104,8 @@ export const missingEnv = (recipe: Recipe | undefined, set: readonly string[]) =
 const b64 = (text: string) => btoa(Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join(""));
 const run = (text: string) => `bash -c "$(echo ${b64(text)} | base64 -d)"`;
 
-/** Where uv keeps the Python a recipe pins; /usr/local/bin/python3 links to it. */
 const UV_PYTHON_DIR = "/opt/uv-python";
 
-/** A grep that passes for `python3 --version` output of the pin: 3.12 matches 3.12.4, not 3.120. */
 const pythonIs = (pin: string) => `grep -q '^Python ${pin.replaceAll(".", "\\.")}\\(\\.\\|$\\)'`;
 
 /** Fails the build when python3 on PATH is not the pinned version, whatever the install did. */
@@ -176,7 +170,6 @@ export function buildScript(recipe: Recipe, repoDir: string, { checks }: { check
   return `${lines.join("\n")}\n`;
 }
 
-/** The check results the build script wrote. */
 export function parseCheckResults(text: string | null, recipe: Recipe) {
   return (text ?? "")
     .split("\n")

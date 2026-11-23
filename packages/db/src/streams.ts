@@ -41,7 +41,6 @@ export function parseStream(stream: string): StreamKey {
       break;
     }
     case "attempt": {
-      // The last # splits, because a GitHub job id has one of its own: attempt:github:acme/web#42#2.
       const match = /^(.+)#([1-9]\d{0,5})$/.exec(rest);
       const job = JobId.safeParse(match?.[1]);
       if (match && job.success) return { kind: "attempt", job: job.data, attempt: AttemptNumber.parse(Number(match[2])) };

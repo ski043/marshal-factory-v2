@@ -15,7 +15,6 @@ export const jobId = (source: Source, externalId: string): JobId => JobId.parse(
 
 export const sourceOf = (id: JobId): Source => Source.parse(id.slice(0, id.indexOf(":")));
 
-/** A GitHub full name, `owner/name`. */
 export const RepoFullName = z
   .string()
   .max(200)

@@ -4,7 +4,6 @@ import tseslint from "typescript-eslint";
 const PURE_CORE =
   "packages/core is pure: it may import only zod and its own files (./…). Take side effects (db, network, clock, env) as arguments instead.";
 
-// Anything but zod or a sibling module; `../` would let core reach out of its own directory.
 const NOT_CORE = "^(?!zod$|\\./)";
 const TEST_NOT_CORE = "^(?!zod$|bun:test$|\\./)";
 

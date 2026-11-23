@@ -2,15 +2,10 @@ import { z } from "zod";
 import { CHECKS, redact, type Recipe } from "./recipe";
 import { scriptsOf } from "./trusted-checks";
 
-// Proof tied to a commit: which checks ran at one exact revision, what each exited with, and
-// whether the tree held that commit and nothing else. The agent's stage says what it reports; this
-// says what was run. The merge decision reads the evidence for the PR's head.
-
 export const EVIDENCE_CHECKS = [...CHECKS, "custom"] as const;
 export type EvidenceCheckName = (typeof EVIDENCE_CHECKS)[number];
 export const PRODUCERS = ["agent", "runner"] as const;
 export type Producer = (typeof PRODUCERS)[number];
-/** Where the checks came from: the repo's recipe, package.json scripts, or nowhere. */
 export const CHECK_SOURCES = ["recipe", "package", "none"] as const;
 export type CheckSource = (typeof CHECK_SOURCES)[number];
 
@@ -41,7 +36,6 @@ export type EvidenceCheck = z.infer<typeof evidenceCheckSchema>;
 export const evidenceShape = {
   jobKey: z.string().min(1),
   attempt: z.number().int().positive(),
-  /** owner/name. */
   repo: z.string().min(1).max(200),
   sha: z.string().regex(SHA),
   /** False when the tree had uncommitted changes or HEAD moved while the checks ran: then it proves nothing about sha. */
@@ -53,7 +47,6 @@ export const evidenceShape = {
 export const evidencePayloadSchema = z.object(evidenceShape);
 export type EvidencePayload = z.infer<typeof evidencePayloadSchema>;
 
-/** One check as a card and the inbox show it, without its output. */
 const checkSummarySchema = evidenceCheckSchema.pick({ name: true, passed: true, exitCode: true, durationMs: true });
 
 /** The job's latest evidence for its current attempt, kept on the job row for cards and the inbox. */
@@ -79,8 +72,6 @@ export const summarize = (e: Pick<EvidencePayload, "sha" | "attempt" | "clean" |
 });
 
 export const parseSummary = (value: unknown): EvidenceSummary | null => evidenceSummarySchema.safeParse(value).data ?? null;
-
-// --- what to run
 
 export type PlannedCheck = { name: EvidenceCheckName; command: string };
 export type CheckPlan = {
@@ -171,8 +162,6 @@ export async function runChecks(
   }
   return results;
 }
-
-// --- what the evidence proves about the PR's head
 
 export const headEvidenceSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("no_checks") }),

@@ -2,11 +2,6 @@ import type { PlannedCheck } from "./evidence";
 import { matchesAny } from "./globs";
 import { CHECKS, RECIPE_PATH } from "./recipe";
 
-// What a PR must not change if its own checks are to count as proof. The recorded recipe's commands
-// are trusted (./evidence `headEvidence` compares them), but a command is only as honest as the
-// files it runs: the recipe itself, the package.json scripts it calls and the CI workflows. A PR
-// that edits any of them hands over, whatever its evidence says.
-
 const WORKFLOWS = [".github/workflows/**"];
 const PACKAGE_JSON = "package.json";
 

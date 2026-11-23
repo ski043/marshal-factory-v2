@@ -10,7 +10,6 @@ const assessment = (over: Partial<MergeAssessment> = {}): MergeAssessment => ({
 });
 const unsure = (reason: string) => assessment({ recommendation: "handover", confidence: { confident: false, reason } });
 const ok = (note = "fine") => ({ ok: true, note });
-/** The six-check shape agents reported before confidence replaced it. */
 const legacy = (over: Record<string, unknown> = {}) => ({
   recommendation: "merge",
   interpretation: "Sort the list by name.",

@@ -1,10 +1,6 @@
 import { z } from "zod";
 import { screenshotsInputSchema, type ScreenshotRef } from "./screenshots";
 
-// The agent's merge assessment, sent with stage pr. The agent recommends merge when it is confident
-// it built what the issue asked for and that it works, and handover only when it isn't. The
-// factory weighs that against its own hard limits (./merge-decision); the agent never merges.
-
 const REASON_MAX = 1000;
 const clip = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
 
@@ -28,7 +24,6 @@ const LEGACY_LABELS: Record<(typeof LEGACY_CHECKS)[number], string> = {
   noSurprises: "No surprises",
 };
 const legacyCheck = z.object({ ok: z.boolean(), note: z.string().min(1).max(500) });
-/** The six checks agents reported before the assessment came down to confidence; still accepted and mapped. */
 const legacyChecksSchema = z.object(Object.fromEntries(LEGACY_CHECKS.map((c) => [c, legacyCheck])) as Record<(typeof LEGACY_CHECKS)[number], typeof legacyCheck>);
 const legacyFieldsSchema = z.object({ checks: legacyChecksSchema, reviewFocus: z.string().min(1).max(1000).optional() });
 
@@ -64,7 +59,6 @@ export type MergeAssessment = {
   screenshots?: ScreenshotRef[];
 };
 
-/** A six-check report: merge meant confident; a handover's failed checks, or else its review focus, are the reason. */
 function fromLegacy(a: AssessmentInput, { checks, reviewFocus }: z.infer<typeof legacyFieldsSchema>): Pick<MergeAssessment, "confidence" | "notes"> {
   const notes = reviewFocus && { notes: reviewFocus };
   if (a.recommendation === "merge") return { confidence: { confident: true }, ...notes };

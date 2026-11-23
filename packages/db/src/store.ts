@@ -80,7 +80,6 @@ export async function append(tx: Tx, stream: string, batch: readonly NewEvent[],
   return appended;
 }
 
-/** The event an idempotency key already names, when the insert found one; otherwise someone wrote first. */
 async function existing(tx: Tx, stream: string, event: NewEvent): Promise<LogEvent> {
   if (!event.idempotencyKey) throw new VersionConflict(stream);
   const [found] = await tx.select(EVENT_COLUMNS).from(events).where(eq(events.idempotencyKey, event.idempotencyKey));

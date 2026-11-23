@@ -3,9 +3,6 @@ import type { MergeAssessment } from "./assessment";
 import { headEvidenceSchema, notVerifiedWhy, shortSha, type HeadEvidence } from "./evidence";
 import { uiFiles } from "./screenshots";
 
-// Whether a factory PR would merge on its own. The agent recommends merge unless it isn't confident
-// (./assessment); the factory enforces factual hard limits that no recommendation overrides.
-
 export const AUTONOMY_LEVELS = ["off", "trial", "auto"] as const;
 export const autonomySchema = z.enum(AUTONOMY_LEVELS);
 export type Autonomy = z.infer<typeof autonomySchema>;
@@ -129,7 +126,6 @@ export type BugbotFinding = { severity: "high" | "medium" | "low"; resolved: boo
 export type BugbotReview = { state: "pending" } | { state: "reviewed" } | { state: "failed"; conclusion: string };
 export type ChangedFile = { path: string; additions: number; deletions: number };
 
-/** What GitHub says about the PR head. */
 export type PrFacts = {
   headSha: string;
   mergeable: "mergeable" | "conflicting" | "unknown";
@@ -148,7 +144,6 @@ export type DecisionInput = {
   headSeenAt: number;
   now: number;
   checksTimeoutMs?: number;
-  /** What the evidence for this attempt proves about the PR head; see ./evidence. */
   evidence: HeadEvidence;
   runner: RunnerVerification;
   /** Why the PR edits what its checks depend on (./trusted-checks). Any makes it a handover whatever the evidence says. */
@@ -162,7 +157,6 @@ export type Decision = { outcome: MergeOutcome; reasons: string[]; verify?: true
 
 const minutes = (ms: number) => Math.round(ms / 60_000);
 
-/** Hard limits only; each failure is one plain reason. */
 function hardLimits(input: DecisionInput, pr: PrFacts) {
   const reasons: string[] = [];
   if (input.labels.some((l) => l.toLowerCase() === REVIEW_LABEL)) reasons.push(`The issue has the "${REVIEW_LABEL}" label.`);
@@ -182,7 +176,6 @@ function agentReasons({ assessment }: DecisionInput) {
   return [`The agent isn't confident: ${assessment.confidence.reason ?? "it recommends handing over."}`];
 }
 
-/** A change to a page needs screenshots of it, when the agent had a browser to take them with. */
 function screenshotReasons({ assessment, browser }: DecisionInput, pr: PrFacts): string[] {
   if (!browser || !assessment || assessment.screenshots?.length) return [];
   const ui = uiFiles(pr.files.map((f) => f.path));
@@ -191,7 +184,6 @@ function screenshotReasons({ assessment, browser }: DecisionInput, pr: PrFacts):
   return [`The pull request changes UI files (${named}), but the agent attached no screenshots.`];
 }
 
-/** The verified-at-head limit: what the agent or the runner ran at exactly the PR's head. */
 function evidenceReasons({ evidence, runner }: DecisionInput, pr: PrFacts): string[] {
   const head = shortSha(pr.headSha);
   switch (evidence.state) {

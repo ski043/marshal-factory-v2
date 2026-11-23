@@ -8,7 +8,6 @@ export const TURN_STATES = ["pending", "running", "done", "cancelled", "failed"]
 export const TurnState = z.enum(TURN_STATES);
 export type TurnState = z.infer<typeof TurnState>;
 
-/** The states a turn may move to from each state. A turn can fail or be cancelled before it starts running. */
 export const TURN_TRANSITIONS: { readonly [From in TurnState]: readonly TurnState[] } = {
   pending: ["running", "cancelled", "failed"],
   running: ["done", "cancelled", "failed"],
