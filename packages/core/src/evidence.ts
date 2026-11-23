@@ -90,6 +90,7 @@ const PACKAGE_MANAGERS = [
   { lock: ["yarn.lock"], run: "yarn run", install: "yarn install --frozen-lockfile" },
   { lock: ["package-lock.json"], run: "npm run", install: "npm ci" },
 ] as const;
+const NO_LOCKFILE = { run: "npm run", install: "npm install" } as const;
 
 /**
  * The checks a repo defines: its recipe's checks when it has a recipe, else the package.json
@@ -110,7 +111,7 @@ export function planChecks({ recipe, packageJson, files }: { recipe: Recipe | nu
   const scripts = scriptsOf(packageJson) ?? {};
   const names = CHECKS.filter((name) => name in scripts);
   if (names.length === 0) return { source: "none", setup: [], checks: [], envNames: [] };
-  const pm = PACKAGE_MANAGERS.find((m) => m.lock.some((lock) => files.includes(lock))) ?? PACKAGE_MANAGERS[3];
+  const pm = PACKAGE_MANAGERS.find((m) => m.lock.some((lock) => files.includes(lock))) ?? NO_LOCKFILE;
   return { source: "package", setup: [pm.install], checks: names.map((name) => ({ name, command: `${pm.run} ${name}` })), envNames: [] };
 }
 

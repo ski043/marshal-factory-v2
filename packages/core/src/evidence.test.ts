@@ -42,6 +42,11 @@ describe("planChecks", () => {
     expect(planChecks({ recipe: null, packageJson: JSON.stringify({ scripts: { test: "jest" } }), files: [] }).checks[0]?.command).toBe("npm run test");
   });
 
+  test("a repo without a lockfile installs with npm install, because npm ci needs one", () => {
+    const plan = planChecks({ recipe: null, packageJson: JSON.stringify({ scripts: { test: "jest" } }), files: [] });
+    expect(plan.setup).toEqual(["npm install"]);
+  });
+
   test("a broken or missing package.json defines nothing", () => {
     expect(planChecks({ recipe: null, packageJson: "{not json", files: [] }).source).toBe("none");
     expect(planChecks({ recipe: null, packageJson: null, files: [] }).checks).toEqual([]);
