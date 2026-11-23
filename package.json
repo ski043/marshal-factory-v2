@@ -1,0 +1,21 @@
+{
+  "name": "software-factory",
+  "private": true,
+  "type": "module",
+  "packageManager": "bun@1.2.9",
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "lint": "eslint --max-warnings 0 .",
+    "test": "bun test",
+    "db:generate": "cd packages/db && drizzle-kit generate",
+    "db:migrate": "bun packages/db/src/cli.ts migrate",
+    "db:rebuild": "bun packages/db/src/cli.ts rebuild"
+  },
+  "devDependencies": {
+    "@types/bun": "1.2.9",
+    "eslint": "9.39.5",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.74.0"
+  }
+}
