@@ -6,7 +6,7 @@ Source: [ski043/marshal-factory](https://github.com/ski043/marshal-factory) (abo
 
 | V1 | Verdict | Notes |
 |---|---|---|
-| `lib/stages.ts` (`STAGE_TRANSITIONS`, `decideStage`) | **Copy** | Add `takeover` and `handback` causes. Replace `machine`/`t3` causes |
+| `lib/stages.ts` (`STAGE_TRANSITIONS`, `decideStage`) | **Copy** | Add a `ci_failed` cause (pr → implementing); drop the legacy `budget` cause. Takeover is a job flag, not a stage cause |
 | `lib/merge-decision.ts`, `lib/assessment.ts`, `lib/trusted-checks.ts` | **Copy** | Autonomy levels unchanged. Default policy becomes `auto` |
 | `lib/evidence.ts`, `lib/screenshots.ts` | **Adapt** | Evidence comes from driver events instead of hooks |
 | `lib/recipe.ts` (`.factory/setup.json`) | **Copy** | Warm key logic unchanged. `UNMERGED_RECIPE_PATH` moves under `/factory` |
