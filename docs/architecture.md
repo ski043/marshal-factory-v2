@@ -1,0 +1,368 @@
+# Software Factory V2: Architecture
+
+Companion to [prd.md](../prd.md). This document says how V2 is built. Library choices are in [tech-stack.md](tech-stack.md), and V1 reuse is in [v1-port-map.md](v1-port-map.md).
+
+## 1. Platform constraints that shape the design
+
+From Render's Sandboxes and Workflows docs (public beta, checked 2026-11-23):
+
+| Constraint | Consequence |
+|---|---|
+| Sandboxes accept **no inbound connections** (no ports, URLs, SSH or tunnels) | Nothing connects into a sandbox. All control goes through `exec` and the file transfer API, started by our services |
+| `exec` streams stdout/stderr and an exit code. There is **no stdin and no PTY** | The agent can't be driven over stdio from outside. An in-sandbox **driver** owns the agent's stdio (§6) |
+| A command keeps running when the `exec` client disconnects | A crashed Workflow task can reattach to a running turn by following its log file |
+| Background processes don't keep a sandbox awake | The driver runs in the foreground of an `exec` the Workflow task holds for the whole turn |
+| Auto-suspend when idle (default 15 min). Files survive. Resumable for 30 days | Waiting jobs cost nothing. Session state on disk survives |
+| Runtime and filesystem snapshots | Warm image per repo = a filesystem snapshot, restored per job |
+| Egress allowlist (≤ 100 hosts, HTTPS only when set) | Every host a harness or recipe needs must be listed |
+| Workflow tasks: up to 24 h per attempt, automatic retries, **no pause or signal primitive** | One Workflow run per agent turn. "Waiting for a human" is the absence of a run, not a run that blocks |
+| Env vars in a sandbox are readable by any code in it | Only model credentials and the repo's own check secrets go in. GitHub write access and the DB never do |
+
+## 2. Components
+
+```
+                ┌───────────────────────── Render ─────────────────────────────┐
+ GitHub ──┐     │                                                              │
+ Linear ──┼─▶ Web Service (Next.js)  ── trigger runs ──▶  Workflow service     │
+ Slack  ──┘     │  dashboard, API, webhooks,               pipeline tasks       │
+ Browser ◀─SSE──│  SSE, auth                                    │               │
+                │      │      ▲                                 │ exec / files  │
+                │      ▼      │ pub/sub                         ▼               │
+                │  Postgres  Key Value                  Sandbox (one per job)  │
+                │      ▲                                  driver ⇄ agent (ACP) │
+                │      └─────── Cron Job (reconcile every minute)              │
+                └──────────────────────────────────────────────────────────────┘
+```
+
+| Component | Render type | Responsibilities |
+|---|---|---|
+| **web** | Web Service (always on) | Dashboard UI; REST/server actions; webhook receivers (GitHub App, Linear, Slack); SSE live feed; Better Auth; triggering Workflow runs; reading the live sandbox for the Diff, Files and Command tabs |
+| **workflows** | Workflow service | Every pipeline task: onboarding, snapshot builds, agent turns, the PR loop, merges, reverts, write-backs, stops |
+| **reconcile** | Cron Job (every minute) | Polling backup for sources; watchdog; sweeping sandboxes no job owns; post-merge watch timeouts; retrying outbox entries that are due |
+| **db** | Render Postgres | All durable state (§4) |
+| **kv** | Render Key Value | Pub/sub for live events; short leases (takeover driver, per-job lock); rate-limit counters |
+| **sandbox** | Render Sandbox | One per job attempt, plus short-lived ones for onboarding, snapshot builds and subscription logins |
+
+The rule from V1 still holds: **one component writes to the outside world.** GitHub writes (push, PR, merge, revert, comments) and source write-backs happen only in Workflow tasks, through the outbox (§5.4). The web service records intent and starts runs. It never merges or pushes itself.
+
+## 3. Monorepo layout
+
+```
+apps/
+  web/            Next.js dashboard + API + webhooks
+  workflows/      Render Workflow service: task definitions
+  reconcile/      Cron entrypoint (thin; calls packages/core)
+packages/
+  core/           Pure domain: stages, transitions, merge decision, recipe, assessment, ids, schemas
+  db/             Drizzle schema, migrations, queries
+  sources/        SourceAdapter + dashboard, github, linear, slack
+  harness/        Harness registry: per-harness ACP launch config, auth materialization, allowlist hosts
+  sandbox/        Render Sandbox client wrapper: lease, exec, files, snapshot, network policy
+  driver/         In-sandbox driver (bundled to one JS file, baked into images)
+  report-mcp/     factory-report MCP server (stdio), shipped with the driver
+  github/         GitHub App client: tokens, push-from-bundle, PRs, checks, merge, revert
+  events/         Event types, normalizer, publisher (Postgres + KV)
+  testing/        Fakes for GitHub, Linear, Slack, Sandbox, ACP agent; fixtures
+playbooks/        factory.md, onboarding.md (extend pstack)
+render.yaml
+```
+
+`core` imports nothing from the others and has no side effects. Everything with side effects takes its dependencies as arguments, so the fakes in `testing/` can stand in for them (V1's `*-deps.ts` pattern).
+
+## 4. Data model
+
+The main tables only. Column-level detail lives in `packages/db/schema.ts`. Ids are text, and prefixed ids (`job_…`, `run_…`) are used wherever there is no natural key.
+
+| Table | Purpose | Key columns |
+|---|---|---|
+| `users`, `sessions`, `accounts`, `passkeys` | Better Auth | Better Auth's own schema, plus `role` (`owner` or `member`) |
+| `invites` | Member invitations | `github_login` or `email`, `role`, `expires_at`, `accepted_by` |
+| `repos` | Repos the factory works in | `full_name`, `default_branch`, `enabled`, `autonomy` (`off`, `trial` or `auto`, default `auto`), `require_bugbot`, `default_harness`, `default_model`, `onboarding_state`, `recipe_hash`, `warm_snapshot_id`, `snapshot_state` |
+| `repo_secrets` | Secrets the recipe's checks need | `repo`, `name`, `ciphertext` |
+| `connections` | Provider credentials | `provider` (`anthropic`, `openai`, `cursor`, `xai`), `kind` (`api_key` or `subscription`), `label`, `ciphertext`, `max_parallel`, `status`, `last_verified_at` |
+| `connection_leases` | One running job per subscription login | `connection_id` (pk part), `slot`, `job_id` |
+| `jobs` | One per ticket (V1 shape) | `id` = `source:external_id`, `key`, `source`, `title`, `description`, `repo`, `writeback`, `source_state`, `stage`, `stage_at`, `stage_event_id`, `attempt`, `harness`, `model`, `connection_id`, `question`, `pr_url`, `pr_head`, `merge_assessment`, `merge_decision`, `takeover_by`, `takeover_at`, `stop`, `archived_at` |
+| `attempts` | One per attempt of a job | `job_id`, `n`, `branch`, `sandbox_id`, `session_id`, `previous_failure`, `note`, `started_at`, `ended_at`, `outcome` |
+| `turns` | One per agent turn | `id`, `attempt_id`, `n`, `kind` (`start`, `answer`, `steer`, `ci_fix`, `conflict`, `changes`, `nudge`, `handback`), `input` (message), `state` (`pending`, `running`, `done`, `cancelled`, `failed`), `workflow_run_id`, `log_offset`, `usage`, `cost_usd` |
+| `events` | Append-only per-job event log | `id` (deterministic), `job_id`, `turn_id`, `at`, `type`, `payload`. Unique on `id`, so duplicates are skipped |
+| `inbox_items` | What needs a human | `job_id`, `kind`, `state`, `resolved_by`, `resolved_at` |
+| `outbox` | External writes still to be done | `id` (deterministic), `target` (`github`, `linear` or `slack`), `op`, `payload`, `state`, `attempts`, `next_at`, `result` |
+| `webhook_deliveries` | Dedupe and audit | `source`, `delivery_id` (unique), `received_at`, `verdict` |
+| `merges` | Merges the factory made, and post-merge watch | V1's `factoryMerge` shape plus `watch_state` |
+| `activity_log` | Every human action | `user_id`, `action`, `target`, `detail`, `at` |
+| `settings` | Workspace defaults | defaults for harness/model/limits, notification config, source config |
+
+**Event log (adopted from Render's template, `app/db/store.ts`):** `events` is append-only and organized in streams (`job:<id>`, `attempt:<id>`, `turn:<id>`, `delivery:<source>:<id>`). Each append takes the stream's next version and can require an `expectedVersion`. A `VersionConflict` means someone else acted first. Tables such as `jobs`, `turns` and `inbox_items` are **projections**, updated in the same transaction as the append, and `bun run db:rebuild` recreates them by replaying the log. Ownership of a job attempt is fenced by its stream version, so two Workflow runs can never both drive it.
+
+**The one invariant:** `jobs.stage` changes only through `decideStage()` in `core` (V1's `STAGE_TRANSITIONS`, extended with `takeover` and `handback` causes). Each change is applied in the same transaction that inserts its `events` row.
+
+## 5. Job lifecycle
+
+### 5.1 Workflow tasks
+
+Tasks are small, single-purpose, and safe to retry. Each one starts by loading the job and checking that the work is still needed, so a retry or a duplicate trigger does nothing.
+
+| Task | Triggered by | Does |
+|---|---|---|
+| `claimJob(draft)` | webhook, dashboard form, reconcile poll | Insert-or-ignore the job, create attempt 1, `announceClaim` through the outbox, enqueue `runTurn(start)` |
+| `ensureSandbox(attemptId)` | called by `runTurn` | Resume the attempt's sandbox, or create one from the repo's warm snapshot. Store `sandbox_id` **before** create (with a reservation id) so a crash can never leave one we don't know about. Apply the network policy (re-applied after a restore). Write credentials and the job manifest |
+| `runTurn(turnId)` | claim, answer, steer, CI failure, conflict, review, nudge, handback | See §5.2 |
+| `openPr(attemptId, request)` | the agent's `request_pr` tool event | Collect a bounded candidate tree from the sandbox (`collect-changes.sh`), write it with the Git Data API on the deterministic branch (refusing to overwrite human commits), open or update the PR, record `pr_url` and `pr_head`. Adopted from Render's template |
+| `prLoop(jobId)` | PR opened or updated, check events, review events | Work out the merge decision (`core`). Either merge, hand to a human (Inbox), enqueue a `ci_fix`/`conflict`/`changes` turn, or wait for the next event |
+| `merge(jobId, via)` | `prLoop` (auto) or a human approval | Re-check the hard limits at the current head, merge, record in `merges`, start the post-merge watch |
+| `postMergeWatch(mergeId)` | merge, check events on main | Green: done. Red: revert through a PR or a direct revert, and add an Inbox item if that fails |
+| `stopJob(jobId, reason)` | label removed, issue cancelled, Stop button | Cancel the running turn (§6.4), confirm the driver exited, settle the job, write back |
+| `finishJob(jobId)` | merged, closed, failed | Delete the sandbox, or keep it 3 days on failure. Release leases. Write back. Archive later |
+| `onboardRepo(repo)` | Add repository | Recipe PR if needed, then ask for secrets, then `buildSnapshot` |
+| `buildSnapshot(repo)` | onboarding, recipe or lockfile change on main | Sandbox from the base image, clone, run the recipe's setup and checks, filesystem snapshot, swap `warm_snapshot_id`, delete the old snapshot |
+| `connectLogin(connectionId)` | Connections → Connect account | Short-lived sandbox runs the provider's login, the device code goes to the browser, and the resulting credential files are saved encrypted (§8) |
+| `flushOutbox()` | after any outbox insert, plus reconcile | Perform due outbox entries; each is safe to run twice because it is keyed by its id |
+
+### 5.2 One agent turn
+
+```
+runTurn(turnId)
+  1. load turn; if state ∈ {done, cancelled} → return (retry no-op)
+  2. ensureSandbox(attempt)
+  3. if turn.state = pending:
+        upload /factory/turns/<n>/input.json   (message, kind, session hint)
+        mark turn running (with workflow_run_id)
+  4. exec: factory-driver turn <n> --from <turn.log_offset>
+        - if no driver is running turn <n>: start it (spawn agent, session/load or session/new, prompt)
+        - if one is (we are a retry): don't start anything, just follow
+        stdout = the turn's event log from offset, as newline-delimited JSON, until the turn ends
+  5. for each event: normalize → insert into events (dedupe by id) → publish to KV → apply effects
+        (stage report → decideStage; question → inbox + outbox; request_pr → enqueue openPr; usage → turn.usage)
+        advance turn.log_offset in batches
+  6. on turn end: mark done/failed with stop reason; enqueue whatever comes next
+        (nothing if waiting; prLoop if a PR exists; nudge timers are handled by reconcile)
+```
+
+The driver writes every event to `/factory/turns/<n>/events.jsonl` *before* printing it to stdout. The log file is the source of truth, and `exec` is only a way to watch it. That's what makes reattaching after a crash cheap and exact.
+
+### 5.3 Waiting, answers and steering
+
+- **Waiting:** the agent calls `report_stage(waiting, question)` and ends its turn. No run is active, so the sandbox auto-suspends.
+- **Answer:** a source webhook, the Inbox or Slack inserts a `turns` row (`kind: answer`, deduplicated by the reply id) and triggers `runTurn`. `ensureSandbox` resumes the suspended sandbox, and the driver continues the session.
+- **Steer while a turn runs:** the web service uploads `/factory/turns/<n>/control/<id>.json` (`{type: "steer", message}`) through the file API. The driver sees it, sends ACP `session/cancel`, waits for the turn to stop, and starts the next prompt in the same session with the message. Both prompts belong to the same `runTurn` from the Workflow's point of view, and the turn records both inputs.
+- **Interrupt:** the same mechanism with `{type: "cancel"}`. The turn ends as `cancelled`, and the job stays in its stage.
+
+### 5.4 Outbox
+
+Every external side effect is a row in `outbox` with an id derived from its cause (for example `writeback:linear:<job>:<stage_event_id>`). The work is: insert in the same transaction as the state change, then flush. Flushing does the call and stores the result. A retry finds the row already `done`. This replaces V1's mix of write-back keys and `synced_event_id` with one mechanism.
+
+### 5.5 Takeover
+
+- **Take over** sets `jobs.takeover_by` and takes a KV lease (`takeover:<job>`, refreshed by the driver's browser session). While it is set:
+  - `prLoop` only hands to a human, never merges on its own.
+  - The watchdog skips the job.
+  - New turns are started only by the driver's actions (steer, command).
+- **Hand back** clears both and enqueues `runTurn(handback)` with a short system message: "A human steered this run; continue from the current state."
+- If the lease expires (for example, the browser closed), the job is handed back automatically after a grace period.
+
+## 6. The sandbox driver
+
+A single bundled JS file at `/opt/factory/driver.js`, baked into the base image along with the harness CLIs, pstack, the playbooks and `report-mcp`.
+
+### 6.1 Layout inside the sandbox
+
+```
+/factory/
+  job.json                 job manifest: key, repo, branch, harness, model, playbook path, allowlist
+  creds/                   provider credential files (mode 600), written by ensureSandbox
+  session.json             harness, ACP session id, capabilities seen
+  turns/<n>/
+    input.json             what this turn should do
+    control/*.json         steer/cancel messages from the web service
+    events.jsonl           normalized events (source of truth)
+    driver.pid, exit.json  liveness and final outcome
+/workspace/<repo>          the checkout (worktree on branch factory/<KEY>[-aN])
+```
+
+### 6.2 Commands
+
+| Command | Behavior |
+|---|---|
+| `driver turn <n> --from <offset>` | Start turn `n` if no live driver owns it, then stream `events.jsonl` from `offset` until `exit.json` exists |
+| `driver status` | JSON: running turn, pid, session id, last event offset |
+| `driver diff --base <ref>` | `git diff` as JSON (files, hunks) for the Diff tab |
+| `driver tree` / `driver read <path>` | Files tab |
+| `driver run -- <cmd>` | Command box. Streams output and records an event |
+| `driver bundle` | Writes `/factory/out/branch.bundle` for `openPr` to download |
+
+### 6.3 Talking to the agent (ACP)
+
+- Spawn the harness's ACP entrypoint (see the table below) and speak JSON-RPC over its stdio.
+- `initialize`, then `session/load` if there is a stored session and the agent supports loading, otherwise `session/new`. The factory-report MCP server is always passed in `mcpServers`.
+- Permission requests (`session/request_permission`) are answered by the driver's policy: allow everything inside `/workspace` and `/factory`, and deny anything the playbook forbids. A factory run is a full-autonomy grant (V1 playbook), so no human is asked.
+- `session/update` notifications (plan, agent message chunks, tool calls, diffs) are normalized into factory events.
+
+| Harness | ACP entrypoint | Known quirks ([spike 01](spikes/01-desk-research.md#r3-the-four-agents-over-acp)) |
+|---|---|---|
+| Claude Code | `@agentclientprotocol/claude-agent-acp` | Set `IS_SANDBOX=1` or `bypassPermissions` silently degrades under root. Reports USD cost. pstack via `_meta.claudeCode.options.plugins` or `~/.claude` in the image |
+| Codex | `@agentclientprotocol/codex-acp` | `INITIAL_AGENT_MODE=agent-full-access`. Tokens only, so we compute cost |
+| Cursor | `agent acp` | Some tools always prompt, so the driver must answer `request_permission`. No usage reporting. API key auth only |
+| Grok Build | `grok agent --always-approve stdio` | Reports cost. Sessions in `~/.grok/sessions` |
+
+The driver speaks ACP protocol v1 and always answers permission requests itself. After `session/load` it drains the replayed history before sending the new prompt.
+
+If a harness lacks `session/load`, the driver starts a new session and prepends `resume_context` (V1 behavior): the previous question, the answer, and a summary of what changed in the branch.
+
+### 6.4 Stopping
+
+`stopJob` uploads `control/stop.json`. The driver sends `session/cancel`, waits up to 30 s, then kills the agent process group and writes `exit.json` with `stopped`. The task confirms by reading `driver status`. If the sandbox doesn't respond, it is deleted and the stop counts as confirmed (V1's `stop_unconfirmed` path goes away).
+
+## 7. Live updates
+
+Adopted from Render's template (`app/gateway/hub.ts`, see [port map](v1-port-map.md#borrowed-from-renders-software-factory-template)):
+
+```
+driver → events.jsonl → (exec stream) → runTurn → Postgres events (append, versioned)
+                                                 → NOTIFY events / live (in the same tx)
+browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instance → readers read from their own cursor
+```
+
+- A notify only wakes readers. Each reader reads from its own cursor, and readers also poll every 5 s, so a missed notify costs latency, never an event.
+- Streaming text deltas travel on the `live` channel and are never stored. The final message is in the log.
+- On connect, SSE resumes from `Last-Event-ID`.
+- **Key Value** keeps the jobs that need shared, expiring state: takeover leases, per-job locks and rate limits.
+
+## 8. Credentials
+
+| Credential | Stored | Reaches the sandbox? |
+|---|---|---|
+| GitHub App private key | env var on web and workflows | **No.** `ensureSandbox` fetches the exact ref with a temporary **read-only** single-repo token, then removes the token and verifies it's gone before the agent starts (Render template pattern). The agent runs as an unprivileged user. Writes happen on the Workflow side |
+| Database URL, KV URL | env (Blueprint `fromDatabase`) | **No** |
+| Provider API keys | `connections`, encrypted | Yes, as an env var or credential file for the duration of the job |
+| Subscription logins | `connections`, encrypted credential files | Yes, written to `/factory/creds` and pointed to by the harness's config dir env var |
+| Repo check secrets | `repo_secrets`, encrypted | Yes, as env vars for checks |
+| Linear and Slack tokens | `settings`/`connections`, encrypted | **No** |
+
+**Subscription logins** come in two kinds ([spike 01](spikes/01-desk-research.md#r4-subscription-logins-without-stdin)):
+
+- **Paste a token: Claude.** The user runs `claude setup-token` once on their own machine and pastes the 1-year token. It's injected as `CLAUDE_CODE_OAUTH_TOKEN`.
+- **Device code: Codex and Grok (`connectLogin`).**
+  1. A short-lived sandbox runs `codex login --device-auth` or `grok login --device-auth` with an exec held open.
+  2. The driver captures the URL and code and emits them as an event, and the dashboard shows them.
+  3. When the user approves, the command exits, and the driver uploads `~/.codex/auth.json` or `~/.grok/auth.json`, which is encrypted and stored.
+  4. These tokens refresh, so `finishJob` downloads the file again and stores the newer version.
+
+  Codex device auth is beta and must be enabled in the user's ChatGPT security settings. The dashboard says so.
+- **Cursor:** API key only (no headless login is documented).
+
+**Upgrade path:** the Sandbox SDK's `credentials` API (Render Credential Brokering, early access) injects API keys into outbound requests at the network layer, so they never enter the sandbox. It's kept out of the starter template and planned as a setting once it's generally available.
+
+Encryption: AES-256-GCM with `FACTORY_ENCRYPTION_KEY`, which the Blueprint generates (`generateValue: true`). Key rotation is a script that re-encrypts every row.
+
+## 9. Security model
+
+- **Trust boundary:** the sandbox is untrusted. It can read its own env and files, and nothing else of ours.
+- **What reaches the sandbox:**
+  - the model credentials
+  - the repo's check secrets
+  - a read-only fetch token
+  - the job manifest
+- **What leaves the sandbox:**
+  - events (via `exec` stdout)
+  - a git bundle (via file download)
+  - nothing else
+- **Egress:** an allowlist per sandbox, made of:
+  - the harness's hosts (from `packages/harness`)
+  - package registries
+  - `github.com` and `codeload.github.com`
+  - extra hosts the recipe names
+
+  Policy is re-applied after every restore, never inherited blindly.
+- **Agent requests are checked.** `request_pr` can only push `factory/<KEY>[-aN]` for the job's own repo. The branch name, base and repo come from the job row, never from the agent's payload.
+- **Webhooks:** signature verified, dedupe by delivery id, replay window enforced.
+- **Auth:** owner and member checks live in one server-side guard used by every action and route (V1's `isOwner`, generalized). Passkeys are available to every user.
+
+## 10. Deployment (`render.yaml` sketch)
+
+Field names checked against the Blueprint spec ([spike 01](spikes/01-desk-research.md)). The file is not yet validated by a real deploy. Workflows take no `plan` field (compute is set per task in code), need a `region`, and support only `node` or `python` runtimes. Bun ships inside Render's native runtimes.
+
+```yaml
+services:
+  - type: web
+    name: factory-web
+    runtime: node            # Bun is included in native runtimes; pin with BUN_VERSION
+    plan: starter
+    buildCommand: bun install && bun run build:web && bun run db:migrate
+    startCommand: bun run start:web
+    healthCheckPath: /api/health
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase: { name: factory-db, property: connectionString }
+      - key: KV_URL
+        fromService: { type: keyvalue, name: factory-kv, property: connectionString }
+      - key: FACTORY_ENCRYPTION_KEY
+        generateValue: true
+      - key: BETTER_AUTH_SECRET
+        generateValue: true
+      - fromGroup: factory-shared
+
+  - type: workflow
+    name: factory-workflows
+    runtime: node
+    region: oregon           # Sandboxes are Oregon-only
+    buildCommand: bun install && bun run build:workflows
+    startCommand: node apps/workflows/dist/index.js   # Bun start only if the live check passes
+    envVars:
+      - fromGroup: factory-shared
+
+  - type: cron
+    name: factory-reconcile
+    runtime: node
+    schedule: "* * * * *"
+    buildCommand: bun install && bun run build:reconcile
+    startCommand: bun run reconcile
+
+  - type: keyvalue
+    name: factory-kv
+    plan: free
+    ipAllowList: []
+
+databases:
+  - name: factory-db
+    region: oregon
+
+envVarGroups:
+  - name: factory-shared
+    envVars:
+      - key: GITHUB_APP_ID
+        sync: false
+      - key: GITHUB_APP_PRIVATE_KEY
+        sync: false
+      - key: RENDER_API_KEY
+        sync: false
+```
+
+The GitHub App is created with the manifest flow from the dashboard's setup checklist, which writes its id and key back through the Render API. That way, a viewer never pastes them by hand.
+
+## 11. Future: the terminal
+
+Not part of V2. The design keeps the door open:
+
+- The driver is already the one process in the sandbox that can host a PTY (`node-pty` + `tmux`).
+- Option A (once Render ships SSH or public URLs): expose the PTY directly.
+- Option B (now): the driver dials **out** over `wss://` to the web service, which relays to xterm.js or ghostty-web in the browser. This needs a spike to confirm WebSocket upgrades pass the HTTPS-only egress allowlist.
+- "Take over in the real TUI" = `claude --resume <session>` / `codex resume <id>` in that PTY, then **Hand back** returns to ACP.
+
+## 12. Spikes
+
+Run before building the parts that depend on them. Each spike ends with a short written result in `docs/spikes/`. Desk research for all of them is done in [spikes/01-desk-research.md](spikes/01-desk-research.md). Each one still needs a live run.
+
+Two API facts from that research shape the tasks:
+
+- Inside a task, `ctx.run` always waits for its result. To enqueue the next task without waiting, a task calls `render.workflows.startTask(..., { idempotencyKey })` with `RENDER_API_KEY`.
+- A sandbox's network policy can't be changed after it is created, so `ensureSandbox` sets it at create or restore.
+
+| Id | Question | Done when |
+|---|---|---|
+| R1 | Can a Workflow task hold an `exec` for a 2 h turn, and can a retried task reattach by following the log? | Kill the task in the middle of a turn. The retry follows from its offset, with no duplicate and no gap in events |
+| R2 | Snapshot build and restore: time, size, and does the network policy stick? | A warm restore reaches its first command in N s (record N). The policy is verified after a restore |
+| R3 | Each ACP adapter headless in a sandbox: new/load/cancel, MCP injection, usage | A matrix filled in for all four harnesses |
+| R4 | Subscription login without stdin, per provider | A working flow, or a documented paste-token fallback, per provider |
+| R5 | Bun on Render web + workflow (+ cron); `@renderinc/sdk` under Bun | Bun runtime confirmed or the Node fallback chosen; Blueprint validated |
+| R6 | Workflows: trigger, status and cancel from web; idempotency keys on trigger | A duplicate trigger leads to one effective run |
+| R8 | Egress hosts per harness | The allowlist in `packages/harness` passes a real turn per harness |

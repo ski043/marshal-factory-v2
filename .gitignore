@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+!.env.example
+dist/
+*.tsbuildinfo
+.DS_Store
+todo.md
+.worktrees/
