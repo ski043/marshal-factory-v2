@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CHECKS, redact, type Recipe } from "./recipe";
+import { scriptsOf } from "./trusted-checks";
 
 // Proof tied to a commit: which checks ran at one exact revision, what each exited with, and
 // whether the tree held that commit and nothing else. The agent's stage says what it reports; this
@@ -114,13 +115,8 @@ export function planChecks({ recipe, packageJson, files }: { recipe: Recipe | nu
       envNames: (recipe.env ?? []).map((e) => e.name),
     };
   }
-  let scripts: Record<string, unknown> = {};
-  try {
-    scripts = (packageJson ? (JSON.parse(packageJson) as { scripts?: Record<string, unknown> }).scripts : undefined) ?? {};
-  } catch {
-    scripts = {};
-  }
-  const names = CHECKS.filter((name) => typeof scripts[name] === "string");
+  const scripts = scriptsOf(packageJson) ?? {};
+  const names = CHECKS.filter((name) => name in scripts);
   if (names.length === 0) return { source: "none", setup: [], checks: [], envNames: [] };
   const pm = PACKAGE_MANAGERS.find((m) => m.lock.some((lock) => files.includes(lock))) ?? PACKAGE_MANAGERS[3];
   return { source: "package", setup: [pm.install], checks: names.map((name) => ({ name, command: `${pm.run} ${name}` })), envNames: [] };
