@@ -11,8 +11,9 @@ export type Stage = z.infer<typeof Stage>;
 // ci_failed: a check failed on the PR head, so the agent goes back to fix it.
 export const FACTORY_CAUSES = ["resume", "conflict", "merged", "watchdog", "stop", "closed", "reclaim", "inferred", "changes", "ci_failed"] as const;
 export type FactoryCause = (typeof FACTORY_CAUSES)[number];
-export type Cause = "report" | FactoryCause;
-export const CAUSES: readonly Cause[] = ["report", ...FACTORY_CAUSES];
+export const CAUSES = ["report", ...FACTORY_CAUSES] as const;
+export const Cause = z.enum(CAUSES);
+export type Cause = z.infer<typeof Cause>;
 
 /** A factory move's id carries its cause as a prefix, so causeOf reads it back from the id alone. */
 export const factoryEventId = (cause: FactoryCause, ...parts: (string | number)[]) => [cause, ...parts].join(":");
