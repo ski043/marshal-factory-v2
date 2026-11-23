@@ -190,9 +190,10 @@ export type EvidenceRow = { sha: string; clean: boolean; producer: Producer; sou
  */
 export function headEvidence(rows: readonly EvidenceRow[], headSha: string, required: readonly PlannedCheck[] | null): HeadEvidence {
   if (required?.length === 0) return { state: "no_checks" };
-  const atHead = rows.find((r) => r.sha === headSha);
+  const newestFirst = [...rows].sort((a, b) => b.recordedAt.getTime() - a.recordedAt.getTime());
+  const atHead = newestFirst.find((r) => r.sha === headSha);
   if (!atHead) {
-    const latest = [...rows].sort((a, b) => b.recordedAt.getTime() - a.recordedAt.getTime())[0];
+    const latest = newestFirst[0];
     return latest ? { state: "stale", sha: latest.sha } : { state: "missing" };
   }
   const named = atHead.checks.filter((c) => c.name !== "custom").map((c) => c.name);

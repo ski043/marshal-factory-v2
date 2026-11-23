@@ -91,6 +91,13 @@ describe("headEvidence", () => {
     ...over,
   });
 
+  test("the latest run at the head wins, whatever order the rows arrive in", () => {
+    const earlierFailed = ev(SHA_A, { checks: [check("test", false), check("lint", true)], recordedAt: at(1) });
+    const laterPassed = ev(SHA_A, { recordedAt: at(2) });
+    expect(headEvidence([earlierFailed, laterPassed], SHA_A, null).state).toBe("verified");
+    expect(headEvidence([laterPassed, earlierFailed], SHA_A, null).state).toBe("verified");
+  });
+
   test("verified, missing, stale and dirty", () => {
     expect(headEvidence([ev(SHA_A)], SHA_A, null)).toEqual({ state: "verified", sha: SHA_A, passed: 2, total: 2, producer: "agent" });
     expect(headEvidence([], SHA_A, null)).toEqual({ state: "missing" });
