@@ -108,6 +108,16 @@ export const missingEnv = (recipe: Recipe | undefined, set: readonly string[]) =
 const b64 = (text: string) => btoa(Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join(""));
 const run = (text: string) => `bash -c "$(echo ${b64(text)} | base64 -d)"`;
 
+/** Where uv keeps the Python a recipe pins; /usr/local/bin/python3 links to it. */
+const UV_PYTHON_DIR = "/opt/uv-python";
+
+/** A grep that passes for `python3 --version` output of the pin: 3.12 matches 3.12.4, not 3.120. */
+const pythonIs = (pin: string) => `grep -q '^Python ${pin.replaceAll(".", "\\.")}\\(\\.\\|$\\)'`;
+
+/** Fails the build when python3 on PATH is not the pinned version, whatever the install did. */
+export const pythonPinCheck = (pin: string) =>
+  `python3 --version 2>&1 | ${pythonIs(pin)} || { echo "python3 is $(python3 --version 2>&1), not the pinned ${pin}"; exit 13; }`;
+
 function runtimeSteps(runtimes: Recipe["runtimes"]) {
   const steps: string[] = [];
   if (runtimes?.node) {
@@ -129,16 +139,6 @@ function runtimeSteps(runtimes: Recipe["runtimes"]) {
   }
   return steps;
 }
-
-/** Where uv keeps the Python a recipe pins; /usr/local/bin/python3 links to it. */
-const UV_PYTHON_DIR = "/opt/uv-python";
-
-/** A grep that passes for `python3 --version` output of the pin: 3.12 matches 3.12.4, not 3.120. */
-const pythonIs = (pin: string) => `grep -q '^Python ${pin.replaceAll(".", "\\.")}\\(\\.\\|$\\)'`;
-
-/** Fails the build when python3 on PATH is not the pinned version, whatever the install did. */
-export const pythonPinCheck = (pin: string) =>
-  `python3 --version 2>&1 | ${pythonIs(pin)} || { echo "python3 is $(python3 --version 2>&1), not the pinned ${pin}"; exit 13; }`;
 
 /** Where the build script keeps its log, exit code and check results in the sandbox. */
 export const BUILD_DIR = "/work/onboarding";
