@@ -72,7 +72,7 @@ export async function append(tx: Tx, stream: string, batch: readonly NewEvent[],
       throw error;
     }
     const [row] = rows;
-    const logged = row ? decode(row) : await existing(tx, stream, event);
+    const logged = row ? decode(row) : await existingOrConflict(tx, stream, event);
     if (row) await project(tx, logged);
     appended.push(logged);
     expected = logged.streamVersion;
@@ -80,7 +80,7 @@ export async function append(tx: Tx, stream: string, batch: readonly NewEvent[],
   return appended;
 }
 
-async function existing(tx: Tx, stream: string, event: NewEvent): Promise<LogEvent> {
+async function existingOrConflict(tx: Tx, stream: string, event: NewEvent): Promise<LogEvent> {
   if (!event.idempotencyKey) throw new VersionConflict(stream);
   const [found] = await tx.select(EVENT_COLUMNS).from(events).where(eq(events.idempotencyKey, event.idempotencyKey));
   if (!found) throw new VersionConflict(stream);

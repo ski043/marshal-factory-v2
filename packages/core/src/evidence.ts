@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RepoFullName } from "./ids";
 import { CHECKS, redact, type Recipe } from "./recipe";
 import { scriptsOf } from "./trusted-checks";
 
@@ -36,7 +37,7 @@ export type EvidenceCheck = z.infer<typeof evidenceCheckSchema>;
 export const evidenceShape = {
   jobKey: z.string().min(1),
   attempt: z.number().int().positive(),
-  repo: z.string().min(1).max(200),
+  repo: RepoFullName,
   sha: z.string().regex(SHA),
   /** False when the tree had uncommitted changes or HEAD moved while the checks ran: then it proves nothing about sha. */
   clean: z.boolean(),
