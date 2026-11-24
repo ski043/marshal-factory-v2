@@ -75,7 +75,8 @@ The main tables only. Column-level detail lives in `packages/db/schema.ts`. Ids 
 
 | Table | Purpose | Key columns |
 |---|---|---|
-| `users`, `sessions`, `accounts`, `passkeys` | Better Auth | Better Auth's own schema, plus `role` (`owner` or `member`) |
+| `users`, `sessions`, `accounts`, `verifications`, `passkeys` | Better Auth | Better Auth's own schema, plus `github_login` and `role` (`owner` or `member`) |
+| `owner_binding` | The GitHub account the owner login is bound to (one row) | `github_id`, `github_login` (the configured login it was bound under), `bound_at` |
 | `invites` | Member invitations | `github_login` or `email`, `role`, `expires_at`, `accepted_by` |
 | `repos` | Repos the factory works in | `full_name`, `default_branch`, `enabled`, `autonomy` (`off`, `trial` or `auto`, default `auto`), `require_bugbot`, `default_harness`, `default_model`, `onboarding_state`, `recipe_hash`, `warm_snapshot_id`, `snapshot_state` |
 | `repo_secrets` | Secrets the recipe's checks need | `repo`, `name`, `ciphertext` |
@@ -276,6 +277,9 @@ Encryption: AES-256-GCM with `FACTORY_ENCRYPTION_KEY`, which the Blueprint gener
 - **Agent requests are checked.** `request_pr` can only push `factory/<KEY>[-aN]` for the job's own repo. The branch name, base and repo come from the job row, never from the agent's payload.
 - **Webhooks:** signature verified, dedupe by delivery id, replay window enforced.
 - **Auth:** owner and member checks live in one server-side guard used by every action and route (V1's `isOwner`, generalized). Passkeys are available to every user.
+- **Who may sign in:** `decideSignIn()` in `core` decides from the GitHub account (numeric id and login), the configured owner login and the owner binding. Until invites exist, only the login in `FACTORY_OWNER_GITHUB_LOGIN` (any case) is allowed, and an unset value refuses everyone. The OAuth scopes are `read:user` and `user:email`; repo access comes from the GitHub App.
+- **The owner is a GitHub id, not a login.** GitHub can hand a released login to an unrelated account. The first allowed sign-in writes `owner_binding`, a one-row table holding that account's GitHub id, the login it was bound under, and when. Later accounts under the same configured login must carry the bound id, or they are refused as `owner_account_mismatch`. When the operator changes `FACTORY_OWNER_GITHUB_LOGIN`, the binding is stale and the next allowed sign-in rebinds. That is also how an owner rename is followed: the renamed owner is refused until the operator sets the new login, then binds again under the same id. The write is a compare-and-set on the row it read, so an account that loses a concurrent bind reads the winner and is decided again.
+- **The rule runs at sign-in and on every request.** At sign-in it runs in Better Auth's `user.validateUserInfo`, which gates creating, linking and signing in a user, so a refused account leaves no user and no session. On every request, `enforceOwner()` in `apps/web/src/auth.ts` loads the session and re-runs the rule with the user's stored GitHub id and login. A refusal deletes all of that user's sessions and redirects to `/sign-in/error?error=<reason>`. The Next.js proxy runs this check for every route except `/sign-in`, `/api/auth/*` and `/api/health`, so a new page is gated unless it is made public on purpose. Pages and server actions also call `requireOwner()`, because a server action is covered by the proxy only while its route is. Lint forbids `getSession` outside `auth.ts`, so `requireOwner()` is the only way to learn who is signed in.
 
 ## 10. Deployment (`render.yaml` sketch)
 
@@ -300,6 +304,12 @@ services:
         generateValue: true
       - key: BETTER_AUTH_SECRET
         generateValue: true
+      - key: GITHUB_CLIENT_ID      # the GitHub OAuth app used for sign-in only
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: FACTORY_OWNER_GITHUB_LOGIN
+        sync: false
       - fromGroup: factory-shared
 
   - type: workflow
@@ -339,6 +349,8 @@ envVarGroups:
 ```
 
 A Blueprint gives the Workflow service a slug with a random suffix (the first deploy got `factory-workflows-6r0b`), so task names are `<slug>/<task>` and the web service reads the slug from the Render API at boot, never from a hardcoded name.
+
+The Blueprint sets no public URL either. Sign-in takes its base URL from `BETTER_AUTH_URL` when it is set (local dev, a custom domain) and otherwise from `RENDER_EXTERNAL_URL`, which Render sets on every web service. GitHub sends the OAuth callback to `<base URL>/api/auth/callback/github`, so each deploy's GitHub OAuth app names its own URL.
 
 The GitHub App is created with the manifest flow from the dashboard's setup checklist, which writes its id and key back through the Render API. That way, a viewer never pastes them by hand.
 

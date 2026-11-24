@@ -2,7 +2,7 @@
   "name": "@factory/db",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts" },
+  "exports": { ".": "./src/index.ts", "./migrate": "./src/migrate.ts" },
   "dependencies": {
     "@factory/core": "workspace:*",
     "drizzle-orm": "0.45.4",

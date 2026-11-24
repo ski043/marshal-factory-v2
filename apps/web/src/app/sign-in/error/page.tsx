@@ -1,0 +1,32 @@
+import { describeRefusal, OWNER_LOGIN_SETTING, type SignInRefusal } from "@factory/core";
+import Link from "next/link";
+
+const REFUSALS: Record<SignInRefusal["reason"], { title: string; body: string }> = {
+  not_invited: {
+    title: "Not invited",
+    body: "This GitHub account is not invited to this factory. Ask the owner for an invite. To use a different account, sign out of GitHub first.",
+  },
+  owner_account_mismatch: {
+    title: "Owner account changed",
+    body: `The configured owner login now belongs to a different GitHub account than the one bound as owner. If the owner renamed their GitHub account, set ${OWNER_LOGIN_SETTING} to their new login.`,
+  },
+  owner_not_configured: {
+    title: "No owner configured",
+    body: describeRefusal({ reason: "owner_not_configured", setting: OWNER_LOGIN_SETTING }),
+  },
+};
+
+const isRefusal = (code: string): code is SignInRefusal["reason"] => Object.hasOwn(REFUSALS, code);
+
+export default async function SignInError({ searchParams }: { searchParams: Promise<{ error?: string | string[] }> }) {
+  const { error } = await searchParams;
+  const code = typeof error === "string" ? error : "unknown";
+  const { title, body } = isRefusal(code) ? REFUSALS[code] : { title: "Sign-in failed", body: `GitHub sign-in did not complete (${code}).` };
+  return (
+    <main>
+      <h1>{title}</h1>
+      <p>{body}</p>
+      <Link href="/sign-in">Back to sign-in</Link>
+    </main>
+  );
+}

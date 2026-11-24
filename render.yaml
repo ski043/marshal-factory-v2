@@ -32,6 +32,14 @@ services:
           type: keyvalue
           name: factory-kv
           property: connectionString
+      - key: BETTER_AUTH_SECRET
+        generateValue: true
+      - key: GITHUB_CLIENT_ID
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: FACTORY_OWNER_GITHUB_LOGIN
+        sync: false
 
   - type: workflow
     name: factory-workflows

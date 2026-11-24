@@ -4,8 +4,9 @@ import journal from "../drizzle/meta/_journal.json";
 import { migrate } from "./migrate";
 import { migrationCount } from "./migrations";
 import { createDatabase, type Database } from "./pool";
+import { ownerBinding } from "./schema";
 
-describeDb("migrationCount", () => {
+describeDb("migrations", () => {
   let database: TestDatabase;
   let pg: Database;
 
@@ -22,5 +23,12 @@ describeDb("migrationCount", () => {
     expect(await migrationCount(pg.db)).toBe(journal.entries.length);
     await migrate(database.url);
     expect(await migrationCount(pg.db)).toBe(journal.entries.length);
+  });
+
+  test("owner_binding holds at most one row", async () => {
+    await pg.db.insert(ownerBinding).values({ githubId: "1", githubLogin: "octocat" });
+    await expect(pg.db.insert(ownerBinding).values({ githubId: "2", githubLogin: "hubot" }).execute()).rejects.toMatchObject({ cause: { constraint: "owner_binding_pkey" } });
+    await expect(pg.db.insert(ownerBinding).values({ singleton: false, githubId: "2", githubLogin: "hubot" }).execute()).rejects.toMatchObject({ cause: { constraint: "owner_binding_one_row" } });
+    expect(await pg.db.select().from(ownerBinding)).toMatchObject([{ githubId: "1", githubLogin: "octocat" }]);
   });
 });
