@@ -33,6 +33,8 @@
     "apps/workflows": {
       "name": "@factory/workflows",
       "dependencies": {
+        "@factory/db": "workspace:*",
+        "@factory/sandbox": "workspace:*",
         "@renderinc/sdk": "1.10.0",
       },
     },
