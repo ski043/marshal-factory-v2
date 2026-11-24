@@ -1222,9 +1222,32 @@ Each test names the defect it catches. Postgres tests use `packages/testing`'s d
 
 ## Implementation reconciliation
 
-*Empty until implementation starts. Record each accepted deviation from the signatures above, its acceptance source, and why the shared contract still holds, before closing the unit that made it.*
+*Record each accepted deviation from the signatures above, its acceptance source, and why the shared contract still holds, before closing the unit that made it.*
 
-Deviations from `docs/architecture.md` to reconcile there in the unit that builds them:
+### Step 4 (driver, report MCP, event union)
+
+Acceptance source for every row: the step 4 owner, checked by the unit's tests and the live check of 2026-11-24 (`packages/driver/scripts/live-turn.ts`). Each row keeps the §2 line contract and the §3 process model intact.
+
+| Contract | Built | Why |
+|---|---|---|
+| `driver.js`, `report-mcp.js`, `FACTORY_ROOT` env | `driver.mjs`, `report-mcp.mjs`. The driver derives the root from its own path (`<root>/driver/<sha12>/driver.mjs`), so there is no root env | ESM without depending on a `package.json` above the bundle. The host decides the root once, at upload |
+| `acp.ts` is "the ACP SDK connection"; both SDKs are bundled | `acp.ts` is newline-delimited JSON-RPC over the agent's stdio (`AcpConnection`, `classify`). `report-mcp` is a hand-written stdio MCP server (`initialize`, `ping`, `tools/list`, `tools/call`). The bundles carry only zod | The reducer already owns request ids and methods, so the SDK's typed builder would be a second id layer between it and the wire, and the raw frames are exactly what the fixtures record. The model API refuses a top-level `oneOf` in a tool's input schema, so the tool schemas are flat JSON Schema and `StageReport` checks the waiting-needs-a-question rule after the call; the MCP SDK's zod-shape registration doesn't fit that. Verified live: Claude Code found both tools through `ToolSearch` and called them |
+| `report.sock` at `turns/<t>/report.sock` | Same path, but both ends `chdir` to the turn directory and use the relative name `report.sock` | `sun_path` holds 104 (macOS) to 108 (Linux) bytes, and a 200-character turn id overflows it |
+| `tool_call` → `tool.started` | `tool.started` waits for the first update with a non-empty `rawInput`, or for the tool's end. Diffs from progress updates carry over to `tool.finished`, with paths relative to the checkout | Measured: Claude announces every tool with `rawInput: {}` and a placeholder title (`Terminal`, `Preparing file…`), streams the input in later updates, and sends the diff in a progress update, not the terminal one. Without this the timeline would show `Terminal {}` for every command and no diffs |
+| `tool.finished.diffs[].path` max 1000 | `PATH_MAX = 300` | The largest legal `tool.finished` (50 diffs, every unit escaped to 6 bytes) must stay under `MAX_LINE_BYTES`; 1000 made it 300 KB. The registry test proves every spec's largest payload fits |
+| `LineProtocolError` codes | Adds `bad_event`, thrown only by `encodeLine` when the driver builds an event that breaks its spec | `LogWriter` turns it into a `driver.notice` at the same seq (or a minimal `driver.finished error`), so the log stays dense |
+| `DriverInput` | `now` on `acp.update` and `control`; `boot` carries `mcp` (the report server spec); `report` carries `replyTo`; new `control.rejected`; phase `booting`; `acp.permissionReply.optionId` is nullable (cancelled) | The coalescing timer and the kill deadline need the time of the input; the reducer can't know the bundle path or the socket connection; a control file that never parses must reach the log as a notice |
+| "the agent's process group" for reap | `agent.pid` is `{ pgid, uid }`. `reap` stops the agent group and the driver's group, then SIGKILLs every process of the agent's uid (`ReapResult.strays`) | Measured: Claude runs each Bash tool command in its own process group (`bash` pgid 901, `sleep` pgid 902 under agent pgid 827), so a group kill misses them. The agent user runs nothing but this sandbox's one turn |
+| Liveness: boot id + start ticks | Also dead when `/proc/<pid>/stat` shows state `Z` or `X` | A SIGKILLed driver whose parent never reaps it stays a zombie with the same start ticks |
+| `StartResult` | `started` and `running` carry the owner's `pid` | The live check compares the two concurrent starts' pids, and a caller can name the driver it attached to |
+| `DriverHost.follow` result | `FollowEnd` adds `gone` (404/410) and `dropped` (any other exec failure, never thrown) | §4.3 needs both; the host is where exec semantics end |
+| `ControlMessage.control_id` max 100 | A file-name-safe id (`[A-Za-z0-9][A-Za-z0-9_.-]{0,99}`) | It names `control/<id>.json` |
+| — | `TurnInput.cwd` keeps its `/workspace/<name>` rule. Tests move `/workspace` with `FACTORY_WORKSPACE_ROOT`, swap the agent with `FACTORY_AGENT_COMMAND`, and drop the user switch with `FACTORY_AGENT_USER=`; all three are read only in `bin/main.ts`. `FACTORY_ACP_RECORD=1` (set by `DriverHostOptions.record`) records frames to `turns/<t>/acp.jsonl` | Production sets none of them |
+| — | `DEADLINE_CONTROL_ID = "deadline"` lives in `core/turns.ts` | `outcomeOf` and step 5's deadline upload must agree on it |
+| Fixtures `claude-0.110.1-*.jsonl` | `claude-0.110.1-turn.acp.jsonl` (raw frames plus `report` records), `claude-0.110.1-turn.events.jsonl` (that turn's live log), `claude-0.110.1-lost.events.jsonl` (the killed turn) | The reducer test replays the frames and must reproduce the live log; `FakeAcpAgent` replays them for the host tests |
+| Open question: does `link(2)` misbehave on the sandbox filesystem? | Settled: two concurrent `start`s on Render gave exactly one `started` and one `running` with the same pid, and one driver process | Live check, 2026-11-24 |
+
+Deviations from `docs/architecture.md` to reconcile there in the unit that builds them. Step 4 reconciled §3 (packages), §5.2 (the driver half of step 4 and the paragraph after it), §6.1, §6.2 and §7 (no live channel); the rest belong to step 5:
 
 - §1 and §5.2: the driver is detached, and the held exec is a pure viewer in 10-minute segments (`start` and `follow` replace `turn --from`).
 - §4: there is no `turns.log_offset`. The cursor is the turn stream head.
@@ -1240,7 +1263,7 @@ Deviations from `docs/architecture.md` to reconcile there in the unit that build
 - What happens to a running task attempt when the workflows service deploys: does it continue, get killed and retried, or get killed silently? The cheapest experiment is in step 5: deploy while `smokeTurn` runs. The default is a single long run plus revive. Switch to hops (Alternatives) only if deploys kill runs without a retry.
 - **Settled (operator, 2026-11-24):** a `done` turn with a non-empty diff opens a PR even without `request_pr`. An empty diff moves the job to `waiting`.
 - **Settled (operator, 2026-11-24):** a dead driver, and every other failing outcome, moves the job with the new `turn_failed` cause (working stages → `failed`). `watchdog` stays for the reconcile cron.
-- If `link(2)` misbehaves on the sandbox filesystem, the claim falls back to `open(O_EXCL)` with the record written afterwards, and readers retry a partial parse. Step 4's live check exercises the claim race on the real filesystem.
+- **Settled (step 4 live check):** `link(2)` claims work on the sandbox filesystem: two concurrent `start`s gave one `started` and one `running` with the same pid.
 - **Settled (operator, 2026-11-24):** an empty diff at `openPr` moves the job to `waiting`.
 - Suspended-agent API failures: if a sandbox freezes mid-request (no task and no revive for more than 25 minutes), Claude Code's request may fail after the resume. Is "the turn may end `failed_agent` after a long outage" acceptable for Phase 1?
 - **Settled (operator, 2026-11-24):** the timeline uses coalesced message parts of about 1 s. There is no live token channel in Phase 1. It stays additive later: a new line kind that isn't stored, plus one NOTIFY channel.

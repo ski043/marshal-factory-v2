@@ -58,10 +58,9 @@ packages/
   sources/        SourceAdapter + dashboard, github, linear, slack
   harness/        Harness registry: per-harness ACP launch config, auth materialization, allowlist hosts
   sandbox/        Render Sandbox client wrapper: lease, exec, files, snapshot, network policy
-  driver/         In-sandbox driver (bundled to one JS file, baked into images)
-  report-mcp/     factory-report MCP server (stdio), shipped with the driver
+  driver/         In-sandbox driver and the report MCP server (two bundles, uploaded per turn), plus DriverHost for the Workflow side
   github/         GitHub App client: tokens, push-from-bundle, PRs, checks, merge, revert
-  events/         Event types, normalizer, publisher (Postgres + KV)
+  events/         Event specs (each tagged with its stream kind), the registry, and the driver's line codec
   testing/        Fakes for GitHub, Linear, Slack, Sandbox, ACP agent; fixtures
 playbooks/        factory.md, onboarding.md (extend pstack)
 render.yaml
@@ -130,10 +129,9 @@ runTurn(turnId)
   3. if turn.state = pending:
         upload /factory/turns/<n>/input.json   (message, kind, session hint)
         mark turn running (with workflow_run_id)
-  4. exec: factory-driver turn <n> --from <turn.log_offset>
-        - if no driver is running turn <n>: start it (spawn agent, session/load or session/new, prompt)
-        - if one is (we are a retry): don't start anything, just follow
-        stdout = the turn's event log from offset, as newline-delimited JSON, until the turn ends
+  4. exec: driver start <turn>     (idempotent: one detached driver per turn, ever, claimed with link(2))
+     exec: driver follow <turn> --after <seq> --max-ms 600000, in 10-minute segments
+        stdout = the turn's complete log lines after seq, until driver.finished, lost or the segment ends
   5. for each event: normalize → insert into events (dedupe by id) → publish to KV → apply effects
         (stage report → decideStage; question → inbox + outbox; request_pr → enqueue openPr; usage → turn.usage as the delta of the session's cumulative cost)
         advance turn.log_offset in batches
@@ -141,7 +139,7 @@ runTurn(turnId)
         (nothing if waiting; prLoop if a PR exists; nudge timers are handled by reconcile)
 ```
 
-The driver writes every event to `/factory/turns/<n>/events.jsonl` *before* printing it to stdout. The log file is the source of truth, and `exec` is only a way to watch it. That's what makes reattaching after a crash cheap and exact.
+The driver runs detached and writes every event as a numbered line of `/opt/factory/turns/<turn>/events.jsonl`; `follow` is a separate, pure viewer. The log file is the source of truth, and `exec` is only a way to watch it. That's what makes reattaching after a crash cheap and exact (measured in the step 4 live check: an aborted follow and a reattach from the last printed seq gave seq 1..N with no gap and no duplicate).
 
 ### 5.3 Waiting, answers and steering
 
@@ -165,29 +163,32 @@ Every external side effect is a row in `outbox` with an id derived from its caus
 
 ## 6. The sandbox driver
 
-A single bundled JS file at `/opt/factory/driver.js`, baked into the base image along with the harness CLIs, pstack, the playbooks and `report-mcp`.
+Two bundles, `driver.mjs` and `report-mcp.mjs`, built by `bun run build:driver` and uploaded content-addressed to `/opt/factory/driver/<sha12>/` by `DriverHost.install`, so a driver change needs no new base snapshot. The base snapshot carries the harness CLIs, Node and the `runner` user. [The turn contract](turn-contract.md) §2 and §3 are the full specification.
 
 ### 6.1 Layout inside the sandbox
 
 ```
-/factory/
-  job.json                 job manifest: key, repo, branch, harness, model, playbook path, allowlist
-  creds/                   provider credential files (mode 600), written by ensureSandbox
-  session.json             harness, ACP session id, capabilities seen
-  turns/<n>/
-    input.json             what this turn should do
-    control/*.json         steer/cancel messages from the web service
-    events.jsonl           normalized events (source of truth)
-    driver.pid, exit.json  liveness and final outcome
-/workspace/<repo>          the checkout (worktree on branch factory/<KEY>[-aN])
+/opt/factory/                     root-owned; the agent (runner) can read but not write
+  driver/<sha12>/driver.mjs, report-mcp.mjs
+  turns/<turnId>/
+    input.json                    TurnInput, uploaded by the host
+    owner.json                    { pid, start_ticks, boot_id, protocol }: the link(2) claim, never removed
+    agent.pid                     { pgid, uid } of the agent, for reap
+    events.jsonl                  numbered ASCII lines: the source of truth
+    report.sock                   the report tools' Unix socket (root:runner 0660)
+    control/<id>.json             stop (Phase 1), cancel and steer (later)
+    driver.err                    the driver's and the agent's stderr
+/workspace/<name>                 the checkout, owned by runner
 ```
 
 ### 6.2 Commands
 
 | Command | Behavior |
 |---|---|
-| `driver turn <n> --from <offset>` | Start turn `n` if no live driver owns it (liveness from `driver.pid`, never `pgrep -f`, which matches its own shell), then stream `events.jsonl` from `offset` until `exit.json` exists. Event lines are ASCII-escaped JSON, so byte offsets equal character offsets |
-| `driver status` | JSON: running turn, pid, session id, last event offset |
+| `driver start <turn>` | Spawns a detached `run` unless the turn has an owner. One driver per turn, ever: a dead owner is `lost`, never restarted |
+| `driver run <turn>` | Claims the turn with `link(2)`, spawns the agent as `runner`, and writes the log |
+| `driver follow <turn> --after <seq> --max-ms <ms>` | A pure viewer: prints complete lines after `seq` and exits `finished`, `lost` (owner dead by `/proc` start ticks, never `pgrep -f`), `not_started` or `paused` |
+| `driver reap <turn>` | Stops the agent's group, the driver, and any process of the agent user |
 | `driver diff --base <ref>` | `git diff` as JSON (files, hunks) for the Diff tab |
 | `driver tree` / `driver read <path>` | Files tab |
 | `driver run -- <cmd>` | Command box. Streams output and records an event |
@@ -226,7 +227,7 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 ```
 
 - A notify only wakes readers. Each reader reads from its own cursor, and readers also poll every 5 s, so a missed notify costs latency, never an event.
-- Streaming text deltas travel on the `live` channel and are never stored. The final message is in the log.
+- Phase 1 has no live delta channel (operator decision, 2026-11-24): the driver coalesces message text into stored parts of about 1 s, so every line is durable. A `live` channel can be added later as an extra, unstored line kind.
 - On connect, SSE resumes from `Last-Event-ID`.
 - **Key Value** keeps the jobs that need shared, expiring state: takeover leases, per-job locks and rate limits.
 
