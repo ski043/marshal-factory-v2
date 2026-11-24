@@ -1,7 +1,7 @@
 "use client";
 
 import { GitBranchIcon } from "lucide-react";
-import { useActionState, useRef } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,10 +9,24 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { TASK_MAX } from "@factory/events";
-import { createJob } from "../../jobs/actions";
+import { type ActionState, createJob } from "../../jobs/actions";
 
-export function NewJobForm({ submissionId, repo }: { submissionId: string; repo: string }) {
-  const [state, action, pending] = useActionState(createJob, { error: null });
+// Ids this tab has submitted. A soft Back remounts the form with the server's old id, so it must not reuse one.
+const spent = new Set<string>();
+
+export function NewJobForm({ submissionId: rendered, repo }: { submissionId: string; repo: string }) {
+  const [submissionId, setSubmissionId] = useState(() => (spent.has(rendered) ? crypto.randomUUID() : rendered));
+  const [state, action, pending] = useActionState((previous: ActionState, form: FormData) => {
+    spent.add(String(form.get("submissionId")));
+    return createJob(previous, form);
+  }, { error: null });
+  useEffect(() => {
+    const restored = (event: PageTransitionEvent) => {
+      if (event.persisted) setSubmissionId(crypto.randomUUID());
+    };
+    window.addEventListener("pageshow", restored);
+    return () => window.removeEventListener("pageshow", restored);
+  }, []);
   const form = useRef<HTMLFormElement>(null);
   return (
     <Card>

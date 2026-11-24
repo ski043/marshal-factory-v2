@@ -59,6 +59,23 @@ describeDb("starting a job from the New job form", () => {
     expect((await dispatches(claimed!.job)).map((e) => e.idempotencyKey)).toEqual([`turn-dispatched:${claimed!.turn}:1`]);
   });
 
+  test("Back to a spent form with a new task starts a second job, and a resubmit of that task still claims it once", async () => {
+    const tasks = renderLike();
+    const deps = { db: pg.db, tasks: async () => tasks, repo: RepoFullName.parse("ski043/marshal-factory-demo") };
+    const submissionId = randomUUID();
+    const first = await startJob(deps, owner, NewJobForm.parse({ submissionId, task: "Add a health check" }));
+    const second = NewJobForm.parse({ submissionId, task: "Update the README" });
+    const [again, twice] = await Promise.all([startJob(deps, owner, second), startJob(deps, owner, second)]);
+    expect(again.job).not.toBe(first.job);
+    expect(twice).toEqual(again);
+    const titles = async (job: string) => (await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, job))).map((j) => j.title);
+    expect(await titles(first.job)).toEqual(["Add a health check"]);
+    expect(await titles(again.job)).toEqual(["Update the README"]);
+    const [turn] = await pg.db.select().from(schema.turns).where(eq(schema.turns.id, again.turn));
+    expect(turn?.prompt).toBe("Update the README");
+    expect(new Set(tasks.starts)).toEqual(new Set([`runTurn:${first.turn}:1`, `runTurn:${again.turn}:1`]));
+  });
+
   test("a start that fails leaves the claimed turn pending with no run, for Resume to repair", async () => {
     const form = NewJobForm.parse({ submissionId: randomUUID(), task: "t" });
     const errors: string[] = [];
