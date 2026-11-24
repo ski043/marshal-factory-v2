@@ -20,7 +20,9 @@
         "react-dom": "19.3.1",
       },
       "devDependencies": {
+        "@factory/testing": "workspace:*",
         "@types/node": "26.6.6",
+        "@types/pg": "8.23.1",
         "@types/react": "19.3.0",
         "@types/react-dom": "19.3.0",
       },
