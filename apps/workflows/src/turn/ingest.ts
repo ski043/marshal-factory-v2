@@ -103,7 +103,7 @@ export class TurnIngester {
   }
 
   private halt(stop: IngestStop): void {
-    this.stopped ??= stop;
+    if (!this.stopped || stop.kind === "failed") this.stopped = stop;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.deps.abort();

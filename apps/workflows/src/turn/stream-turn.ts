@@ -15,11 +15,18 @@ export type StreamEnd =
   | { kind: "hard_deadline" };
 
 const MIN_SEGMENT_MS = 1_000;
+/** host.start reports a dropped exec as start_failed too, and a running driver must not end its turn on one blip. */
+const START_ATTEMPTS = 5;
 
 export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<TurnStep, { kind: "follow" }>): Promise<StreamEnd> {
   const host = driverHost(deps.sandboxes, step.sandboxId, deps.driver);
   const turn = p.turn.id;
-  const started = await host.start(turn);
+  let started = await host.start(turn);
+  for (let failures = 1; started.kind === "start_failed" && failures < START_ATTEMPTS; failures++) {
+    deps.log("driver start failed; retrying", { turn, detail: started.detail, failures });
+    await sleep(deps.timings.reattachDelayMs(failures));
+    started = await host.start(turn);
+  }
   switch (started.kind) {
     case "started":
       await deps.crash("after-driver-start");

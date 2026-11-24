@@ -310,6 +310,26 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   );
 
   test(
+    "a driver start whose exec drops is retried, not taken for a turn that never started",
+    async () => {
+      const flaky = Object.create(api) as LocalSandboxApi;
+      let dropped = 0;
+      flaky.exec = async (id, command, owner, signal) => {
+        if (command.includes(" 'start' ") && dropped < 2) {
+          dropped++;
+          throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+        }
+        return api.exec(id, command, owner, signal);
+      };
+      const s = await scenario({}, { sandboxApi: flaky as unknown as SandboxApi });
+      expect((await runTurn(s.deps, s.claimed.turn, "trn-flaky")).outcome).toBe("done");
+      expect(dropped).toBe(2);
+      expect((await audit(s)).failures).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
     "without a ready base snapshot the turn ends failed_start and creates nothing",
     async () => {
       const s = await scenario({ provisionHash: baseProvision().hash.replace(/^./, (c) => (c === "0" ? "1" : "0")) as TurnDeps["provisionHash"] });

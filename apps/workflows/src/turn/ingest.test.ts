@@ -81,6 +81,19 @@ describeDb("TurnIngester on Postgres", () => {
     expect((await readStream(pg.db, `job:${c.job}`)).map((e) => e.type)).toEqual(["job.claimed"]);
   });
 
+  test("a commit that fails after a protocol stop surfaces as a failed commit, so the run retries instead of ending short", async () => {
+    const c = await claim();
+    const { sink } = ingester(c, {
+      crash: (point) => {
+        if (point === "ingest-before-commit") throw new Error("database down");
+      },
+    });
+    sink.push(raw(1, report("implementing")));
+    sink.push("not json");
+    await sink.flush();
+    expect(sink.stop).toMatchObject({ kind: "failed" });
+  });
+
   test("a skipped seq or a broken envelope stops the ingester as a protocol error, and lines before it commit", async () => {
     const c = await claim();
     const gap = ingester(c);

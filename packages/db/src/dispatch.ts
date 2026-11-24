@@ -2,19 +2,23 @@ import { decideRevive, type TaskStarter, turnStateOf, type TurnId } from "@facto
 import { turnDispatched } from "@factory/events";
 import type { Db } from "./pool";
 import { readStream } from "./read";
-import { append } from "./store";
+import { append, VersionConflict } from "./store";
 import { attemptStream } from "./streams";
 import { loadTurnProgress, turnHome } from "./turns";
 
 export async function dispatchTurn(db: Db, tasks: TaskStarter, turn: TurnId, { generation = 1, ops }: { generation?: number; ops?: unknown } = {}): Promise<{ runId: string }> {
   const { job, attempt } = await turnHome(db, turn);
   const { runId } = await tasks.start("runTurn", ops === undefined ? [turn] : [turn, ops], `runTurn:${turn}:${generation}`);
-  await db.transaction((tx) =>
-    append(tx, attemptStream(job, attempt), [
-      { type: turnDispatched, source: "factory", payload: { turn_id: turn, generation, run_id: runId }, idempotencyKey: `turn-dispatched:${turn}:${generation}` },
-    ]),
-  );
-  return { runId };
+  const fact = { type: turnDispatched, source: "factory", payload: { turn_id: turn, generation, run_id: runId }, idempotencyKey: `turn-dispatched:${turn}:${generation}` };
+  for (let tries = 1; ; tries++) {
+    try {
+      await db.transaction((tx) => append(tx, attemptStream(job, attempt), [fact]));
+      return { runId };
+    } catch (error) {
+      // The run it just started may record its first fact at the same version.
+      if (!(error instanceof VersionConflict) || tries >= 3) throw error;
+    }
+  }
 }
 
 export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Promise<"done" | "alive" | { dispatched: number; runId: string }> {

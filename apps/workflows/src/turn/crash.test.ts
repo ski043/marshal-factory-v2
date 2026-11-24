@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { parseSelfKill } from "./crash";
 
 describe("parseSelfKill", () => {
-  test.each(["ingest-before-commit@seq5", "ingest-after-commit", "after-input", "after-prepare", "after-finished-ingested", "after-reserve@seq3", "nowhere"])(
+  test.each(["ingest-before-commit@seq5", "ingest-after-commit", "after-input", "after-prepare", "after-finished-ingested", "after-pr-start", "after-reserve@seq3", "nowhere"])(
     "refuses %p, which a retry would reach again or which names no point",
     (spec) => {
       expect(() => parseSelfKill(spec)).toThrow(/must be ingest-after-commit@seq<N>/);

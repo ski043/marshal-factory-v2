@@ -80,7 +80,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: Exclude<Tu
       const end = await streamTurn(deps, p, step);
       if (end.kind === "finished") return;
       deps.log("the turn ended in the sandbox", { turn: p.turn.id, end });
-      if (end.kind === "lost" || end.kind === "hard_deadline") await driverHost(deps.sandboxes, step.sandboxId, deps.driver).reap(p.turn.id);
+      if (end.kind !== "sandbox_gone") await driverHost(deps.sandboxes, step.sandboxId, deps.driver).reap(p.turn.id);
       return endTurnUnlessDecided(deps, p.turn.id, STREAM_OUTCOMES[end.kind]);
     }
     case "end_turn":
