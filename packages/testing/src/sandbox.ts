@@ -30,7 +30,7 @@ const notFound = (what: string) => Object.assign(new Error(`${what} not found`),
 export class FakeSandboxApi {
   readonly groups: { id: string; isDefault: boolean }[] = [{ id: FAKE_DEFAULT_GROUP, isDefault: true }];
   readonly sandboxes = new Map<string, FakeSandbox>();
-  readonly snapshotList: { id: string; sandboxGroupId: string; sourceSandboxId: string; name: string | null; ttlSeconds: number | null }[] = [];
+  readonly snapshotList: { id: string; sandboxGroupId: string; sourceSandboxId: string; name: string | null; ttlSeconds: number | null; status: "available" | "failed" }[] = [];
   readonly calls: Method[] = [];
   onExec: (command: string, sandbox: FakeSandbox) => FakeExecResult | Promise<FakeExecResult> = () => ({});
   private readonly stalled = new Set<Method>();
@@ -60,6 +60,12 @@ export class FakeSandboxApi {
   private view(sandbox: FakeSandbox) {
     const { id, name, sandboxGroupId, status, networkPolicy } = sandbox;
     return { id, name, sandboxGroupId, status, networkPolicy, plan: "starter", region: "oregon", timeoutSeconds: 3600, idleTimeoutSeconds: 900, createdAt: new Date().toISOString() };
+  }
+
+  deleteSnapshot(snapshotId: string): void {
+    const index = this.snapshotList.findIndex((snapshot) => snapshot.id === snapshotId);
+    if (index === -1) throw notFound(`snapshot ${snapshotId}`);
+    this.snapshotList.splice(index, 1);
   }
 
   addGroup(): string {
@@ -142,7 +148,7 @@ export class FakeSandboxApi {
     create: async (input: { sandboxId: string; name?: string; ttlSeconds?: number }) => {
       await this.enter("snapshots.create");
       const source = this.sandbox(input.sandboxId);
-      const snapshot = { id: id("snp"), sandboxGroupId: source.sandboxGroupId, sourceSandboxId: source.id, name: input.name ?? null, ttlSeconds: input.ttlSeconds ?? null };
+      const snapshot = { id: id("snp"), sandboxGroupId: source.sandboxGroupId, sourceSandboxId: source.id, name: input.name ?? null, ttlSeconds: input.ttlSeconds ?? null, status: "available" as const };
       this.snapshotList.push(snapshot);
       return { ...snapshot, kind: "filesystem", status: "creating" as const, sizeBytes: null };
     },
@@ -150,7 +156,7 @@ export class FakeSandboxApi {
       await this.enter("snapshots.get");
       const snapshot = this.snapshotList.find((candidate) => candidate.id === input.snapshotId && candidate.sandboxGroupId === input.sandboxGroupId);
       if (!snapshot) throw notFound(`snapshot ${input.snapshotId}`);
-      return { ...snapshot, kind: "filesystem", status: "available" as const, sizeBytes: 380_952_222 };
+      return { ...snapshot, kind: "filesystem", sizeBytes: snapshot.status === "available" ? 380_952_222 : null };
     },
   };
 }

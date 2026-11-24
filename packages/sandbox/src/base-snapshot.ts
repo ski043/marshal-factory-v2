@@ -61,6 +61,7 @@ export interface BaseSnapshotStore {
   recordSandbox(id: BaseSnapshotBuildId, sandbox: { id: SandboxId; groupId: SandboxGroupId }): Promise<void>;
   markReady(id: BaseSnapshotBuildId, snapshotId: SnapshotId): Promise<ReadyBaseSnapshot>;
   markFailed(id: BaseSnapshotBuildId, error: string): Promise<void>;
+  retire(id: BaseSnapshotBuildId): Promise<boolean>;
 }
 
 export type Log = (msg: string, fields?: Record<string, unknown>) => void;
@@ -87,10 +88,15 @@ export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<Ba
   const log = deps.log ?? stderrLog;
   const { script, hash } = deps.provision ?? baseProvision();
 
-  const existing = await store.findReady(hash, groupId);
-  if (existing) {
-    log("ready base snapshot exists", { provisionHash: hash, sandboxGroupId: groupId, snapshotId: existing.snapshotId });
-    return { outcome: "existing", snapshot: existing };
+  for (let existing = await store.findReady(hash, groupId); existing; existing = await store.findReady(hash, groupId)) {
+    const found = await sandboxes.getSnapshot(groupId, existing.snapshotId);
+    if (found?.status === "available") {
+      log("ready base snapshot exists", { provisionHash: hash, sandboxGroupId: groupId, snapshotId: existing.snapshotId });
+      return { outcome: "existing", snapshot: existing };
+    }
+    if (found?.status === "creating") throw new Error(`ready base snapshot ${existing.id} points at ${existing.snapshotId}, which Render reports still creating`);
+    const retired = await store.retire(existing.id);
+    log("ready base snapshot is gone", { buildId: existing.id, snapshotId: existing.snapshotId, renderStatus: found?.status ?? "not found", retired });
   }
 
   const buildId = await store.reserve(hash);

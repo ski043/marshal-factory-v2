@@ -9,6 +9,7 @@ import {
   readyBaseSnapshot,
   recordBuilderSandbox,
   reserveBaseSnapshotBuild,
+  retireBaseSnapshot,
 } from "./base-snapshots";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
@@ -72,6 +73,23 @@ describeDb("base snapshot builds on Postgres", () => {
     expect((await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId))?.id).toBe(id);
   });
 
+  test("retiring moves only a ready row to gone, keeps its snapshot, and drops it from the ready lookup", async () => {
+    const provisionHash = hash();
+    const id = await reserveBaseSnapshotBuild(pg.db, provisionHash);
+    expect(await retireBaseSnapshot(pg.db, id)).toBe(false);
+    await recordBuilderSandbox(pg.db, id, sandbox);
+    await markBaseSnapshotReady(pg.db, id, snapshot(5));
+
+    expect(await retireBaseSnapshot(pg.db, id)).toBe(true);
+    const gone = await getBaseSnapshotBuild(pg.db, id);
+    expect(gone).toMatchObject({ status: "gone", snapshotId: snapshot(5), sandboxGroupId: sandbox.groupId, retiredAt: expect.any(Date) });
+    expect(await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId)).toBeNull();
+
+    expect(await retireBaseSnapshot(pg.db, id)).toBe(false);
+    expect(await getBaseSnapshotBuild(pg.db, id)).toEqual(gone);
+    await expect(markBaseSnapshotReady(pg.db, id, snapshot(6))).rejects.toThrow("is not building");
+  });
+
   test("only a building row moves; a settled build stays settled", async () => {
     const id = await reserveBaseSnapshotBuild(pg.db, hash());
     await markBaseSnapshotFailed(pg.db, id, "boom");
@@ -91,6 +109,16 @@ describeDb("base snapshot builds on Postgres", () => {
     });
     await expect(pg.db.insert(baseSnapshots).values({ ...base, id: "base_00000000-0000-0000-0000-000000000003" as never }).execute()).rejects.toMatchObject({
       cause: { constraint: "base_snapshots_finished_iff_settled" },
+    });
+    const ready = { ...base, status: "ready" as const, snapshotId: snapshot(7), sandboxGroupId: sandbox.groupId };
+    await expect(pg.db.insert(baseSnapshots).values({ ...ready, id: "base_00000000-0000-0000-0000-000000000004" as never, status: "gone" }).execute()).rejects.toMatchObject({
+      cause: { constraint: "base_snapshots_retired_iff_gone" },
+    });
+    await expect(pg.db.insert(baseSnapshots).values({ ...ready, id: "base_00000000-0000-0000-0000-000000000005" as never, retiredAt: new Date() }).execute()).rejects.toMatchObject({
+      cause: { constraint: "base_snapshots_retired_iff_gone" },
+    });
+    await expect(pg.db.insert(baseSnapshots).values({ ...base, id: "base_00000000-0000-0000-0000-000000000006" as never, status: "gone", retiredAt: new Date() }).execute()).rejects.toMatchObject({
+      cause: { constraint: "base_snapshots_ready_has_snapshot" },
     });
   });
 });

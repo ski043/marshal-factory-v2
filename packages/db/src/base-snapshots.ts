@@ -13,7 +13,8 @@ interface BuildBase {
 export type BaseSnapshotBuild =
   | (BuildBase & { status: "building"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId | null })
   | (BuildBase & { status: "ready"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId; snapshotId: SnapshotId; finishedAt: Date })
-  | (BuildBase & { status: "failed"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId | null; error: string; finishedAt: Date });
+  | (BuildBase & { status: "failed"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId | null; error: string; finishedAt: Date })
+  | (BuildBase & { status: "gone"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId; snapshotId: SnapshotId; finishedAt: Date; retiredAt: Date });
 
 export type ReadyBaseSnapshot = Extract<BaseSnapshotBuild, { status: "ready" }>;
 
@@ -32,6 +33,9 @@ function toBuild(row: Row): BaseSnapshotBuild {
     case "failed":
       if (row.error === null || !row.finishedAt) throw new Error(`base snapshot ${row.id} failed without an error`);
       return { ...base, status: "failed", sandboxGroupId: row.sandboxGroupId, error: row.error, finishedAt: row.finishedAt };
+    case "gone":
+      if (!row.snapshotId || !row.sandboxGroupId || !row.finishedAt || !row.retiredAt) throw new Error(`base snapshot ${row.id} is gone without its snapshot`);
+      return { ...base, status: "gone", sandboxGroupId: row.sandboxGroupId, snapshotId: row.snapshotId, finishedAt: row.finishedAt, retiredAt: row.retiredAt };
   }
 }
 
@@ -86,6 +90,16 @@ export async function markBaseSnapshotFailed(db: Queryable, id: BaseSnapshotBuil
   settled(row, id);
 }
 
+/** False when the row was no longer ready, for example because another run retired it first. */
+export async function retireBaseSnapshot(db: Queryable, id: BaseSnapshotBuildId): Promise<boolean> {
+  const rows = await db
+    .update(baseSnapshots)
+    .set({ status: "gone", retiredAt: sql`now()` })
+    .where(and(eq(baseSnapshots.id, id), eq(baseSnapshots.status, "ready")))
+    .returning({ id: baseSnapshots.id });
+  return rows.length === 1;
+}
+
 export function baseSnapshotStore(db: Queryable) {
   return {
     findReady: (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId) => readyBaseSnapshot(db, provisionHash, sandboxGroupId),
@@ -93,5 +107,6 @@ export function baseSnapshotStore(db: Queryable) {
     recordSandbox: (id: BaseSnapshotBuildId, sandbox: { id: SandboxId; groupId: SandboxGroupId }) => recordBuilderSandbox(db, id, sandbox),
     markReady: (id: BaseSnapshotBuildId, snapshotId: SnapshotId) => markBaseSnapshotReady(db, id, snapshotId),
     markFailed: (id: BaseSnapshotBuildId, error: string) => markBaseSnapshotFailed(db, id, error),
+    retire: (id: BaseSnapshotBuildId) => retireBaseSnapshot(db, id),
   };
 }

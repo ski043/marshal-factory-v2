@@ -214,6 +214,16 @@ export class SandboxClient {
     return snapshot;
   }
 
+  /** Null only when Render answers 404: the snapshot was deleted, expired, or is not in that group. Any other failure throws. */
+  async getSnapshot(groupId: SandboxGroupId, id: SnapshotId): Promise<SnapshotInfo | null> {
+    try {
+      return SnapshotRecord.parse(await this.call(() => this.api.snapshots.get({ sandboxGroupId: groupId, snapshotId: id }), TRANSIENT));
+    } catch (error) {
+      if (statusOf(error) === 404) return null;
+      throw error;
+    }
+  }
+
   async terminate(id: SandboxId): Promise<void> {
     try {
       await this.call(() => this.api.terminate(id), TRANSIENT);

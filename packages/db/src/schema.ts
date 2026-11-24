@@ -114,7 +114,7 @@ export const ownerBinding = pgTable(
   (t) => [check("owner_binding_one_row", sql`${t.singleton}`)],
 );
 
-export const BASE_SNAPSHOT_STATUSES = ["building", "ready", "failed"] as const;
+export const BASE_SNAPSHOT_STATUSES = ["building", "ready", "failed", "gone"] as const;
 export const baseSnapshotStatus = pgEnum("base_snapshot_status", BASE_SNAPSHOT_STATUSES);
 
 export const baseSnapshots = pgTable(
@@ -129,10 +129,12 @@ export const baseSnapshots = pgTable(
     error: text("error"),
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    retiredAt: timestamp("retired_at", { withTimezone: true }),
   },
   (t) => [
     check("base_snapshots_finished_iff_settled", sql`(${t.status} = 'building') = (${t.finishedAt} is null)`),
-    check("base_snapshots_ready_has_snapshot", sql`${t.status} <> 'ready' or (${t.snapshotId} is not null and ${t.sandboxGroupId} is not null)`),
+    check("base_snapshots_ready_has_snapshot", sql`${t.status} not in ('ready', 'gone') or (${t.snapshotId} is not null and ${t.sandboxGroupId} is not null)`),
+    check("base_snapshots_retired_iff_gone", sql`(${t.status} = 'gone') = (${t.retiredAt} is not null)`),
     check("base_snapshots_failed_has_error", sql`${t.status} <> 'failed' or ${t.error} is not null`),
     index("base_snapshots_ready").on(t.provisionHash, t.sandboxGroupId, t.finishedAt.desc()).where(sql`${t.status} = 'ready'`),
   ],

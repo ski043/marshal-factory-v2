@@ -51,6 +51,19 @@ test("defaultGroupId is the workspace's default group, and none being default is
   await expect(client.defaultGroupId()).rejects.toThrow("none of the workspace's 2 sandbox groups is the default");
 });
 
+test("getSnapshot is null only for a 404; other errors surface", async () => {
+  const { api, client } = setup();
+  const { id } = await client.create({ groupId, name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const snapshot = await client.snapshot(id, { name: "snap", ttlSeconds: 0 });
+  expect(await client.getSnapshot(groupId, snapshot.id)).toMatchObject({ id: snapshot.id, groupId, status: "available" });
+
+  api.failNext("snapshots.get", Object.assign(new Error("invalid snapshot ID"), { statusCode: 400 }));
+  await expect(client.getSnapshot(groupId, snapshot.id)).rejects.toThrow("invalid snapshot ID");
+
+  api.deleteSnapshot(snapshot.id);
+  expect(await client.getSnapshot(groupId, snapshot.id)).toBeNull();
+});
+
 test("a response that breaks the contract is refused at the boundary", async () => {
   const { api, client } = setup();
   api.create = async () => ({ id: "not-a-sandbox", sandboxGroupId: "sbg-x", status: "running", networkPolicy: { type: "allow-all" } }) as never;

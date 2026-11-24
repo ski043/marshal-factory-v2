@@ -129,4 +129,43 @@ describeDb("buildBaseSnapshot", () => {
     expect(await buildBaseSnapshot({ ...deps, groupId: target })).toEqual({ outcome: "existing", snapshot: second.snapshot });
     expect(await buildBaseSnapshot(deps)).toEqual({ outcome: "existing", snapshot: first.snapshot });
   });
+
+  test("a ready row whose snapshot Render no longer has is retired as gone and replaced in the same call", async () => {
+    const { api, deps } = setup();
+    const first = await buildBaseSnapshot(deps);
+    api.deleteSnapshot(first.snapshot.snapshotId);
+
+    const second = await buildBaseSnapshot(deps);
+
+    expect(second.outcome).toBe("built");
+    expect(second.snapshot.snapshotId).not.toBe(first.snapshot.snapshotId);
+    expect(await getBaseSnapshotBuild(pg.db, first.snapshot.id)).toMatchObject({ status: "gone", snapshotId: first.snapshot.snapshotId, retiredAt: expect.any(Date) });
+    expect((await deps.store.findReady(deps.provision.hash, deps.groupId))?.id).toBe(second.snapshot.id);
+  });
+
+  test("a ready row whose snapshot Render reports failed is retired as gone and replaced", async () => {
+    const { api, deps } = setup();
+    const first = await buildBaseSnapshot(deps);
+    const captured = api.snapshotList.find((snapshot) => snapshot.id === first.snapshot.snapshotId);
+    if (!captured) throw new Error("the first build captured nothing");
+    captured.status = "failed";
+
+    const second = await buildBaseSnapshot(deps);
+
+    expect(second.outcome).toBe("built");
+    expect(await getBaseSnapshotBuild(pg.db, first.snapshot.id)).toMatchObject({ status: "gone" });
+  });
+
+  test("an API error while checking the ready snapshot leaves its row ready and fails the call without building", async () => {
+    const { api, deps } = setup();
+    const first = await buildBaseSnapshot(deps);
+    const creates = api.calls.filter((call) => call === "create").length;
+    api.failNext("snapshots.get", Object.assign(new Error("bad gateway"), { statusCode: 502 }));
+
+    await expect(buildBaseSnapshot(deps)).rejects.toThrow("bad gateway");
+
+    expect(await getBaseSnapshotBuild(pg.db, first.snapshot.id)).toMatchObject({ status: "ready", snapshotId: first.snapshot.snapshotId });
+    expect(api.calls.filter((call) => call === "create")).toHaveLength(creates);
+    expect(await buildBaseSnapshot(deps)).toEqual({ outcome: "existing", snapshot: first.snapshot });
+  });
 });

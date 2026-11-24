@@ -43,6 +43,13 @@
       "when": 1795528394273,
       "tag": "0005_base_snapshots_by_group",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1795528550045,
+      "tag": "0006_base_snapshots_gone",
+      "breakpoints": true
     }
   ]
 }
