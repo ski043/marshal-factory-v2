@@ -1,4 +1,4 @@
-import { SandboxGroupId, type SandboxId, SnapshotId, TurnId, turnPrompt } from "@factory/core";
+import { SandboxGroupId, type SandboxId, SnapshotId, TurnId, turnCost, turnPrompt } from "@factory/core";
 import { type AgentEvent, parseLine } from "@factory/events";
 import { renderSandboxApi, resolveWorkspaceId, SandboxClient } from "@factory/sandbox";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -40,7 +40,6 @@ log("bundle", { sha12: bundle.sha12, driverBytes: bundle.driver.length, reportMc
 
 type Collected = { raw: string; seq: number; event: AgentEvent };
 
-/** Follows segments until finished/lost, collecting every line; `onLine` may abort the current segment. */
 async function followAll(host: DriverHost, turn: TurnId, collected: Collected[], hook?: (line: Collected, abort: () => void) => void): Promise<{ ends: FollowEnd[] }> {
   const ends: FollowEnd[] = [];
   for (;;) {
@@ -136,6 +135,7 @@ try {
   check(last?.type === "driver.finished" && last.payload.stop === "end_turn", "the last line is driver.finished end_turn", last);
   const costs = lines.flatMap((l) => (l.event.type === "agent.usage" ? [l.event.payload.session_cost_usd] : []));
   check(costs.length > 0 && (costs.at(-1) ?? 0) > 0, "agent.usage reports a cost above 0", costs);
+  log("turn 1 cost", { sessionCumulative: costs.at(-1), turnDelta: turnCost(null, costs.at(-1) ?? null) });
   log("turn 1 timings", { firstLineMs, turnMs: finishedAt - startedAt });
 
   const third = await host.start(turn);
@@ -159,7 +159,7 @@ try {
   }
 
   const turn2 = TurnId.parse(`turn_kill_${Date.now().toString(36)}`);
-  const longTask = "First run the shell command `sleep 120` and wait for it. Then write an essay of about 1500 words on the history of version control into essay.md.";
+  const longTask = "First run this shell command and wait for it to finish: for i in $(seq 1 60); do echo tick $i; sleep 2; done. Then write an essay of about 1500 words on the history of version control into essay.md.";
   await host.putInput(turn2, { turn_id: turn2, input_id: turn2, prompt: turnPrompt("start", longTask), resume: null, cwd: WORKSPACE, model: args.model ?? null });
   const start2 = await host.start(turn2);
   check(start2.kind === "started", "turn 2 started", start2);
@@ -179,12 +179,11 @@ try {
   );
   log("turn 2 first segment", { end: first.kind, lines: lines2.length, types: countTypes(lines2) });
   const runnerPs = `ps -o pid,pgid,stat,user,args -u runner --no-headers || true`;
-  log("runner processes before kill", { ps: (await sh(runnerPs)).trim() });
   const t2 = turnPaths(FACTORY_ROOT, turn2);
   // Freeze the agent first, so it can't exit on its own when the driver's pipe closes: reap must do the cleanup.
-  const agentPgid = Number(JSON.parse(await sh(`cat ${q(t2.agentPid)}`)).pgid);
-  await sh(`kill -STOP -${agentPgid}`);
-  const killed = await sandboxes.exec(id, `kill -9 ${pid2}`);
+  const freezeAndKill = `${runnerPs}; pg=$(sed 's/.*"pgid":\\([0-9]*\\).*/\\1/' ${q(t2.agentPid)}) && kill -STOP -"$pg" && kill -9 ${pid2}`;
+  const killed = await sandboxes.exec(id, freezeAndKill);
+  log("runner processes before kill", { ps: killed.stdout.trim() });
   if (killed.exitCode !== 0) {
     log("driver was not running at the kill", { stderr: killed.stderr, driverErr: (await sh(`tail -c 3000 ${q(t2.err)} || true`)).trim(), log: (await sh(`tail -n 5 ${q(t2.log)} | cut -c1-600`)).trim() });
     throw new Error("turn 2's driver ended before the kill");
