@@ -54,8 +54,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     await database?.drop();
   });
 
-  /** Runs a real turn in clone mode whose agent first runs `edit` in the checkout, and returns the openPr input it dispatched. */
-  async function doneTurn(edit: string, github = seededGitHub()) {
+  async function openPrInputAfterTurn(edit: string, github = seededGitHub()) {
     const starts: unknown[][] = [];
     const tasks: TaskStarter = {
       async start(_task, args) {
@@ -113,7 +112,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   test(
     "a done turn with changes opens one PR from factory/<key> against main with the agent's title, and moves the job to pr",
     async () => {
-      const { claimed, key, input, github, prDeps } = await doneTurn("printf 'HELLO\\n' > README.md; rm src/app.ts; printf 'new\\n' > NOTES.md");
+      const { claimed, key, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md; rm src/app.ts; printf 'new\\n' > NOTES.md");
       const result = await openPr(prDeps(), input);
       expect(result).toMatchObject({ kind: "opened", number: 1, url: `https://github.com/${REPO}/pull/1` });
       if (result.kind !== "opened") throw new Error("expected a PR");
@@ -135,7 +134,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   test.each([...PR_CRASH_POINTS])(
     "a run that dies %s converges to one commit, one PR and one pr.opened",
     async (point) => {
-      const { claimed, input, github, prDeps } = await doneTurn("printf 'HELLO\\n' > README.md");
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
       let fired = false;
       const crash = (at: PrCrashPoint) => {
         if (at !== point || fired) return;
@@ -155,7 +154,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   test(
     "a done turn that changed nothing opens nothing and moves the job to waiting",
     async () => {
-      const { claimed, input, github, prDeps } = await doneTurn("true");
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn("true");
       expect(await openPr(prDeps(), input)).toEqual({ kind: "empty" });
       expect(github.calls).toEqual([]);
       expect(await facts(claimed.job, "pr.opened")).toEqual([]);
@@ -167,7 +166,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   test(
     "a branch a human pushed to is refused: pr.failed head_unknown, nothing written, the job waits",
     async () => {
-      const { claimed, key, input, github, prDeps } = await doneTurn("printf 'mine\\n' > README.md");
+      const { claimed, key, input, github, prDeps } = await openPrInputAfterTurn("printf 'mine\\n' > README.md");
       const human = github.pushAsHuman(REPO, `factory/${key}`, { "README.md": "a reviewer's fix\n" });
       expect(await openPr(prDeps(), input)).toMatchObject({ kind: "failed", reason: "head_unknown" });
       expect(github.refs.get(`${REPO}#factory/${key}`)).toBe(human);
@@ -181,7 +180,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   test(
     "an App not installed on the repo is a pr.failed not_installed, not a retry loop",
     async () => {
-      const { claimed, input, prDeps } = await doneTurn("printf 'HELLO\\n' > README.md", seededGitHub(false));
+      const { claimed, input, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md", seededGitHub(false));
       expect(await openPr(prDeps(), input)).toMatchObject({ kind: "failed", reason: "not_installed" });
       expect(await openPr(prDeps(), input)).toEqual({ kind: "already", settled: { kind: "failed", reason: "not_installed" } });
       expect(await facts(claimed.job, "pr.failed")).toHaveLength(1);
@@ -192,7 +191,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   test(
     "a pr.requested body naming another repo and branch changes only the PR's title and body",
     async () => {
-      const { claimed, key, input, github, prDeps } = await doneTurn("printf 'HELLO\\n' > README.md");
+      const { claimed, key, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
       const seq = (await turnHead(pg.db, claimed.turn as TurnId)) + 1;
       await pg.db.transaction((tx) =>
         appendTurnLines(tx, { job: claimed.job, turn: claimed.turn }, [

@@ -15,7 +15,7 @@ import {
   type TurnPaths,
   turnPaths,
 } from "../protocol";
-import { collectChanges, gitIn } from "./changes";
+import { collectChanges, gitAsAgent } from "./changes";
 import { claimTurn, ownerState, selfOwner } from "./claim";
 import { CLAUDE, type HarnessProfile } from "./claude";
 import { follow } from "./follow";
@@ -115,7 +115,7 @@ function changes(paths: TurnPaths, baseSha: string | undefined) {
   if (!baseSha || !/^[0-9a-f]{40}$/.test(baseSha)) throw new Error("changes needs the base sha");
   const input = readInput(paths);
   if (input === "missing" || "invalid" in input) throw new Error(`input.json is ${input === "missing" ? "missing" : "invalid"}`);
-  const set = collectChanges(gitIn(workspaceOf(input), agentUser(harnessProfile())), baseSha, {
+  const set = collectChanges(gitAsAgent(workspaceOf(input), agentUser(harnessProfile())), baseSha, {
     maxFiles: flag("--max-files"),
     maxBytes: flag("--max-bytes"),
     maxFileBytes: flag("--max-file-bytes"),

@@ -64,13 +64,12 @@ export class FakeGitHub {
     return this.calls.filter((call) => call.method !== "GET" && !call.path.endsWith("/access_tokens"));
   }
 
-  /** `sha` names the initial commit after a real local repo, so a clone of it and this fake agree on the base. */
-  seedRepo(repo: string, files: Record<string, FakeFile>, installation: number | null = 1, sha?: string): string {
+  seedRepo(repo: string, files: Record<string, FakeFile>, installation: number | null = 1, realLocalSha?: string): string {
     if (installation !== null) this.installations.set(repo, installation);
     const tree = this.storeTree(new Map(Object.entries(files).map(([path, file]) => [path, this.storeFile(file)])));
     const commit = { tree, parents: [], message: "initial" };
-    if (sha) this.commits.set(sha, commit);
-    else sha = this.storeCommit(commit);
+    const sha = realLocalSha ?? this.storeCommit(commit);
+    if (realLocalSha) this.commits.set(realLocalSha, commit);
     this.refs.set(`${repo}#main`, sha);
     return sha;
   }

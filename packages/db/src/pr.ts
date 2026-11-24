@@ -9,14 +9,12 @@ import { insertEvents, type NewEvent, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
 import { turnHome } from "./turns";
 
-/** Phase 1 opens every PR against main. */
 export const BASE_BRANCH = "main";
 const TITLE_LIMIT = 256;
 const BODY_LIMIT = 60_000;
 
 export type PrSettled = { kind: "opened"; number: number; url: string; headSha: string } | { kind: "failed"; reason: PrFailure };
 
-/** Everything openPr pushes comes from rows the factory wrote; the agent's request supplies only the title and body. */
 export interface PrHandoff {
   job: JobId;
   attempt: AttemptNumber;
@@ -26,8 +24,7 @@ export interface PrHandoff {
   head: { branch: string };
   sandboxId: SandboxId;
   mode: "scratch" | "clone";
-  title: string;
-  body: string;
+  text: { title: string; body: string };
   ownedHeads: string[];
   settled: PrSettled | null;
 }
@@ -83,8 +80,10 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
     head: { branch: attemptBranch(job.key, input.attempt) },
     sandboxId,
     mode: workspace.mode,
-    title: clip(request?.title ?? job.title, TITLE_LIMIT),
-    body: clip(request?.body ?? `Opened by Marshal Factory for ${job.key}, turn ${n}.`, BODY_LIMIT),
+    text: {
+      title: clip(request?.title ?? job.title, TITLE_LIMIT),
+      body: clip(request?.body ?? `Opened by Marshal Factory for ${job.key}, turn ${n}.`, BODY_LIMIT),
+    },
     ownedHeads,
     settled,
   };
@@ -101,7 +100,6 @@ async function requestAt(db: Db, turn: TurnId, seq: number) {
 
 export type PrResult = { kind: "opened"; number: number; url: string; headSha: string } | { kind: "empty" } | { kind: "failed"; reason: PrFailure; detail: string };
 
-/** The single writer of pr.opened and pr.failed. A PR moves the job to pr; anything else leaves it waiting for the operator. */
 export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult): Promise<void> {
   const stream = attemptStream(h.job, h.attempt);
   const turn_id = h.turn;

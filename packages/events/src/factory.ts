@@ -100,5 +100,4 @@ export const prOpened = defineEvent(
   z.strictObject({ turn_id: TurnId, number: z.number().int().positive(), url: z.url().max(500), head_sha: sha }),
 );
 
-/** openPr could not push this turn's changes; the job waits for the operator. */
 export const prFailed = defineEvent("attempt", "pr.failed", 1, z.strictObject({ turn_id: TurnId, reason: PrFailure, detail: z.string().max(TITLE_MAX) }));

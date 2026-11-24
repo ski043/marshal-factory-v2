@@ -9,10 +9,6 @@ const run = (cwd: string, ...args: string[]) => {
   return result.stdout.toString().trim();
 };
 
-/**
- * A repo served over smart HTTP by `git http-backend`, readable only with
- * `x-access-token:<token>` the way GitHub serves an installation token.
- */
 export class GitHttpRepo {
   readonly dir = mkdtempSync(`${tmpdir()}/git-http-`);
   readonly token = `ghs_${randomBytes(18).toString("hex")}`;

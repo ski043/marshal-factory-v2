@@ -60,7 +60,6 @@ export class TokenLeft extends Error {
   override readonly name = "TokenLeft";
 }
 
-/** The clean URL is what the agent sees as origin: the token lives only in the clone command. */
 const withoutCredentials = (cloneUrl: string) => {
   const url = new URL(cloneUrl);
   url.username = "";
@@ -102,13 +101,12 @@ export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxI
   return { kind: "prepared", path, baseSha: run.stdout.trim().split("\n").at(-1) ?? "", mode: source.mode };
 }
 
-/** Git writes credentials only through config and helpers; the clone disables helpers, so these are where a token could stay. */
 function scanForToken(token: string, root: string, user: string | null, dir: string): string[] {
-  const places = [q(root), "/etc/gitconfig", "/root/.gitconfig", "/root/.git-credentials", "/root/.config/git"];
+  const placesGitCanKeepIt = [q(root), "/etc/gitconfig", "/root/.gitconfig", "/root/.git-credentials", "/root/.config/git"];
   return [
     `token=${q(token)}`,
     `home=${user ? `$(getent passwd ${q(user)} | cut -d: -f6)` : ""}`,
-    `left=$(grep -rlsF -e "$token" ${places.join(" ")} \${home:+"$home"} 2>/dev/null || true)`,
+    `left=$(grep -rlsF -e "$token" ${placesGitCanKeepIt.join(" ")} \${home:+"$home"} 2>/dev/null || true)`,
     `if [ -n "$left" ]; then rm -rf ${dir}; echo "$left" | head -5 >&2; exit ${TOKEN_LEFT_EXIT}; fi`,
     "unset token",
   ];

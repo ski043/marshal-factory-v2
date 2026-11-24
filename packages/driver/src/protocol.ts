@@ -74,7 +74,6 @@ export interface ChangeLimits {
   maxFileBytes: number;
 }
 
-/** The Workflow holds the whole set in memory, base64 inside JSON, while it uploads blobs. */
 export const CHANGE_LIMITS: ChangeLimits = { maxFiles: 2_000, maxBytes: 40 * 1024 * 1024, maxFileBytes: 20 * 1024 * 1024 };
 
 export const ChangeSummary = z.strictObject({ files: z.number().int().nonnegative(), truncated: z.boolean() });

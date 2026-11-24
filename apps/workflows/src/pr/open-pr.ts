@@ -1,7 +1,7 @@
 import { AttemptNumber, JobId, TurnId } from "@factory/core";
 import { type Db, loadPrHandoff, type PrResult, type PrSettled, recordPrResult } from "@factory/db";
 import { driverHost, type DriverHostOptions } from "@factory/driver/host";
-import { GitHubError, type PullRequests } from "@factory/github";
+import { GitHubError, type PrOutcome, type PullRequests } from "@factory/github";
 import type { SandboxClient } from "@factory/sandbox";
 import { z } from "zod";
 
@@ -15,7 +15,6 @@ export interface PrDeps {
   db: Db;
   sandboxes: SandboxClient;
   driver: DriverHostOptions;
-  /** null when no GitHub App is stored. */
   pullRequests: () => Promise<PullRequests | null>;
   crash: (point: PrCrashPoint) => void | Promise<void>;
   log: (msg: string, fields?: Record<string, unknown>) => void;
@@ -23,10 +22,6 @@ export interface PrDeps {
 
 export type OpenPrRun = PrResult | { kind: "already"; settled: PrSettled };
 
-/**
- * Idempotent without a table: a settled turn returns at once, and openOrUpdate dedupes the
- * commit by the change set's digest and the PR by the head branch.
- */
 export async function openPr(deps: PrDeps, input: OpenPrInput): Promise<OpenPrRun> {
   const handoff = await loadPrHandoff(deps.db, { job: input.job, attempt: input.attempt, turn: input.turn_id, requestSeq: input.request_seq });
   if (handoff.settled) return { kind: "already", settled: handoff.settled };
@@ -43,9 +38,9 @@ export async function openPr(deps: PrDeps, input: OpenPrInput): Promise<OpenPrRu
 
   const pulls = await deps.pullRequests();
   if (!pulls) return settle({ kind: "failed", reason: "no_github_app", detail: "create the App from GitHub App setup" });
-  let outcome: Awaited<ReturnType<PullRequests["openOrUpdate"]>>;
+  let outcome: PrOutcome;
   try {
-    outcome = await pulls.openOrUpdate(handoff, changes, handoff.ownedHeads);
+    outcome = await pulls.openOrUpdate({ repo: handoff.repo, base: handoff.base, head: handoff.head, ...handoff.text }, changes, handoff.ownedHeads);
   } catch (error) {
     if (error instanceof GitHubError && error.status === 404 && error.path.endsWith("/installation")) {
       return settle({ kind: "failed", reason: "not_installed", detail: `install the App on ${handoff.repo}` });

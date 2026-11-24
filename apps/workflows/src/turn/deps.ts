@@ -22,7 +22,6 @@ export type GitHubBlock = Extract<TurnOutcome, "failed_no_github_app" | "failed_
 
 export type RepoAccess = { kind: "granted"; cloneUrl: string; token: string } | { kind: "blocked"; outcome: GitHubBlock };
 
-/** Production clones the job's repo; `scratch` is an empty repo for ops checks that need no GitHub App. */
 export type WorkspaceSource = { mode: "clone"; access: (repo: RepoFullName) => Promise<RepoAccess> } | { mode: "scratch" };
 
 export interface TurnDeps {

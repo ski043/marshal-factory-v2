@@ -83,7 +83,6 @@ export interface DriverHost {
   reap(turn: TurnId): Promise<ReapResult>;
   /** The whole log, through the file API: buffered exec keeps only 256 KiB. */
   readLog(turn: TurnId): Promise<string>;
-  /** The workspace against `baseSha`, written to a file in the sandbox and downloaded: buffered exec keeps only 256 KiB. */
   changes(turn: TurnId, baseSha: string, limits?: ChangeLimits): Promise<ChangeSet>;
 }
 

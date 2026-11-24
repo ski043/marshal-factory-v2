@@ -13,11 +13,6 @@ export const ControlInput = z.strictObject({
 
 const POLL_MS = 250;
 
-/**
- * Live check for a turn that ends in the sandbox, not in the task: SIGKILL the driver or send it
- * a stop, then list the agent user's processes the moment driver.finished, and then turn.ended,
- * is stored.
- */
 export async function controlTurn(deps: { db: Db; sandboxes: SandboxClient; driver: DriverHostOptions }, input: z.infer<typeof ControlInput>) {
   const p = await loadTurnProgress(deps.db, input.turn);
   if (p.sandbox.state !== "attached" || p.turn.life.phase !== "running") throw new Error(`turn ${input.turn} is not running in a sandbox`);

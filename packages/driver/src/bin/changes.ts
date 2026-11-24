@@ -4,6 +4,7 @@ import type { ChangeLimits } from "../protocol";
 import type { AgentUser } from "./shell";
 
 type Mode = "100644" | "100755" | "120000";
+const GITLINK_MODE = "160000";
 export type ChangedFile = { path: string; mode: Mode; contentBase64: string } | { path: string; deleted: true };
 export interface ChangeSet {
   baseSha: string;
@@ -15,8 +16,7 @@ export type Git = (args: string[], opts?: { env?: Record<string, string>; input?
 
 const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "safe.directory=*"];
 
-/** Runs git as the agent user: the checkout is the agent's, so its config gets no more power than the agent has. */
-export function gitIn(cwd: string, user: AgentUser | null): Git {
+export function gitAsAgent(cwd: string, user: AgentUser | null): Git {
   return (args, { env = {}, input, maxBuffer = 16 * 1024 * 1024 } = {}) => {
     const result = spawnSync("git", [...SAFE, ...args], {
       cwd,
@@ -58,10 +58,6 @@ function readBlobs(git: Git, shas: string[], maxBuffer: number): Buffer[] {
   return blobs;
 }
 
-/**
- * The working tree against `baseSha`, as git would commit it with `git add -A`: ignored files
- * stay out. The agent's own index is untouched. Nested repositories (gitlinks) are skipped.
- */
 export function collectChanges(git: Git, baseSha: string, limits: ChangeLimits): ChangeSet {
   const gitDir = git(["rev-parse", "--absolute-git-dir"]).toString().trim();
   const index = `${gitDir}/factory-changes-${process.pid}.index`;
@@ -74,7 +70,7 @@ export function collectChanges(git: Git, baseSha: string, limits: ChangeLimits):
   } finally {
     rmSync(index, { force: true });
   }
-  const entries = parseRaw(raw).filter((entry) => entry.mode !== "160000");
+  const entries = parseRaw(raw).filter((entry) => entry.mode !== GITLINK_MODE);
   const truncated: ChangeSet = { baseSha, files: [], truncated: true };
   if (entries.length > limits.maxFiles) return truncated;
 
