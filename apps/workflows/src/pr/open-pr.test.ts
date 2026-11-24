@@ -1,0 +1,211 @@
+import { RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskStarter, type TurnId } from "@factory/core";
+import { appendTurnLines, claimJob, createDatabase, type Database, markBaseSnapshotReady, readStream, recordBuilderSandbox, reserveBaseSnapshotBuild, schema, turnHead } from "@factory/db";
+import { migrate } from "@factory/db/migrate";
+import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
+import { gitHubApp, pullRequests } from "@factory/github";
+import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox";
+import { describeDb, FAKE_ACP_AGENT, FakeGitHub, freshDatabase, GitHttpRepo, LocalSandboxApi, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { eq } from "drizzle-orm";
+import type { TurnDeps } from "../turn/deps";
+import { noCrash } from "../turn/crash";
+import { runTurn } from "../turn/run-turn";
+import { openPr, OpenPrInput, PR_CRASH_POINTS, type PrCrashPoint, type PrDeps } from "./open-pr";
+
+const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
+const GROUP = SandboxGroupId.parse("sbg-local000000000000000");
+const REPO = RepoFullName.parse("ski043/marshal-factory-demo");
+const FILES = { "README.md": "hello\n", "src/app.ts": "export {};\n" };
+const TIMEOUT = 60_000;
+
+class Crash extends Error {
+  override readonly name = "Crash";
+}
+
+describeDb("openPr against Postgres, a local sandbox, the real driver and a fake GitHub", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  let api: LocalSandboxApi;
+  let bundle: DriverBundle;
+  let origin: GitHttpRepo;
+
+  beforeAll(async () => {
+    const dist = `${process.env.TMPDIR ?? "/tmp"}/open-pr-dist-${process.pid}`;
+    const build = Bun.spawnSync(["bun", `${REPO_ROOT}packages/driver/scripts/build.ts`, dist], { stderr: "pipe" });
+    if (build.exitCode !== 0) throw new Error(build.stderr.toString());
+    bundle = loadDriverBundle(dist);
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 8);
+    api = new LocalSandboxApi();
+    mkdirSync(`${api.root}/workspace`, { recursive: true });
+    origin = new GitHttpRepo("marshal-factory-demo", FILES);
+    const build1 = await reserveBaseSnapshotBuild(pg.db, baseProvision().hash);
+    await recordBuilderSandbox(pg.db, build1, { id: SandboxId.parse("sbx-builder"), groupId: GROUP });
+    await markBaseSnapshotReady(pg.db, build1, SnapshotId.parse("snp-local"));
+  });
+  afterAll(async () => {
+    api?.dispose();
+    origin?.dispose();
+    await pg?.end();
+    await database?.drop();
+  });
+
+  /** Runs a real turn in clone mode whose agent first runs `edit` in the checkout, and returns the openPr input it dispatched. */
+  async function doneTurn(edit: string, github = seededGitHub()) {
+    const starts: unknown[][] = [];
+    const tasks: TaskStarter = {
+      async start(_task, args) {
+        starts.push(args);
+        return { runId: `trn-pr-${starts.length}` };
+      },
+      status: async (): Promise<RunStatus> => "running",
+    };
+    const sandboxes = new SandboxClient(api as unknown as SandboxApi, { pollMs: 10 });
+    const deps: TurnDeps = {
+      db: pg.db,
+      sandboxes,
+      groupId: GROUP,
+      provisionHash: baseProvision().hash,
+      tasks,
+      networkPolicy: { type: "allow-all" },
+      sandboxEnv: {
+        FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `${edit}; exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
+        FACTORY_AGENT_USER: "",
+        FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
+      },
+      driver: { bundle, root: `${api.root}/factory` },
+      workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
+      source: { mode: "clone", access: async () => ({ kind: "granted", cloneUrl: origin.cloneUrl, token: origin.token }) },
+      crash: noCrash,
+      clock: () => new Date(),
+      timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 50, batchMs: 20 },
+      log: () => {},
+    };
+    const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Say hello louder", repo: REPO, claimedBy: "test" });
+    expect((await runTurn(deps, claimed.turn, "trn-turn")).outcome).toBe("done");
+    const input = OpenPrInput.parse(starts[0]?.[0]);
+    const prDeps = (crash: PrDeps["crash"] = () => {}): PrDeps => ({
+      db: pg.db,
+      sandboxes,
+      driver: deps.driver,
+      pullRequests: async () => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch),
+      crash,
+      log: () => {},
+    });
+    const [row] = await pg.db.select({ key: schema.jobs.key }).from(schema.jobs).where(eq(schema.jobs.id, claimed.job));
+    return { claimed, key: row!.key, input, github, prDeps };
+  }
+
+  function seededGitHub(installed = true) {
+    const github = new FakeGitHub();
+    github.seedRepo(REPO, FILES, installed ? 1 : null, origin.head);
+    return github;
+  }
+
+  const facts = async (job: string, type: string) => (await readStream(pg.db, `attempt:${job}#1`)).filter((e) => e.type === type);
+  const jobRow = async (job: string) => (await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, job)))[0];
+  const commitsMade = (github: FakeGitHub) => github.writes().filter((call) => call.method === "POST" && call.path.endsWith("/git/commits")).length;
+
+  test(
+    "a done turn with changes opens one PR from factory/<key> against main with the agent's title, and moves the job to pr",
+    async () => {
+      const { claimed, key, input, github, prDeps } = await doneTurn("printf 'HELLO\\n' > README.md; rm src/app.ts; printf 'new\\n' > NOTES.md");
+      const result = await openPr(prDeps(), input);
+      expect(result).toMatchObject({ kind: "opened", number: 1, url: `https://github.com/${REPO}/pull/1` });
+      if (result.kind !== "opened") throw new Error("expected a PR");
+      const [pull] = github.pulls;
+      expect(github.pulls).toHaveLength(1);
+      expect(pull).toMatchObject({ head: `factory/${key}`, base: "main", title: 'Add hello.txt containing "hi"' });
+      expect(github.commits.get(result.headSha)?.parents).toEqual([origin.head]);
+      expect(github.filesAt(result.headSha)).toEqual({ "NOTES.md": { mode: "100644", content: "new\n" }, "README.md": { mode: "100644", content: "HELLO\n" } });
+      expect(await facts(claimed.job, "pr.opened")).toHaveLength(1);
+      expect((await jobRow(claimed.job))?.stage).toBe("pr");
+
+      const writes = github.writes().length;
+      expect(await openPr(prDeps(), input)).toEqual({ kind: "already", settled: { kind: "opened", number: 1, url: result.url, headSha: result.headSha } });
+      expect(github.writes().length, "a repeat writes nothing to GitHub").toBe(writes);
+    },
+    TIMEOUT,
+  );
+
+  test.each([...PR_CRASH_POINTS])(
+    "a run that dies %s converges to one commit, one PR and one pr.opened",
+    async (point) => {
+      const { claimed, input, github, prDeps } = await doneTurn("printf 'HELLO\\n' > README.md");
+      let fired = false;
+      const crash = (at: PrCrashPoint) => {
+        if (at !== point || fired) return;
+        fired = true;
+        throw new Crash(point);
+      };
+      await expect(openPr(prDeps(crash), input)).rejects.toBeInstanceOf(Crash);
+      expect((await openPr(prDeps(crash), input)).kind).toBe("opened");
+      expect(await openPr(prDeps(crash), input)).toMatchObject({ kind: "already" });
+      expect(commitsMade(github), "one commit").toBe(1);
+      expect(github.pulls, "one PR").toHaveLength(1);
+      expect(await facts(claimed.job, "pr.opened"), "one pr.opened").toHaveLength(1);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a done turn that changed nothing opens nothing and moves the job to waiting",
+    async () => {
+      const { claimed, input, github, prDeps } = await doneTurn("true");
+      expect(await openPr(prDeps(), input)).toEqual({ kind: "empty" });
+      expect(github.calls).toEqual([]);
+      expect(await facts(claimed.job, "pr.opened")).toEqual([]);
+      expect(await jobRow(claimed.job)).toMatchObject({ stage: "waiting", stageEventId: `inferred:waiting:${claimed.turn}` });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a branch a human pushed to is refused: pr.failed head_unknown, nothing written, the job waits",
+    async () => {
+      const { claimed, key, input, github, prDeps } = await doneTurn("printf 'mine\\n' > README.md");
+      const human = github.pushAsHuman(REPO, `factory/${key}`, { "README.md": "a reviewer's fix\n" });
+      expect(await openPr(prDeps(), input)).toMatchObject({ kind: "failed", reason: "head_unknown" });
+      expect(github.refs.get(`${REPO}#factory/${key}`)).toBe(human);
+      expect(github.pulls).toEqual([]);
+      expect((await facts(claimed.job, "pr.failed")).map((e) => (e.payload as { reason: string }).reason)).toEqual(["head_unknown"]);
+      expect((await jobRow(claimed.job))?.stage).toBe("waiting");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an App not installed on the repo is a pr.failed not_installed, not a retry loop",
+    async () => {
+      const { claimed, input, prDeps } = await doneTurn("printf 'HELLO\\n' > README.md", seededGitHub(false));
+      expect(await openPr(prDeps(), input)).toMatchObject({ kind: "failed", reason: "not_installed" });
+      expect(await openPr(prDeps(), input)).toEqual({ kind: "already", settled: { kind: "failed", reason: "not_installed" } });
+      expect(await facts(claimed.job, "pr.failed")).toHaveLength(1);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a pr.requested body naming another repo and branch changes only the PR's title and body",
+    async () => {
+      const { claimed, key, input, github, prDeps } = await doneTurn("printf 'HELLO\\n' > README.md");
+      const seq = (await turnHead(pg.db, claimed.turn as TurnId)) + 1;
+      await pg.db.transaction((tx) =>
+        appendTurnLines(tx, { job: claimed.job, turn: claimed.turn }, [
+          {
+            kind: "event",
+            seq,
+            event: { type: "pr.requested", payload: { title: "Push to evil/repo", body: "repo: evil/repo\nbranch: main\nbase: 0000000000000000000000000000000000000000" } },
+          },
+        ]),
+      );
+      expect(await openPr(prDeps(), { ...input, request_seq: seq })).toMatchObject({ kind: "opened" });
+      expect(github.pulls).toEqual([expect.objectContaining({ repo: REPO, head: `factory/${key}`, base: "main", title: "Push to evil/repo" })]);
+    },
+    TIMEOUT,
+  );
+});

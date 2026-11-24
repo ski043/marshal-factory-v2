@@ -1,7 +1,8 @@
 import type { RepoFullName } from "@factory/core";
 import { createDatabase, type Database, type Db, gitHubAppCredentials, sealingKeyFrom } from "@factory/db";
-import { cloneAccess, gitHubApp, GitHubError } from "@factory/github";
+import { cloneAccess, gitHubApp, GitHubError, pullRequests } from "@factory/github";
 import { baseProvision, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
+import type { PrDeps } from "./pr/open-pr";
 import type { CrashHook } from "./turn/crash";
 import { type RepoAccess, TURN_TIMINGS, type TurnDeps, type WorkspaceSource } from "./turn/deps";
 
@@ -54,6 +55,27 @@ export async function withTurnDeps<T>({ crash, workspace = "clone" }: RunOptions
       clock: () => new Date(),
       timings: TURN_TIMINGS,
       log,
+    });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "RENDER_API_KEY");
+  const apiKey = env.RENDER_API_KEY as string;
+  const database: Database = createDatabase(env.DATABASE_URL as string, 2);
+  try {
+    return await run({
+      db: database.db,
+      sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
+      driver: {},
+      async pullRequests() {
+        const credentials = await gitHubAppCredentials(database.db, sealingKeyFrom(env.FACTORY_ENCRYPTION_KEY));
+        return credentials ? pullRequests(gitHubApp(credentials)) : null;
+      },
+      crash: () => {},
+      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "pr", msg, ...fields })),
     });
   } finally {
     await database.end();

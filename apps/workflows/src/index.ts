@@ -6,7 +6,7 @@ import { runBuildBaseSnapshot } from "./base-snapshot";
 import { auditTurn } from "./ops/audit";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
 import { OpenPrInput, openPr } from "./pr/open-pr";
-import { withTurnDeps } from "./services";
+import { withPrDeps, withTurnDeps } from "./services";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -23,7 +23,7 @@ task({ name: "runTurn", plan: "starter", timeoutSeconds: 4 * 3_600, retry: { max
 
 task({ name: "reviveTurn", plan: "starter" }, (_ctx, turnId: string) => withTurnDeps({ crash: noCrash }, (deps) => reviveTurn(deps.db, deps.tasks, TurnId.parse(turnId))));
 
-task({ name: "openPr", plan: "starter", timeoutSeconds: 1_800, retry: { maxRetries: 4, waitDurationMs: 10_000, backoffScaling: 2 } }, (_ctx, input: unknown) => openPr(OpenPrInput.parse(input)));
+task({ name: "openPr", plan: "starter", timeoutSeconds: 1_800, retry: { maxRetries: 4, waitDurationMs: 10_000, backoffScaling: 2 } }, (_ctx, input: unknown) => withPrDeps((deps) => openPr(deps, OpenPrInput.parse(input))));
 
 task({ name: "smokeTurn", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeTurn(deps.db, deps.tasks, SmokeInput.parse(input))));
 

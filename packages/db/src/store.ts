@@ -5,6 +5,8 @@ import {
   jobStageChanged,
   jobStageRefused,
   prDispatched,
+  prFailed,
+  prOpened,
   sandboxAttached,
   sandboxReserved,
   turnEnded,
@@ -63,6 +65,7 @@ const insert = (stream: string, job: JobId | null, event: NewEvent, payload: str
 const OWNERS: ReadonlyMap<string, string> = new Map([
   ...[sandboxReserved, sandboxAttached, workspacePrepared, turnStarted, turnEnded, prDispatched].map((spec) => [spec.type, "recordTurnFact"] as const),
   ...[jobStageChanged, jobStageRefused].map((spec) => [spec.type, "moveStage"] as const),
+  ...[prOpened, prFailed].map((spec) => [spec.type, "recordPrResult"] as const),
 ]);
 
 /**

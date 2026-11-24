@@ -14,4 +14,5 @@ export * as schema from "./schema";
 export * from "./streams";
 export { append, type Appended, type AppendOptions, MAX_PAYLOAD_BYTES, type NewEvent, VersionConflict } from "./store";
 export * from "./github-app";
+export { BASE_BRANCH, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrResult } from "./pr";
 export { type SealingKey, sealingKeyFrom, seal, unseal } from "./sealed";
