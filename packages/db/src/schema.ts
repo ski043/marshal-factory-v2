@@ -1,7 +1,7 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
 import type { Source, Stage } from "@factory/core";
 import { sql } from "drizzle-orm";
-import { bigserial, boolean, customType, index, integer, jsonb, pgTable, text, timestamp, unique } from "drizzle-orm/pg-core";
+import { bigserial, boolean, check, customType, index, integer, jsonb, pgTable, text, timestamp, unique } from "drizzle-orm/pg-core";
 
 /** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
@@ -100,6 +100,18 @@ export const verifications = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("verifications_identifier").on(t.identifier)],
+);
+
+/** The GitHub account the owner login was bound to on its first sign-in. Logins can be reassigned on GitHub; ids cannot. */
+export const ownerBinding = pgTable(
+  "owner_binding",
+  {
+    singleton: boolean("singleton").primaryKey().default(true),
+    githubId: text("github_id").notNull(),
+    githubLogin: text("github_login").notNull(),
+    boundAt: timestamp("bound_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("owner_binding_one_row", sql`${t.singleton}`)],
 );
 
 export const authTables = { user: users, session: sessions, account: accounts, verification: verifications };
