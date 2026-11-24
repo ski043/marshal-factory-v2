@@ -13,7 +13,8 @@ const toEvent = (raw: string): TurnEvent => {
 /**
  * Compares the sandbox's events.jsonl with turn:<id> and checks the facts around it: one
  * turn.ended, one job stage move per stage report, one pr.dispatched for a done turn, and the
- * job's stage projection. With `terminate`, terminates the attempt's sandbox afterwards.
+ * job's stage projection, and that no agent-user process outlives an ended turn. With
+ * `terminate`, terminates the attempt's sandbox afterwards.
  */
 export async function auditTurn(deps: { db: Db; sandboxes: SandboxClient; driver: DriverHostOptions }, turn: TurnId, { terminate = false } = {}) {
   const p = await loadTurnProgress(deps.db, turn);
@@ -54,6 +55,10 @@ export async function auditTurn(deps: { db: Db; sandboxes: SandboxClient; driver
   if (applied && outcome === "done") check(jobRow?.stage === applied.to, `the job's stage is ${jobRow?.stage}, the last applied report ${applied.to}`);
   check(turnRow?.state === turnStateOf(p.turn.life) && turnRow?.lastSeq === rows.length, "the turns projection matches the facts");
 
+  const ps = await deps.sandboxes.exec(p.sandbox.sandboxId, "ps -o pid,stat,args --no-headers -u runner 2>/dev/null || true");
+  const runnerProcesses = ps.stdout.split("\n").filter(Boolean);
+  if (outcome) check(runnerProcesses.length === 0, `${runnerProcesses.length} agent-user processes outlive the ended turn`);
+
   if (terminate) await deps.sandboxes.terminate(p.sandbox.sandboxId);
   return {
     pass: failures.length === 0,
@@ -69,6 +74,7 @@ export async function auditTurn(deps: { db: Db; sandboxes: SandboxClient; driver
     moves,
     facts: facts.map((e) => e.type),
     jobStage: jobRow?.stage ?? null,
+    runnerProcesses,
     turnRow: turnRow ? { state: turnRow.state, runId: turnRow.runId, generation: turnRow.generation, lastSeq: turnRow.lastSeq, costUsd: turnRow.costUsd, sessionCostUsd: turnRow.sessionCostUsd } : null,
   };
 }
