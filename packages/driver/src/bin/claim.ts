@@ -7,7 +7,7 @@ export interface ProcessIdentity {
   boot_id: string;
 }
 
-/** Null when no such process runs, or it is a zombie: a SIGKILLed driver whose parent never reaped it is dead. */
+/** A zombie counts as dead: a SIGKILLed driver whose parent never reaped it. */
 export const identify: (pid: number) => ProcessIdentity | null = process.platform === "linux" ? procIdentity : psIdentity;
 
 function procIdentity(pid: number): ProcessIdentity | null {

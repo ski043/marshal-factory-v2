@@ -23,7 +23,6 @@ export const bundlePaths = (root: string, sha12: string): BundlePaths => {
   return { dir, driver: `${dir}/driver.mjs`, reportMcp: `${dir}/report-mcp.mjs` };
 };
 
-/** The driver runs from <root>/driver/<sha12>/driver.mjs, so its root is three levels up. */
 export const rootOfBundle = (driverPath: string) => dirname(dirname(dirname(driverPath)));
 
 export interface TurnPaths {
@@ -83,7 +82,7 @@ export const Owner = z.strictObject({
 });
 export type Owner = z.infer<typeof Owner>;
 
-/** The agent's process group, and the user it runs as: tool commands start their own groups, so reap also sweeps that user's processes. */
+/** Tool commands start their own groups, so reap also sweeps the agent user's processes. */
 export const AgentPid = z.strictObject({ pgid: z.number().int().positive(), uid: z.number().int().positive().nullable() });
 
 const detail = z.string().max(4_000);

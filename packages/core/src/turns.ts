@@ -20,7 +20,6 @@ export const canTurnTransition = (from: TurnState, to: TurnState) => TURN_TRANSI
 
 export const isTerminalTurn = (state: TurnState) => TURN_TRANSITIONS[state].length === 0;
 
-/** Why the driver's turn ended: ACP's stop reasons plus the driver's own. */
 export const StopReason = z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal", "stopped", "agent_exited", "error"]);
 export type StopReason = z.infer<typeof StopReason>;
 
@@ -57,10 +56,7 @@ export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null
   }
 }
 
-/**
- * The turn's own cost from the session's cumulative cost before and after it. Null when no cost was
- * ever reported. A cumulative cost that went down means a new session, so the final value is the turn's.
- */
+/** A cumulative cost that went down means a new session. */
 export function turnCost(prior: number | null, final: number | null): number | null {
   if (final === null) return null;
   if (prior === null || final < prior) return final;

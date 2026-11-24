@@ -28,10 +28,7 @@ export const sessionReady = defineEvent(
 
 export const promptSent = defineEvent("turn", "prompt.sent", 1, z.strictObject({ input_id: id, source: z.enum(["turn", "steer"]), text: z.string().max(TEXT_MAX) }));
 
-/**
- * Coalesced text: flushed on a role change, any non-chunk update, 1 s after the first buffered char,
- * MESSAGE_PART_MAX chars, or the prompt's end. Parts concatenate by message_id in part order.
- */
+/** Parts concatenate by message_id in part order. */
 export const agentMessage = defineEvent(
   "turn",
   "agent.message",
@@ -76,7 +73,7 @@ export const stageReported = defineEvent("turn", "stage.reported", 1, StageRepor
 
 export const prRequested = defineEvent("turn", "pr.requested", 1, PrRequest);
 
-/** The session's cumulative cost after a usage_update that carried one, written only when it changed. turnCost() derives the turn's number. */
+/** The session's cumulative cost, written only when it changed. */
 export const agentUsage = defineEvent(
   "turn",
   "agent.usage",
@@ -93,7 +90,6 @@ export const driverNotice = defineEvent(
   z.strictObject({ level: z.enum(["info", "warn", "error"]), code: id, message: z.string().max(SUMMARY_MAX) }),
 );
 
-/** The terminal line: always last, exactly once in a complete log. stopped_by names the control that stopped it. */
 export const driverFinished = defineEvent(
   "turn",
   "driver.finished",
@@ -106,7 +102,7 @@ export const driverFinished = defineEvent(
   }),
 );
 
-/** Written by the ingester, never by the driver: a well-formed line whose type or payload this build does not accept. Keeps seq dense. */
+/** Keeps seq dense. */
 export const lineRejected = defineEvent(
   "turn",
   "line.rejected",

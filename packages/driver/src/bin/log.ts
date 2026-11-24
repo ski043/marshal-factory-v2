@@ -1,7 +1,7 @@
 import { type AgentEvent, clip, encodeLine, LineProtocolError, SUMMARY_MAX } from "@factory/events";
 import { closeSync, fstatSync, fsyncSync, openSync, writeSync } from "node:fs";
 
-/** The single writer of events.jsonl. Each line goes out in one write(2) on an O_APPEND descriptor, numbered 1, 2, 3, … */
+/** One write(2) per line on an O_APPEND descriptor. */
 export class LogWriter {
   private seq = 0;
 

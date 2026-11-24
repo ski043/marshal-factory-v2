@@ -30,7 +30,6 @@ export interface DriverBundle {
   reportMcp: string;
 }
 
-/** The bundles `bun run build:driver` wrote. */
 export function loadDriverBundle(dir = new URL("../dist/", import.meta.url).pathname): DriverBundle {
   const read = (name: string) => {
     try {
@@ -59,15 +58,12 @@ export interface FollowOptions {
   signal?: AbortSignal;
 }
 
-/** Everything the Workflow side does to a turn's driver. The sandbox layout, CLI and exit codes stay behind it. */
 export interface DriverHost {
-  /** Uploads the content-addressed bundle unless it is already there. */
   install(): Promise<void>;
-  /** The same fields always upload the same bytes. */
   putInput(turn: TurnId, input: TurnInputFields): Promise<void>;
   /** Idempotent: one driver per turn, ever. */
   start(turn: TurnId): Promise<StartResult>;
-  /** One bounded segment: calls `onLine` for each complete line after seq `after`, in order. */
+  /** Calls `onLine` for each complete line after seq `after`, in order. */
   follow(turn: TurnId, after: number, onLine: (line: string) => void, opts?: FollowOptions): Promise<FollowEnd>;
   control(turn: TurnId, message: ControlMessage): Promise<void>;
   reap(turn: TurnId): Promise<ReapResult>;
@@ -88,7 +84,7 @@ const nonce = () => randomBytes(6).toString("hex");
 export interface DriverHostOptions {
   bundle?: DriverBundle;
   root?: string;
-  /** The driver records raw ACP frames to the turn's acp.jsonl, for fixtures. */
+  /** Records raw ACP frames to the turn's acp.jsonl, for fixtures. */
   record?: boolean;
 }
 

@@ -28,11 +28,9 @@ type Phase =
   | { kind: "ended" };
 
 type Diff = { path: string; added: number; removed: number };
-/** A tool call as its updates refine it. It is started once its input is known, or when it finishes. */
 type Tool = { title: string; kind: string; input: unknown; started: boolean; finished: boolean; diffs: readonly Diff[] };
 
-/** The message being streamed: `text` is what is buffered since the last flushed part. */
-type OpenMessage = { id: string; role: "assistant" | "thought"; part: number; text: string; since: number };
+type OpenMessage = { id: string; role: "assistant" | "thought"; part: number; unflushed: string; since: number };
 
 export type DriverState = {
   phase: Phase;
@@ -85,13 +83,8 @@ export type DriverOutput =
 
 const NO_TOKENS: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
 
-/** Update kinds that carry nothing the timeline shows. */
-const SILENT = new Set(["user_message_chunk", "available_commands_update", "config_option_update", "session_info_update", "current_mode_update"]);
+const UNSHOWN_UPDATE_KINDS = new Set(["user_message_chunk", "available_commands_update", "config_option_update", "session_info_update", "current_mode_update"]);
 
-/**
- * The driver's whole policy as a pure function: the ACP lifecycle, the normalization of session updates
- * into log events, message coalescing, controls and permissions. The shell only performs the outputs.
- */
 export function driverStep(state: DriverState, input: DriverInput): { state: DriverState; out: readonly DriverOutput[] } {
   const step = new Step(state);
   step.apply(input);
@@ -265,9 +258,9 @@ class Step {
 
   private flushPart() {
     const { open } = this.state;
-    if (!open || open.text === "") return;
-    this.emit({ type: "agent.message", payload: { message_id: open.id, part: open.part, role: open.role, text: open.text } });
-    this.state = { ...this.state, open: { ...open, part: open.part + 1, text: "" } };
+    if (!open || open.unflushed === "") return;
+    this.emit({ type: "agent.message", payload: { message_id: open.id, part: open.part, role: open.role, text: open.unflushed } });
+    this.state = { ...this.state, open: { ...open, part: open.part + 1, unflushed: "" } };
   }
 
   private chunk(role: "assistant" | "thought", text: string, now: number) {
@@ -275,24 +268,24 @@ class Step {
     if (this.state.open?.role !== role) {
       this.endMessage();
       const messages = this.state.messages + 1;
-      this.state = { ...this.state, messages, open: { id: `m${messages}`, role, part: 0, text: "", since: now } };
+      this.state = { ...this.state, messages, open: { id: `m${messages}`, role, part: 0, unflushed: "", since: now } };
     }
     const open = this.state.open as OpenMessage;
     let { part, since } = open;
-    if (open.text === "") since = now;
-    let buffered = open.text + text;
+    if (open.unflushed === "") since = now;
+    let buffered = open.unflushed + text;
     while (buffered.length >= MESSAGE_PART_MAX) {
       this.emit({ type: "agent.message", payload: { message_id: open.id, part, role, text: buffered.slice(0, MESSAGE_PART_MAX) } });
       buffered = buffered.slice(MESSAGE_PART_MAX);
       part++;
       since = now;
     }
-    this.state = { ...this.state, open: { ...open, part, since, text: buffered } };
+    this.state = { ...this.state, open: { ...open, part, since, unflushed: buffered } };
   }
 
   private tick(now: number) {
     const { open, phase } = this.state;
-    if (open && open.text !== "" && now - open.since >= FLUSH_AFTER_MS) this.flushPart();
+    if (open && open.unflushed !== "" && now - open.since >= FLUSH_AFTER_MS) this.flushPart();
     if (phase.kind === "cancelling" && now >= phase.killAt) {
       this.out.push({ kind: "killAgent" });
       this.finish("stopped", phase.controlId, NO_TOKENS, "the agent did not stop within 30 s of session/cancel");
@@ -321,7 +314,7 @@ class Step {
       case "usage_update":
         return this.usage(raw);
       default:
-        if (SILENT.has(kind)) return;
+        if (UNSHOWN_UPDATE_KINDS.has(kind)) return;
         return this.unknown(kind, "unknown_update");
     }
   }
@@ -442,7 +435,7 @@ type PlanStatus = "pending" | "in_progress" | "completed";
 const hasInput = (value: unknown) => value !== undefined && value !== null && !(typeof value === "object" && Object.keys(value).length === 0);
 const preview = (value: unknown) => clip(typeof value === "string" ? value : (JSON.stringify(value ?? null) ?? "null"), PREVIEW_MAX);
 
-/** Lines changed between the common prefix and suffix: cheap, deterministic, and exact for a single contiguous edit. */
+/** Exact only for a single contiguous edit. */
 export function lineDelta(oldText: string, newText: string): { added: number; removed: number } {
   const lines = (text: string) => (text === "" ? [] : text.replace(/\n$/, "").split("\n"));
   const a = lines(oldText);
@@ -471,7 +464,6 @@ function tokensOf(result: z.infer<typeof PromptResult>): Tokens {
   return u ? { input: u.inputTokens ?? 0, output: u.outputTokens ?? 0, cache_read: u.cachedReadTokens ?? 0, cache_write: u.cachedWriteTokens ?? 0 } : NO_TOKENS;
 }
 
-// The fields of ACP messages the driver reads. ACP wire types stay in this file and acp.ts.
 const n = z.number().int().nonnegative();
 const InitializeResult = z.object({ agentInfo: z.object({ version: z.string().min(1) }).nullish(), agentCapabilities: z.object({ loadSession: z.boolean().nullish() }).nullish() });
 const SessionResult = z.object({ sessionId: z.string().min(1).optional(), modes: z.object({ currentModeId: z.string().min(1) }).nullish() });

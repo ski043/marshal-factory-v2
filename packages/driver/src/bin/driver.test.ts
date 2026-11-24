@@ -14,7 +14,6 @@ beforeAll(async () => {
 });
 afterAll(() => root.dispose());
 
-/** An agent that never answers ACP: it records that it was spawned, then blocks on stdin, so the driver stays mid-turn. */
 const blockingAgent = (marker: string) => ({
   FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `echo $$ >> '${marker}'; exec cat > /dev/null`]),
   FACTORY_AGENT_USER: "",

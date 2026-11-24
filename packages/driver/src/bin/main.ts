@@ -46,7 +46,6 @@ function readInput(paths: TurnPaths): TurnInput | "missing" | { invalid: string 
 
 const HEAD_TYPE = /^\{"v":1,"seq":\d+,"at":"[^"]*","type":"([a-z_.]+)"/;
 
-/** Whether the last complete line of the log is driver.finished. A torn tail after it can't exist: nothing follows the terminal line. */
 function endsWithTerminal(log: string): boolean {
   if (!existsSync(log)) return false;
   const size = statSync(log).size;
@@ -104,7 +103,7 @@ async function run(paths: TurnPaths): Promise<void> {
   });
 }
 
-/** Tests and the local sandbox swap the agent, drop the user switch and move /workspace (FACTORY_WORKSPACE_ROOT); production sets none of these. */
+/** Test and local-sandbox overrides; production sets none. */
 function harnessProfile(): HarnessProfile {
   const command = process.env.FACTORY_AGENT_COMMAND;
   const user = process.env.FACTORY_AGENT_USER;
@@ -131,7 +130,7 @@ async function reap(paths: TurnPaths): Promise<ReapResult> {
   return { agent: a, driver: d, strays: agent?.uid ? killProcessesOf(agent.uid) : 0 };
 }
 
-/** SIGKILLs every process whose real uid is `uid`, by /proc. The agent user runs nothing but this sandbox's one turn. */
+/** The agent user runs nothing but this sandbox's one turn. */
 function killProcessesOf(uid: number): number {
   if (process.platform !== "linux") return 0;
   let killed = 0;
@@ -146,8 +145,8 @@ function killProcessesOf(uid: number): number {
     try {
       process.kill(Number(pid), "SIGKILL");
       killed++;
-    } catch {
-      // It exited between the scan and the kill.
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
     }
   }
   return killed;

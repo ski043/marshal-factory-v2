@@ -6,7 +6,7 @@ import { turnPaths } from "../../protocol";
 import { claimTurn, selfOwner } from "../claim";
 import { LogWriter } from "../log";
 
-/** `bun writer.ts <root> <turn> <lines> <finish|torn|die> [<intervalMs> [<lingerMs>]]`: a stand-in driver that claims the turn and writes its log. */
+/** `bun writer.ts <root> <turn> <lines> <finish|torn|die> [<intervalMs> [<lingerMs>]]` */
 const [root = "", turn = "", count = "0", end = "finish", interval = "0", linger = "0"] = process.argv.slice(2);
 const paths = turnPaths(root, TurnId.parse(turn));
 if (claimTurn(paths, selfOwner(new Date())) !== "claimed") throw new Error("the turn was already claimed");

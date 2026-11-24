@@ -3,10 +3,9 @@ import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
 import { createInterface } from "node:readline";
 
-/** One recorded frame, as the driver writes them with FACTORY_ACP_RECORD=1: `out` went to the agent, `in` came from it. */
+/** `out` went to the agent, `in` came from it. */
 export type AcpRecord = { dir: "in" | "out" | "report"; t: number; frame: Record<string, unknown> };
 
-/** `bun FAKE_ACP_AGENT <fixture.jsonl>` speaks ACP on stdio by replaying a recording. */
 export const FAKE_ACP_AGENT = new URL("./fake-acp.ts", import.meta.url).pathname;
 
 export const readAcpFixture = (path: string): AcpRecord[] =>
@@ -15,11 +14,6 @@ export const readAcpFixture = (path: string): AcpRecord[] =>
     .filter(Boolean)
     .map((line) => JSON.parse(line) as AcpRecord);
 
-/**
- * Replays a recording in order. Before each frame the driver sent, it waits for the live driver's frame
- * and checks the method; it answers with the recorded agent frames, renumbered to the live request ids.
- * A recorded report request is sent to the live report socket, where the MCP server would have sent it.
- */
 async function replay(records: AcpRecord[]): Promise<void> {
   const inbox: Record<string, unknown>[] = [];
   let wake: (() => void) | null = null;

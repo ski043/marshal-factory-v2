@@ -6,7 +6,6 @@ export const DIST = `${PACKAGE}dist`;
 
 const ENTRIES = { "driver.mjs": "src/bin/main.ts", "report-mcp.mjs": "src/report-mcp/main.ts" } as const;
 
-/** Builds both sandbox bundles (zod included, nothing external but node:*) and returns the content hash the host installs them under. */
 export async function buildDriver(outDir = DIST): Promise<string> {
   mkdirSync(outDir, { recursive: true });
   const hash = createHash("sha256");

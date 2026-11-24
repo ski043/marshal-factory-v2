@@ -8,10 +8,7 @@ type ExecEvent = { type: "output"; stream: "stdout" | "stderr"; data: string } |
 const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { statusCode: 404 });
 const LOCAL_GROUP = "sbg-local000000000000000";
 
-/**
- * A SandboxApi whose sandboxes are real child processes on this machine, under one temp root. Like
- * Render, an aborted exec stops delivering output but leaves its command running.
- */
+/** Like Render, an aborted exec leaves its command running. */
 export class LocalSandboxApi {
   readonly root = mkdtempSync(`${tmpdir()}/local-sandbox-`);
   readonly execs: string[] = [];
@@ -20,10 +17,9 @@ export class LocalSandboxApi {
   private readonly children = new Set<ChildProcess>();
   private failExec = 0;
 
-  /** Env every exec in every sandbox sees, on top of this process's. */
   constructor(private readonly baseEnv: Record<string, string> = {}) {}
 
-  /** The next `n` execs fail the way a dropped connection does, before running anything. */
+  /** Fails like a dropped connection, before running anything. */
   dropNextExecs(n: number): void {
     this.failExec += n;
   }
@@ -90,7 +86,6 @@ export class LocalSandboxApi {
     },
   };
 
-  /** Kills every exec still running and removes the root. */
   dispose(): void {
     for (const child of this.children) child.kill("SIGKILL");
     rmSync(this.root, { recursive: true, force: true });

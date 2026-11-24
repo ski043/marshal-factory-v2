@@ -2,11 +2,7 @@ import { createServer, type Server } from "node:net";
 import { z } from "zod";
 import { REPORT_REQUEST_MAX_BYTES, ReportRequest, type ReportReply } from "../protocol";
 
-/**
- * Serves the report tools on a Unix socket: one JSON line in, one JSON line out, per connection.
- * The request is parsed here, at the boundary; only a valid one reaches `onRequest`.
- * The path is relative to the process's cwd: sun_path holds 104 to 108 bytes, less than a long turn directory.
- */
+/** The path is relative to the process's cwd: sun_path holds 104 to 108 bytes, less than a long turn directory. */
 export function serveReports(path: string, onRequest: (request: ReportRequest, reply: (r: ReportReply) => void) => void): Promise<Server> {
   const server = createServer((socket) => {
     let buffered = "";

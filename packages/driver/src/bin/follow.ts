@@ -12,12 +12,6 @@ export interface FollowOptions {
 const HEAD = /^\{"v":1,"seq":(\d+),"at":"[^"]*","type":"([a-z_.]+)"/;
 const isTerminal = (line: string) => HEAD.exec(line)?.[2] === "driver.finished";
 
-/**
- * A pure viewer of a turn's log: it never starts anything. It skips `after` complete lines, then prints
- * each new complete line and holds a trailing partial until its newline arrives. It ends when it has
- * printed driver.finished, when the owner is dead and the file is drained (a torn tail is dropped),
- * or when `maxMs` has passed.
- */
 export async function follow(paths: TurnPaths, opts: FollowOptions, print: (lines: string) => Promise<void>): Promise<FollowExit> {
   const pollMs = opts.pollMs ?? 200;
   const until = Date.now() + opts.maxMs;
@@ -53,7 +47,6 @@ export async function follow(paths: TurnPaths, opts: FollowOptions, print: (line
   }
 }
 
-/** Skips the first `after` lines, checks that the next one is seq after + 1, and stops at the terminal line. */
 class View {
   private skip: number;
   private checked = false;
@@ -90,7 +83,6 @@ class LineReader {
 
   constructor(private readonly path: string) {}
 
-  /** The complete lines appended since the last call, without their newlines. */
   read(): string[] {
     if (this.fd === null) {
       try {

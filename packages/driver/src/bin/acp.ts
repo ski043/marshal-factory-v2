@@ -3,7 +3,7 @@ import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import type { RequestId } from "./core";
 
-/** What arrives from the agent, sorted by JSON-RPC shape. Unknown requests (fs/*, terminal/*) are answered here, since the driver advertises neither. */
+/** Unknown requests (fs/*, terminal/*) are answered in this file: the driver advertises neither. */
 export type AcpIncoming =
   | { kind: "response"; id: RequestId; result: unknown }
   | { kind: "error"; id: RequestId; message: string }
@@ -21,7 +21,6 @@ const Frame = z.object({
   error: z.object({ message: z.string().optional(), code: z.number().optional() }).optional(),
 });
 
-/** Newline-delimited JSON-RPC 2.0 over the agent's stdio: the ACP transport. */
 export class AcpConnection {
   constructor(
     private readonly stdin: Writable,
@@ -65,7 +64,6 @@ export class AcpConnection {
   }
 }
 
-/** Sorts one frame from the agent by its JSON-RPC shape. Null for frames the driver ignores (other notifications, junk). */
 export function classify(json: unknown): AcpIncoming | { kind: "unsupported"; id: RequestId; method: string } | null {
   const frame = Frame.safeParse(json);
   if (!frame.success) return null;

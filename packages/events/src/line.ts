@@ -26,10 +26,7 @@ export class LineProtocolError extends Error {
 const NOT_PRINTABLE_ASCII = /[^\x20-\x7e]/g;
 const escape = (c: string) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
 
-/**
- * One line of a driver log, without its newline. Every UTF-16 unit outside 0x20..0x7E is escaped,
- * so the line is printable ASCII and its length is its byte count. Throws if `event` breaks its spec.
- */
+/** Escaped to printable ASCII, so its length is its byte count. */
 export function encodeLine(seq: number, at: Date, event: AgentEvent): string {
   const spec = lineSpecFor(event.type);
   if (!spec) throw new LineProtocolError("bad_event", `${event.type} is not a line event`);
@@ -48,10 +45,7 @@ const Envelope = z.strictObject({
   p: z.custom<Record<string, unknown>>((p) => typeof p === "object" && p !== null && !Array.isArray(p), "expected an object"),
 });
 
-/**
- * A broken envelope throws LineProtocolError. A good envelope whose type or payload this build doesn't
- * accept is `rejected`, so the ingester can store it as line.rejected and keep the numbering dense.
- */
+/** An unknown type or payload is rejected, not thrown, so the ingester keeps the numbering dense. */
 export function parseLine(raw: string): ParsedLine {
   if (raw.length > MAX_LINE_BYTES) throw new LineProtocolError("oversize", `line is ${raw.length} bytes`);
   const bad = raw.search(NOT_PRINTABLE_ASCII);

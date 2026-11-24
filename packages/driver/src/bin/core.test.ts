@@ -13,7 +13,6 @@ const MCP: McpServer = { name: "factory", command: "node", args: ["/opt/factory/
 const turn = TurnId.parse("turn_test");
 const INPUT: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "do it", resume: null, cwd: "/workspace/demo", model: null };
 
-/** Runs inputs through driverStep, collecting the events it emits and the outputs it asks the shell for. */
 class Harness {
   state: DriverState = initialDriverState;
   readonly out: DriverOutput[] = [];
@@ -33,7 +32,6 @@ class Harness {
   requests(method: string) {
     return this.out.flatMap((o) => (o.kind === "acp.request" && o.method === method ? [o] : []));
   }
-  /** Boots and answers initialize, session/new and set_mode, leaving the prompt in flight. */
   prompting(input: TurnInput = INPUT) {
     this.feed({ kind: "boot", input, profile: CLAUDE, mcp: MCP, now: 0 });
     this.feed({ kind: "acp.response", request: 0, result: { agentInfo: { version: "0.110.1" }, agentCapabilities: { loadSession: true } } });
@@ -46,7 +44,6 @@ class Harness {
 const update = (u: object, now = 0): DriverInput => ({ kind: "acp.update", update: u, now });
 const chunk = (text: string, now = 0, sessionUpdate = "agent_message_chunk") => update({ sessionUpdate, content: { type: "text", text } }, now);
 
-/** Feeds a recording through the reducer the way the shell would: frames in order, a tick every 250 ms of recorded time. */
 function replay(name: string) {
   const records = readAcpFixture(`${FIXTURES}${name}.acp.jsonl`);
   const live = readFileSync(`${FIXTURES}${name}.events.jsonl`, "utf8").trim().split("\n").map(parseLine);
@@ -79,7 +76,7 @@ function replay(name: string) {
   return { h, live: live.flatMap((l) => (l.kind === "event" ? [l.event] : [])), sent };
 }
 
-/** Message parts merged per message: how the timeline reads them, and independent of where a 1 s flush fell. */
+/** Independent of where a 1 s flush fell. */
 const merged = (events: AgentEvent[]) =>
   events.reduce<AgentEvent[]>((acc, e) => {
     const prev = acc.at(-1);

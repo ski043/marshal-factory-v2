@@ -24,7 +24,7 @@ export interface DriverRun {
   profile: HarnessProfile;
   reportMcp: string;
   user: AgentUser | null;
-  /** Records every ACP frame and report request to paths.acp, for the reducer's fixtures. */
+  /** For the reducer's fixtures. */
   record: boolean;
 }
 
@@ -33,7 +33,6 @@ const CONTROL_POLL_MS = 500;
 const CONTROL_PARSE_GRACE_MS = 5_000;
 const TERM_GRACE_MS = 2_000;
 
-/** Wires the agent process, its ACP stdio, the report socket and the control directory to driverStep, and performs its outputs. */
 export async function runDriver(run: DriverRun): Promise<void> {
   const { paths, input, log, profile, user } = run;
   const t0 = Date.now();
@@ -173,12 +172,12 @@ function agentEnv(profile: HarnessProfile, input: TurnInput, user: AgentUser | n
 function signalGroup(pgid: number, signal: NodeJS.Signals) {
   try {
     process.kill(-pgid, signal);
-  } catch {
-    // ESRCH: the group is already gone.
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
   }
 }
 
-/** Uploaded control files, applied once each in name order. A file that doesn't parse yet is retried until the grace runs out, then dropped. */
+/** A file that doesn't parse yet is retried until the grace runs out, then dropped. */
 class ControlInbox {
   private readonly seen = new Set<string>();
   private readonly firstSeen = new Map<string, number>();

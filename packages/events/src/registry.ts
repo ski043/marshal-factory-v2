@@ -18,7 +18,6 @@ import {
 import type { EventSpec } from "./define";
 import { attemptStarted, deliveryRecorded, jobClaimed, jobStageChanged } from "./factory";
 
-/** What a driver's log line may carry. */
 export const LINE_SPECS = [
   sessionReady,
   promptSent,
@@ -35,7 +34,6 @@ export const LINE_SPECS = [
   driverFinished,
 ] as const;
 
-/** Everything on turn:<id>. */
 export const TURN_SPECS = [...LINE_SPECS, lineRejected] as const;
 
 export const FACTORY_SPECS = [jobClaimed, jobStageChanged, attemptStarted, deliveryRecorded] as const;

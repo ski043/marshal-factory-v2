@@ -6,5 +6,5 @@ export const SUMMARY_MAX = 2_000;
 export const PATH_MAX = 300;
 export const ID_MAX = 200;
 
-/** Cuts `s` to at most `max` UTF-16 units, ending with an ellipsis when it cut. The zod `.max()`s count the same units. */
+/** The zod `.max()`s count the same UTF-16 units. */
 export const clip = (s: string, max: number) => (s.length <= max ? s : `${s.slice(0, max - 1)}…`);
