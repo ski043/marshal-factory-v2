@@ -1,0 +1,2 @@
+DROP INDEX "base_snapshots_ready";--> statement-breakpoint
+CREATE INDEX "base_snapshots_ready" ON "base_snapshots" USING btree ("provision_hash","sandbox_group_id","finished_at" DESC NULLS LAST) WHERE "base_snapshots"."status" = 'ready';

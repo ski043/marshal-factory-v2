@@ -11,6 +11,7 @@ export interface SandboxApi {
   upload(sandboxId: string, path: string, data: string | Uint8Array): Promise<void>;
   download(sandboxId: string, path: string): Promise<unknown>;
   terminate(sandboxId: string): Promise<void>;
+  listGroups(input: { limit?: number }): Promise<unknown>;
   snapshots: {
     create(input: SandboxSnapshotCreateInput): Promise<unknown>;
     get(input: SandboxSnapshotGetInput): Promise<unknown>;

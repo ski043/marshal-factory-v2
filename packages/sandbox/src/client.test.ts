@@ -1,5 +1,5 @@
-import { SnapshotId } from "@factory/core";
-import { FakeSandboxApi } from "@factory/testing";
+import { SandboxGroupId, SnapshotId } from "@factory/core";
+import { FAKE_DEFAULT_GROUP, FakeSandboxApi } from "@factory/testing";
 import { expect, test } from "bun:test";
 import { ExecFailed, SandboxClient } from "./client";
 
@@ -7,14 +7,16 @@ const setup = () => {
   const api = new FakeSandboxApi();
   return { api, client: new SandboxClient(api, { pollMs: 0 }) };
 };
+const groupId = SandboxGroupId.parse(FAKE_DEFAULT_GROUP);
 const rateLimited = () => Object.assign(new Error("slow down"), { statusCode: 429 });
 
 test("create sends the allow-list as rules and the source snapshot, and parses the sandbox", async () => {
   const { api, client } = setup();
-  const source = await client.create({ name: "src", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const source = await client.create({ groupId, name: "src", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
   const snapshot = await client.snapshot(source.id, { name: "snap", ttlSeconds: 0 });
 
   const restored = await client.create({
+    groupId,
     name: "restored",
     source: { kind: "snapshot", snapshotId: snapshot.id },
     networkPolicy: { type: "allow-list", hosts: ["api.anthropic.com"] },
@@ -29,15 +31,35 @@ test("create sends the allow-list as rules and the source snapshot, and parses t
   expect(api.sandboxes.get(source.id)?.snapshotId).toBeNull();
 });
 
+test("a sandbox lands in the group create names, and a snapshot restores only inside its own group", async () => {
+  const { api, client } = setup();
+  const other = SandboxGroupId.parse(api.addGroup());
+  const source = await client.create({ groupId: other, name: "src", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const snapshot = await client.snapshot(source.id, { name: "snap", ttlSeconds: 0 });
+
+  expect(source.groupId).toBe(other);
+  expect(snapshot.groupId).toBe(other);
+  await expect(client.create({ groupId, name: "x", source: { kind: "snapshot", snapshotId: snapshot.id }, networkPolicy: { type: "deny-all" } })).rejects.toMatchObject({ statusCode: 404 });
+});
+
+test("defaultGroupId is the workspace's default group, and none being default is an error", async () => {
+  const { api, client } = setup();
+  api.addGroup();
+  expect(await client.defaultGroupId()).toBe(groupId);
+
+  for (const group of api.groups) group.isDefault = false;
+  await expect(client.defaultGroupId()).rejects.toThrow("none of the workspace's 2 sandbox groups is the default");
+});
+
 test("a response that breaks the contract is refused at the boundary", async () => {
   const { api, client } = setup();
   api.create = async () => ({ id: "not-a-sandbox", sandboxGroupId: "sbg-x", status: "running", networkPolicy: { type: "allow-all" } }) as never;
-  await expect(client.create({ name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } })).rejects.toThrow("expected sbx-");
+  await expect(client.create({ groupId, name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } })).rejects.toThrow("expected sbx-");
 });
 
 test("exec buffers both streams with the exit code, and execOrThrow throws ExecFailed with the output", async () => {
   const { api, client } = setup();
-  const { id } = await client.create({ name: "x", source: { kind: "base-image" }, networkPolicy: { type: "deny-all" } });
+  const { id } = await client.create({ groupId, name: "x", source: { kind: "base-image" }, networkPolicy: { type: "deny-all" } });
   api.onExec = (command) => (command === "false" ? { exitCode: 3, stderr: "boom\n" } : { stdout: "out\n", stderr: "warn\n" });
 
   expect(await client.exec(id, "true")).toEqual({ exitCode: 0, stdout: "out\n", stderr: "warn\n" });
@@ -50,7 +72,7 @@ test("exec buffers both streams with the exit code, and execOrThrow throws ExecF
 
 test("execStream hands over chunks in order and resolves with the exit code", async () => {
   const { api, client } = setup();
-  const { id } = await client.create({ name: "x", source: { kind: "base-image" }, networkPolicy: { type: "deny-all" } });
+  const { id } = await client.create({ groupId, name: "x", source: { kind: "base-image" }, networkPolicy: { type: "deny-all" } });
   api.onExec = () => ({ stdout: "a", stderr: "b", exitCode: 7 });
   const seen: string[] = [];
   expect(await client.execStream(id, "x", { onData: (stream, data) => seen.push(`${stream}:${data}`) })).toBe(7);
@@ -59,7 +81,7 @@ test("execStream hands over chunks in order and resolves with the exit code", as
 
 test("rate limits are retried and other client errors are not", async () => {
   const { api, client } = setup();
-  const { id } = await client.create({ name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const { id } = await client.create({ groupId, name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
   api.failNext("get", rateLimited(), rateLimited());
   expect((await client.get(id)).status).toBe("running");
 
@@ -70,7 +92,7 @@ test("rate limits are retried and other client errors are not", async () => {
 
 test("terminate succeeds for a sandbox that is already gone, and surfaces other failures", async () => {
   const { api, client } = setup();
-  const { id } = await client.create({ name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const { id } = await client.create({ groupId, name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
   await client.terminate(id);
   expect(api.sandboxes.get(id)?.status).toBe("terminated");
 
@@ -82,7 +104,7 @@ test("terminate succeeds for a sandbox that is already gone, and surfaces other 
 
 test("waitUntilRunning fails fast on a sandbox that errored", async () => {
   const { api, client } = setup();
-  const { id } = await client.create({ name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const { id } = await client.create({ groupId, name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
   const stored = api.sandboxes.get(id);
   if (stored) stored.status = "errored";
   await expect(client.waitUntilRunning(id)).rejects.toThrow(`sandbox ${id} is errored`);
@@ -90,7 +112,7 @@ test("waitUntilRunning fails fast on a sandbox that errored", async () => {
 
 test("files round-trip, and snapshot resolves only once the capture is available", async () => {
   const { api, client } = setup();
-  const { id } = await client.create({ name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const { id } = await client.create({ groupId, name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
   await client.writeFile(id, "/opt/factory/a.txt", "hi");
   expect(new TextDecoder().decode(await client.readFile(id, "/opt/factory/a.txt"))).toBe("hi");
 
@@ -103,8 +125,8 @@ test("files round-trip, and snapshot resolves only once the capture is available
 
 test("list filters by status and name", async () => {
   const { client } = setup();
-  const kept = await client.create({ name: "keep", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
-  const gone = await client.create({ name: "gone", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const kept = await client.create({ groupId, name: "keep", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const gone = await client.create({ groupId, name: "gone", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
   await client.terminate(gone.id);
   expect((await client.listFirstPage({ status: ["running"] })).map((sandbox) => sandbox.id)).toEqual([kept.id]);
   expect((await client.listFirstPage({ name: "gone" })).map((sandbox) => sandbox.id)).toEqual([gone.id]);

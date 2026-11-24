@@ -45,11 +45,11 @@ export async function getBaseSnapshotBuild(db: Queryable, id: BaseSnapshotBuildI
   return row ? toBuild(row) : null;
 }
 
-export async function readyBaseSnapshot(db: Queryable, provisionHash: ProvisionHash): Promise<ReadyBaseSnapshot | null> {
+export async function readyBaseSnapshot(db: Queryable, provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId): Promise<ReadyBaseSnapshot | null> {
   const [row] = await db
     .select()
     .from(baseSnapshots)
-    .where(and(eq(baseSnapshots.provisionHash, provisionHash), eq(baseSnapshots.status, "ready")))
+    .where(and(eq(baseSnapshots.provisionHash, provisionHash), eq(baseSnapshots.sandboxGroupId, sandboxGroupId), eq(baseSnapshots.status, "ready")))
     .orderBy(desc(baseSnapshots.finishedAt))
     .limit(1);
   if (!row) return null;
@@ -88,7 +88,7 @@ export async function markBaseSnapshotFailed(db: Queryable, id: BaseSnapshotBuil
 
 export function baseSnapshotStore(db: Queryable) {
   return {
-    findReady: (provisionHash: ProvisionHash) => readyBaseSnapshot(db, provisionHash),
+    findReady: (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId) => readyBaseSnapshot(db, provisionHash, sandboxGroupId),
     reserve: (provisionHash: ProvisionHash) => reserveBaseSnapshotBuild(db, provisionHash),
     recordSandbox: (id: BaseSnapshotBuildId, sandbox: { id: SandboxId; groupId: SandboxGroupId }) => recordBuilderSandbox(db, id, sandbox),
     markReady: (id: BaseSnapshotBuildId, snapshotId: SnapshotId) => markBaseSnapshotReady(db, id, snapshotId),

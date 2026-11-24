@@ -134,7 +134,7 @@ export const baseSnapshots = pgTable(
     check("base_snapshots_finished_iff_settled", sql`(${t.status} = 'building') = (${t.finishedAt} is null)`),
     check("base_snapshots_ready_has_snapshot", sql`${t.status} <> 'ready' or (${t.snapshotId} is not null and ${t.sandboxGroupId} is not null)`),
     check("base_snapshots_failed_has_error", sql`${t.status} <> 'failed' or ${t.error} is not null`),
-    index("base_snapshots_ready").on(t.provisionHash, t.finishedAt.desc()).where(sql`${t.status} = 'ready'`),
+    index("base_snapshots_ready").on(t.provisionHash, t.sandboxGroupId, t.finishedAt.desc()).where(sql`${t.status} = 'ready'`),
   ],
 );
 

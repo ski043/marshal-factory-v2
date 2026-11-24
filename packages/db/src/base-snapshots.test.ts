@@ -38,11 +38,11 @@ describeDb("base snapshot builds on Postgres", () => {
 
     await recordBuilderSandbox(pg.db, id, sandbox);
     expect(await getBaseSnapshotBuild(pg.db, id)).toMatchObject({ status: "building", sandboxId: sandbox.id, sandboxGroupId: sandbox.groupId });
-    expect(await readyBaseSnapshot(pg.db, provisionHash)).toBeNull();
+    expect(await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId)).toBeNull();
 
     const ready = await markBaseSnapshotReady(pg.db, id, snapshot(0));
     expect(ready).toMatchObject({ id, status: "ready", snapshotId: snapshot(0), sandboxGroupId: sandbox.groupId });
-    expect(await readyBaseSnapshot(pg.db, provisionHash)).toEqual(ready);
+    expect(await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId)).toEqual(ready);
   });
 
   test("the current ready snapshot is the newest ready one for that hash; failed and other hashes don't count", async () => {
@@ -57,9 +57,19 @@ describeDb("base snapshot builds on Postgres", () => {
     await markBaseSnapshotFailed(pg.db, failed, "install exited 1");
     await reserveBaseSnapshotBuild(pg.db, provisionHash);
 
-    expect((await readyBaseSnapshot(pg.db, provisionHash))?.snapshotId).toBe(snapshot(2));
-    expect(await readyBaseSnapshot(pg.db, hash())).toBeNull();
+    expect((await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId))?.snapshotId).toBe(snapshot(2));
+    expect(await readyBaseSnapshot(pg.db, hash(), sandbox.groupId)).toBeNull();
     expect(await getBaseSnapshotBuild(pg.db, failed)).toMatchObject({ status: "failed", error: "install exited 1" });
+  });
+
+  test("a ready snapshot counts only for the sandbox group it was captured in", async () => {
+    const provisionHash = hash();
+    const id = await reserveBaseSnapshotBuild(pg.db, provisionHash);
+    await recordBuilderSandbox(pg.db, id, sandbox);
+    await markBaseSnapshotReady(pg.db, id, snapshot(4));
+
+    expect(await readyBaseSnapshot(pg.db, provisionHash, SandboxGroupId.parse("sbg-dc2crkm7bikc7389905g"))).toBeNull();
+    expect((await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId))?.id).toBe(id);
   });
 
   test("only a building row moves; a settled build stays settled", async () => {

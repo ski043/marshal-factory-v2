@@ -1,7 +1,7 @@
-import { BaseSnapshotBuildId, ProvisionHash } from "@factory/core";
+import { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId } from "@factory/core";
 import { baseSnapshotStore, createDatabase, type Database, getBaseSnapshotBuild } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { describeDb, FakeSandboxApi, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, FAKE_DEFAULT_GROUP, FakeSandboxApi, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -36,7 +36,7 @@ describeDb("buildBaseSnapshot", () => {
   const setup = () => {
     const api = new FakeSandboxApi();
     api.onExec = (command) => (command === `bash ${BASE_SCRIPT_PATH} verify` ? { stdout: `base: ok\n${JSON.stringify(VERSIONS)}\n` } : {});
-    const deps = { sandboxes: new SandboxClient(api, { pollMs: 0 }), store: baseSnapshotStore(pg.db), provision: provision(`echo ${randomUUID()}\n`), log: () => {} };
+    const deps = { sandboxes: new SandboxClient(api, { pollMs: 0 }), store: baseSnapshotStore(pg.db), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), provision: provision(`echo ${randomUUID()}\n`), log: () => {} };
     return { api, deps };
   };
   const onlySandbox = (api: FakeSandboxApi) => {
@@ -85,7 +85,7 @@ describeDb("buildBaseSnapshot", () => {
     expect(await getBaseSnapshotBuild(pg.db, BaseSnapshotBuildId.parse(sandbox.name))).toMatchObject({ status: "failed", sandboxId: sandbox.id, error: expect.stringContaining("npm ERR! 404") });
     expect(api.snapshotList).toHaveLength(0);
     expect(sandbox.status).toBe("terminated");
-    expect(await deps.store.findReady(deps.provision.hash)).toBeNull();
+    expect(await deps.store.findReady(deps.provision.hash, deps.groupId)).toBeNull();
   });
 
   test("a crash right after create leaves a building row that holds the sandbox id", async () => {
@@ -113,5 +113,20 @@ describeDb("buildBaseSnapshot", () => {
     const changed = await buildBaseSnapshot({ ...deps, provision: provision(`${deps.provision.script}echo changed\n`) });
     expect(changed.outcome).toBe("built");
     expect(changed.snapshot.snapshotId).not.toBe(first.snapshot.snapshotId);
+  });
+
+  test("a ready snapshot in another sandbox group is not reused; a new one is built in the target group", async () => {
+    const { api, deps } = setup();
+    const first = await buildBaseSnapshot(deps);
+    const target = SandboxGroupId.parse(api.addGroup());
+
+    const second = await buildBaseSnapshot({ ...deps, groupId: target });
+
+    expect(first.snapshot.sandboxGroupId).toBe(deps.groupId);
+    expect(second.outcome).toBe("built");
+    expect(second.snapshot).toMatchObject({ provisionHash: deps.provision.hash, sandboxGroupId: target });
+    expect(api.snapshotList.find((snapshot) => snapshot.id === second.snapshot.snapshotId)?.sandboxGroupId).toBe(target);
+    expect(await buildBaseSnapshot({ ...deps, groupId: target })).toEqual({ outcome: "existing", snapshot: second.snapshot });
+    expect(await buildBaseSnapshot(deps)).toEqual({ outcome: "existing", snapshot: first.snapshot });
   });
 });

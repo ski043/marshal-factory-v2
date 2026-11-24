@@ -12,6 +12,7 @@ export type SandboxSource = { kind: "base-image" } | { kind: "snapshot"; snapsho
 export interface CreateSandbox {
   /** At most 64 characters, and not starting with `sbx-`. */
   name: string;
+  groupId: SandboxGroupId;
   source: SandboxSource;
   networkPolicy: NetworkPolicy;
   env?: Record<string, string>;
@@ -39,6 +40,8 @@ const SandboxRecord = z
 export type SandboxInfo = z.output<typeof SandboxRecord>;
 
 const SandboxList = z.array(z.object({ sandbox: SandboxRecord }));
+
+const GroupList = z.array(z.object({ sandboxGroup: z.object({ id: SandboxGroupId, isDefault: z.boolean() }) }));
 
 const SnapshotRecord = z
   .object({
@@ -114,6 +117,7 @@ export class SandboxClient {
     const input: SandboxCreateInput = {
       ...(spec.source.kind === "snapshot" ? { snapshotId: spec.source.snapshotId } : {}),
       name: spec.name,
+      sandboxGroupId: spec.groupId,
       networkPolicy: toApiPolicy(spec.networkPolicy),
       ...(spec.env ? { env: spec.env } : {}),
       ...(spec.idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: spec.idleTimeoutSeconds }),
@@ -129,6 +133,13 @@ export class SandboxClient {
   async listFirstPage(filter: { status?: SandboxStatus[]; name?: string } = {}): Promise<SandboxInfo[]> {
     const page = SandboxList.parse(await this.call(() => this.api.list({ ...filter, limit: 100 }), TRANSIENT));
     return page.map((entry) => entry.sandbox);
+  }
+
+  async defaultGroupId(): Promise<SandboxGroupId> {
+    const groups = GroupList.parse(await this.call(() => this.api.listGroups({ limit: 100 }), TRANSIENT));
+    const preset = groups.find((entry) => entry.sandboxGroup.isDefault);
+    if (!preset) throw new Error(`none of the workspace's ${groups.length} sandbox groups is the default`);
+    return preset.sandboxGroup.id;
   }
 
   async waitUntilRunning(id: SandboxId): Promise<SandboxInfo> {

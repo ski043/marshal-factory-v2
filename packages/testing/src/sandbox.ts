@@ -21,13 +21,14 @@ export interface FakeExecResult {
   stderr?: string;
 }
 
-type Method = "create" | "get" | "list" | "exec" | "upload" | "download" | "terminate" | "snapshots.create" | "snapshots.get";
+type Method = "create" | "get" | "list" | "exec" | "upload" | "download" | "terminate" | "listGroups" | "snapshots.create" | "snapshots.get";
 
-const GROUP = "sbg-fakegroup0000000000";
+export const FAKE_DEFAULT_GROUP = "sbg-fakegroup0000000000";
 const id = (prefix: string) => `${prefix}-${randomBytes(10).toString("hex")}`;
 const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { statusCode: 404 });
 
 export class FakeSandboxApi {
+  readonly groups: { id: string; isDefault: boolean }[] = [{ id: FAKE_DEFAULT_GROUP, isDefault: true }];
   readonly sandboxes = new Map<string, FakeSandbox>();
   readonly snapshotList: { id: string; sandboxGroupId: string; sourceSandboxId: string; name: string | null; ttlSeconds: number | null }[] = [];
   readonly calls: Method[] = [];
@@ -61,13 +62,23 @@ export class FakeSandboxApi {
     return { id, name, sandboxGroupId, status, networkPolicy, plan: "starter", region: "oregon", timeoutSeconds: 3600, idleTimeoutSeconds: 900, createdAt: new Date().toISOString() };
   }
 
-  async create(input: { snapshotId?: string; name?: string; networkPolicy?: Policy; env?: Record<string, string> }) {
+  addGroup(): string {
+    const group = id("sbg");
+    this.groups.push({ id: group, isDefault: false });
+    return group;
+  }
+
+  async create(input: { sandboxGroupId?: string; snapshotId?: string; name?: string; networkPolicy?: Policy; env?: Record<string, string> }) {
     await this.enter("create");
-    if (input.snapshotId !== undefined && !this.snapshotList.some((snapshot) => snapshot.id === input.snapshotId)) throw notFound(`snapshot ${input.snapshotId}`);
+    const sandboxGroupId = input.sandboxGroupId ?? this.groups.find((group) => group.isDefault)?.id ?? FAKE_DEFAULT_GROUP;
+    if (!this.groups.some((group) => group.id === sandboxGroupId)) throw notFound(`sandbox group ${sandboxGroupId}`);
+    if (input.snapshotId !== undefined && !this.snapshotList.some((snapshot) => snapshot.id === input.snapshotId && snapshot.sandboxGroupId === sandboxGroupId)) {
+      throw notFound(`snapshot ${input.snapshotId}`);
+    }
     const sandbox: FakeSandbox = {
       id: id("sbx"),
       name: input.name ?? null,
-      sandboxGroupId: GROUP,
+      sandboxGroupId,
       status: "running",
       networkPolicy: input.networkPolicy ?? { type: "allow-all" },
       env: input.env ?? {},
@@ -120,6 +131,11 @@ export class FakeSandboxApi {
   async terminate(sandboxId: string) {
     await this.enter("terminate");
     this.sandbox(sandboxId).status = "terminated";
+  }
+
+  async listGroups() {
+    await this.enter("listGroups");
+    return this.groups.map((group) => ({ sandboxGroup: { ...group, ownerId: "tea-fake", name: group.id, region: "oregon", concurrencyLimit: 10, createdAt: new Date().toISOString() }, cursor: group.id }));
   }
 
   readonly snapshots = {

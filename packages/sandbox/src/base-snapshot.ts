@@ -56,7 +56,7 @@ export interface ReadyBaseSnapshot {
 }
 
 export interface BaseSnapshotStore {
-  findReady(hash: ProvisionHash): Promise<ReadyBaseSnapshot | null>;
+  findReady(hash: ProvisionHash, groupId: SandboxGroupId): Promise<ReadyBaseSnapshot | null>;
   reserve(hash: ProvisionHash): Promise<BaseSnapshotBuildId>;
   recordSandbox(id: BaseSnapshotBuildId, sandbox: { id: SandboxId; groupId: SandboxGroupId }): Promise<void>;
   markReady(id: BaseSnapshotBuildId, snapshotId: SnapshotId): Promise<ReadyBaseSnapshot>;
@@ -70,6 +70,8 @@ const stderrLog: Log = (msg, fields = {}) => console.error(JSON.stringify({ leve
 export interface BuildBaseSnapshotDeps {
   sandboxes: SandboxClient;
   store: BaseSnapshotStore;
+  /** Render restores a snapshot only inside the group it was captured in, so this is where job sandboxes will run. */
+  groupId: SandboxGroupId;
   provision?: Provision;
   log?: Log;
 }
@@ -81,21 +83,21 @@ export type BaseSnapshotResult =
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<BaseSnapshotResult> {
-  const { sandboxes, store } = deps;
+  const { sandboxes, store, groupId } = deps;
   const log = deps.log ?? stderrLog;
   const { script, hash } = deps.provision ?? baseProvision();
 
-  const existing = await store.findReady(hash);
+  const existing = await store.findReady(hash, groupId);
   if (existing) {
-    log("ready base snapshot exists", { provisionHash: hash, snapshotId: existing.snapshotId });
+    log("ready base snapshot exists", { provisionHash: hash, sandboxGroupId: groupId, snapshotId: existing.snapshotId });
     return { outcome: "existing", snapshot: existing };
   }
 
   const buildId = await store.reserve(hash);
-  log("base snapshot build started", { buildId, provisionHash: hash });
+  log("base snapshot build started", { buildId, provisionHash: hash, sandboxGroupId: groupId });
   let sandboxId: SandboxId | undefined;
   try {
-    const sandbox = await sandboxes.create({ name: buildId, source: { kind: "base-image" }, networkPolicy: BUILDER_EGRESS, timeoutSeconds: BUILDER_TIMEOUT_SECONDS });
+    const sandbox = await sandboxes.create({ name: buildId, groupId, source: { kind: "base-image" }, networkPolicy: BUILDER_EGRESS, timeoutSeconds: BUILDER_TIMEOUT_SECONDS });
     sandboxId = sandbox.id;
     await store.recordSandbox(buildId, sandbox);
     await sandboxes.waitUntilRunning(sandbox.id);

@@ -1,6 +1,8 @@
+import { SandboxGroupId } from "@factory/core";
 import { Render } from "@renderinc/sdk";
 import { z } from "zod";
 import type { SandboxApi } from "./api";
+import type { SandboxClient } from "./client";
 
 export const WorkspaceId = z.string().regex(/^tea-[a-z0-9]+$/, "expected tea-…").brand<"WorkspaceId">();
 export type WorkspaceId = z.infer<typeof WorkspaceId>;
@@ -21,4 +23,8 @@ export async function resolveWorkspaceId(apiKey: string, configured: string | un
     throw new Error(`RENDER_API_KEY reaches ${workspaces.length} workspaces; set RENDER_WORKSPACE_ID to the tea-… id sandboxes belong to`);
   }
   return WorkspaceId.parse(only.owner.id);
+}
+
+export async function resolveSandboxGroupId(sandboxes: SandboxClient, configured: string | undefined): Promise<SandboxGroupId> {
+  return configured ? SandboxGroupId.parse(configured) : sandboxes.defaultGroupId();
 }
