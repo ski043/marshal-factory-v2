@@ -1,6 +1,6 @@
 import { TurnId } from "@factory/core";
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -15,6 +15,7 @@ import {
   type TurnPaths,
   turnPaths,
 } from "../protocol";
+import { collectChanges, gitIn } from "./changes";
 import { claimTurn, ownerState, selfOwner } from "./claim";
 import { CLAUDE, type HarnessProfile } from "./claude";
 import { follow } from "./follow";
@@ -92,16 +93,37 @@ async function run(paths: TurnPaths): Promise<void> {
   const input = readInput(paths);
   if (input === "missing" || "invalid" in input) throw new Error(`input.json is ${input === "missing" ? "missing" : "invalid"} after the claim`);
   const profile = harnessProfile();
-  const workspace = process.env.FACTORY_WORKSPACE_ROOT;
   await runDriver({
     paths,
-    input: workspace ? { ...input, cwd: input.cwd.replace(/^\/workspace/, workspace) } : input,
+    input: { ...input, cwd: workspaceOf(input) },
     log: LogWriter.open(paths.log),
     profile,
     reportMcp: `${dirname(driverPath)}/report-mcp.mjs`,
-    user: profile.user === null ? null : lookupUser(profile.user),
+    user: agentUser(profile),
     record: process.env.FACTORY_ACP_RECORD === "1",
   });
+}
+
+const workspaceOf = (input: TurnInput) => {
+  const workspace = process.env.FACTORY_WORKSPACE_ROOT;
+  return workspace ? input.cwd.replace(/^\/workspace/, workspace) : input.cwd;
+};
+
+const agentUser = (profile: HarnessProfile) => (profile.user === null ? null : lookupUser(profile.user));
+
+function changes(paths: TurnPaths, baseSha: string | undefined) {
+  if (!baseSha || !/^[0-9a-f]{40}$/.test(baseSha)) throw new Error("changes needs the base sha");
+  const input = readInput(paths);
+  if (input === "missing" || "invalid" in input) throw new Error(`input.json is ${input === "missing" ? "missing" : "invalid"}`);
+  const set = collectChanges(gitIn(workspaceOf(input), agentUser(harnessProfile())), baseSha, {
+    maxFiles: flag("--max-files"),
+    maxBytes: flag("--max-bytes"),
+    maxFileBytes: flag("--max-file-bytes"),
+  });
+  const draft = `${paths.changes}.${process.pid}`;
+  writeFileSync(draft, JSON.stringify(set), { mode: 0o600 });
+  renameSync(draft, paths.changes);
+  return { files: set.files.length, truncated: set.truncated };
 }
 
 /** Test and local-sandbox overrides; production sets none. */
@@ -153,8 +175,10 @@ async function main(): Promise<void> {
     }
     case "reap":
       return void (await print(`${JSON.stringify(await reap(paths))}\n`));
+    case "changes":
+      return void (await print(`${JSON.stringify(changes(paths, flags[0]))}\n`));
     default:
-      process.stderr.write("usage: driver.mjs start|run|follow|reap <turn> [--after <seq> --max-ms <ms>]\n");
+      process.stderr.write("usage: driver.mjs start|run|follow|reap|changes <turn> [--after <seq> --max-ms <ms>] [<base sha> --max-files <n> --max-bytes <n> --max-file-bytes <n>]\n");
       process.exitCode = 2;
   }
 }
