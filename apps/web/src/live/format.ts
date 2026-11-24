@@ -1,4 +1,5 @@
 import type { TurnOutcome, TurnState } from "@factory/core";
+import type { PrFailure } from "@factory/events";
 
 export const formatUsd = (usd: number) => (usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`);
 
@@ -11,6 +12,21 @@ export const OUTCOME_TEXT: Record<TurnOutcome, string> = {
   failed_protocol: "the driver's log broke protocol",
   failed_sandbox: "the sandbox is gone",
   stopped_deadline: "stopped at the deadline",
+  failed_no_github_app: "no GitHub App is set up",
+  failed_github_not_installed: "GitHub App not installed",
+};
+
+export function outcomeText(outcome: TurnOutcome, repo: string | null): string {
+  if (outcome === "failed_github_not_installed" && repo) return `GitHub App not installed on ${repo}`;
+  return OUTCOME_TEXT[outcome];
+}
+
+export const PR_FAILURE_TEXT: Record<PrFailure, string> = {
+  no_github_app: "No PR: no GitHub App is set up",
+  not_installed: "No PR: the GitHub App is not installed on this repo",
+  scratch_workspace: "No PR: the turn ran in a scratch workspace with no GitHub base",
+  truncated: "No PR: the change set passed its size limits",
+  head_unknown: "No PR: the branch has commits the factory did not make",
 };
 
 export const STATE_TEXT: Record<TurnState, string> = { pending: "Starting", running: "Running", done: "Done", cancelled: "Cancelled", failed: "Failed" };

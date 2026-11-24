@@ -23,6 +23,8 @@ import {
   jobStageChanged,
   jobStageRefused,
   prDispatched,
+  prFailed,
+  prOpened,
   sandboxAttached,
   sandboxReserved,
   turnDispatched,
@@ -64,6 +66,8 @@ export const FACTORY_SPECS = [
   turnStarted,
   turnEnded,
   prDispatched,
+  prOpened,
+  prFailed,
 ] as const;
 
 export const EVENT_SPECS = [...TURN_SPECS, ...FACTORY_SPECS] as const;

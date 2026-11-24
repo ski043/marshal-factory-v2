@@ -24,7 +24,18 @@ export const isTerminalTurn = (state: TurnState) => TURN_TRANSITIONS[state].leng
 export const StopReason = z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal", "stopped", "agent_exited", "error"]);
 export type StopReason = z.infer<typeof StopReason>;
 
-export const TurnOutcome = z.enum(["done", "cancelled", "failed_agent", "failed_lost", "failed_start", "failed_protocol", "failed_sandbox", "stopped_deadline"]);
+export const TurnOutcome = z.enum([
+  "done",
+  "cancelled",
+  "failed_agent",
+  "failed_lost",
+  "failed_start",
+  "failed_protocol",
+  "failed_sandbox",
+  "stopped_deadline",
+  "failed_no_github_app",
+  "failed_github_not_installed",
+]);
 export type TurnOutcome = z.infer<typeof TurnOutcome>;
 
 export const OUTCOMES = {
@@ -36,6 +47,8 @@ export const OUTCOMES = {
   failed_protocol: { state: "failed", failsJob: true },
   failed_sandbox: { state: "failed", failsJob: true },
   stopped_deadline: { state: "failed", failsJob: true },
+  failed_no_github_app: { state: "failed", failsJob: true },
+  failed_github_not_installed: { state: "failed", failsJob: true },
 } as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJob: boolean } };
 
 export const DEADLINE_CONTROL_ID = "deadline";
