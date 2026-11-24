@@ -1,0 +1,10 @@
+{
+  "name": "@factory/events",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@factory/core": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

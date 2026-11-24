@@ -35,3 +35,20 @@ describe("packages/core import boundary", () => {
     expect(await coreErrors('import pg from "pg";\nexport const x = pg;', "packages/db/src/probe.ts")).toEqual([]);
   });
 });
+
+describe("packages/events import boundary", () => {
+  const eventsErrors = (code: string, file = "packages/events/src/probe.ts") => coreErrors(code, file);
+
+  test.each([
+    ['import pg from "pg";\nexport const x = pg;', "no-restricted-imports"],
+    ['import type { Db } from "@factory/db";\nexport type X = Db;', "no-restricted-imports"],
+    ['import { readFileSync } from "node:fs";\nexport const x = readFileSync;', "no-restricted-imports"],
+    ["export const x = process.env.HOME;", "no-restricted-globals"],
+  ])("refuses %p", async (code, rule) => {
+    expect(await eventsErrors(code)).toEqual([rule]);
+  });
+
+  test("allows zod, @factory/core and sibling modules", async () => {
+    expect(await eventsErrors('import { z } from "zod";\nimport { Stage } from "@factory/core";\nimport { clip } from "./limits";\nexport const x = [z, Stage, clip];')).toEqual([]);
+  });
+});
