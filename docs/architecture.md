@@ -279,7 +279,7 @@ Encryption: AES-256-GCM with `FACTORY_ENCRYPTION_KEY`, which the Blueprint gener
 
 ## 10. Deployment (`render.yaml` sketch)
 
-Field names checked against the Blueprint spec ([spike 01](spikes/01-desk-research.md)). The file is not yet validated by a real deploy. Workflows take no `plan` field (compute is set per task in code), need a `region`, and support only `node` or `python` runtimes. Bun ships inside Render's native runtimes.
+Field names checked against the Blueprint spec ([spike 01](spikes/01-desk-research.md)). The deploy-shell subset in the repo's `render.yaml` passes `POST /v1/blueprints/validate`; this sketch is the full target. Workflows take no `plan` field (compute is set per task in code), need a `region`, and support only `node` or `python` runtimes. Bun ships inside Render's native runtimes.
 
 ```yaml
 services:
@@ -287,7 +287,8 @@ services:
     name: factory-web
     runtime: node            # Bun is included in native runtimes; pin with BUN_VERSION
     plan: starter
-    buildCommand: bun install && bun run build:web && bun run db:migrate
+    buildCommand: bun install --frozen-lockfile && bun run build:web
+    preDeployCommand: bun run db:migrate
     startCommand: bun run start:web
     healthCheckPath: /api/health
     envVars:
@@ -305,7 +306,7 @@ services:
     name: factory-workflows
     runtime: node
     region: oregon           # Sandboxes are Oregon-only
-    buildCommand: bun install && bun run build:workflows
+    buildCommand: bun install --frozen-lockfile
     startCommand: bun apps/workflows/src/index.ts      # confirmed in spike 02 (S4)
     envVars:
       - fromGroup: factory-shared
@@ -336,6 +337,8 @@ envVarGroups:
       - key: RENDER_API_KEY
         sync: false
 ```
+
+A Blueprint gives the Workflow service a slug with a random suffix (the first deploy got `factory-workflows-6r0b`), so task names are `<slug>/<task>` and the web service reads the slug from the Render API at boot, never from a hardcoded name.
 
 The GitHub App is created with the manifest flow from the dashboard's setup checklist, which writes its id and key back through the Render API. That way, a viewer never pastes them by hand.
 

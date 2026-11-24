@@ -5,9 +5,11 @@
   "packageManager": "bun@1.2.9",
   "workspaces": ["apps/*", "packages/*"],
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "lint": "eslint --max-warnings 0 .",
     "test": "bun test",
+    "build:web": "bun run --cwd apps/web build",
+    "start:web": "bun run --cwd apps/web start",
     "db:generate": "cd packages/db && drizzle-kit generate",
     "db:migrate": "bun packages/db/src/cli.ts migrate",
     "db:rebuild": "bun packages/db/src/cli.ts rebuild"
