@@ -4,6 +4,7 @@ export * from "./evidence";
 export * from "./globs";
 export * from "./ids";
 export * from "./merge-decision";
+export * from "./prompts";
 export * from "./recipe";
 export * from "./screenshots";
 export * from "./sign-in";

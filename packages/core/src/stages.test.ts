@@ -31,6 +31,7 @@ const allowed: [Stage, Stage, Cause][] = [
   ["failed", "merged", "merged"],
   ...WORKING.flatMap((from): [Stage, Stage, Cause][] => [
     [from, "failed", "watchdog"],
+    [from, "failed", "turn_failed"],
     [from, "failed", "stop"],
     [from, "merged", "merged"],
     [from, "pr", "inferred"],
@@ -56,6 +57,9 @@ const forbidden: [Stage, Stage, Cause][] = [
   ...STAGES.filter((s) => s !== "implementing").map((to): [Stage, Stage, Cause] => ["pr", to, "ci_failed"]),
   ["waiting", "failed", "watchdog"],
   ["pr", "failed", "watchdog"],
+  ["waiting", "failed", "turn_failed"],
+  ["pr", "failed", "turn_failed"],
+  ...WORKING.flatMap((from) => STAGES.filter((to) => to !== "failed").map((to): [Stage, Stage, Cause] => [from, to, "turn_failed"])),
   ["triage", "failed", "closed"],
   ["pr", "verifying", "conflict"],
   ...STAGES.flatMap((to) => (["pr", "waiting"] as const).map((from): [Stage, Stage, Cause] => [from, to, "inferred"])),
