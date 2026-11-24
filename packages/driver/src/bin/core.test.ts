@@ -1,0 +1,319 @@
+import { TurnId } from "@factory/core";
+import { type AgentEvent, parseLine } from "@factory/events";
+import { readAcpFixture } from "@factory/testing";
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { DRIVER_PROTOCOL, type TurnInput } from "../protocol";
+import { classify } from "./acp";
+import { CLAUDE } from "./claude";
+import { type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, KILL_AFTER_MS, lineDelta, type McpServer } from "./core";
+
+const FIXTURES = new URL("../../../testing/fixtures/acp/", import.meta.url).pathname;
+const MCP: McpServer = { name: "factory", command: "node", args: ["/opt/factory/driver/x/report-mcp.mjs"], env: [] };
+const turn = TurnId.parse("turn_test");
+const INPUT: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "do it", resume: null, cwd: "/workspace/demo", model: null };
+
+/** Runs inputs through driverStep, collecting the events it emits and the outputs it asks the shell for. */
+class Harness {
+  state: DriverState = initialDriverState;
+  readonly out: DriverOutput[] = [];
+  feed(...inputs: DriverInput[]): DriverOutput[] {
+    const batch: DriverOutput[] = [];
+    for (const input of inputs) {
+      const step = driverStep(this.state, input);
+      this.state = step.state;
+      batch.push(...step.out);
+    }
+    this.out.push(...batch);
+    return batch;
+  }
+  get events(): AgentEvent[] {
+    return this.out.flatMap((o) => (o.kind === "emit" ? [o.event] : []));
+  }
+  requests(method: string) {
+    return this.out.flatMap((o) => (o.kind === "acp.request" && o.method === method ? [o] : []));
+  }
+  /** Boots and answers initialize, session/new and set_mode, leaving the prompt in flight. */
+  prompting(input: TurnInput = INPUT) {
+    this.feed({ kind: "boot", input, profile: CLAUDE, mcp: MCP, now: 0 });
+    this.feed({ kind: "acp.response", request: 0, result: { agentInfo: { version: "0.110.1" }, agentCapabilities: { loadSession: true } } });
+    this.feed({ kind: "acp.response", request: 1, result: { sessionId: "s1", modes: { currentModeId: "auto" } } });
+    this.feed({ kind: "acp.response", request: 2, result: {} });
+    return this;
+  }
+}
+
+const update = (u: object, now = 0): DriverInput => ({ kind: "acp.update", update: u, now });
+const chunk = (text: string, now = 0, sessionUpdate = "agent_message_chunk") => update({ sessionUpdate, content: { type: "text", text } }, now);
+
+/** Feeds a recording through the reducer the way the shell would: frames in order, a tick every 250 ms of recorded time. */
+function replay(name: string) {
+  const records = readAcpFixture(`${FIXTURES}${name}.acp.jsonl`);
+  const live = readFileSync(`${FIXTURES}${name}.events.jsonl`, "utf8").trim().split("\n").map(parseLine);
+  const first = live[1];
+  if (first?.kind !== "event" || first.event.type !== "prompt.sent") throw new Error("fixture's line 2 is not prompt.sent");
+  const sent = records.filter((r) => r.dir === "out").map((r) => r.frame);
+  const promptFrame = sent.find((f) => f.method === "session/prompt") as { params: { prompt: { text: string }[] } };
+  const newFrame = sent.find((f) => f.method === "session/new") as { params: { cwd: string; mcpServers: McpServer[] } };
+  const input: TurnInput = {
+    ...INPUT,
+    turn_id: TurnId.parse(first.event.payload.input_id),
+    input_id: first.event.payload.input_id,
+    prompt: promptFrame.params.prompt[0]?.text ?? "",
+    cwd: newFrame.params.cwd,
+  };
+  const h = new Harness();
+  h.feed({ kind: "boot", input, profile: CLAUDE, mcp: newFrame.params.mcpServers[0] as McpServer, now: 0 });
+  let ticked = 0;
+  let replyTo = 0;
+  for (const record of records) {
+    for (; ticked + 250 <= record.t; ticked += 250) h.feed({ kind: "tick", now: ticked + 250 });
+    if (record.dir === "report") h.feed({ kind: "report", request: record.frame as never, replyTo: replyTo++ });
+    if (record.dir !== "in") continue;
+    const message = classify(record.frame);
+    if (message?.kind === "response") h.feed({ kind: "acp.response", request: message.id, result: message.result });
+    if (message?.kind === "error") h.feed({ kind: "acp.error", request: message.id, message: message.message });
+    if (message?.kind === "update") h.feed({ kind: "acp.update", update: message.update, now: record.t });
+    if (message?.kind === "permission") h.feed({ kind: "acp.permission", request: message.id, toolCall: message.toolCall, options: message.options });
+  }
+  return { h, live: live.flatMap((l) => (l.kind === "event" ? [l.event] : [])), sent };
+}
+
+/** Message parts merged per message: how the timeline reads them, and independent of where a 1 s flush fell. */
+const merged = (events: AgentEvent[]) =>
+  events.reduce<AgentEvent[]>((acc, e) => {
+    const prev = acc.at(-1);
+    if (e.type === "agent.message" && prev?.type === "agent.message" && prev.payload.message_id === e.payload.message_id) {
+      return [...acc.slice(0, -1), { ...prev, payload: { ...prev.payload, text: prev.payload.text + e.payload.text } }];
+    }
+    return [...acc, e.type === "agent.message" ? { ...e, payload: { ...e.payload, part: 0 } } : e];
+  }, []);
+
+describe("driverStep over the live recording (claude-agent-acp 0.110.1)", () => {
+  const { h, live, sent } = replay("claude-0.110.1-turn");
+
+  test("replaying the recorded frames reproduces the live log, event for event", () => {
+    expect(merged(h.events)).toEqual(merged(live));
+  });
+
+  test("the log holds the full turn: session, prompt, tool pairs, both reports, the PR request, cost, and the terminal line", () => {
+    const types = h.events.map((e) => e.type);
+    expect(types.slice(0, 2)).toEqual(["session.ready", "prompt.sent"]);
+    expect(types.at(-1)).toBe("driver.finished");
+    expect(types.filter((t) => t === "tool.started").length).toBe(types.filter((t) => t === "tool.finished").length);
+    expect(h.events.filter((e) => e.type === "stage.reported").map((e) => e.payload.stage)).toEqual(["implementing", "verifying"]);
+    expect(types.filter((t) => t === "pr.requested")).toHaveLength(1);
+    expect(types.filter((t) => t === "agent.usage")).toHaveLength(1);
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn", stopped_by: null } });
+  });
+
+  test("every tool.started precedes its tool.finished", () => {
+    const started = new Set<string>();
+    for (const e of h.events) {
+      if (e.type === "tool.started") started.add(e.payload.call_id);
+      if (e.type === "tool.finished") expect(started.has(e.payload.call_id)).toBe(true);
+    }
+  });
+
+  test("a tool's title and input come from the update that filled them in, not Claude's placeholders", () => {
+    const bash = h.events.find((e) => e.type === "tool.started" && e.payload.kind === "execute");
+    expect(bash?.type === "tool.started" && bash.payload.title).not.toBe("Terminal");
+    expect(bash?.type === "tool.started" && JSON.parse(bash.payload.input)).toHaveProperty("command");
+  });
+
+  test("the message parts concatenate to exactly the streamed chunks", () => {
+    const chunks = readAcpFixture(`${FIXTURES}claude-0.110.1-turn.acp.jsonl`)
+      .flatMap((r) => {
+        const m = r.dir === "in" ? classify(r.frame) : null;
+        const u = m?.kind === "update" ? (m.update as { sessionUpdate: string; content?: { text?: string } }) : null;
+        return u?.sessionUpdate === "agent_message_chunk" ? [u.content?.text ?? ""] : [];
+      })
+      .join("");
+    const text = h.events.flatMap((e) => (e.type === "agent.message" ? [e.payload.text] : [])).join("");
+    expect(text).toBe(chunks);
+  });
+
+  test("the reducer asked for the same ACP requests, in order, as the live driver sent", () => {
+    expect(h.out.flatMap((o): string[] => (o.kind === "acp.request" ? [o.method] : []))).toEqual(sent.flatMap((f) => (typeof f.method === "string" ? [f.method] : [])));
+  });
+});
+
+describe("driverStep lifecycle", () => {
+  test("a session/load replay emits nothing until the load answers, then the turn reports resumed", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: { ...INPUT, resume: { session_id: "old" } }, profile: CLAUDE, mcp: MCP, now: 0 });
+    h.feed({ kind: "acp.response", request: 0, result: { agentInfo: { version: "1" }, agentCapabilities: { loadSession: true } } });
+    expect(h.requests("session/load")).toHaveLength(1);
+    h.feed(
+      update({ sessionUpdate: "user_message_chunk", content: { type: "text", text: "earlier prompt" } }),
+      chunk("earlier answer"),
+      update({ sessionUpdate: "tool_call", toolCallId: "old1", title: "Write", kind: "edit", status: "completed", rawInput: { path: "x" } }),
+    );
+    expect(h.events).toEqual([]);
+    h.feed({ kind: "acp.response", request: 1, result: { modes: { currentModeId: "bypassPermissions" } } });
+    expect(h.events.map((e) => e.type)).toEqual(["session.ready", "prompt.sent"]);
+    expect(h.events[0]).toMatchObject({ payload: { session_id: "old", resumed: true, mode: "bypassPermissions" } });
+    expect(h.requests("session/new")).toEqual([]);
+  });
+
+  test("a failed load falls back to a new session with a warning", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: { ...INPUT, resume: { session_id: "old" } }, profile: CLAUDE, mcp: MCP, now: 0 });
+    h.feed({ kind: "acp.response", request: 0, result: { agentCapabilities: { loadSession: true } } });
+    h.feed({ kind: "acp.error", request: 1, message: "no such session" });
+    expect(h.events).toMatchObject([{ type: "driver.notice", payload: { level: "warn", code: "load_failed" } }]);
+    expect(h.requests("session/new")).toHaveLength(1);
+  });
+
+  test("a cancelled prompt's tokens come from _meta.quota.model_usage, not the zeros in usage", () => {
+    const h = new Harness().prompting();
+    h.feed({
+      kind: "acp.response",
+      request: 3,
+      result: {
+        stopReason: "cancelled",
+        usage: { inputTokens: 0, outputTokens: 0, cachedReadTokens: 0, cachedWriteTokens: 0 },
+        _meta: { quota: { model_usage: [{ model: "claude-haiku-5-5", token_count: { inputTokens: 2, cachedInputTokens: 18741, cachedWriteTokens: 82, outputTokens: 200 } }] } },
+      },
+    });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "cancelled", tokens: { input: 2, output: 200, cache_read: 18741, cache_write: 82 } } });
+  });
+
+  test("stop sends session/cancel; a tick past the kill deadline kills the agent and ends the turn stopped", () => {
+    const h = new Harness().prompting();
+    const stop = h.feed({ kind: "control", message: { type: "stop", control_id: "deadline", reason: "deadline" }, now: 1_000 });
+    expect(stop).toContainEqual({ kind: "acp.notify", method: "session/cancel", params: { sessionId: "s1" } });
+    expect(h.feed({ kind: "tick", now: 1_000 + KILL_AFTER_MS - 1 })).toEqual([]);
+    const late = h.feed({ kind: "tick", now: 1_000 + KILL_AFTER_MS });
+    expect(late.map((o) => o.kind)).toEqual(["killAgent", "emit", "exit"]);
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: "deadline" } });
+    expect(h.events.filter((e) => e.type === "prompt.sent")).toHaveLength(1);
+    expect(h.feed(chunk("too late"), { kind: "acp.response", request: 3, result: { stopReason: "cancelled" } })).toEqual([]);
+  });
+
+  test("a prompt that resolves cancelled after a stop ends stopped by that control", () => {
+    const h = new Harness().prompting();
+    h.feed({ kind: "control", message: { type: "stop", control_id: "job-stop-1", reason: "job_stopped" }, now: 0 });
+    h.feed({ kind: "acp.response", request: 3, result: { stopReason: "cancelled" } });
+    expect(h.events.map((e) => e.type)).toEqual(["session.ready", "prompt.sent", "control.received", "driver.finished"]);
+    expect(h.events.at(-1)).toMatchObject({ payload: { stop: "stopped", stopped_by: "job-stop-1" } });
+  });
+
+  test("a set_mode error is fatal: an error notice, driver.finished error, and no prompt", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 });
+    h.feed({ kind: "acp.response", request: 0, result: {} });
+    h.feed({ kind: "acp.response", request: 1, result: { sessionId: "s1" } });
+    h.feed({ kind: "acp.error", request: 2, message: "Mode bypassPermissions is not available in this session" });
+    expect(h.events.map((e) => [e.type, "level" in e.payload ? e.payload.level : null])).toEqual([
+      ["driver.notice", "error"],
+      ["driver.finished", null],
+    ]);
+    expect(h.events.at(-1)).toMatchObject({ payload: { stop: "error" } });
+    expect(h.requests("session/prompt")).toEqual([]);
+    expect(h.out.at(-1)).toEqual({ kind: "exit" });
+  });
+
+  test("the agent exiting mid-turn ends it agent_exited, after flushing the open message", () => {
+    const h = new Harness().prompting();
+    h.feed(chunk("half a thought"), { kind: "agent.exit", code: 1, signal: null });
+    expect(h.events.slice(-2)).toMatchObject([
+      { type: "agent.message", payload: { text: "half a thought" } },
+      { type: "driver.finished", payload: { stop: "agent_exited", error: "agent exited (code 1)" } },
+    ]);
+  });
+
+  test("an unknown update kind twice gives one notice", () => {
+    const h = new Harness().prompting();
+    h.feed(update({ sessionUpdate: "hologram" }), update({ sessionUpdate: "hologram" }));
+    expect(h.events.filter((e) => e.type === "driver.notice")).toEqual([
+      { type: "driver.notice", payload: { level: "warn", code: "unknown_update", message: "session/update hologram" } },
+    ]);
+  });
+
+  test("a report is emitted for its connection; after the end it gets an error instead", () => {
+    const h = new Harness().prompting();
+    const reported = h.feed({ kind: "report", request: { tool: "report_stage", args: { stage: "implementing", summary: "s" } }, replyTo: 7 });
+    expect(reported).toEqual([{ kind: "emit", event: { type: "stage.reported", payload: { stage: "implementing", summary: "s" } }, replyTo: 7 }]);
+    h.feed({ kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    expect(h.feed({ kind: "report", request: { tool: "request_pr", args: { title: "t", body: "" } }, replyTo: 8 })).toEqual([
+      { kind: "reportError", replyTo: 8, error: "The turn has ended." },
+    ]);
+  });
+
+  test("a permission request takes the first allow option and is logged", () => {
+    const h = new Harness().prompting();
+    const out = h.feed({
+      kind: "acp.permission",
+      request: "p1",
+      toolCall: { toolCallId: "t9", title: "rm -rf build" },
+      options: [
+        { optionId: "no", kind: "reject_once" },
+        { optionId: "always", kind: "allow_always" },
+        { optionId: "once", kind: "allow_once" },
+      ],
+    });
+    expect(out.at(-1)).toEqual({ kind: "acp.permissionReply", request: "p1", optionId: "always" });
+    expect(h.events.at(-1)).toMatchObject({ type: "permission.decided", payload: { call_id: "t9", decision: "allow" } });
+  });
+});
+
+describe("driverStep message coalescing", () => {
+  test("chunks within a second are one part; a tick a second after the first buffered char flushes it", () => {
+    const h = new Harness().prompting();
+    h.feed(chunk("Hel", 100), chunk("lo", 600), { kind: "tick", now: 1_099 });
+    expect(h.events.filter((e) => e.type === "agent.message")).toEqual([]);
+    h.feed({ kind: "tick", now: 1_100 }, chunk(" world", 1_200), { kind: "tick", now: 2_200 });
+    expect(h.events.filter((e) => e.type === "agent.message").map((e) => e.payload)).toEqual([
+      { message_id: "m1", part: 0, role: "assistant", text: "Hello" },
+      { message_id: "m1", part: 1, role: "assistant", text: " world" },
+    ]);
+  });
+
+  test("a role change or a tool starts a new message; MESSAGE_PART_MAX splits a long one", () => {
+    const h = new Harness().prompting();
+    h.feed(chunk("thinking", 0, "agent_thought_chunk"), chunk("answer"), update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "Read", kind: "read", rawInput: { path: "a" } }));
+    h.feed(chunk("x".repeat(9_000)), { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    const parts = h.events.flatMap((e) => (e.type === "agent.message" ? [[e.payload.message_id, e.payload.part, e.payload.role, e.payload.text.length]] : []));
+    expect(parts).toEqual([
+      ["m1", 0, "thought", 8],
+      ["m2", 0, "assistant", 6],
+      ["m3", 0, "assistant", 4_000],
+      ["m3", 1, "assistant", 4_000],
+      ["m3", 2, "assistant", 1_000],
+    ]);
+    expect(h.events.map((e) => e.type).indexOf("tool.started")).toBeGreaterThan(h.events.map((e) => e.type).indexOf("agent.message"));
+  });
+});
+
+describe("driverStep tools", () => {
+  test("a diff from a progress update survives to tool.finished, with its path relative to the checkout", () => {
+    const h = new Harness().prompting();
+    h.feed(
+      update({ sessionUpdate: "tool_call", toolCallId: "w1", title: "Preparing file…", kind: "edit", status: "pending", rawInput: {} }),
+      update({ sessionUpdate: "tool_call_update", toolCallId: "w1", title: "Write hello.txt", rawInput: { file_path: "/workspace/demo/hello.txt" } }),
+      update({ sessionUpdate: "tool_call_update", toolCallId: "w1", content: [{ type: "diff", path: "/workspace/demo/hello.txt", oldText: null, newText: "hi\n" }] }),
+      update({ sessionUpdate: "tool_call_update", toolCallId: "w1", status: "completed", rawOutput: "File created" }),
+    );
+    expect(h.events.filter((e) => e.type.startsWith("tool."))).toEqual([
+      { type: "tool.started", payload: { call_id: "w1", title: "Write hello.txt", kind: "edit", input: '{"file_path":"/workspace/demo/hello.txt"}' } },
+      { type: "tool.finished", payload: { call_id: "w1", status: "completed", output: "File created", diffs: [{ path: "hello.txt", added: 1, removed: 0 }] } },
+    ]);
+  });
+
+  test("a tool that finishes before any input is started then, and an unseen call id gets a start first", () => {
+    const h = new Harness().prompting();
+    h.feed(update({ sessionUpdate: "tool_call_update", toolCallId: "ghost", status: "failed", content: [{ type: "content", content: { type: "text", text: "boom" } }] }));
+    expect(h.events.slice(-2).map((e) => e.type)).toEqual(["tool.started", "tool.finished"]);
+    expect(h.events.at(-1)).toMatchObject({ payload: { status: "failed", output: "boom" } });
+  });
+
+  test.each([
+    ["", "a\nb\n", 2, 0],
+    ["a\nb\nc\n", "a\nX\nc\n", 1, 1],
+    ["a\nb\n", "a\nb\n", 0, 0],
+    ["a\nb\nc\n", "a\n", 0, 2],
+  ])("lineDelta(%p, %p) is +%p -%p", (before, after, added, removed) => {
+    expect(lineDelta(before, after)).toEqual({ added, removed });
+  });
+});
