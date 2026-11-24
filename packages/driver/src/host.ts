@@ -68,6 +68,8 @@ export interface DriverHost {
   follow(turn: TurnId, after: number, onLine: (line: string) => void, opts?: FollowOptions): Promise<FollowEnd>;
   control(turn: TurnId, message: ControlMessage): Promise<void>;
   reap(turn: TurnId): Promise<ReapResult>;
+  /** The whole log, through the file API: buffered exec keeps only 256 KiB. */
+  readLog(turn: TurnId): Promise<string>;
   changes(): Promise<never>;
 }
 
@@ -170,6 +172,10 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
 
     async reap(turn) {
       return lastJsonLine(driverCommand(paths(), "reap", turn), ReapResultSchema);
+    },
+
+    async readLog(turn) {
+      return new TextDecoder().decode(await sandboxes.readFile(sandboxId, turnPaths(root, turn).log));
     },
 
     async changes() {
