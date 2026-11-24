@@ -1,7 +1,7 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId, SandboxId, SnapshotId, Source, Stage } from "@factory/core";
+import type { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
 import { sql } from "drizzle-orm";
-import { bigserial, boolean, check, customType, index, integer, jsonb, pgEnum, pgTable, text, timestamp, unique } from "drizzle-orm/pg-core";
+import { bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core";
 
 /** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
@@ -37,6 +37,50 @@ export const jobs = pgTable("jobs", {
   /** 0 until the first attempt starts. */
   attempt: integer("attempt").notNull(),
 });
+
+/** Projection of the attempt streams. */
+export const attempts = pgTable(
+  "attempts",
+  {
+    job: text("job").notNull(),
+    n: integer("n").notNull(),
+    sandboxName: text("sandbox_name"),
+    sandboxId: text("sandbox_id").$type<SandboxId>(),
+    snapshotId: text("snapshot_id").$type<SnapshotId>(),
+    workspacePath: text("workspace_path"),
+    baseSha: text("base_sha"),
+    sessionId: text("session_id"),
+  },
+  (t) => [primaryKey({ columns: [t.job, t.n] })],
+);
+
+/** Projection of the turn facts on the attempt streams and the session facts on the turn streams. There is no log offset: the cursor is the turn stream's head. */
+export const turns = pgTable(
+  "turns",
+  {
+    id: text("id").$type<TurnId>().primaryKey(),
+    job: text("job").notNull(),
+    attempt: integer("attempt").notNull(),
+    n: integer("n").notNull(),
+    kind: text("kind").$type<TurnKind>().notNull(),
+    prompt: text("prompt").notNull(),
+    model: text("model"),
+    state: text("state").$type<TurnState>().notNull(),
+    runId: text("run_id"),
+    generation: integer("generation"),
+    sandboxId: text("sandbox_id").$type<SandboxId>(),
+    deadline: timestamp("deadline", { withTimezone: true }),
+    sessionId: text("session_id"),
+    sessionCostUsd: doublePrecision("session_cost_usd"),
+    outcome: text("outcome").$type<TurnOutcome>(),
+    lastSeq: integer("last_seq"),
+    costUsd: doublePrecision("cost_usd"),
+    requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+  },
+  (t) => [unique("turns_job_attempt_n").on(t.job, t.attempt, t.n)],
+);
 
 /** Better Auth's user, session, account and verification models; property names are its field names. */
 export const users = pgTable("users", {

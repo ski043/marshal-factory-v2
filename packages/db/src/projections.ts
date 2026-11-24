@@ -1,10 +1,23 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { JobId, sourceOf } from "@factory/core";
-import { attemptStarted, jobClaimed, jobStageChanged } from "@factory/events";
-import { eq, gt, asc, sql } from "drizzle-orm";
+import { canTurnTransition, JobId, OUTCOMES, sourceOf, type TurnId, type TurnState } from "@factory/core";
+import {
+  agentUsage,
+  attemptStarted,
+  jobClaimed,
+  jobStageChanged,
+  sandboxAttached,
+  sandboxReserved,
+  sessionReady,
+  turnDispatched,
+  turnEnded,
+  turnRequested,
+  turnStarted,
+  workspacePrepared,
+} from "@factory/events";
+import { and, asc, eq, gt, sql } from "drizzle-orm";
 import type { Db, Tx } from "./pool";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
-import { events, jobs } from "./schema";
+import { attempts, events, jobs, turns } from "./schema";
 import { parseStream } from "./streams";
 
 /**
@@ -54,7 +67,89 @@ const jobsProjection: Projection = {
   },
 };
 
-export const PROJECTIONS: readonly Projection[] = [jobsProjection];
+function attemptKey(event: LogEvent) {
+  const key = parseStream(event.stream);
+  if (key.kind !== "attempt") throw new ProjectionError(`${event.type} belongs on an attempt stream, not ${event.stream}`);
+  return key;
+}
+
+function turnOf(event: LogEvent): TurnId {
+  const key = parseStream(event.stream);
+  if (key.kind !== "turn") throw new ProjectionError(`${event.type} belongs on a turn stream, not ${event.stream}`);
+  return key.turn;
+}
+
+const attemptsProjection: Projection = {
+  table: "attempts",
+  async apply(tx, event) {
+    const set = async (values: Partial<typeof attempts.$inferInsert>) => {
+      const { job, attempt } = attemptKey(event);
+      const rows = await tx.update(attempts).set(values).where(and(eq(attempts.job, job), eq(attempts.n, attempt))).returning({ n: attempts.n });
+      if (rows.length === 0) throw new ProjectionError(`${event.type} on ${event.stream} names an attempt that never started`);
+    };
+    switch (event.type) {
+      case attemptStarted.type: {
+        const { job, attempt } = attemptKey(event);
+        await tx.insert(attempts).values({ job, n: attempt });
+        return;
+      }
+      case sandboxReserved.type:
+        return set({ sandboxName: sandboxReserved.payload.parse(event.payload).name });
+      case sandboxAttached.type: {
+        const { sandbox_id, snapshot_id } = sandboxAttached.payload.parse(event.payload);
+        return set({ sandboxId: sandbox_id, snapshotId: snapshot_id });
+      }
+      case workspacePrepared.type: {
+        const { path, base_sha } = workspacePrepared.payload.parse(event.payload);
+        return set({ workspacePath: path, baseSha: base_sha });
+      }
+      case sessionReady.type: {
+        const { session_id } = sessionReady.payload.parse(event.payload);
+        await tx.execute(sql`update ${attempts} set session_id = ${session_id} from ${turns}
+          where ${turns.id} = ${turnOf(event)} and ${attempts.job} = ${turns.job} and ${attempts.n} = ${turns.attempt}`);
+        return;
+      }
+    }
+  },
+};
+
+const turnsProjection: Projection = {
+  table: "turns",
+  async apply(tx, event) {
+    const update = async (turn: TurnId, values: Partial<typeof turns.$inferInsert>, to?: TurnState) => {
+      const [row] = await tx.select({ state: turns.state }).from(turns).where(eq(turns.id, turn));
+      if (!row) throw new ProjectionError(`${event.type} names turn ${turn}, which was never requested`);
+      if (to && !canTurnTransition(row.state, to)) throw new ProjectionError(`${event.type} moves turn ${turn} from ${row.state} to ${to}`);
+      await tx.update(turns).set(to ? { ...values, state: to } : values).where(eq(turns.id, turn));
+    };
+    switch (event.type) {
+      case turnRequested.type: {
+        const { job, attempt } = attemptKey(event);
+        const { turn_id, n, kind, prompt, model } = turnRequested.payload.parse(event.payload);
+        await tx.insert(turns).values({ id: turn_id, job, attempt, n, kind, prompt, model, state: "pending", requestedAt: event.createdAt });
+        return;
+      }
+      case turnDispatched.type: {
+        const { turn_id, generation, run_id } = turnDispatched.payload.parse(event.payload);
+        return update(turn_id, { generation, runId: run_id });
+      }
+      case turnStarted.type: {
+        const { turn_id, run_id, sandbox_id, deadline } = turnStarted.payload.parse(event.payload);
+        return update(turn_id, { runId: run_id, sandboxId: sandbox_id, deadline: new Date(deadline), startedAt: event.createdAt }, "running");
+      }
+      case turnEnded.type: {
+        const { turn_id, outcome, last_seq, cost_usd } = turnEnded.payload.parse(event.payload);
+        return update(turn_id, { outcome, lastSeq: last_seq, costUsd: cost_usd, endedAt: event.createdAt }, OUTCOMES[outcome].state);
+      }
+      case sessionReady.type:
+        return update(turnOf(event), { sessionId: sessionReady.payload.parse(event.payload).session_id });
+      case agentUsage.type:
+        return update(turnOf(event), { sessionCostUsd: agentUsage.payload.parse(event.payload).session_cost_usd });
+    }
+  },
+};
+
+export const PROJECTIONS: readonly Projection[] = [jobsProjection, turnsProjection, attemptsProjection];
 
 export async function project(tx: Tx, event: LogEvent, projections = PROJECTIONS): Promise<void> {
   for (const projection of projections) await projection.apply(tx, event);

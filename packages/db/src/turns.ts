@@ -1,0 +1,192 @@
+import {
+  AttemptNumber,
+  attemptBranch,
+  factoryEventId,
+  JobId,
+  OUTCOMES,
+  RepoFullName,
+  type SandboxId,
+  type SandboxSlot,
+  type SnapshotId,
+  type TurnId,
+  type TurnLife,
+  type TurnOutcome,
+  type TurnProgress,
+} from "@factory/core";
+import {
+  agentUsage,
+  driverFinished,
+  prDispatched,
+  prRequested,
+  sandboxAttached,
+  sandboxReserved,
+  turnEnded,
+  turnRequested,
+  turnStarted,
+  workspacePrepared,
+} from "@factory/events";
+import { and, asc, eq, inArray } from "drizzle-orm";
+import { sandboxNameOf } from "./jobs";
+import type { Db, Queryable } from "./pool";
+import { EVENT_COLUMNS, readStream } from "./read";
+import { events, jobs, turns } from "./schema";
+import { moveStage } from "./stage";
+import { insertEvents, type NewEvent, VersionConflict } from "./store";
+import { attemptStream, turnStream } from "./streams";
+import { turnHead } from "./turn-log";
+
+export type TurnFact =
+  | { kind: "sandbox_reserved"; name: string }
+  | { kind: "sandbox_attached"; name: string; sandboxId: SandboxId; snapshotId: SnapshotId }
+  | { kind: "workspace_prepared"; path: string; baseSha: string; mode: "scratch" | "clone" }
+  | { kind: "turn_started"; runId: string; sandboxId: SandboxId; deadline: Date }
+  | { kind: "turn_ended"; outcome: TurnOutcome; lastSeq: number; costUsd: number | null }
+  | { kind: "pr_dispatched"; requestSeq: number | null; runId: string };
+
+export class UnknownTurn extends Error {
+  override readonly name = "UnknownTurn";
+  constructor(readonly turn: TurnId) {
+    super(`turn ${turn} was never requested`);
+  }
+}
+
+/** Where a turn lives: its job and attempt. */
+export async function turnHome(db: Queryable, turn: TurnId): Promise<{ job: JobId; attempt: AttemptNumber }> {
+  const [row] = await db.select({ job: turns.job, attempt: turns.attempt }).from(turns).where(eq(turns.id, turn));
+  if (!row) throw new UnknownTurn(turn);
+  return { job: JobId.parse(row.job), attempt: AttemptNumber.parse(row.attempt) };
+}
+
+/** Folds the attempt stream's facts and the turn stream's head into what runTurn decides from. */
+export async function loadTurnProgress(db: Queryable, turn: TurnId): Promise<TurnProgress> {
+  const { job, attempt } = await turnHome(db, turn);
+  const [jobRow] = await db.select({ key: jobs.key, repo: jobs.repo }).from(jobs).where(eq(jobs.id, job));
+  if (!jobRow) throw new Error(`job ${job} of turn ${turn} has no row`);
+
+  let attemptVersion = 0;
+  let sandbox: SandboxSlot = { state: "none", name: sandboxNameOf(job, attempt) };
+  let workspace: TurnProgress["workspace"] = null;
+  let requested: { n: number; kind: TurnProgress["turn"]["kind"]; prompt: string; model: string | null } | null = null;
+  let life: TurnLife = { phase: "pending" };
+  let dispatched = false;
+  for (const fact of await readStream(db, attemptStream(job, attempt), 0, 10_000)) {
+    attemptVersion = fact.streamVersion;
+    switch (fact.type) {
+      case sandboxReserved.type:
+        sandbox = { state: "reserved", name: sandboxReserved.payload.parse(fact.payload).name };
+        break;
+      case sandboxAttached.type: {
+        const { name, sandbox_id } = sandboxAttached.payload.parse(fact.payload);
+        sandbox = { state: "attached", name, sandboxId: sandbox_id };
+        break;
+      }
+      case workspacePrepared.type: {
+        const { path, base_sha } = workspacePrepared.payload.parse(fact.payload);
+        workspace = { path, baseSha: base_sha };
+        break;
+      }
+      case turnRequested.type: {
+        const { turn_id, n, kind, prompt, model } = turnRequested.payload.parse(fact.payload);
+        if (turn_id === turn) requested = { n, kind, prompt, model };
+        break;
+      }
+      case turnStarted.type: {
+        const { turn_id, deadline } = turnStarted.payload.parse(fact.payload);
+        if (turn_id === turn) life = { phase: "running", deadline: new Date(deadline) };
+        break;
+      }
+      case turnEnded.type: {
+        const { turn_id, outcome } = turnEnded.payload.parse(fact.payload);
+        if (turn_id === turn) life = { phase: "ended", outcome };
+        break;
+      }
+      case prDispatched.type:
+        if (prDispatched.payload.parse(fact.payload).turn_id === turn) dispatched = true;
+        break;
+    }
+  }
+  if (!requested) throw new UnknownTurn(turn);
+
+  let finished: TurnProgress["turn"]["finished"] = null;
+  let sessionCostUsd: number | null = null;
+  let prRequestSeq: number | null = null;
+  const lines = await db
+    .select(EVENT_COLUMNS)
+    .from(events)
+    .where(and(eq(events.stream, turnStream(turn)), inArray(events.type, [driverFinished.type, agentUsage.type, prRequested.type])))
+    .orderBy(asc(events.streamVersion));
+  for (const line of lines) {
+    if (line.type === driverFinished.type) {
+      const { stop, stopped_by } = driverFinished.payload.parse(line.payload);
+      finished = { stop, stoppedBy: stopped_by };
+    } else if (line.type === agentUsage.type) sessionCostUsd = agentUsage.payload.parse(line.payload).session_cost_usd;
+    else prRequestSeq = line.streamVersion;
+  }
+
+  return {
+    job: { id: job, key: jobRow.key, repo: RepoFullName.parse(jobRow.repo) },
+    attempt,
+    attemptVersion,
+    sandbox,
+    workspace,
+    turn: {
+      id: turn,
+      ...requested,
+      life,
+      ingestedSeq: await turnHead(db, turn),
+      finished,
+      sessionCostUsd,
+      priorSessionCostUsd: null,
+      prRequestSeq,
+      prDispatched: dispatched,
+    },
+  };
+}
+
+function factEvent(p: TurnProgress, fact: TurnFact): NewEvent {
+  const source = "workflows";
+  const of = `${p.job.id}#${p.attempt}`;
+  const turn_id = p.turn.id;
+  switch (fact.kind) {
+    case "sandbox_reserved":
+      return { type: sandboxReserved, source, payload: { name: fact.name }, idempotencyKey: `sandbox-reserved:${of}` };
+    case "sandbox_attached":
+      return { type: sandboxAttached, source, payload: { name: fact.name, sandbox_id: fact.sandboxId, snapshot_id: fact.snapshotId }, idempotencyKey: `sandbox-attached:${of}` };
+    case "workspace_prepared":
+      return { type: workspacePrepared, source, payload: { path: fact.path, base_sha: fact.baseSha, mode: fact.mode }, idempotencyKey: `workspace-prepared:${of}` };
+    case "turn_started":
+      return {
+        type: turnStarted,
+        source,
+        payload: { turn_id, run_id: fact.runId, sandbox_id: fact.sandboxId, deadline: fact.deadline.toISOString() },
+        idempotencyKey: `turn-started:${turn_id}`,
+      };
+    case "turn_ended":
+      return { type: turnEnded, source, payload: { turn_id, outcome: fact.outcome, last_seq: fact.lastSeq, cost_usd: fact.costUsd }, idempotencyKey: `turn-ended:${turn_id}` };
+    case "pr_dispatched":
+      return { type: prDispatched, source, payload: { turn_id, request_seq: fact.requestSeq, run_id: fact.runId }, idempotencyKey: `pr-dispatched:${turn_id}` };
+  }
+}
+
+/**
+ * The only writer of turn lifecycle facts. One transaction: the fact on the attempt stream at
+ * p.attemptVersion under its derived key, then, only when it was inserted, its effect: a failing
+ * turn_ended moves the job to failed. "conflict": another run wrote first, so reload. "already":
+ * the fact exists.
+ */
+export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): Promise<"recorded" | "already" | "conflict"> {
+  const stream = attemptStream(p.job.id, p.attempt);
+  try {
+    return await db.transaction(async (tx) => {
+      const [row] = await insertEvents(tx, stream, [factEvent(p, fact)], { expectedVersion: p.attemptVersion });
+      if (!row?.inserted) return "already";
+      if (fact.kind === "turn_ended" && OUTCOMES[fact.outcome].failsJob) {
+        await moveStage(tx, p.job.id, { stage: "failed", at: row.createdAt, eventId: factoryEventId("turn_failed", p.turn.id), branch: attemptBranch(p.job.key, p.attempt) });
+      }
+      return "recorded";
+    });
+  } catch (error) {
+    if (error instanceof VersionConflict && error.stream === stream) return "conflict";
+    throw error;
+  }
+}

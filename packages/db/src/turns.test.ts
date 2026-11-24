@@ -1,0 +1,239 @@
+import { attemptBranch, factoryEventId, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, type TurnId, type TurnProgress } from "@factory/core";
+import type { AgentEvent, ParsedLine } from "@factory/events";
+import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { asc, eq } from "drizzle-orm";
+import { dispatchTurn, reviveTurn } from "./dispatch";
+import { type Claimed, claimJob } from "./jobs";
+import { migrate } from "./migrate";
+import { createDatabase, type Database, type Tx } from "./pool";
+import { rebuild } from "./projections";
+import { readStream } from "./read";
+import { attempts, events, jobs, turns } from "./schema";
+import { moveStage } from "./stage";
+import { VersionConflict } from "./store";
+import { jobStream, turnStream } from "./streams";
+import { appendTurnLines, turnHead } from "./turn-log";
+import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
+
+const repo = RepoFullName.parse("acme/web");
+const usage = (cost: number): AgentEvent => ({ type: "agent.usage", payload: { session_cost_usd: cost, context_used: 1, context_size: 2 } });
+const notice = (n: number): AgentEvent => ({ type: "driver.notice", payload: { level: "info", code: `n${n}`, message: "" } });
+const line = (seq: number, event: AgentEvent = notice(seq)): ParsedLine => ({ kind: "event", seq, event });
+const lines = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => line(from + i));
+const sandboxId = SandboxId.parse("sbx-test1");
+const snapshotId = SnapshotId.parse("snp-test1");
+
+describeDb("turn storage on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 6);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, by: "owner" });
+  const ingest = (c: Claimed, batch: readonly ParsedLine[]) => pg.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, batch));
+  const keysOf = async (turn: TurnId) => (await readStream(pg.db, turnStream(turn))).map((e) => e.idempotencyKey);
+
+  /** Runs `work` in a transaction that stays open until `release`. */
+  async function hold<T>(work: (tx: Tx) => Promise<T>) {
+    const { promise: released, resolve: release } = Promise.withResolvers<void>();
+    const { promise: result, resolve: ready } = Promise.withResolvers<T>();
+    const done = pg.db.transaction(async (tx) => {
+      ready(await work(tx));
+      await released;
+    });
+    return { result: await result, release, done };
+  }
+
+  describe("appendTurnLines", () => {
+    test("a re-ingested range stores nothing twice: 1..10 then 5..15 gives versions 1..15, each key once", async () => {
+      const c = await claim();
+      await ingest(c, lines(1, 10));
+      const again = await ingest(c, lines(5, 15));
+      expect(again.filter((r) => !r.inserted).map((r) => r.seq)).toEqual([5, 6, 7, 8, 9, 10]);
+      expect(again.filter((r) => r.inserted).map((r) => r.seq)).toEqual([11, 12, 13, 14, 15]);
+      expect((await readStream(pg.db, turnStream(c.turn))).map((e) => e.streamVersion)).toEqual(lines(1, 15).map((l) => l.seq));
+      expect(new Set(await keysOf(c.turn)).size).toBe(15);
+    });
+
+    test("a skipped line is a VersionConflict, and the head stays where it was", async () => {
+      const c = await claim();
+      await ingest(c, lines(1, 3));
+      await expect(ingest(c, [line(5)])).rejects.toBeInstanceOf(VersionConflict);
+      expect(await turnHead(pg.db, c.turn)).toBe(3);
+    });
+
+    test("two transactions ingesting 1..50 at once insert each line exactly once between them", async () => {
+      const c = await claim();
+      const first = await hold((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, lines(1, 20)));
+      const second = ingest(c, lines(1, 50));
+      await Bun.sleep(100);
+      const firstInserted = first.result.filter((r) => r.inserted).map((r) => r.seq);
+      first.release();
+      await first.done;
+      const late = await pg.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, lines(21, 30)));
+      const secondRows = await second;
+      const inserted = [...firstInserted, ...late.filter((r) => r.inserted).map((r) => r.seq), ...secondRows.filter((r) => r.inserted).map((r) => r.seq)].sort((a, b) => a - b);
+      expect(inserted).toEqual(lines(1, 50).map((l) => l.seq));
+      expect((await readStream(pg.db, turnStream(c.turn))).map((e) => e.streamVersion)).toEqual(inserted);
+    });
+
+    test("a line another build stored as line.rejected stays the truth when this build parses it", async () => {
+      const c = await claim();
+      await ingest(c, [line(1), { kind: "rejected", seq: 2, type: "agent.future", reason: "unknown_type", detail: "agent.future is not a line event" }]);
+      const [replayed] = await ingest(c, [line(2)]);
+      expect(replayed).toMatchObject({ seq: 2, inserted: false, event: { type: "line.rejected", payload: { type: "agent.future" } } });
+    });
+  });
+
+  describe("moveStage", () => {
+    const at = (s: number) => new Date(Date.now() + s * 1_000);
+    const stageEvents = async (c: Claimed) => (await readStream(pg.db, jobStream(c.job))).map((e) => e.type);
+    const move = (c: Claimed, stage: "triage" | "implementing" | "verifying" | "merged", when: Date, eventId: string, attempt = 1) =>
+      pg.db.transaction(async (tx) => moveStage(tx, c.job, { stage, at: when, eventId, branch: attemptBranch((await jobRow(c)).key, attempt) }));
+    const jobRow = async (c: Claimed) => (await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]!;
+
+    test("apply, each skip and a refusal record exactly the right event", async () => {
+      const c = await claim();
+      expect(await move(c, "implementing", at(1), "report:t:1")).toEqual({ outcome: "apply", cause: "report" });
+      expect(await move(c, "implementing", at(2), "report:t:1")).toMatchObject({ outcome: "skip", reason: "already applied" });
+      expect(await move(c, "triage", new Date(0), "report:t:2")).toMatchObject({ outcome: "skip", reason: "stale" });
+      expect(await move(c, "triage", at(3), "report:t:3", 2)).toMatchObject({ outcome: "skip", reason: "earlier attempt" });
+      expect(await move(c, "merged", at(4), "report:t:4")).toMatchObject({ outcome: "refuse" });
+      expect(await stageEvents(c)).toEqual(["job.claimed", "job.stage_changed", "job.stage_refused"]);
+      expect(await jobRow(c)).toMatchObject({ stage: "implementing", stageEventId: "report:t:1" });
+    });
+
+    test("an old report replayed after a newer one moves nothing", async () => {
+      const c = await claim();
+      await move(c, "implementing", at(1), "report:t:7");
+      await move(c, "verifying", at(2), "report:t:12");
+      expect(await move(c, "implementing", at(1), "report:t:7")).toMatchObject({ outcome: "skip" });
+      expect(await jobRow(c)).toMatchObject({ stage: "verifying" });
+    });
+  });
+
+  describe("recordTurnFact", () => {
+    const facts: TurnFact[] = [
+      { kind: "sandbox_reserved", name: "fx-x" },
+      { kind: "sandbox_attached", name: "fx-x", sandboxId, snapshotId },
+      { kind: "workspace_prepared", path: "/workspace/x", baseSha: "a".repeat(40), mode: "scratch" },
+      { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date("2026-11-24T15:00:00Z") },
+      { kind: "turn_ended", outcome: "failed_lost", lastSeq: 0, costUsd: null },
+      { kind: "pr_dispatched", requestSeq: null, runId: "trn-2" },
+    ];
+
+    test("each fact twice is recorded once, and the failing end moves the job to failed once", async () => {
+      const c = await claim();
+      for (const fact of facts) {
+        const p = await loadTurnProgress(pg.db, c.turn);
+        expect(await recordTurnFact(pg.db, p, fact), fact.kind).toBe("recorded");
+        expect(await recordTurnFact(pg.db, p, fact), `${fact.kind} again`).toBe("already");
+        expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact), `${fact.kind} after a reload`).toBe("already");
+      }
+      const p = await loadTurnProgress(pg.db, c.turn);
+      expect(p.turn.life).toEqual({ phase: "ended", outcome: "failed_lost" });
+      expect(p.turn.prDispatched).toBe(true);
+      expect((await readStream(pg.db, jobStream(c.job))).map((e) => [e.type, (e.payload as { move_id?: string }).move_id])).toEqual([
+        ["job.claimed", undefined],
+        ["job.stage_changed", factoryEventId("turn_failed", c.turn)],
+      ]);
+      expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage).toBe("failed");
+    });
+
+    test("a stale attempt version is a conflict and writes nothing", async () => {
+      const c = await claim();
+      const stale = await loadTurnProgress(pg.db, c.turn);
+      expect(await recordTurnFact(pg.db, stale, facts[0]!)).toBe("recorded");
+      expect(await recordTurnFact(pg.db, stale, facts[1]!)).toBe("conflict");
+      expect((await loadTurnProgress(pg.db, c.turn)).sandbox).toEqual({ state: "reserved", name: "fx-x" });
+    });
+  });
+
+  describe("claimJob", () => {
+    test("twice, and concurrently, claims one job, one attempt and one turn with the same ids", async () => {
+      const draft = { source: "dashboard" as const, externalId: randomUUID(), task: "Create hello.txt", repo, by: "owner" };
+      const [a, b] = await Promise.all([claimJob(pg.db, draft), claimJob(pg.db, draft)]);
+      const c = await claimJob(pg.db, draft);
+      expect(b).toEqual(a);
+      expect(c).toEqual(a);
+      const rows = await pg.db.select({ type: events.type, stream: events.stream }).from(events).where(eq(events.job, a.job)).orderBy(asc(events.seq));
+      expect(rows.map((r) => r.type)).toEqual(["job.claimed", "attempt.started", "turn.requested"]);
+      expect(await pg.db.select().from(turns).where(eq(turns.job, a.job))).toHaveLength(1);
+    });
+  });
+
+  describe("projections", () => {
+    test("rebuild reproduces the attempts and turns rows of a full turn", async () => {
+      const c = await claim();
+      for (const fact of [
+        { kind: "sandbox_reserved", name: "fx-y" },
+        { kind: "sandbox_attached", name: "fx-y", sandboxId, snapshotId },
+        { kind: "workspace_prepared", path: "/workspace/y", baseSha: "b".repeat(40), mode: "scratch" },
+        { kind: "turn_started", runId: "trn-3", sandboxId, deadline: new Date("2026-11-24T15:00:00Z") },
+      ] satisfies TurnFact[]) {
+        expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
+      }
+      const ready: AgentEvent = { type: "session.ready", payload: { harness: "claude", harness_version: "0.110.1", session_id: "sess-1", resumed: false, mode: "bypassPermissions" } };
+      await ingest(c, [line(1, ready), line(2, usage(0.0042)), line(3, { type: "driver.finished", payload: { stop: "end_turn", stopped_by: null, tokens: { input: 1, output: 2, cache_read: 0, cache_write: 0 }, error: null } })]);
+      expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_ended", outcome: "done", lastSeq: 3, costUsd: 0.0042 })).toBe("recorded");
+
+      const before = { attempts: await pg.db.select().from(attempts).where(eq(attempts.job, c.job)), turns: await pg.db.select().from(turns).where(eq(turns.job, c.job)) };
+      expect(before.turns[0]).toMatchObject({ state: "done", sessionId: "sess-1", sessionCostUsd: 0.0042, outcome: "done", lastSeq: 3, costUsd: 0.0042, runId: "trn-3" });
+      expect(before.attempts[0]).toMatchObject({ sandboxName: "fx-y", sandboxId, snapshotId, workspacePath: "/workspace/y", sessionId: "sess-1" });
+      await pg.db.update(turns).set({ state: "failed", sessionId: null });
+      await rebuild(pg.db);
+      expect({ attempts: await pg.db.select().from(attempts).where(eq(attempts.job, c.job)), turns: await pg.db.select().from(turns).where(eq(turns.job, c.job)) }).toEqual(before);
+    });
+  });
+
+  describe("dispatch and revive", () => {
+    function fakeTasks(statuses: Map<string, RunStatus>): TaskStarter & { keys: string[] } {
+      const runs = new Map<string, string>();
+      const keys: string[] = [];
+      return {
+        keys,
+        async start(_task, _args, key) {
+          keys.push(key);
+          const runId = runs.get(key) ?? `trn-${runs.size + 1}-${randomUUID().slice(0, 4)}`;
+          runs.set(key, runId);
+          statuses.set(runId, statuses.get(runId) ?? "running");
+          return { runId };
+        },
+        status: async (runId) => statuses.get(runId) ?? "unknown",
+      };
+    }
+
+    test("revive dispatches generation 1, leaves a live run alone, replaces a dead one, and ignores a terminal turn", async () => {
+      const c = await claim();
+      const statuses = new Map<string, RunStatus>();
+      const tasks = fakeTasks(statuses);
+      const first = await reviveTurn(pg.db, tasks, c.turn);
+      expect(first).toMatchObject({ dispatched: 1 });
+      expect(await reviveTurn(pg.db, tasks, c.turn)).toBe("alive");
+      statuses.set((first as { runId: string }).runId, "canceled");
+      expect(await reviveTurn(pg.db, tasks, c.turn)).toMatchObject({ dispatched: 2 });
+      expect(tasks.keys).toEqual([`runTurn:${c.turn}:1`, `runTurn:${c.turn}:2`]);
+      const ended: TurnProgress = await loadTurnProgress(pg.db, c.turn);
+      expect(await recordTurnFact(pg.db, ended, { kind: "turn_ended", outcome: "failed_start", lastSeq: 0, costUsd: null })).toBe("recorded");
+      expect(await reviveTurn(pg.db, tasks, c.turn)).toBe("done");
+    });
+
+    test("a repeated dispatch of one generation records one turn.dispatched", async () => {
+      const c = await claim();
+      const tasks = fakeTasks(new Map());
+      const a = await dispatchTurn(pg.db, tasks, c.turn);
+      const b = await dispatchTurn(pg.db, tasks, c.turn);
+      expect(b).toEqual(a);
+      expect((await readStream(pg.db, `attempt:${c.job}#1`)).filter((e) => e.type === "turn.dispatched")).toHaveLength(1);
+    });
+  });
+});
