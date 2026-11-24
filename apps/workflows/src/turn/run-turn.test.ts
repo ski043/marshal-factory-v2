@@ -386,7 +386,10 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         },
         { agentDelayMs: 50, sandboxApi: vanishing as unknown as SandboxApi },
       );
-      expect(await runTurn(s.deps, s.claimed.turn, "trn-vanished")).toEqual({ turnId: s.claimed.turn, outcome: "failed_sandbox" });
+      const result = await runTurn(s.deps, s.claimed.turn, "trn-vanished");
+      const { pgid } = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/agent.pid`, "utf8")) as { pgid: number };
+      process.kill(-pgid, "SIGKILL");
+      expect(result).toEqual({ turnId: s.claimed.turn, outcome: "failed_sandbox" });
     },
     TIMEOUT,
   );
