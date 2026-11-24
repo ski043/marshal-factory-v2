@@ -1,0 +1,245 @@
+"use client";
+
+import {
+  AlertTriangleIcon,
+  ArrowRightIcon,
+  BrainIcon,
+  CheckCircle2Icon,
+  ChevronRightIcon,
+  CircleDashedIcon,
+  CircleDotIcon,
+  FilePenIcon,
+  FlagIcon,
+  GitPullRequestIcon,
+  InfoIcon,
+  ListChecksIcon,
+  type LucideIcon,
+  MessageSquareIcon,
+  PlayIcon,
+  RotateCcwIcon,
+  SearchIcon,
+  SquareIcon,
+  TerminalIcon,
+  WrenchIcon,
+  XCircleIcon,
+} from "lucide-react";
+import type { ReactNode } from "react";
+import { LocalTime } from "@/components/local-time";
+import { StageBadge } from "@/components/stage-badge";
+import { Badge } from "@/components/ui/badge";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
+import { formatUsd, OUTCOME_TEXT } from "../../../../live/format";
+import type { TimelineItem } from "../../../../live/timeline";
+
+type Of<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
+
+const CAUSE_TEXT: Record<string, string> = { report: "reported by the agent", turn_failed: "the turn failed", inferred: "inferred by the factory" };
+
+function Row({ icon: Icon, tone, at, children }: { icon: LucideIcon; tone?: "muted" | "success" | "warning" | "destructive" | undefined; at: string; children: ReactNode }) {
+  return (
+    <div className="flex gap-3 py-2">
+      <div className="flex w-5 shrink-0 justify-center pt-0.5">
+        <Icon
+          aria-hidden
+          className={cn(
+            "size-4",
+            tone === "success" && "text-success",
+            tone === "warning" && "text-warning",
+            tone === "destructive" && "text-destructive",
+            (tone === undefined || tone === "muted") && "text-muted-foreground",
+          )}
+        />
+      </div>
+      <div className="flex min-w-0 flex-1 flex-col gap-1 text-sm">{children}</div>
+      <LocalTime iso={at} className="shrink-0 pt-0.5 font-mono text-[11px] text-muted-foreground/70 tabular-nums" />
+    </div>
+  );
+}
+
+function Pre({ children, label }: { children: string; label: string }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{label}</span>
+      <pre className="max-h-80 overflow-auto rounded-md bg-muted/70 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">{children}</pre>
+    </div>
+  );
+}
+
+const TOOL_ICON: Record<string, LucideIcon> = { execute: TerminalIcon, edit: FilePenIcon, delete: FilePenIcon, move: FilePenIcon, read: SearchIcon, search: SearchIcon, fetch: SearchIcon, think: BrainIcon };
+
+function Tool({ item }: { item: Of<"tool"> }) {
+  const StatusIcon = item.status === "completed" ? CheckCircle2Icon : item.status === "failed" ? XCircleIcon : null;
+  return (
+    <Collapsible>
+      <Row icon={TOOL_ICON[item.toolKind] ?? WrenchIcon} at={item.at}>
+        <CollapsibleTrigger className="group/tool flex w-full min-w-0 items-center gap-2 rounded-md text-left outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+          <span className="truncate font-mono text-xs">{item.title}</span>
+          {item.diffs.length > 0 ? (
+            <span className="shrink-0 font-mono text-[11px] tabular-nums">
+              <span className="text-success">+{item.diffs.reduce((n, d) => n + d.added, 0)}</span> <span className="text-destructive">−{item.diffs.reduce((n, d) => n + d.removed, 0)}</span>
+            </span>
+          ) : null}
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            {StatusIcon ? <StatusIcon className={cn("size-3.5", item.status === "completed" ? "text-success" : "text-destructive")} /> : <Spinner className="size-3.5 text-muted-foreground" />}
+            <ChevronRightIcon className="size-3.5 text-muted-foreground transition-transform duration-150 ease-out group-data-[panel-open]/tool:rotate-90" />
+          </span>
+        </CollapsibleTrigger>
+        <CollapsibleContent className="flex flex-col gap-3 pt-2">
+          {item.input ? <Pre label={item.toolKind === "execute" ? "Command" : "Input"}>{item.input}</Pre> : null}
+          {item.diffs.length > 0 ? (
+            <div className="flex flex-col gap-1">
+              <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">Changed files</span>
+              <ul className="flex flex-col gap-0.5 font-mono text-xs">
+                {item.diffs.map((diff) => (
+                  <li key={diff.path} className="flex gap-3">
+                    <span className="truncate">{diff.path}</span>
+                    <span className="ml-auto tabular-nums">
+                      <span className="text-success">+{diff.added}</span> <span className="text-destructive">−{diff.removed}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {item.output ? <Pre label="Output">{item.output}</Pre> : null}
+          {!item.input && !item.output && item.diffs.length === 0 ? <span className="text-xs text-muted-foreground">No input or output was recorded.</span> : null}
+        </CollapsibleContent>
+      </Row>
+    </Collapsible>
+  );
+}
+
+function Turn({ item }: { item: Of<"turn"> }) {
+  const { mark } = item;
+  switch (mark.phase) {
+    case "requested":
+      return (
+        <Row icon={CircleDashedIcon} at={item.at}>
+          <span className="text-muted-foreground">Turn {item.n} requested</span>
+        </Row>
+      );
+    case "started":
+      return (
+        <Row icon={PlayIcon} at={item.at}>
+          <span className="text-muted-foreground">Turn {item.n} started in the sandbox</span>
+        </Row>
+      );
+    case "resumed":
+      return (
+        <Row icon={RotateCcwIcon} tone="warning" at={item.at}>
+          <span className="text-muted-foreground">Turn {item.n} resumed by run {mark.generation}</span>
+        </Row>
+      );
+    case "ended": {
+      const ok = mark.outcome === "done";
+      return (
+        <Row icon={ok ? CheckCircle2Icon : mark.outcome === "cancelled" ? SquareIcon : XCircleIcon} tone={ok ? "success" : mark.outcome === "cancelled" ? "muted" : "destructive"} at={item.at}>
+          <span>
+            Turn {item.n} ended: {OUTCOME_TEXT[mark.outcome]}
+            {mark.costUsd !== null ? <span className="text-muted-foreground tabular-nums"> · {formatUsd(mark.costUsd)}</span> : null}
+          </span>
+        </Row>
+      );
+    }
+  }
+}
+
+export function TimelineRow({ item }: { item: TimelineItem }) {
+  switch (item.kind) {
+    case "queued":
+      return (
+        <Row icon={CircleDotIcon} at={item.at}>
+          <span className="text-muted-foreground">Queued</span>
+        </Row>
+      );
+    case "stage":
+      return (
+        <Row icon={ArrowRightIcon} tone={item.to === "failed" ? "destructive" : undefined} at={item.at}>
+          <span className="flex flex-wrap items-center gap-2">
+            <StageBadge stage={item.to} />
+            <span className="text-xs text-muted-foreground">{CAUSE_TEXT[item.cause] ?? item.cause}</span>
+          </span>
+        </Row>
+      );
+    case "stage_refused":
+      return (
+        <Row icon={AlertTriangleIcon} tone="warning" at={item.at}>
+          <span className="text-muted-foreground">
+            A move to {item.to} was refused: {item.reason}
+          </span>
+        </Row>
+      );
+    case "turn":
+      return <Turn item={item} />;
+    case "message":
+      return (
+        <Row icon={item.role === "thought" ? BrainIcon : MessageSquareIcon} at={item.at}>
+          <p className={cn("leading-relaxed whitespace-pre-wrap", item.role === "thought" && "text-muted-foreground italic")}>{item.text}</p>
+        </Row>
+      );
+    case "tool":
+      return <Tool item={item} />;
+    case "plan":
+      return (
+        <Row icon={ListChecksIcon} at={item.at}>
+          <ul className="flex flex-col gap-1">
+            {item.entries.map((entry, i) => (
+              <li key={i} className={cn("flex gap-2", entry.status === "completed" && "text-muted-foreground line-through")}>
+                <span aria-hidden className="text-muted-foreground">
+                  {entry.status === "completed" ? "✓" : entry.status === "in_progress" ? "•" : "○"}
+                </span>
+                {entry.content}
+              </li>
+            ))}
+          </ul>
+        </Row>
+      );
+    case "report":
+      return (
+        <Row icon={FlagIcon} at={item.at}>
+          <div className="flex flex-col gap-1.5 rounded-lg border bg-card px-3 py-2">
+            <span className="flex items-center gap-2">
+              <StageBadge stage={item.report.stage} />
+              <span className="text-xs text-muted-foreground">stage report</span>
+            </span>
+            {item.report.summary ? <p className="leading-relaxed">{item.report.summary}</p> : null}
+            {item.report.stage === "waiting" ? (
+              <div className="flex flex-col gap-1">
+                <p className="font-medium">{item.report.question.text}</p>
+                <ul className="flex flex-wrap gap-1.5">
+                  {item.report.question.options.map((option) => (
+                    <li key={option}>
+                      <Badge variant="secondary">{option}</Badge>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+        </Row>
+      );
+    case "pr":
+      return (
+        <Collapsible>
+          <Row icon={GitPullRequestIcon} at={item.at}>
+            <CollapsibleTrigger className="group/pr flex w-full items-center gap-2 text-left outline-none">
+              <span>
+                <span className="text-muted-foreground">PR requested: </span>
+                {item.request?.title}
+              </span>
+              <ChevronRightIcon className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 ease-out group-data-[panel-open]/pr:rotate-90" />
+            </CollapsibleTrigger>
+            <CollapsibleContent className="pt-2">{item.request?.body ? <Pre label="Body">{item.request.body}</Pre> : null}</CollapsibleContent>
+          </Row>
+        </Collapsible>
+      );
+    case "notice":
+      return (
+        <Row icon={item.level === "error" ? XCircleIcon : item.level === "warn" ? AlertTriangleIcon : InfoIcon} tone={item.level === "error" ? "destructive" : item.level === "warn" ? "warning" : "muted"} at={item.at}>
+          <span className={cn(item.level === "error" ? "text-destructive" : "text-muted-foreground")}>{item.text}</span>
+        </Row>
+      );
+  }
+}
