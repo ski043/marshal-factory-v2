@@ -1,6 +1,7 @@
 import { RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
 import { createDatabase, type Database, schema } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
+import { TASK_MAX } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -73,8 +74,10 @@ describeDb("starting a job from the New job form", () => {
     expect(turn?.state).toBe("pending");
   });
 
-  test("the form refuses an empty task and a missing submission id", () => {
+  test("the form refuses an empty task, a task claimJob would refuse, and a missing submission id", () => {
     expect(NewJobForm.safeParse({ submissionId: randomUUID(), task: "   " }).error?.issues[0]?.message).toBe("Describe the task first.");
+    expect(NewJobForm.safeParse({ submissionId: randomUUID(), task: "x".repeat(TASK_MAX + 1) }).error?.issues[0]?.message).toContain("characters or fewer");
+    expect(NewJobForm.safeParse({ submissionId: randomUUID(), task: "x".repeat(TASK_MAX) }).success).toBe(true);
     expect(NewJobForm.safeParse({ submissionId: null, task: "t" }).success).toBe(false);
   });
 });

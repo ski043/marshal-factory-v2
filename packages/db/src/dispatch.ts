@@ -1,6 +1,6 @@
 import { decideRevive, type Revive, type TaskStarter, turnStateOf, type TurnId } from "@factory/core";
 import { turnDispatched } from "@factory/events";
-import type { Db, Queryable } from "./pool";
+import type { Db } from "./pool";
 import { readStream } from "./read";
 import { append, VersionConflict } from "./store";
 import { attemptStream } from "./streams";
@@ -22,7 +22,7 @@ export async function dispatchTurn(db: Db, tasks: TaskStarter, turn: TurnId, { g
 }
 
 /** What reviveTurn would do now, without doing it: the job page shows Resume when this is a dispatch. */
-export async function revivalOf(db: Queryable, tasks: TaskStarter, turn: TurnId): Promise<Revive> {
+export async function revivalOf(db: Db, tasks: TaskStarter, turn: TurnId): Promise<Revive> {
   const progress = await loadTurnProgress(db, turn);
   let lastDispatch: { generation: number; runId: string } | null = null;
   for (const fact of await readStream(db, attemptStream(progress.job.id, progress.attempt), 0, 10_000)) {

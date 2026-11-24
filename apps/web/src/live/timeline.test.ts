@@ -72,6 +72,12 @@ describe("foldTimeline", () => {
     expect([failed.stage, failed.items.at(-1)?.kind]).toEqual(["failed", "stage"]);
   });
 
+  test.each(["failed_sandbox", "failed_start"] as const)("a turn that ends %s fails the header's turn and gets an ended row naming it", (outcome) => {
+    const view = foldFeed(EMPTY_VIEW, [...claimed(), at({ type: "turn.ended", payload: { turn_id: TURN, outcome, last_seq: 0, cost_usd: null } }, "attempt")]);
+    expect(latestTurn(view)).toMatchObject({ state: "failed", outcome });
+    expect(view.items.at(-1)).toMatchObject({ kind: "turn", mark: { phase: "ended", outcome } });
+  });
+
   test("folding the server's first page, then the live rest, gives the same view as folding it all at once", () => {
     const events = [...claimed(), part("m2", 0, "a"), at({ type: "agent.usage", payload: { session_cost_usd: 0.1, context_used: 1, context_size: 2 } }), part("m2", 1, "b")];
     const split = foldFeed(foldFeed(EMPTY_VIEW, events.slice(0, 3)), events.slice(2));

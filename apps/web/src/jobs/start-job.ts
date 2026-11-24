@@ -1,12 +1,12 @@
 import type { RepoFullName, TaskStarter } from "@factory/core";
 import { type Claimed, claimJob, type Db, reviveTurn } from "@factory/db";
-import { TEXT_MAX } from "@factory/events";
+import { TASK_MAX } from "@factory/events";
 import { z } from "zod";
 
 /** The New job form. The submission id is rendered into the form, so a second submit of the same form claims the same job. */
 export const NewJobForm = z.object({
   submissionId: z.uuid(),
-  task: z.string().trim().min(1, "Describe the task first.").max(TEXT_MAX, `Keep the task under ${TEXT_MAX} characters.`),
+  task: z.string().trim().min(1, "Describe the task first.").max(TASK_MAX, `Keep the task to ${TASK_MAX.toLocaleString("en-US")} characters or fewer.`),
 });
 export type NewJobForm = z.infer<typeof NewJobForm>;
 

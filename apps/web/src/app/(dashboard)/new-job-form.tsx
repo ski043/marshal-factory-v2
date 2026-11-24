@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { TASK_MAX } from "@factory/events";
 import { createJob } from "../../jobs/actions";
 
 export function NewJobForm({ submissionId, repo }: { submissionId: string; repo: string }) {
@@ -30,6 +31,7 @@ export function NewJobForm({ submissionId, repo }: { submissionId: string; repo:
                 name="task"
                 rows={5}
                 required
+                maxLength={TASK_MAX}
                 aria-invalid={state.error ? true : undefined}
                 placeholder="Add a /health route that returns the build's commit sha"
                 onKeyDown={(event) => {
