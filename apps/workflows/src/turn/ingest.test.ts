@@ -1,10 +1,11 @@
 import { RepoFullName } from "@factory/core";
-import { type Claimed, claimJob, createDatabase, type Database, jobKeyOf, readJob, readStream, turnHead } from "@factory/db";
+import { type Claimed, claimJob, createDatabase, type Database, type Db, jobKeyOf, readJob, readStream, schema, turnHead } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type AgentEvent, encodeLine } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { eq, sql } from "drizzle-orm";
 import { type CrashHook, noCrash } from "./crash";
 import { TurnIngester } from "./ingest";
 
@@ -27,10 +28,10 @@ describeDb("TurnIngester on Postgres", () => {
 
   const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo: RepoFullName.parse("acme/web"), claimedBy: "test" });
 
-  function ingester(c: Claimed, { after = 0, crash = noCrash }: { after?: number; crash?: CrashHook } = {}) {
+  function ingester(c: Claimed, { after = 0, crash = noCrash, db = pg.db }: { after?: number; crash?: CrashHook; db?: Db } = {}) {
     const aborts: number[] = [];
     const sink = new TurnIngester({
-      db: pg.db,
+      db,
       ctx: { job: c.job, jobKey: jobKeyOf(c.job), attempt: c.attempt, turn: c.turn },
       after,
       crash,
@@ -124,5 +125,32 @@ describeDb("TurnIngester on Postgres", () => {
     expect(sink.stop).toBeNull();
     expect(await turnHead(pg.db, c.turn)).toBe(3);
     expect((await readStream(pg.db, `turn:${c.turn}`)).map((e) => (e.payload as { text?: string }).text ?? e.type)).toEqual(["a\ufffdb", "half \ufffd", "stage.reported"]);
+  });
+
+  test("a report committed by an ingester whose transaction started first still moves the stage past the one before it", async () => {
+    const c = await claim();
+    const { promise: opened, resolve: open } = Promise.withResolvers<void>();
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const early = Object.create(pg.db) as Db;
+    early.transaction = ((work: Parameters<Db["transaction"]>[0]) =>
+      pg.db.transaction(async (tx) => {
+        await tx.execute(sql`select now()`);
+        open();
+        await gate;
+        return work(tx);
+      })) as Db["transaction"];
+    const slow = ingester(c, { db: early });
+    slow.sink.push(raw(1, report("implementing")));
+    slow.sink.push(raw(2, report("verifying")));
+    const slowDone = slow.sink.flush();
+    await opened;
+    const fast = ingester(c);
+    fast.sink.push(raw(1, report("implementing")));
+    await fast.sink.flush();
+    release();
+    await slowDone;
+    expect(slow.sink.stop).toBeNull();
+    const [job] = await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, c.job));
+    expect(job?.stage).toBe("verifying");
   });
 });

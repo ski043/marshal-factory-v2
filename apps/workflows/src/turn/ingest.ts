@@ -1,4 +1,4 @@
-import { type AttemptNumber, attemptBranch, type JobId, type TurnId } from "@factory/core";
+import { type AttemptNumber, attemptBranch, type JobId, reportMoveId, type TurnId } from "@factory/core";
 import { appendTurnLines, type Db, moveStage, type Tx, type TurnRow } from "@factory/db";
 import { LineProtocolError, type ParsedLine, parseLine } from "@factory/events";
 import type { CrashHook } from "./crash";
@@ -15,7 +15,7 @@ const MAX_UNCOMMITTED_LINES = 5_000;
 async function applyTurnEffect(tx: Tx, ctx: IngestCtx, row: TurnRow): Promise<void> {
   switch (row.event.type) {
     case "stage.reported":
-      await moveStage(tx, ctx.job, { stage: row.event.payload.stage, at: row.createdAt, eventId: `report:${ctx.turn}:${row.seq}`, branch: attemptBranch(ctx.jobKey, ctx.attempt) });
+      await moveStage(tx, ctx.job, { stage: row.event.payload.stage, at: row.createdAt, eventId: reportMoveId(ctx.turn, row.seq), branch: attemptBranch(ctx.jobKey, ctx.attempt) });
       return;
     case "session.ready":
     case "prompt.sent":

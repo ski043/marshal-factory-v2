@@ -104,7 +104,7 @@ describeDb("turn storage on Postgres", () => {
       const c = await claim();
       expect(await move(c, "implementing", at(1), "report:t:1")).toEqual({ outcome: "apply", cause: "report" });
       expect(await move(c, "implementing", at(2), "report:t:1")).toMatchObject({ outcome: "skip", reason: "already applied" });
-      expect(await move(c, "triage", new Date(0), "report:t:2")).toMatchObject({ outcome: "skip", reason: "stale" });
+      expect(await move(c, "triage", new Date(0), "report:other:2")).toMatchObject({ outcome: "skip", reason: "stale" });
       expect(await move(c, "triage", at(3), "report:t:3", 2)).toMatchObject({ outcome: "skip", reason: "earlier attempt" });
       expect(await move(c, "merged", at(4), "report:t:4")).toMatchObject({ outcome: "refuse" });
       expect(await stageEvents(c)).toEqual(["job.claimed", "job.stage_changed", "job.stage_refused"]);
