@@ -1,0 +1,53 @@
+import { RepoFullName } from "@factory/core";
+import { FakeGitHub } from "@factory/testing";
+import { beforeEach, expect, test } from "bun:test";
+import { cloneAccess, gitHubApp } from "./app";
+
+const repo = RepoFullName.parse("ski043/marshal-factory-demo");
+let github: FakeGitHub;
+
+beforeEach(() => {
+  github = new FakeGitHub();
+  github.seedRepo(repo, { "README.md": "hello\n" }, 77);
+});
+
+const app = (fetchFn = github.fetch) => gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: fetchFn });
+
+test("clone access is a read-only token for that one repo, carried in the clone URL", async () => {
+  const access = await cloneAccess(app(), repo);
+
+  expect(github.minted).toEqual([{ installation: 77, repositories: ["marshal-factory-demo"], permissions: { contents: "read", metadata: "read" } }]);
+  expect(access.cloneUrl).toBe(`https://x-access-token:${access.token}@github.com/${repo}.git`);
+  expect(access.expiresAt.getTime()).toBeGreaterThan(Date.now());
+});
+
+test("the clone token can read the repo's git data but not write it", async () => {
+  const { token } = await cloneAccess(app(), repo);
+  const headers = { authorization: `token ${token}` };
+  const read = await github.fetch(`https://api.github.com/repos/${repo}/git/ref/heads/main`, { headers });
+  const write = await github.fetch(`https://api.github.com/repos/${repo}/git/blobs`, { method: "POST", headers, body: JSON.stringify({ content: "x" }) });
+
+  expect(read.status).toBe(200);
+  expect(write.status).toBe(403);
+});
+
+test("a token GitHub grants wider than the call asked for is refused", async () => {
+  const widening: typeof github.fetch = async (url, init) => {
+    const response = await github.fetch(url, init);
+    if (!url.endsWith("/access_tokens")) return response;
+    const body = (await response.json()) as { permissions: Record<string, string> };
+    return Response.json({ ...body, permissions: { ...body.permissions, contents: "write" } }, { status: response.status });
+  };
+
+  await expect(cloneAccess(app(widening), repo)).rejects.toThrow("for the clone grant");
+});
+
+test("a repo the App is not installed on fails with GitHub's 404", async () => {
+  await expect(cloneAccess(app(), RepoFullName.parse("someone/else"))).rejects.toThrow("returned 404");
+});
+
+test("installations lists what the App is installed on, signed with the App's key", async () => {
+  expect(await app().installations()).toEqual([{ id: 77, account: { login: "ski043" } }]);
+  const forged = gitHubApp({ appId: github.appId, privateKey: new FakeGitHub().privateKey }, { fetch: github.fetch });
+  await expect(forged.installations()).rejects.toThrow("returned 401");
+});

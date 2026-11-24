@@ -1,0 +1,269 @@
+import { createHash, createVerify, generateKeyPairSync, type KeyObject } from "node:crypto";
+
+type Level = "read" | "write";
+type Permissions = Record<string, Level>;
+type Entry = { mode: string; sha: string };
+type Commit = { tree: string; parents: string[]; message: string };
+type Pull = { repo: string; number: number; head: string; base: string; title: string; body: string; state: "open" | "closed" };
+type Token = { installation: number; repositories: string[]; permissions: Permissions };
+export type FakeFile = string | { mode: "100644" | "100755" | "120000"; content: string };
+
+const APP_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write", checks: "read", metadata: "read" };
+const sha1 = (value: string | Buffer) => createHash("sha1").update(value).digest("hex");
+const gitBlobSha = (content: Buffer) => createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+const allows = (granted: Level | undefined, needed: Level) => granted === "write" || granted === needed;
+
+class Refusal extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+/** An in-memory GitHub for the App, Git Data and Pulls APIs. It checks the App JWT and each token's repo and permissions. */
+export class FakeGitHub {
+  readonly appId = "424242";
+  readonly privateKey: string;
+  private readonly publicKey: KeyObject;
+  readonly calls: { method: string; path: string }[] = [];
+  readonly minted: Token[] = [];
+  readonly installations = new Map<string, number>();
+  readonly blobs = new Map<string, Buffer>();
+  readonly trees = new Map<string, Map<string, Entry>>();
+  readonly commits = new Map<string, Commit>();
+  readonly refs = new Map<string, string>();
+  readonly pulls: Pull[] = [];
+  readonly manifestCodes = new Map<string, Record<string, unknown>>();
+  private readonly tokens = new Map<string, Token>();
+  private serial = 0;
+  now = () => Date.now();
+
+  constructor() {
+    const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+    this.privateKey = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+    this.publicKey = publicKey;
+  }
+
+  readonly fetch = async (url: string, init: RequestInit): Promise<Response> => {
+    const method = init.method ?? "GET";
+    const parsed = new URL(url);
+    this.calls.push({ method, path: parsed.pathname + parsed.search });
+    const body = typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+    const authorization = new Headers(init.headers).get("authorization") ?? "";
+    try {
+      const [status, result] = this.route(method, parsed, body, authorization);
+      return Response.json(result, { status });
+    } catch (error) {
+      if (error instanceof Refusal) return Response.json({ message: error.message }, { status: error.status });
+      throw error;
+    }
+  };
+
+  /** Writes are the calls that change GitHub: everything but GETs and token minting. */
+  writes() {
+    return this.calls.filter((call) => call.method !== "GET" && !call.path.endsWith("/access_tokens"));
+  }
+
+  seedRepo(repo: string, files: Record<string, FakeFile>, installation = 1): string {
+    this.installations.set(repo, installation);
+    const tree = this.storeTree(new Map(Object.entries(files).map(([path, file]) => [path, this.storeFile(file)])));
+    const sha = this.storeCommit({ tree, parents: [], message: "initial" });
+    this.refs.set(`${repo}#main`, sha);
+    return sha;
+  }
+
+  /** A commit someone else pushed onto a branch. */
+  pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>): string {
+    const parent = this.refs.get(`${repo}#${branch}`) ?? this.refs.get(`${repo}#main`) ?? "";
+    const tree = new Map(this.trees.get(this.commits.get(parent)?.tree ?? ""));
+    for (const [path, file] of Object.entries(files)) tree.set(path, this.storeFile(file));
+    const sha = this.storeCommit({ tree: this.storeTree(tree), parents: [parent], message: "a human commit" });
+    this.refs.set(`${repo}#${branch}`, sha);
+    return sha;
+  }
+
+  filesAt(commitSha: string): Record<string, { mode: string; content: string }> {
+    const tree = this.trees.get(this.commits.get(commitSha)?.tree ?? "") ?? new Map<string, Entry>();
+    return Object.fromEntries([...tree].map(([path, entry]) => [path, { mode: entry.mode, content: this.blobs.get(entry.sha)?.toString() ?? "" }]));
+  }
+
+  private storeFile(file: FakeFile): Entry {
+    const { mode, content } = typeof file === "string" ? { mode: "100644", content: file } : file;
+    const bytes = Buffer.from(content);
+    const sha = gitBlobSha(bytes);
+    this.blobs.set(sha, bytes);
+    return { mode, sha };
+  }
+
+  private storeTree(entries: Map<string, Entry>): string {
+    const sorted = [...entries].sort(([a], [b]) => (a < b ? -1 : 1));
+    const sha = sha1(JSON.stringify(sorted));
+    this.trees.set(sha, new Map(sorted));
+    return sha;
+  }
+
+  private storeCommit(commit: Commit): string {
+    const sha = sha1(JSON.stringify({ ...commit, serial: this.serial++ }));
+    this.commits.set(sha, commit);
+    return sha;
+  }
+
+  private route(method: string, url: URL, body: Record<string, unknown>, authorization: string): [number, unknown] {
+    const path = url.pathname.split("/").map(decodeURIComponent);
+    const at = (pattern: string) => {
+      const parts = pattern.split("/");
+      if (parts.at(-1) === "**" ? path.length < parts.length - 1 : parts.length !== path.length) return null;
+      const captured: string[] = [];
+      for (const [index, part] of parts.entries()) {
+        if (part === "**") return [...captured, path.slice(index).join("/")];
+        if (part === "*") captured.push(path[index] ?? "");
+        else if (part !== path[index]) return null;
+      }
+      return captured;
+    };
+
+    let match: string[] | null;
+    if (method === "POST" && (match = at("/app-manifests/*/conversions"))) return this.convert(match[0] ?? "");
+    if (method === "GET" && at("/app/installations")) {
+      this.verifyJwt(authorization);
+      return [200, [...new Set(this.installations.values())].map((id) => ({ id, account: { login: "ski043" } }))];
+    }
+    if (method === "POST" && (match = at("/app/installations/*/access_tokens"))) return this.mint(Number(match[0]), body, authorization);
+    if (method === "GET" && (match = at("/repos/*/*/installation"))) {
+      this.verifyJwt(authorization);
+      const id = this.installations.get(`${match[0]}/${match[1]}`);
+      if (id === undefined) throw new Refusal(404, "Not Found");
+      return [200, { id }];
+    }
+
+    const repoMatch = at("/repos/*/*/**");
+    if (!repoMatch) throw new Refusal(404, `no route for ${method} ${url.pathname}`);
+    const [owner = "", name = "", rest = ""] = repoMatch;
+    const repo = `${owner}/${name}`;
+    if (rest.startsWith("git/")) {
+      this.authorize(authorization, repo, "contents", method === "GET" ? "read" : "write");
+      return this.git(method, repo, rest.slice(4), body);
+    }
+    if (rest === "pulls") {
+      this.authorize(authorization, repo, "pull_requests", method === "GET" ? "read" : "write");
+      return this.pullsRoute(method, repo, url.searchParams, body);
+    }
+    throw new Refusal(404, `no route for ${method} ${url.pathname}`);
+  }
+
+  private convert(code: string): [number, unknown] {
+    const registration = this.manifestCodes.get(code);
+    if (!registration) throw new Refusal(404, "Not Found");
+    this.manifestCodes.delete(code);
+    return [201, registration];
+  }
+
+  private verifyJwt(authorization: string) {
+    const [header, payload, signature] = authorization.replace(/^Bearer /, "").split(".");
+    if (!header || !payload || !signature) throw new Refusal(401, "A JSON web token could not be decoded");
+    const valid = createVerify("RSA-SHA256").update(`${header}.${payload}`).verify(this.publicKey, signature, "base64url");
+    const claims = JSON.parse(Buffer.from(payload, "base64url").toString()) as { iss?: string; exp?: number; iat?: number };
+    const now = this.now() / 1000;
+    if (!valid || claims.iss !== this.appId || (claims.exp ?? 0) < now || (claims.exp ?? 0) - (claims.iat ?? 0) > 600) {
+      throw new Refusal(401, "'Expiration time' claim ('exp') is invalid or the signature does not match");
+    }
+  }
+
+  private mint(installation: number, body: Record<string, unknown>, authorization: string): [number, unknown] {
+    this.verifyJwt(authorization);
+    const permissions = (body.permissions ?? APP_PERMISSIONS) as Permissions;
+    for (const [name, level] of Object.entries(permissions)) {
+      if (!allows(APP_PERMISSIONS[name], level)) throw new Refusal(422, `The permissions requested are not granted to this installation: ${name}`);
+    }
+    const repositories = (body.repositories ?? []) as string[];
+    const token: Token = { installation, repositories, permissions: { ...permissions, metadata: "read" } };
+    const value = `ghs_fake${this.tokens.size}`;
+    this.tokens.set(value, token);
+    this.minted.push(token);
+    return [201, { token: value, expires_at: new Date(this.now() + 3_600_000).toISOString(), permissions: token.permissions }];
+  }
+
+  private authorize(authorization: string, repo: string, permission: string, level: Level) {
+    const token = this.tokens.get(authorization.replace(/^token /, ""));
+    if (!token) throw new Refusal(401, "Bad credentials");
+    const name = repo.slice(repo.indexOf("/") + 1);
+    if (!token.repositories.includes(name) || this.installations.get(repo) !== token.installation) throw new Refusal(404, "Not Found");
+    if (!allows(token.permissions[permission], level)) throw new Refusal(403, "Resource not accessible by integration");
+  }
+
+  private git(method: string, repo: string, rest: string, body: Record<string, unknown>): [number, unknown] {
+    if (method === "POST" && rest === "blobs") {
+      const bytes = Buffer.from(String(body.content), body.encoding === "base64" ? "base64" : "utf8");
+      const sha = gitBlobSha(bytes);
+      this.blobs.set(sha, bytes);
+      return [201, { sha }];
+    }
+    if (method === "POST" && rest === "trees") {
+      const base = this.trees.get(String(body.base_tree));
+      if (!base) throw new Refusal(422, "base_tree is not a tree");
+      const tree = new Map(base);
+      for (const entry of body.tree as { path: string; mode: string; sha: string | null }[]) {
+        if (entry.sha === null) tree.delete(entry.path);
+        else if (!this.blobs.has(entry.sha)) throw new Refusal(422, `blob ${entry.sha} does not exist`);
+        else tree.set(entry.path, { mode: entry.mode, sha: entry.sha });
+      }
+      return [201, { sha: this.storeTree(tree) }];
+    }
+    if (method === "POST" && rest === "commits") {
+      const commit = { tree: String(body.tree), parents: body.parents as string[], message: String(body.message) };
+      if (!this.trees.has(commit.tree) || commit.parents.some((parent) => !this.commits.has(parent))) throw new Refusal(422, "tree or parent missing");
+      return [201, { sha: this.storeCommit(commit) }];
+    }
+    if (method === "GET" && rest.startsWith("commits/")) {
+      const sha = rest.slice("commits/".length);
+      const commit = this.commits.get(sha);
+      if (!commit) throw new Refusal(404, "Not Found");
+      return [200, { sha, tree: { sha: commit.tree }, message: commit.message, parents: commit.parents.map((parent) => ({ sha: parent })) }];
+    }
+    if (method === "GET" && rest.startsWith("ref/heads/")) {
+      const branch = rest.slice("ref/heads/".length);
+      const sha = this.refs.get(`${repo}#${branch}`);
+      if (!sha) throw new Refusal(404, "Not Found");
+      return [200, { ref: `refs/heads/${branch}`, object: { sha, type: "commit" } }];
+    }
+    if (method === "POST" && rest === "refs") {
+      const branch = String(body.ref).replace(/^refs\/heads\//, "");
+      if (this.refs.has(`${repo}#${branch}`)) throw new Refusal(422, "Reference already exists");
+      this.refs.set(`${repo}#${branch}`, String(body.sha));
+      return [201, { ref: body.ref, object: { sha: body.sha, type: "commit" } }];
+    }
+    if (method === "PATCH" && rest.startsWith("refs/heads/")) {
+      const branch = rest.slice("refs/heads/".length);
+      const key = `${repo}#${branch}`;
+      const current = this.refs.get(key);
+      if (!current) throw new Refusal(422, "Reference does not exist");
+      if (body.force !== true && !this.descends(String(body.sha), current)) throw new Refusal(422, "Update is not a fast forward");
+      this.refs.set(key, String(body.sha));
+      return [200, { ref: `refs/heads/${branch}`, object: { sha: body.sha, type: "commit" } }];
+    }
+    throw new Refusal(404, `no git route for ${method} ${rest}`);
+  }
+
+  private descends(sha: string, ancestor: string): boolean {
+    if (sha === ancestor) return true;
+    return (this.commits.get(sha)?.parents ?? []).some((parent) => this.descends(parent, ancestor));
+  }
+
+  private pullsRoute(method: string, repo: string, query: URLSearchParams, body: Record<string, unknown>): [number, unknown] {
+    const view = (pull: Pull) => ({ number: pull.number, html_url: `https://github.com/${repo}/pull/${pull.number}`, title: pull.title });
+    if (method === "GET") {
+      const head = query.get("head")?.split(":")[1];
+      const base = query.get("base");
+      const state = query.get("state") ?? "open";
+      return [200, this.pulls.filter((p) => p.repo === repo && (!head || p.head === head) && (!base || p.base === base) && p.state === state).map(view)];
+    }
+    const head = String(body.head);
+    if (!this.refs.has(`${repo}#${head}`)) throw new Refusal(422, "head does not exist");
+    if (this.pulls.some((p) => p.repo === repo && p.head === head && p.state === "open")) throw new Refusal(422, "A pull request already exists");
+    const pull: Pull = { repo, number: this.pulls.length + 1, head, base: String(body.base), title: String(body.title), body: String(body.body), state: "open" };
+    this.pulls.push(pull);
+    return [201, view(pull)];
+  }
+}
