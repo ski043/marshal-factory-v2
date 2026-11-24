@@ -15,7 +15,8 @@ export interface Database {
 }
 
 export function createDatabase(connectionString: string, max = 5): Database {
-  const pool = new pg.Pool({ connectionString, max, connectionTimeoutMillis: 10_000 });
+  // A forgotten open transaction would hold back readJob's xmin gate for every reader.
+  const pool = new pg.Pool({ connectionString, max, connectionTimeoutMillis: 10_000, idle_in_transaction_session_timeout: 30_000 });
   pool.on("error", (error) => console.error(JSON.stringify({ level: "warn", msg: "idle database connection failed", error: error.message })));
   return { db: drizzle({ client: pool, schema }), pool, end: () => pool.end() };
 }

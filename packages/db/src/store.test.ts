@@ -1,6 +1,6 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), tests/db-postgres.test.ts@21ce196
 import { AttemptNumber, JobId, jobId } from "@factory/core";
-import { attemptStarted, defineEvent, deliveryRecorded, jobClaimed } from "@factory/events";
+import { attemptStarted, defineEvent, deliveryRecorded, jobClaimed, jobStageChanged, sessionReady, turnEnded } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -12,6 +12,7 @@ import { JOB_START, readJob, readStream } from "./read";
 import { events } from "./schema";
 import { append, MAX_PAYLOAD_BYTES, VersionConflict, type NewEvent } from "./store";
 import { attemptStream, DeliveryId, deliveryStream, InvalidStream, jobStream } from "./streams";
+import pgModule from "pg";
 
 const noted = defineEvent("delivery", "test.noted", 1, z.strictObject({ text: z.string() }));
 const delivery = (verdict: string, over: Partial<NewEvent> = {}): NewEvent => ({ type: deliveryRecorded, source: "test", payload: { event: "issues.labeled", verdict }, ...over });
@@ -92,9 +93,11 @@ describeDb("event log on Postgres", () => {
     const again = await pg.db.transaction((tx) => append(tx, stream, [{ ...once, payload: { event: "issues.labeled", verdict: "different" } }]));
     const retried = await pg.db.transaction((tx) => append(tx, stream, [once], { expectedVersion: 0 }));
 
-    expect(again, "a plain repeat returns the original").toEqual([original!]);
-    expect(retried, "a retry with its old expected version returns the original instead of a conflict").toEqual([original!]);
-    expect(await readStream(pg.db, stream), "the stream holds one event").toEqual([original!]);
+    expect(original?.inserted, "the first append inserts").toBe(true);
+    expect(again, "a plain repeat returns the original, not inserted").toEqual([{ ...original!, inserted: false }]);
+    expect(retried, "a retry with its old expected version returns the original instead of a conflict").toEqual([{ ...original!, inserted: false }]);
+    const { inserted: _, ...stored } = original!;
+    expect(await readStream(pg.db, stream), "the stream holds one event").toEqual([stored]);
   });
 
   test("an idempotency key that names another stream's event is refused", async () => {
@@ -165,6 +168,47 @@ describeDb("event log on Postgres", () => {
     expect(read.map((event) => (event.payload as { verdict: string }).verdict)).toEqual(["late", "early"]);
     expect(read[0]!.seq).toBeLessThan(read[1]!.seq);
     expect(await readJob(pg.db, job, read[1]!), "a reader resuming from its cursor sees nothing twice").toEqual([]);
+  });
+
+  test("refuses a turn stream and names its one writer", async () => {
+    const line = { type: sessionReady, source: "test", payload: { harness: "claude", harness_version: "1", session_id: "s", resumed: false, mode: "m" } };
+    await expect(pg.db.transaction((tx) => append(tx, "turn:turn_x", [line]))).rejects.toThrow(/only appendTurnLines writes it/);
+  });
+
+  test("refuses the lifecycle and stage events that have one writer each", async () => {
+    const job = newJob();
+    const ended = { type: turnEnded, source: "test", payload: { turn_id: "turn_x", outcome: "done", last_seq: 1, cost_usd: null } };
+    const moved = { type: jobStageChanged, source: "test", payload: { from: "queued", to: "triage", cause: "report", move_id: "m", at: new Date().toISOString() } };
+    await expect(pg.db.transaction((tx) => append(tx, attemptStream(job, AttemptNumber.parse(1)), [ended]))).rejects.toThrow(/written only by recordTurnFact/);
+    await expect(pg.db.transaction((tx) => append(tx, jobStream(job), [moved]))).rejects.toThrow(/written only by moveStage/);
+  });
+
+  test("refuses an event on the wrong kind of stream", async () => {
+    await expect(pg.db.transaction((tx) => append(tx, jobStream(newJob()), [delivery("x")]))).rejects.toThrow(/belongs on a delivery stream/);
+  });
+
+  test("notifies events once per job for a committed batch, and never for a rolled-back one", async () => {
+    const listener = new pgModule.Client({ connectionString: database.url });
+    await listener.connect();
+    const heard: string[] = [];
+    listener.on("notification", (n) => heard.push(n.payload ?? ""));
+    await listener.query("listen events");
+    try {
+      const job = newJob();
+      const rolledBack = newJob();
+      await pg.db.transaction((tx) => append(tx, newDeliveryStream(), Array.from({ length: 50 }, (_, i) => delivery(`v${i}`, { job }))));
+      await pg.db
+        .transaction(async (tx) => {
+          await append(tx, newDeliveryStream(), [delivery("doomed", { job: rolledBack })]);
+          throw new Error("rolled back");
+        })
+        .catch(() => {});
+      await pg.db.transaction((tx) => append(tx, newDeliveryStream(), [delivery("unattached")]));
+      await Bun.sleep(200);
+      expect(heard).toEqual([job]);
+    } finally {
+      await listener.end();
+    }
   });
 
   test("applies each migration once when two processes start at once", async () => {

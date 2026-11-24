@@ -1,4 +1,4 @@
-import { AttemptNumber, decideStage, factoryEventId, type JobId, jobId, type StageMove } from "@factory/core";
+import { AttemptNumber, factoryEventId, type JobId, jobId, type StageMove } from "@factory/core";
 import { attemptStarted, jobClaimed, jobStageChanged } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -8,8 +8,9 @@ import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
 import { ProjectionError, rebuild } from "./projections";
 import { readStream } from "./read";
+import { moveStage as moveJobStage } from "./stage";
 import { jobs } from "./schema";
-import { append, VersionConflict } from "./store";
+import { append, insertEvents, VersionConflict } from "./store";
 import { attemptStream, jobStream } from "./streams";
 
 const source = "test";
@@ -35,22 +36,7 @@ describeDb("jobs projection", () => {
 
   const startAttempt = (tx: Tx, id: JobId, n: number) => append(tx, attemptStream(id, AttemptNumber.parse(n)), [{ type: attemptStarted, source, payload: {} }], { expectedVersion: 0 });
 
-  async function moveStage(id: JobId, move: StageMove) {
-    return pg.db.transaction(async (tx) => {
-      const [current] = await tx.select().from(jobs).where(eq(jobs.id, id));
-      if (!current) throw new Error(`no job ${id}`);
-      const verdict = decideStage(current, move);
-      if (verdict.outcome !== "apply") return verdict;
-      const version = (await readStream(tx, jobStream(id))).length;
-      await append(
-        tx,
-        jobStream(id),
-        [{ type: jobStageChanged, source, payload: { from: current.stage, to: move.stage, cause: verdict.cause, move_id: move.eventId, at: move.at.toISOString() } }],
-        { expectedVersion: version },
-      );
-      return verdict;
-    });
-  }
+  const moveStage = (id: JobId, move: StageMove) => pg.db.transaction((tx) => moveJobStage(tx, id, move));
 
   test("a claim, an attempt and applied stage moves build the job's row", async () => {
     const id = newJob();
@@ -76,7 +62,7 @@ describeDb("jobs projection", () => {
     expect(await row(id)).toMatchObject({ stage: "triage", stageAt: at, stageEventId: "report-1" });
   });
 
-  test("a move decideStage refuses or skips appends nothing and leaves the row", async () => {
+  test("a move decideStage refuses or skips leaves the row; only the refusal is recorded", async () => {
     const id = newJob();
     await pg.db.transaction((tx) => claim(tx, id));
     const before = (await row(id))!;
@@ -85,7 +71,7 @@ describeDb("jobs projection", () => {
     expect(await moveStage(id, { stage: "merged", at: later, eventId: "report-1" })).toMatchObject({ outcome: "refuse" });
     expect(await moveStage(id, { stage: "triage", at: new Date(0), eventId: "report-2" })).toMatchObject({ outcome: "skip", reason: "stale" });
     expect(await row(id)).toEqual(before);
-    expect((await readStream(pg.db, jobStream(id))).map((e) => e.type)).toEqual(["job.claimed"]);
+    expect((await readStream(pg.db, jobStream(id))).map((e) => e.type)).toEqual(["job.claimed", "job.stage_refused"]);
   });
 
   test("a factory cause applies through the same path", async () => {
@@ -105,7 +91,7 @@ describeDb("jobs projection", () => {
   test("a failing projection leaves neither the event nor a row", async () => {
     const id = newJob();
     const orphan = pg.db.transaction((tx) =>
-      append(tx, jobStream(id), [{ type: jobStageChanged, source, payload: { from: "queued", to: "triage", cause: "report", move_id: "r", at: new Date().toISOString() } }]),
+      insertEvents(tx, jobStream(id), [{ type: jobStageChanged, source, payload: { from: "queued", to: "triage", cause: "report", move_id: "r", at: new Date().toISOString() } }]),
     );
     await expect(orphan, "a stage change for a job never claimed").rejects.toBeInstanceOf(ProjectionError);
     await expect(pg.db.transaction((tx) => startAttempt(tx, id, 1)), "an attempt for a job never claimed").rejects.toBeInstanceOf(ProjectionError);
