@@ -6,6 +6,7 @@ export * from "./ids";
 export * from "./merge-decision";
 export * from "./recipe";
 export * from "./screenshots";
+export * from "./sign-in";
 export * from "./stages";
 export * from "./trusted-checks";
 export * from "./turns";
