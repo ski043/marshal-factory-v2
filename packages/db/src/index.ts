@@ -1,5 +1,5 @@
 export * from "./catalog";
-export { migrate } from "./migrate";
+export { migrationCount } from "./migrations";
 export { createDatabase, type Database, type Db, type Queryable, type Tx } from "./pool";
 export { type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projections";
 export { JOB_START, type JobCursor, type LogEvent, readJob, readStream } from "./read";
