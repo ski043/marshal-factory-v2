@@ -82,12 +82,12 @@ export function useJobFeed(job: string, initial: JobView): { view: JobView; stat
         source?.close();
         void signedOut(url).then((out) => {
           if (unmounted) return;
-          if (!out) {
-            timer = setTimeout(connect, BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)]);
+          if (out) {
+            setStatus("signed_out");
+            window.location.assign("/sign-in");
             return;
           }
-          setStatus("signed_out");
-          window.location.assign("/sign-in");
+          timer = setTimeout(connect, BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)]);
         });
       };
     };

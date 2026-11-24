@@ -18,8 +18,6 @@ const decoded = (param: string) => {
   }
 };
 
-// A session can end or lose the owner while its stream stays open. The stream closes then, and
-// EventSource's reconnect gets the 401.
 function whileOwner(request: Request, isOwner: StreamDeps["isOwner"], everyMs: number): AbortSignal {
   const revoked = new AbortController();
   const timer = setInterval(() => {

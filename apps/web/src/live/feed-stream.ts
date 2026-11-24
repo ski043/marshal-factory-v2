@@ -65,8 +65,7 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
 
       (async () => {
         let cursor = after;
-        // The catch-up read can be held back like a read after a wake: the job page may render while an older transaction hides its first events.
-        let afterWake = true;
+        let rereadIfEmpty = true;
         let reread = 0;
         while (!stop.signal.aborted) {
           woken = false;
@@ -75,12 +74,12 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
           cursor = page.cursor;
           if (page.events.length >= pageSize) continue;
           if (woken) {
-            afterWake = true;
+            rereadIfEmpty = true;
             reread = 0;
             continue;
           }
           const gap = gaps[reread];
-          if (page.events.length === 0 && afterWake && gap !== undefined) {
+          if (page.events.length === 0 && rereadIfEmpty && gap !== undefined) {
             reread++;
             await pause(gap);
             if (woken) reread = 0;
@@ -88,7 +87,7 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
           }
           reread = 0;
           await pause(timing.pollMs);
-          afterWake = woken;
+          rereadIfEmpty = woken;
         }
       })()
         .catch((error: unknown) => console.error(JSON.stringify({ level: "warn", component: "feed", msg: "feed read failed; the client reconnects", error: String(error) })))
