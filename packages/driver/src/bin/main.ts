@@ -107,10 +107,12 @@ async function run(paths: TurnPaths): Promise<void> {
 function harnessProfile(): HarnessProfile {
   const command = process.env.FACTORY_AGENT_COMMAND;
   const user = process.env.FACTORY_AGENT_USER;
+  const cancelGrace = process.env.FACTORY_CANCEL_GRACE_MS;
   return {
     ...CLAUDE,
     ...(command ? { command: JSON.parse(command) as string[] } : {}),
     ...(user === undefined ? {} : { user: user === "" ? null : user }),
+    ...(cancelGrace ? { cancelGraceMs: Number(cancelGrace) } : {}),
   };
 }
 

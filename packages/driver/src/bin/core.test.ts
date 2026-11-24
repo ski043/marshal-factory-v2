@@ -1,4 +1,4 @@
-import { TurnId } from "@factory/core";
+import { outcomeOf, TurnId } from "@factory/core";
 import { type AgentEvent, parseLine } from "@factory/events";
 import { readAcpFixture } from "@factory/testing";
 import { describe, expect, test } from "bun:test";
@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { DRIVER_PROTOCOL, type TurnInput } from "../protocol";
 import { classify } from "./acp";
 import { CLAUDE } from "./claude";
-import { type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, KILL_AFTER_MS, lineDelta, type McpServer } from "./core";
+import { type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, lineDelta, type McpServer } from "./core";
 import { fileURLToPath } from "node:url";
 
 const FIXTURES = fileURLToPath(new URL("../../../testing/fixtures/acp/", import.meta.url));
@@ -181,12 +181,31 @@ describe("driverStep lifecycle", () => {
     const h = new Harness().prompting();
     const stop = h.feed({ kind: "control", message: { type: "stop", control_id: "deadline", reason: "deadline" }, now: 1_000 });
     expect(stop).toContainEqual({ kind: "acp.notify", method: "session/cancel", params: { sessionId: "s1" } });
-    expect(h.feed({ kind: "tick", now: 1_000 + KILL_AFTER_MS - 1 })).toEqual([]);
-    const late = h.feed({ kind: "tick", now: 1_000 + KILL_AFTER_MS });
+    expect(h.feed({ kind: "tick", now: 1_000 + CLAUDE.cancelGraceMs - 1 })).toEqual([]);
+    const late = h.feed({ kind: "tick", now: 1_000 + CLAUDE.cancelGraceMs });
     expect(late.map((o) => o.kind)).toEqual(["killAgent", "emit", "exit"]);
     expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: "deadline" } });
     expect(h.events.filter((e) => e.type === "prompt.sent")).toHaveLength(1);
     expect(h.feed(chunk("too late"), { kind: "acp.response", request: 3, result: { stopReason: "cancelled" } })).toEqual([]);
+  });
+
+  test.each([
+    ["deadline", "stopped_deadline"],
+    ["job-stop-1", "cancelled"],
+  ] as const)("an agent that exits after stop %s ends the turn stopped by that control, not as a crash", (controlId, outcome) => {
+    const h = new Harness().prompting();
+    h.feed({ kind: "control", message: { type: "stop", control_id: controlId, reason: controlId === "deadline" ? "deadline" : "job_stopped" }, now: 0 });
+    h.feed({ kind: "agent.exit", code: null, signal: "SIGKILL" });
+    const finished = h.events.at(-1);
+    expect(finished).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: controlId, error: null } });
+    if (finished?.type !== "driver.finished") throw new Error("no driver.finished");
+    expect(outcomeOf({ stop: finished.payload.stop, stoppedBy: finished.payload.stopped_by })).toBe(outcome);
+  });
+
+  test("an agent that exits mid-prompt without a stop ends the turn agent_exited", () => {
+    const h = new Harness().prompting();
+    h.feed({ kind: "agent.exit", code: 1, signal: null });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "agent_exited", stopped_by: null, error: "agent exited (code 1)" } });
   });
 
   test("a prompt that resolves cancelled after a stop ends stopped by that control", () => {

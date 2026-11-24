@@ -15,7 +15,6 @@ export interface McpServer {
 }
 
 export const FLUSH_AFTER_MS = 1_000;
-export const KILL_AFTER_MS = 30_000;
 
 type Phase =
   | { kind: "booting" }
@@ -138,7 +137,7 @@ class Step {
       case "control.rejected":
         return this.notice("warn", "control_rejected", `control/${input.name}: ${input.error}`);
       case "agent.exit":
-        return this.finish("agent_exited", null, NO_TOKENS, `agent exited (${input.signal ? `signal ${input.signal}` : `code ${input.code}`})`);
+        return this.agentExit(input.code, input.signal);
       case "tick":
         return this.tick(input.now);
     }
@@ -283,12 +282,18 @@ class Step {
     this.state = { ...this.state, open: { ...open, part, since, unflushed: buffered } };
   }
 
+  private agentExit(code: number | null, signal: string | null) {
+    const { phase } = this.state;
+    if (phase.kind === "cancelling") return this.finish("stopped", phase.controlId, NO_TOKENS, null);
+    this.finish("agent_exited", null, NO_TOKENS, `agent exited (${signal ? `signal ${signal}` : `code ${code}`})`);
+  }
+
   private tick(now: number) {
     const { open, phase } = this.state;
     if (open && open.unflushed !== "" && now - open.since >= FLUSH_AFTER_MS) this.flushPart();
     if (phase.kind === "cancelling" && now >= phase.killAt) {
       this.out.push({ kind: "killAgent" });
-      this.finish("stopped", phase.controlId, NO_TOKENS, "the agent did not stop within 30 s of session/cancel");
+      this.finish("stopped", phase.controlId, NO_TOKENS, `the agent did not stop within ${this.turn.profile.cancelGraceMs / 1000} s of session/cancel`);
     }
   }
 
@@ -419,7 +424,7 @@ class Step {
           return this.finish("stopped", message.control_id, NO_TOKENS, null);
         }
         this.out.push({ kind: "acp.notify", method: "session/cancel", params: { sessionId: phase.sessionId } });
-        return this.setPhase({ kind: "cancelling", sessionId: phase.sessionId, request: phase.request, controlId: message.control_id, killAt: now + KILL_AFTER_MS });
+        return this.setPhase({ kind: "cancelling", sessionId: phase.sessionId, request: phase.request, controlId: message.control_id, killAt: now + this.turn.profile.cancelGraceMs });
       }
       case "cancel":
       case "steer":
