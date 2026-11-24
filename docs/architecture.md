@@ -75,7 +75,7 @@ The main tables only. Column-level detail lives in `packages/db/schema.ts`. Ids 
 
 | Table | Purpose | Key columns |
 |---|---|---|
-| `users`, `sessions`, `accounts`, `passkeys` | Better Auth | Better Auth's own schema, plus `role` (`owner` or `member`) |
+| `users`, `sessions`, `accounts`, `verifications`, `passkeys` | Better Auth | Better Auth's own schema, plus `github_login` and `role` (`owner` or `member`) |
 | `invites` | Member invitations | `github_login` or `email`, `role`, `expires_at`, `accepted_by` |
 | `repos` | Repos the factory works in | `full_name`, `default_branch`, `enabled`, `autonomy` (`off`, `trial` or `auto`, default `auto`), `require_bugbot`, `default_harness`, `default_model`, `onboarding_state`, `recipe_hash`, `warm_snapshot_id`, `snapshot_state` |
 | `repo_secrets` | Secrets the recipe's checks need | `repo`, `name`, `ciphertext` |
@@ -276,6 +276,7 @@ Encryption: AES-256-GCM with `FACTORY_ENCRYPTION_KEY`, which the Blueprint gener
 - **Agent requests are checked.** `request_pr` can only push `factory/<KEY>[-aN]` for the job's own repo. The branch name, base and repo come from the job row, never from the agent's payload.
 - **Webhooks:** signature verified, dedupe by delivery id, replay window enforced.
 - **Auth:** owner and member checks live in one server-side guard used by every action and route (V1's `isOwner`, generalized). Passkeys are available to every user.
+- **Who may sign in:** `decideSignIn()` in `core` decides from the GitHub login GitHub just returned. It runs in Better Auth's `user.validateUserInfo`, which gates creating, linking and signing in a user, so a refused account leaves no user and no session. Until invites exist, only the login in `FACTORY_OWNER_GITHUB_LOGIN` (any case) is allowed, and an unset value refuses everyone. The OAuth scopes are `read:user` and `user:email`; repo access comes from the GitHub App.
 
 ## 10. Deployment (`render.yaml` sketch)
 
@@ -300,6 +301,14 @@ services:
         generateValue: true
       - key: BETTER_AUTH_SECRET
         generateValue: true
+      - key: BETTER_AUTH_URL       # the public URL; OAuth callbacks go to <it>/api/auth/callback/github
+        value: https://factory-web-a78w.onrender.com
+      - key: GITHUB_CLIENT_ID      # the GitHub OAuth app used for sign-in only
+        sync: false
+      - key: GITHUB_CLIENT_SECRET
+        sync: false
+      - key: FACTORY_OWNER_GITHUB_LOGIN
+        sync: false
       - fromGroup: factory-shared
 
   - type: workflow
