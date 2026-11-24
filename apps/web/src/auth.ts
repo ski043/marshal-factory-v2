@@ -1,8 +1,9 @@
-import { decideSignIn, describeRefusal } from "@factory/core";
+import { decideSignIn, describeRefusal, type GitHubAccount, type OwnerBinding, type SignInDecision } from "@factory/core";
 import { type Db, schema } from "@factory/db";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
+import { sql } from "drizzle-orm";
 import { db } from "./services";
 
 const REQUIRED = ["BETTER_AUTH_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"] as const;
@@ -28,6 +29,44 @@ export function authConfig(env: Record<string, string | undefined>): AuthConfig 
   };
 }
 
+const BIND_ATTEMPTS = 3;
+
+export type OwnerDecision = Exclude<SignInDecision, { kind: "bind" }>;
+
+/** Decides against the current binding and writes the binding the decision asks for. A write that loses to a concurrent one reads the winner and decides again. */
+export async function authorizeOwner(database: Db, ownerLogin: string | undefined, account: GitHubAccount): Promise<OwnerDecision> {
+  for (let attempt = 1; ; attempt++) {
+    const [binding = null] = await database
+      .select({ githubId: schema.ownerBinding.githubId, githubLogin: schema.ownerBinding.githubLogin })
+      .from(schema.ownerBinding);
+    const decision = decideSignIn({ account, ownerLogin, binding });
+    if (decision.kind !== "bind") return decision;
+    if (await replaceBinding(database, binding, decision.binding)) return { kind: "allow", role: decision.role };
+    if (attempt === BIND_ATTEMPTS) throw new Error("The owner binding kept changing while signing in.");
+  }
+}
+
+/** Writes `next` only if the row still holds `current`, so a concurrent bind is never overwritten. */
+async function replaceBinding(database: Db, current: OwnerBinding | null, next: OwnerBinding): Promise<boolean> {
+  const t = schema.ownerBinding;
+  const written = await database
+    .insert(t)
+    .values(next)
+    .onConflictDoUpdate({
+      target: t.singleton,
+      set: { ...next, boundAt: sql`now()` },
+      setWhere: current ? sql`${t.githubId} = ${current.githubId} and ${t.githubLogin} = ${current.githubLogin}` : sql`false`,
+    })
+    .returning({ githubId: t.githubId });
+  return written.length > 0;
+}
+
+function githubAccount(profile: Record<string, unknown> | undefined): GitHubAccount | null {
+  const id = profile?.id;
+  const login = profile?.login;
+  return (typeof id === "number" || typeof id === "string") && typeof login === "string" ? { id: String(id), login } : null;
+}
+
 export function createAuth(config: AuthConfig, database: Db) {
   return betterAuth({
     secret: config.secret,
@@ -39,11 +78,11 @@ export function createAuth(config: AuthConfig, database: Db) {
     user: {
       additionalFields: { githubLogin: { type: "string", required: true } },
       // Gates creating, linking and signing in a user, so a refusal leaves no user and no session behind.
-      validateUserInfo: ({ source }) => {
-        const login = source.oauth?.providerId === "github" ? source.oauth.profile?.login : undefined;
-        const decision = decideSignIn({ githubLogin: typeof login === "string" ? login : "", ownerLogin: config.ownerLogin });
+      validateUserInfo: async ({ source }) => {
+        const account = (source.oauth?.providerId === "github" ? githubAccount(source.oauth.profile) : null) ?? { id: "", login: "" };
+        const decision = await authorizeOwner(database, config.ownerLogin, account);
         if (decision.kind === "allow") return;
-        console.warn(JSON.stringify({ level: "warn", msg: "sign-in refused", reason: decision.refusal.reason, githubLogin: login }));
+        console.warn(JSON.stringify({ level: "warn", msg: "sign-in refused", reason: decision.refusal.reason, githubId: account.id, githubLogin: account.login }));
         return { error: decision.refusal.reason, errorDescription: describeRefusal(decision.refusal) };
       },
     },

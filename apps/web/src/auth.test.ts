@@ -2,7 +2,7 @@ import { migrate } from "@factory/db/migrate";
 import { createDatabase, type Database, schema } from "@factory/db";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { type Auth, authConfig, type AuthConfig, createAuth } from "./auth";
+import { type Auth, authConfig, type AuthConfig, authorizeOwner, createAuth } from "./auth";
 
 const BASE = "http://factory.test";
 const CONFIG: AuthConfig = {
@@ -12,17 +12,14 @@ const CONFIG: AuthConfig = {
   ownerLogin: "Octocat",
 };
 
-const GITHUB_USERS = {
-  octocat: { id: 583231, login: "octocat", name: "The Octocat", email: "octocat@example.com", avatar_url: "https://avatars.example/octocat" },
-  hubot: { id: 480938, login: "hubot", name: "Hubot", email: "hubot@example.com", avatar_url: "https://avatars.example/hubot" },
-};
-type GitHubUser = keyof typeof GITHUB_USERS;
+type GitHubProfile = { id: number; login: string; name: string; email: string; avatar_url: string };
+const OCTOCAT: GitHubProfile = { id: 583231, login: "octocat", name: "The Octocat", email: "octocat@example.com", avatar_url: "https://avatars.example/octocat" };
+const HUBOT: GitHubProfile = { id: 480938, login: "hubot", name: "Hubot", email: "hubot@example.com", avatar_url: "https://avatars.example/hubot" };
 
-function fakeGitHub(as: GitHubUser) {
+function fakeGitHub(profile: GitHubProfile) {
   const realFetch = globalThis.fetch;
-  const profile = GITHUB_USERS[as];
   const routes: Record<string, () => unknown> = {
-    "https://github.com/login/oauth/access_token": () => ({ access_token: `token-${as}`, token_type: "bearer", scope: "read:user,user:email" }),
+    "https://github.com/login/oauth/access_token": () => ({ access_token: `token-${profile.id}`, token_type: "bearer", scope: "read:user,user:email" }),
     "https://api.github.com/user": () => profile,
     "https://api.github.com/user/emails": () => [{ email: profile.email, primary: true, verified: true }],
   };
@@ -39,8 +36,8 @@ function fakeGitHub(as: GitHubUser) {
 
 const cookiesOf = (response: Response) => response.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
 
-async function signIn(auth: Auth, as: GitHubUser, base = BASE) {
-  const restore = fakeGitHub(as);
+async function signIn(auth: Auth, profile: GitHubProfile, base = BASE) {
+  const restore = fakeGitHub(profile);
   try {
     const start = await auth.handler(
       new Request(`${base}/api/auth/sign-in/social`, {
@@ -52,7 +49,7 @@ async function signIn(auth: Auth, as: GitHubUser, base = BASE) {
     const { url } = (await start.json()) as { url: string };
     const state = new URL(url).searchParams.get("state") ?? "";
     const callback = await auth.handler(
-      new Request(`${base}/api/auth/callback/github?code=code-${as}&state=${encodeURIComponent(state)}`, { headers: { cookie: cookiesOf(start) } }),
+      new Request(`${base}/api/auth/callback/github?code=code-${profile.id}&state=${encodeURIComponent(state)}`, { headers: { cookie: cookiesOf(start) } }),
     );
     return { authorizeUrl: new URL(url), callback, cookie: cookiesOf(callback) };
   } finally {
@@ -88,6 +85,8 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
   let database: TestDatabase;
   let pg: Database;
   const counts = async () => ({ users: (await pg.db.select().from(schema.users)).length, sessions: (await pg.db.select().from(schema.sessions)).length });
+  const binding = async () => pg.db.select({ githubId: schema.ownerBinding.githubId, githubLogin: schema.ownerBinding.githubLogin }).from(schema.ownerBinding);
+  const errorOf = (callback: Response) => new URL(callback.headers.get("location") ?? "", BASE).searchParams.get("error");
 
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
@@ -95,6 +94,7 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
   });
   afterEach(async () => {
     await pg.db.delete(schema.users);
+    await pg.db.delete(schema.ownerBinding);
   });
   afterAll(async () => {
     await pg?.end();
@@ -102,7 +102,7 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
   });
 
   test("asks GitHub for the login scopes only, with our client id and callback", async () => {
-    const { authorizeUrl } = await signIn(createAuth(CONFIG, pg.db), "octocat");
+    const { authorizeUrl } = await signIn(createAuth(CONFIG, pg.db), OCTOCAT);
     expect(authorizeUrl.origin + authorizeUrl.pathname).toBe("https://github.com/login/oauth/authorize");
     expect(authorizeUrl.searchParams.get("client_id")).toBe("dummy-client-id");
     expect(authorizeUrl.searchParams.get("scope")).toBe("read:user user:email");
@@ -113,13 +113,13 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
     ["BETTER_AUTH_URL when both are set", { BETTER_AUTH_URL: CUSTOM_URL, RENDER_EXTERNAL_URL: RENDER_URL }, CUSTOM_URL],
     ["RENDER_EXTERNAL_URL when BETTER_AUTH_URL is unset", { RENDER_EXTERNAL_URL: RENDER_URL }, RENDER_URL],
   ])("sends GitHub back to %s", async (_, urls, base) => {
-    const { authorizeUrl } = await signIn(createAuth(authConfig({ ...ENV, ...urls }), pg.db), "octocat", base);
+    const { authorizeUrl } = await signIn(createAuth(authConfig({ ...ENV, ...urls }), pg.db), OCTOCAT, base);
     expect(authorizeUrl.searchParams.get("redirect_uri")).toBe(`${base}/api/auth/callback/github`);
   });
 
   test("the owner gets a session that knows their GitHub login, whatever its case", async () => {
     const auth = createAuth(CONFIG, pg.db);
-    const { callback, cookie } = await signIn(auth, "octocat");
+    const { callback, cookie } = await signIn(auth, OCTOCAT);
     expect(callback.status).toBe(302);
     expect(callback.headers.get("location")).toBe("/");
     const session = await auth.api.getSession({ headers: new Headers({ cookie }) });
@@ -129,7 +129,7 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
 
   test("the signed-in user cannot rewrite the GitHub login the dashboard shows", async () => {
     const auth = createAuth(CONFIG, pg.db);
-    const { cookie } = await signIn(auth, "octocat");
+    const { cookie } = await signIn(auth, OCTOCAT);
     const update = await auth.handler(
       new Request(`${BASE}/api/auth/update-user`, {
         method: "POST",
@@ -142,7 +142,7 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
   });
 
   test("another GitHub account is sent to the refusal page and leaves no user or session", async () => {
-    const { callback, cookie } = await signIn(createAuth(CONFIG, pg.db), "hubot");
+    const { callback, cookie } = await signIn(createAuth(CONFIG, pg.db), HUBOT);
     const location = new URL(callback.headers.get("location") ?? "", BASE);
     expect(location.pathname).toBe("/sign-in/error");
     expect(location.searchParams.get("error")).toBe("not_invited");
@@ -151,15 +151,61 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
   });
 
   test("a former owner is refused once the owner login changes", async () => {
-    await signIn(createAuth(CONFIG, pg.db), "octocat");
-    const { callback } = await signIn(createAuth({ ...CONFIG, ownerLogin: "hubot" }, pg.db), "octocat");
+    await signIn(createAuth(CONFIG, pg.db), OCTOCAT);
+    const { callback } = await signIn(createAuth({ ...CONFIG, ownerLogin: "hubot" }, pg.db), OCTOCAT);
     expect(new URL(callback.headers.get("location") ?? "", BASE).searchParams.get("error")).toBe("not_invited");
     expect(await counts()).toEqual({ users: 1, sessions: 1 });
   });
 
   test("with no owner configured, even the would-be owner is refused with that reason", async () => {
-    const { callback } = await signIn(createAuth({ ...CONFIG, ownerLogin: undefined }, pg.db), "octocat");
+    const { callback } = await signIn(createAuth({ ...CONFIG, ownerLogin: undefined }, pg.db), OCTOCAT);
     expect(new URL(callback.headers.get("location") ?? "", BASE).searchParams.get("error")).toBe("owner_not_configured");
     expect(await counts()).toEqual({ users: 0, sessions: 0 });
+  });
+
+  test("the owner's first sign-in binds the owner login to their GitHub id", async () => {
+    await signIn(createAuth(CONFIG, pg.db), OCTOCAT);
+    expect(await binding()).toEqual([{ githubId: "583231", githubLogin: "octocat" }]);
+    expect(await pg.db.select({ accountId: schema.accounts.accountId }).from(schema.accounts)).toEqual([{ accountId: "583231" }]);
+  });
+
+  test("a released owner login, now held by another GitHub account, is refused and leaves no new user or session", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    await signIn(auth, OCTOCAT);
+    const squatter = { id: 999_999, login: "octocat", name: "Not the Octocat", email: "squatter@example.com", avatar_url: "https://avatars.example/squatter" };
+    const { callback, cookie } = await signIn(auth, squatter);
+    expect(errorOf(callback)).toBe("owner_account_mismatch");
+    expect(cookie).not.toContain("session_token");
+    expect(await counts()).toEqual({ users: 1, sessions: 1 });
+    expect(await binding()).toEqual([{ githubId: "583231", githubLogin: "octocat" }]);
+  });
+
+  test("an owner who renames on GitHub is refused until the operator follows, then keeps the same binding id", async () => {
+    await signIn(createAuth(CONFIG, pg.db), OCTOCAT);
+    const renamed = { ...OCTOCAT, login: "octocat-new" };
+    const refused = await signIn(createAuth(CONFIG, pg.db), renamed);
+    expect(errorOf(refused.callback)).toBe("not_invited");
+
+    const followed = createAuth({ ...CONFIG, ownerLogin: "octocat-new" }, pg.db);
+    const { callback, cookie } = await signIn(followed, renamed);
+    expect(callback.headers.get("location")).toBe("/");
+    expect((await followed.api.getSession({ headers: new Headers({ cookie }) }))?.user.githubLogin).toBe("octocat-new");
+    expect(await binding()).toEqual([{ githubId: "583231", githubLogin: "octocat-new" }]);
+    expect(await counts()).toEqual({ users: 1, sessions: 2 });
+  });
+
+  test("an account that loses the race to bind the owner login reads the winner and is refused", async () => {
+    const rival = await pg.pool.connect();
+    try {
+      await rival.query("begin");
+      await rival.query("insert into owner_binding (github_id, github_login) values ('583231', 'octocat')");
+      const loser = authorizeOwner(pg.db, "octocat", { id: "999999", login: "octocat" });
+      while ((await rival.query("select 1 from pg_locks where not granted")).rowCount === 0) await Bun.sleep(5);
+      await rival.query("commit");
+      expect(await loser).toMatchObject({ kind: "refuse", refusal: { reason: "owner_account_mismatch" } });
+    } finally {
+      rival.release();
+    }
+    expect(await binding()).toEqual([{ githubId: "583231", githubLogin: "octocat" }]);
   });
 });

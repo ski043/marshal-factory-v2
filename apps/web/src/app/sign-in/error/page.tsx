@@ -6,6 +6,10 @@ const REFUSALS: Record<SignInRefusal["reason"], { title: string; body: string }>
     title: "Not invited",
     body: "This GitHub account is not invited to this factory. Ask the owner for an invite. To use a different account, sign out of GitHub first.",
   },
+  owner_account_mismatch: {
+    title: "Owner account changed",
+    body: describeRefusal({ reason: "owner_account_mismatch", githubLogin: "The configured owner", setting: OWNER_LOGIN_SETTING }),
+  },
   owner_not_configured: {
     title: "No owner configured",
     body: describeRefusal({ reason: "owner_not_configured", setting: OWNER_LOGIN_SETTING }),
