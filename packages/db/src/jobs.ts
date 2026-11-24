@@ -1,7 +1,7 @@
 import { AttemptNumber, type JobId, jobId, RepoFullName, Source, TurnId, TurnKind } from "@factory/core";
 import { attemptStarted, clip, jobClaimed, MODEL_MAX, TASK_MAX, TITLE_MAX, turnRequested } from "@factory/events";
-import { z } from "zod";
 import { createHash } from "node:crypto";
+import { z } from "zod";
 import type { Db } from "./pool";
 import { append } from "./store";
 import { attemptStream, jobStream } from "./streams";
@@ -23,7 +23,6 @@ export const jobKeyOf = (job: JobId) => `d-${digest32(job, 8)}`;
 export const turnIdOf = (job: JobId, attempt: AttemptNumber, n: number) => TurnId.parse(`turn_${digest32(`${job}#${attempt}#${n}`, 24)}`);
 export const sandboxNameOf = (job: JobId, attempt: AttemptNumber) => `fx-${digest32(`${job}#${attempt}`, 24)}`;
 
-/** Only what the driver can start is claimed, so no turn is stored that would stay pending. */
 export const JobDraft = z.strictObject({
   source: Source,
   externalId: z.string().min(1),

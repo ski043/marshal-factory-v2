@@ -43,7 +43,6 @@ export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cau
 
 export const canTransition = (from: Stage, to: Stage, cause: Cause) => STAGE_TRANSITIONS[from][cause]?.includes(to) ?? false;
 
-/** A turn's lines apply in seq order, which is the only order that holds when two followers' transactions overlap. */
 export const reportMoveId = (turn: string, seq: number) => `report:${turn}:${seq}`;
 
 function reportPlace(eventId: string | null): { turn: string; seq: number } | null {

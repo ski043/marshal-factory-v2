@@ -46,7 +46,6 @@ const sandboxName = z.string().min(1).max(64);
 const runId = id;
 const count = z.number().int().nonnegative();
 
-/** The longest task whose prompt, under any kind's preamble and opener, still fits the driver's input. */
 export const TASK_MAX = TEXT_MAX - Math.max(...TURN_KINDS.map((kind) => turnPrompt(kind, "").length));
 
 export const turnRequested = defineEvent(

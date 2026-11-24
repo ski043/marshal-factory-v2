@@ -62,11 +62,11 @@ export function parseLine(raw: string): ParsedLine {
   if (bad !== -1) throw new LineProtocolError("non_ascii", `code unit 0x${raw.charCodeAt(bad).toString(16)} at ${bad}`);
   let json: unknown;
   try {
-    json = storable(JSON.parse(raw));
+    json = JSON.parse(raw);
   } catch (error) {
     throw new LineProtocolError("bad_json", (error as Error).message);
   }
-  const envelope = Envelope.safeParse(json);
+  const envelope = Envelope.safeParse(storable(json));
   if (!envelope.success) throw new LineProtocolError("bad_envelope", z.prettifyError(envelope.error));
   const { v, seq, type, p } = envelope.data;
   if (v !== LINE_VERSION) throw new LineProtocolError("version", `v ${v}, this build reads ${LINE_VERSION}`);
