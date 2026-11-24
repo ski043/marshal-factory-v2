@@ -1,5 +1,5 @@
 import { StopReason } from "@factory/core";
-import { type AgentEvent, clip, ID_MAX, MESSAGE_PART_MAX, PATH_MAX, PREVIEW_MAX, SUMMARY_MAX, TEXT_MAX, TITLE_MAX } from "@factory/events";
+import { type AgentEvent, clip, codePointCut, ID_MAX, MESSAGE_PART_MAX, PATH_MAX, PREVIEW_MAX, SUMMARY_MAX, TEXT_MAX, TITLE_MAX } from "@factory/events";
 import { z } from "zod";
 import type { ControlMessage, ReportRequest, TurnInput } from "../protocol";
 import type { HarnessProfile } from "./claude";
@@ -275,8 +275,9 @@ class Step {
     if (open.unflushed === "") since = now;
     let buffered = open.unflushed + text;
     while (buffered.length >= MESSAGE_PART_MAX) {
-      this.emit({ type: "agent.message", payload: { message_id: open.id, part, role, text: buffered.slice(0, MESSAGE_PART_MAX) } });
-      buffered = buffered.slice(MESSAGE_PART_MAX);
+      const cut = codePointCut(buffered, MESSAGE_PART_MAX);
+      this.emit({ type: "agent.message", payload: { message_id: open.id, part, role, text: buffered.slice(0, cut) } });
+      buffered = buffered.slice(cut);
       part++;
       since = now;
     }

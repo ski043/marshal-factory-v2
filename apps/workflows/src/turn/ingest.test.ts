@@ -9,6 +9,7 @@ import { type CrashHook, noCrash } from "./crash";
 import { TurnIngester } from "./ingest";
 
 const report = (stage: "implementing" | "verifying"): AgentEvent => ({ type: "stage.reported", payload: { stage, summary: stage } });
+const message = (text: string): AgentEvent => ({ type: "agent.message", payload: { message_id: "m1", part: 0, role: "assistant", text } });
 const raw = (seq: number, event: AgentEvent) => encodeLine(seq, new Date(), event);
 
 describeDb("TurnIngester on Postgres", () => {
@@ -111,5 +112,17 @@ describeDb("TurnIngester on Postgres", () => {
     expect(broken.sink.stop).toMatchObject({ kind: "protocol", error: { code: "bad_json" } });
     expect(broken.aborts.length).toBeGreaterThan(0);
     expect(await turnHead(pg.db, other.turn)).toBe(1);
+  });
+
+  test("a NUL or a lone surrogate in agent text is stored as U+FFFD, and the lines after it still commit", async () => {
+    const c = await claim();
+    const { sink } = ingester(c);
+    sink.push(raw(1, message("a\u0000b")));
+    sink.push(raw(2, message("half \ud83d")));
+    sink.push(raw(3, report("implementing")));
+    await sink.flush();
+    expect(sink.stop).toBeNull();
+    expect(await turnHead(pg.db, c.turn)).toBe(3);
+    expect((await readStream(pg.db, `turn:${c.turn}`)).map((e) => (e.payload as { text?: string }).text ?? e.type)).toEqual(["a\ufffdb", "half \ufffd", "stage.reported"]);
   });
 });

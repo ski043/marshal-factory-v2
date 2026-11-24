@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { clip } from "./limits";
 import type { AgentEvent } from "./registry";
 import { encodeLine, LineProtocolError, MAX_LINE_BYTES, parseLine } from "./line";
 
@@ -24,8 +25,16 @@ describe("encodeLine", () => {
     expect(line.startsWith('{"v":1,"seq":7,"at":"2026-11-24T10:02:11.120Z","type":"agent.message","p":{')).toBe(true);
   });
 
-  test("parseLine reads back exactly what was encoded, lone surrogate included", () => {
-    expect(parseLine(encodeLine(7, AT, message))).toEqual({ kind: "event", seq: 7, event: message });
+  test("parseLine reads back what was encoded, with NUL and a lone surrogate as U+FFFD, which jsonb can store", () => {
+    const stored = hostile.replace("\u0000", "\ufffd").replace("\ud800", "\ufffd");
+    expect(parseLine(encodeLine(7, AT, message))).toEqual({ kind: "event", seq: 7, event: { ...message, payload: { ...message.payload, text: stored } } });
+  });
+
+  test("a NUL or a lone surrogate in a rejected line's type or keys is replaced too, so its line.rejected can be stored", () => {
+    const unknown = parseLine('{"v":1,"seq":3,"at":"2026-11-24T10:02:11.120Z","type":"x\\u0000","p":{}}');
+    const badKey = parseLine('{"v":1,"seq":4,"at":"2026-11-24T10:02:11.120Z","type":"agent.usage","p":{"k\\udc00":1}}');
+    expect(unknown).toMatchObject({ kind: "rejected", type: "x\ufffd" });
+    expect(badKey).toMatchObject({ kind: "rejected", reason: "bad_payload", detail: expect.stringContaining("k\ufffd") });
   });
 
   test("refuses an event that breaks its spec", () => {
@@ -75,5 +84,12 @@ describe("parseLine payload", () => {
   test("a waiting report without its question is a bad payload", () => {
     const parsed = parseLine('{"v":1,"seq":5,"at":"2026-11-24T10:02:11.120Z","type":"stage.reported","p":{"stage":"waiting","summary":"stuck"}}');
     expect(parsed).toMatchObject({ kind: "rejected", seq: 5, type: "stage.reported", reason: "bad_payload" });
+  });
+});
+
+describe("clip", () => {
+  test("never ends on half of a surrogate pair", () => {
+    expect(clip(`abc😀def`, 5)).toBe("abc…");
+    expect(clip(`abcd😀ef`, 6)).toBe("abcd…");
   });
 });
