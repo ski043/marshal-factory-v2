@@ -1,4 +1,4 @@
-import { formatCursor, JOB_START, RepoFullName } from "@factory/core";
+import { formatCursor, JOB_START, jobId, RepoFullName } from "@factory/core";
 import { appendTurnLines, type Claimed, claimJob, createDatabase, type Database, type FeedEvent, readJobFeed } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ParsedLine } from "@factory/events";
@@ -10,6 +10,7 @@ import { createAuth } from "../auth";
 import { OCTOCAT, signIn } from "../test-sign-in";
 import { FEED_TIMING, type FeedTiming } from "./feed-stream";
 import { createHub, type JobHub } from "./hub";
+import { loadJobView } from "./job-view";
 import { type StreamDeps, streamJob } from "./stream-route";
 
 const AUTH = { secret: "test-secret-at-least-thirty-two-characters", baseURL: "http://factory.test", github: { clientId: "id", clientSecret: "secret" }, ownerLogin: "octocat" };
@@ -174,6 +175,29 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
       await older.end();
       abort.abort();
     }
+  });
+
+  test("a job whose first events an older open transaction still hides opens with an empty timeline, and the stream delivers them once it ends", async () => {
+    const older = new pg.Client({ connectionString: database.url });
+    await older.connect();
+    try {
+      await older.query("begin");
+      await older.query("select pg_current_xact_id()");
+      const c = await claim();
+      const view = await loadJobView(db.db, c.job);
+      expect(view).toMatchObject({ title: "Create hello.txt", repo: "acme/web", events: 0, cursor: formatCursor(JOB_START) });
+      const { response, abort } = open(c, { after: view!.cursor });
+      const next = frames(await response);
+      expect(await nextEvent(next, 200)).toBe("timeout");
+      await older.query("commit");
+      const ended = Date.now();
+      expect((await drain(next, 3)).map((e) => e.event.type)).toEqual(["job.claimed", "attempt.started", "turn.requested"]);
+      expect(Date.now() - ended).toBeLessThan(1_000);
+      abort.abort();
+    } finally {
+      await older.end();
+    }
+    expect(await loadJobView(db.db, jobId("dashboard", randomUUID()))).toBeNull();
   });
 
   test("the hub reconnects after its LISTEN connection dies and wakes every reader, which is their catch-up", async () => {

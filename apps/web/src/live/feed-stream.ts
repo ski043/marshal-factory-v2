@@ -64,7 +64,8 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
 
       (async () => {
         let cursor = after;
-        let afterWake = false;
+        // The catch-up read can be held back like a read after a wake: the job page may render while an older transaction hides its first events.
+        let afterWake = true;
         let reread = 0;
         while (!stop.signal.aborted) {
           woken = false;
