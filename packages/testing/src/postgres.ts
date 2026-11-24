@@ -31,7 +31,7 @@ async function startContainer(): Promise<string> {
   // Docker picks a free host port, so parallel test processes never race for one.
   const id = docker("run", "-d", "--rm", "--label", "software-factory-test=1", "-e", `POSTGRES_PASSWORD=${password}`, "-p", "127.0.0.1::5432", IMAGE);
   // bun test emits no exit event, so a detached reaper removes the container once this process is gone, even after a crash.
-  spawn("sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${id}`], { detached: true, stdio: "ignore" }).unref();
+  spawn("sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f -v ${id}`], { detached: true, stdio: "ignore" }).unref();
   const port = docker("port", id, "5432/tcp").split("\n")[0]?.split(":").at(-1);
   const url = `postgres://postgres:${password}@127.0.0.1:${port}/postgres`;
   await untilReady(url);
