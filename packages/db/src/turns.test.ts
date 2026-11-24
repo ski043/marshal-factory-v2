@@ -1,5 +1,5 @@
-import { attemptBranch, factoryEventId, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, type TurnId, type TurnProgress } from "@factory/core";
-import type { AgentEvent, ParsedLine } from "@factory/events";
+import { attemptBranch, factoryEventId, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, TURN_KINDS, type TurnId, type TurnProgress, turnPrompt } from "@factory/core";
+import { type AgentEvent, MODEL_MAX, type ParsedLine, TASK_MAX, TEXT_MAX } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -170,6 +170,16 @@ describeDb("turn storage on Postgres", () => {
       const rows = await pg.db.select({ type: events.type, stream: events.stream }).from(events).where(eq(events.job, a.job)).orderBy(asc(events.seq));
       expect(rows.map((r) => r.type)).toEqual(["job.claimed", "attempt.started", "turn.requested"]);
       expect(await pg.db.select().from(turns).where(eq(turns.job, a.job))).toHaveLength(1);
+    });
+
+    test("refuses a task whose prompt would not fit the driver's input and a model name the driver refuses, and claims the longest task that fits", async () => {
+      const draft = { source: "dashboard" as const, repo, claimedBy: "owner" };
+      const tooLong = randomUUID();
+      await expect(claimJob(pg.db, { ...draft, externalId: tooLong, task: "x".repeat(TASK_MAX + 1) })).rejects.toThrow(/task/);
+      await expect(claimJob(pg.db, { ...draft, externalId: tooLong, task: "ok", model: "m".repeat(MODEL_MAX + 1) })).rejects.toThrow(/model/);
+      expect(await pg.db.select().from(jobs).where(eq(jobs.id, `dashboard:${tooLong}`))).toEqual([]);
+      await claimJob(pg.db, { ...draft, externalId: randomUUID(), task: "x".repeat(TASK_MAX), model: "m".repeat(MODEL_MAX) });
+      expect(TURN_KINDS.map((kind) => turnPrompt(kind, "x".repeat(TASK_MAX)).length <= TEXT_MAX)).toEqual(TURN_KINDS.map(() => true));
     });
   });
 

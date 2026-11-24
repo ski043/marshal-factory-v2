@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import {
   bundlePaths,
   type BundlePaths,
+  DRIVER_PROTOCOL,
   type ControlMessage,
   driverCommand,
   FACTORY_ROOT,
@@ -20,12 +21,19 @@ import {
   turnsDir,
 } from "./protocol";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 
 export type { ControlMessage, ReapResult, StartResult };
 /** A 404 or 410 from the sandbox API is definitive: retrying a start against it can only loop. */
 export type HostStart = StartResult | { kind: "gone" };
 export { DRIVER_PROTOCOL, FOLLOW_SEGMENT_MS } from "./protocol";
 export type TurnInputFields = Omit<TurnInput, "protocol">;
+
+/** Why the driver would refuse these fields, or null when it would take them. */
+export function turnInputIssue(fields: TurnInputFields): string | null {
+  const parsed = TurnInput.safeParse({ protocol: DRIVER_PROTOCOL, ...fields });
+  return parsed.success ? null : z.prettifyError(parsed.error);
+}
 
 export interface DriverBundle {
   sha12: string;

@@ -1,5 +1,6 @@
-import { AttemptNumber, type JobId, jobId, type RepoFullName, type Source, TurnId, type TurnKind } from "@factory/core";
-import { attemptStarted, clip, jobClaimed, TITLE_MAX, turnRequested } from "@factory/events";
+import { AttemptNumber, type JobId, jobId, RepoFullName, Source, TurnId, TurnKind } from "@factory/core";
+import { attemptStarted, clip, jobClaimed, MODEL_MAX, TASK_MAX, TITLE_MAX, turnRequested } from "@factory/events";
+import { z } from "zod";
 import { createHash } from "node:crypto";
 import type { Db } from "./pool";
 import { append } from "./store";
@@ -22,15 +23,17 @@ export const jobKeyOf = (job: JobId) => `d-${digest32(job, 8)}`;
 export const turnIdOf = (job: JobId, attempt: AttemptNumber, n: number) => TurnId.parse(`turn_${digest32(`${job}#${attempt}#${n}`, 24)}`);
 export const sandboxNameOf = (job: JobId, attempt: AttemptNumber) => `fx-${digest32(`${job}#${attempt}`, 24)}`;
 
-export interface JobDraft {
-  source: Source;
-  externalId: string;
-  task: string;
-  repo: RepoFullName;
-  claimedBy: string;
-  model?: string | null;
-  kind?: TurnKind;
-}
+/** Only what the driver can start is claimed, so no turn is stored that would stay pending. */
+export const JobDraft = z.strictObject({
+  source: Source,
+  externalId: z.string().min(1),
+  task: z.string().min(1).max(TASK_MAX),
+  repo: RepoFullName,
+  claimedBy: z.string().min(1),
+  model: z.string().min(1).max(MODEL_MAX).nullish(),
+  kind: TurnKind.optional(),
+});
+export type JobDraft = z.input<typeof JobDraft>;
 
 export interface Claimed {
   job: JobId;
@@ -38,7 +41,8 @@ export interface Claimed {
   turn: TurnId;
 }
 
-export async function claimJob(db: Db, draft: JobDraft): Promise<Claimed> {
+export async function claimJob(db: Db, input: JobDraft): Promise<Claimed> {
+  const draft = JobDraft.parse(input);
   const job = jobId(draft.source, draft.externalId);
   const attempt = AttemptNumber.parse(1);
   const turn = turnIdOf(job, attempt, 1);

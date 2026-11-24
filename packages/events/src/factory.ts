@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { Cause, JobId, RepoFullName, SandboxId, SnapshotId, Stage, TurnId, TurnKind, TurnOutcome } from "@factory/core";
+import { Cause, JobId, RepoFullName, SandboxId, SnapshotId, Stage, TURN_KINDS, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -45,6 +45,9 @@ const sha = z.string().regex(/^[0-9a-f]{40}$/, "expected a 40-character commit s
 const sandboxName = z.string().min(1).max(64);
 const runId = id;
 const count = z.number().int().nonnegative();
+
+/** The longest task whose prompt, under any kind's preamble and opener, still fits the driver's input. */
+export const TASK_MAX = TEXT_MAX - Math.max(...TURN_KINDS.map((kind) => turnPrompt(kind, "").length));
 
 export const turnRequested = defineEvent(
   "attempt",

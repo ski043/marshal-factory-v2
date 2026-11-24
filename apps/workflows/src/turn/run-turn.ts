@@ -1,6 +1,6 @@
 import { nextTurnStep, TURN_DEADLINE_MS, turnCost, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
 import { loadTurnProgress, recordTurnFact } from "@factory/db";
-import { driverHost, isGone, type TurnInputFields } from "@factory/driver/host";
+import { driverHost, isGone, type TurnInputFields, turnInputIssue } from "@factory/driver/host";
 import type { TurnDeps } from "./deps";
 import { attachSandbox, prepareWorkspace } from "./ensure-sandbox";
 import { type StreamEnd, streamTurn } from "./stream-turn";
@@ -68,7 +68,13 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: Exclude<Tu
     case "start_turn": {
       const workspace = p.workspace;
       if (!workspace) throw new Error(`turn ${p.turn.id} is starting without a workspace`);
-      await driverHost(deps.sandboxes, step.sandboxId, deps.driver).putInput(p.turn.id, inputOf(p, workspace.path));
+      const input = inputOf(p, workspace.path);
+      const issue = turnInputIssue(input);
+      if (issue) {
+        deps.log("the driver would refuse this turn's input", { turn: p.turn.id, issue });
+        return endTurnUnlessDecided(deps, p.turn.id, "failed_start");
+      }
+      await driverHost(deps.sandboxes, step.sandboxId, deps.driver).putInput(p.turn.id, input);
       await crash("after-input");
       const deadline = new Date(deps.clock().getTime() + TURN_DEADLINE_MS);
       if ((await recordTurnFact(db, p, { kind: "turn_started", runId, sandboxId: step.sandboxId, deadline })) === "recorded") await crash("after-turn-started");

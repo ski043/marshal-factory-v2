@@ -5,6 +5,7 @@ export const TITLE_MAX = 500;
 export const SUMMARY_MAX = 2_000;
 export const PATH_MAX = 300;
 export const ID_MAX = 200;
+export const MODEL_MAX = 100;
 
 /** `n`, or one less when cutting at `n` would split a surrogate pair. */
 export const codePointCut = (s: string, n: number) => {

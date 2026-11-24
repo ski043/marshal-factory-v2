@@ -1,7 +1,8 @@
 import { RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskStarter, type TurnId } from "@factory/core";
-import { type Claimed, claimJob, createDatabase, type Database, loadTurnProgress, markBaseSnapshotReady, readStream, recordBuilderSandbox, reserveBaseSnapshotBuild, schema, turnHead } from "@factory/db";
+import { append, type Claimed, claimJob, createDatabase, type Database, loadTurnProgress, markBaseSnapshotReady, readStream, recordBuilderSandbox, reserveBaseSnapshotBuild, schema, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
+import { turnRequested } from "@factory/events";
 import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { describeDb, FAKE_ACP_AGENT, freshDatabase, LocalSandboxApi, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -440,6 +441,20 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       expect(existsSync(`${api.root}/factory/driver/feedfacecafe/driver.mjs`)).toBe(true);
       expect((await audit(s)).failures).toEqual([]);
       expect(spawns(s), "one agent spawned").toBe(1);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a stored task too long to start ends the turn failed_start instead of leaving it pending",
+    async () => {
+      const s = await scenario();
+      const job = s.claimed.job;
+      const turn = turnIdOf(job, s.claimed.attempt, 2);
+      await pg.db.transaction((tx) =>
+        append(tx, `attempt:${job}#1`, [{ type: turnRequested, source: "test", payload: { turn_id: turn, n: 2, kind: "start", prompt: "x".repeat(16_000), model: null }, idempotencyKey: `turn-requested:${turn}` }]),
+      );
+      expect(await runTurn(s.deps, turn, "trn-long")).toEqual({ turnId: turn, outcome: "failed_start" });
     },
     TIMEOUT,
   );
