@@ -10,7 +10,6 @@ interface BuildBase {
   startedAt: Date;
 }
 
-/** A base snapshot build as its status allows it to be; the table's check constraints enforce the same shape. */
 export type BaseSnapshotBuild =
   | (BuildBase & { status: "building"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId | null })
   | (BuildBase & { status: "ready"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId; snapshotId: SnapshotId; finishedAt: Date })
@@ -46,7 +45,6 @@ export async function getBaseSnapshotBuild(db: Queryable, id: BaseSnapshotBuildI
   return row ? toBuild(row) : null;
 }
 
-/** The newest ready base snapshot built from `provisionHash`. */
 export async function readyBaseSnapshot(db: Queryable, provisionHash: ProvisionHash): Promise<ReadyBaseSnapshot | null> {
   const [row] = await db
     .select()
@@ -88,7 +86,6 @@ export async function markBaseSnapshotFailed(db: Queryable, id: BaseSnapshotBuil
   settled(row, id);
 }
 
-/** The store `buildBaseSnapshot` in `@factory/sandbox` takes. */
 export function baseSnapshotStore(db: Queryable) {
   return {
     findReady: (provisionHash: ProvisionHash) => readyBaseSnapshot(db, provisionHash),

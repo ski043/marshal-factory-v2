@@ -35,10 +35,8 @@ export type SandboxGroupId = z.infer<typeof SandboxGroupId>;
 export const SnapshotId = z.string().regex(/^snp-[a-z0-9]+$/, "expected snp-…").brand<"SnapshotId">();
 export type SnapshotId = z.infer<typeof SnapshotId>;
 
-/** sha256 of the provision script a base snapshot was built from. */
 export const ProvisionHash = z.string().regex(/^[0-9a-f]{64}$/, "expected a sha256 hex digest").brand<"ProvisionHash">();
 export type ProvisionHash = z.infer<typeof ProvisionHash>;
 
-/** Doubles as the builder sandbox's name, so a sandbox created just before a crash is still findable by it. */
 export const BaseSnapshotBuildId = z.string().regex(/^base_[0-9a-f-]{36}$/, "expected base_<uuid>").brand<"BaseSnapshotBuildId">();
 export type BaseSnapshotBuildId = z.infer<typeof BaseSnapshotBuildId>;

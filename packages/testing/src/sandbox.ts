@@ -27,10 +27,6 @@ const GROUP = "sbg-fakegroup0000000000";
 const id = (prefix: string) => `${prefix}-${randomBytes(10).toString("hex")}`;
 const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { statusCode: 404 });
 
-/**
- * An in-memory stand-in for the Render SDK's `SandboxesClient`, answering in the API's response shapes.
- * `onExec` decides each command's result; `stall` makes a method hang forever, as a crashed process would.
- */
 export class FakeSandboxApi {
   readonly sandboxes = new Map<string, FakeSandbox>();
   readonly snapshotList: { id: string; sandboxGroupId: string; sourceSandboxId: string; name: string | null; ttlSeconds: number | null }[] = [];
@@ -43,7 +39,6 @@ export class FakeSandboxApi {
     this.stalled.add(method);
   }
 
-  /** The next calls of `method` throw these errors, in order. */
   failNext(method: Method, ...errors: unknown[]): void {
     this.failures.set(method, [...(this.failures.get(method) ?? []), ...errors]);
   }

@@ -11,7 +11,6 @@ export function renderSandboxApi(apiKey: string, workspaceId: WorkspaceId): Sand
   return new Render({ token: apiKey, ownerId: workspaceId, useLocalDev: false }).sandboxes;
 }
 
-/** `RENDER_WORKSPACE_ID` when set; otherwise the one workspace the API key can reach. */
 export async function resolveWorkspaceId(apiKey: string, configured: string | undefined, fetchFn: typeof fetch = fetch): Promise<WorkspaceId> {
   if (configured) return WorkspaceId.parse(configured);
   const response = await fetchFn("https://api.render.com/v1/owners?limit=20", { headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" } });

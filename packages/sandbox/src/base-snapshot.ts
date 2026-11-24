@@ -8,7 +8,6 @@ import type { NetworkPolicy, SandboxClient } from "./client";
 export const FACTORY_DIR = "/opt/factory";
 export const BASE_SCRIPT_PATH = `${FACTORY_DIR}/base.sh`;
 
-/** Install-time egress only; jobs restore the snapshot under their own policy. */
 export const BUILDER_EGRESS: NetworkPolicy = {
   type: "allow-list",
   hosts: ["registry.npmjs.org", "github.com", "codeload.github.com", "objects.githubusercontent.com", "deb.debian.org"],
@@ -40,9 +39,8 @@ export const ToolVersions = z.strictObject({
 });
 export type ToolVersions = z.infer<typeof ToolVersions>;
 
-/** Runs the snapshot's own `base.sh verify`, which fails unless every pinned tool is present at its pin. */
 export async function verifyBase(sandboxes: SandboxClient, id: SandboxId): Promise<ToolVersions> {
-  const last = (await sandboxes.check(id, `bash ${BASE_SCRIPT_PATH} verify`)).trim().split("\n").at(-1) ?? "";
+  const last = (await sandboxes.execOrThrow(id, `bash ${BASE_SCRIPT_PATH} verify`)).trim().split("\n").at(-1) ?? "";
   try {
     return ToolVersions.parse(JSON.parse(last));
   } catch (error) {
@@ -57,7 +55,6 @@ export interface ReadyBaseSnapshot {
   sandboxGroupId: SandboxGroupId;
 }
 
-/** Implemented by `baseSnapshotStore` in `@factory/db`. */
 export interface BaseSnapshotStore {
   findReady(hash: ProvisionHash): Promise<ReadyBaseSnapshot | null>;
   reserve(hash: ProvisionHash): Promise<BaseSnapshotBuildId>;
@@ -83,11 +80,6 @@ export type BaseSnapshotResult =
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-/**
- * Builds the base snapshot for the current provision script, or returns the ready one it already has.
- * The build row is written before the builder sandbox exists and the sandbox is named after it, so a crash
- * at any point leaves a row that leads to the sandbox. The builder is terminated however the build ends.
- */
 export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<BaseSnapshotResult> {
   const { sandboxes, store } = deps;
   const log = deps.log ?? stderrLog;
@@ -108,9 +100,9 @@ export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<Ba
     await store.recordSandbox(buildId, sandbox);
     await sandboxes.waitUntilRunning(sandbox.id);
 
-    await sandboxes.check(sandbox.id, `mkdir -p ${FACTORY_DIR}`);
+    await sandboxes.execOrThrow(sandbox.id, `mkdir -p ${FACTORY_DIR}`);
     await sandboxes.writeFile(sandbox.id, BASE_SCRIPT_PATH, script);
-    await sandboxes.check(sandbox.id, `bash ${BASE_SCRIPT_PATH} install`, { timeoutMs: INSTALL_TIMEOUT_MS });
+    await sandboxes.execOrThrow(sandbox.id, `bash ${BASE_SCRIPT_PATH} install`, { timeoutMs: INSTALL_TIMEOUT_MS });
     const versions = await verifyBase(sandboxes, sandbox.id);
     log("base toolchain verified", { buildId, sandboxId, ...versions });
 

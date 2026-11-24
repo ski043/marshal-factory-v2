@@ -3,7 +3,6 @@ import { buildBaseSnapshot, renderSandboxApi, resolveWorkspaceId, SandboxClient 
 
 type Env = Record<string, string | undefined>;
 
-/** The `buildBaseSnapshot` task: build the base snapshot for the current provision script, or return the ready one. */
 export async function runBuildBaseSnapshot(env: Env = process.env) {
   const { RENDER_API_KEY: apiKey, DATABASE_URL: databaseUrl } = env;
   if (!apiKey || !databaseUrl) {

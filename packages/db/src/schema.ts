@@ -117,7 +117,6 @@ export const ownerBinding = pgTable(
 export const BASE_SNAPSHOT_STATUSES = ["building", "ready", "failed"] as const;
 export const baseSnapshotStatus = pgEnum("base_snapshot_status", BASE_SNAPSHOT_STATUSES);
 
-/** One row per base snapshot build. The row exists before its builder sandbox does, so a crash can't orphan one. */
 export const baseSnapshots = pgTable(
   "base_snapshots",
   {

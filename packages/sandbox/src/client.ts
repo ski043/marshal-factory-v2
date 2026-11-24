@@ -13,7 +13,6 @@ export interface CreateSandbox {
   /** At most 64 characters, and not starting with `sbx-`. */
   name: string;
   source: SandboxSource;
-  /** Set at create because a sandbox's policy can't change afterwards; a restore never inherits it. */
   networkPolicy: NetworkPolicy;
   env?: Record<string, string>;
   idleTimeoutSeconds?: number;
@@ -72,7 +71,7 @@ const DEFAULT_TIMINGS: SandboxTimings = {
   execTimeoutMs: 10 * 60_000,
 };
 
-const OUTPUT_TAIL = 256 * 1024;
+const OUTPUT_TAIL_CHARS = 256 * 1024;
 const RATE_LIMITED = [429];
 const TRANSIENT = [429, 503];
 
@@ -101,7 +100,6 @@ export class ExecFailed extends Error {
   }
 }
 
-/** The factory's only door to Render Sandboxes: retries what is safe to retry and parses every response. */
 export class SandboxClient {
   readonly timings: SandboxTimings;
 
@@ -128,8 +126,7 @@ export class SandboxClient {
     return SandboxRecord.parse(await this.call(() => this.api.get(id), TRANSIENT));
   }
 
-  /** One page of up to 100 sandboxes, newest first. */
-  async list(filter: { status?: SandboxStatus[]; name?: string } = {}): Promise<SandboxInfo[]> {
+  async listFirstPage(filter: { status?: SandboxStatus[]; name?: string } = {}): Promise<SandboxInfo[]> {
     const page = SandboxList.parse(await this.call(() => this.api.list({ ...filter, limit: 100 }), TRANSIENT));
     return page.map((entry) => entry.sandbox);
   }
@@ -145,7 +142,6 @@ export class SandboxClient {
     }
   }
 
-  /** Streams output as it arrives and resolves with the exit code. Aborting stops the stream, not the remote command. */
   async execStream(id: SandboxId, command: string, opts: ExecStreamOptions): Promise<number> {
     const timeoutMs = opts.timeoutMs ?? this.timings.execTimeoutMs;
     const timeout = AbortSignal.timeout(timeoutMs);
@@ -164,22 +160,20 @@ export class SandboxClient {
     throw new Error(`exec in ${id} ended without an exit event: ${command.slice(0, 200)}`);
   }
 
-  /** Buffers the last 256 KiB of each stream. */
   async exec(id: SandboxId, command: string, opts: ExecOptions = {}): Promise<ExecResult> {
     let stdout = "";
     let stderr = "";
     const exitCode = await this.execStream(id, command, {
       ...opts,
       onData: (stream, data) => {
-        if (stream === "stdout") stdout = (stdout + data).slice(-OUTPUT_TAIL);
-        else stderr = (stderr + data).slice(-OUTPUT_TAIL);
+        if (stream === "stdout") stdout = (stdout + data).slice(-OUTPUT_TAIL_CHARS);
+        else stderr = (stderr + data).slice(-OUTPUT_TAIL_CHARS);
       },
     });
     return { exitCode, stdout, stderr };
   }
 
-  /** Like `exec`, but a non-zero exit throws `ExecFailed`. Resolves with stdout. */
-  async check(id: SandboxId, command: string, opts: ExecOptions = {}): Promise<string> {
+  async execOrThrow(id: SandboxId, command: string, opts: ExecOptions = {}): Promise<string> {
     const result = await this.exec(id, command, opts);
     if (result.exitCode !== 0) throw new ExecFailed(id, command, result);
     return result.stdout;
@@ -193,7 +187,7 @@ export class SandboxClient {
     return Download.parse(await this.call(() => this.api.download(id, path), TRANSIENT)).data;
   }
 
-  /** Captures the sandbox's filesystem and resolves once the snapshot is available. The sandbox keeps running. */
+  /** The sandbox keeps running. */
   async snapshot(id: SandboxId, opts: { name: string; ttlSeconds: number }): Promise<SnapshotInfo> {
     let snapshot = SnapshotRecord.parse(
       await this.call(() => this.api.snapshots.create({ sandboxId: id, kind: "filesystem", name: opts.name, ttlSeconds: opts.ttlSeconds }), RATE_LIMITED),
@@ -209,7 +203,6 @@ export class SandboxClient {
     return snapshot;
   }
 
-  /** Terminating a sandbox that is already gone succeeds. */
   async terminate(id: SandboxId): Promise<void> {
     try {
       await this.call(() => this.api.terminate(id), TRANSIENT);

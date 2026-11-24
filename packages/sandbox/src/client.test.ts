@@ -35,14 +35,14 @@ test("a response that breaks the contract is refused at the boundary", async () 
   await expect(client.create({ name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } })).rejects.toThrow("expected sbx-");
 });
 
-test("exec buffers both streams with the exit code, and check throws ExecFailed with the output", async () => {
+test("exec buffers both streams with the exit code, and execOrThrow throws ExecFailed with the output", async () => {
   const { api, client } = setup();
   const { id } = await client.create({ name: "x", source: { kind: "base-image" }, networkPolicy: { type: "deny-all" } });
   api.onExec = (command) => (command === "false" ? { exitCode: 3, stderr: "boom\n" } : { stdout: "out\n", stderr: "warn\n" });
 
   expect(await client.exec(id, "true")).toEqual({ exitCode: 0, stdout: "out\n", stderr: "warn\n" });
-  expect(await client.check(id, "true")).toBe("out\n");
-  const failure = await client.check(id, "false").catch((error: unknown) => error);
+  expect(await client.execOrThrow(id, "true")).toBe("out\n");
+  const failure = await client.execOrThrow(id, "false").catch((error: unknown) => error);
   expect(failure).toBeInstanceOf(ExecFailed);
   expect((failure as ExecFailed).result.exitCode).toBe(3);
   expect((failure as ExecFailed).message).toContain("boom");
@@ -106,6 +106,6 @@ test("list filters by status and name", async () => {
   const kept = await client.create({ name: "keep", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
   const gone = await client.create({ name: "gone", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
   await client.terminate(gone.id);
-  expect((await client.list({ status: ["running"] })).map((sandbox) => sandbox.id)).toEqual([kept.id]);
-  expect((await client.list({ name: "gone" })).map((sandbox) => sandbox.id)).toEqual([gone.id]);
+  expect((await client.listFirstPage({ status: ["running"] })).map((sandbox) => sandbox.id)).toEqual([kept.id]);
+  expect((await client.listFirstPage({ name: "gone" })).map((sandbox) => sandbox.id)).toEqual([gone.id]);
 });

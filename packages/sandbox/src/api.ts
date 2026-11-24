@@ -3,10 +3,6 @@ import type { SandboxCreateInput, SandboxSnapshotCreateInput, SandboxSnapshotGet
 export const SANDBOX_STATUSES = ["creating", "running", "suspending", "suspended", "resuming", "errored", "terminated"] as const;
 export type SandboxStatus = (typeof SANDBOX_STATUSES)[number];
 
-/**
- * The part of the Render SDK's `SandboxesClient` the factory calls. Results are `unknown` because
- * `SandboxClient` parses every response; `packages/testing` fakes this interface.
- */
 export interface SandboxApi {
   create(input: SandboxCreateInput): Promise<unknown>;
   get(sandboxId: string): Promise<unknown>;
@@ -21,7 +17,6 @@ export interface SandboxApi {
   };
 }
 
-/** The HTTP status the SDK attaches to `ClientError` and `ServerError`. */
 export function statusOf(error: unknown): number | undefined {
   if (typeof error !== "object" || error === null || !("statusCode" in error)) return undefined;
   return typeof error.statusCode === "number" ? error.statusCode : undefined;
