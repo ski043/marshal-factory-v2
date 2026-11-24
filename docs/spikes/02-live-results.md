@@ -256,7 +256,7 @@ Extra probes on r5: `http://github.com` (listed host, plain HTTP) gave `000` (bl
 
 **Questions.** Does Render retry a task attempt whose process was `SIGKILL`ed? What happens to a run cancelled with `DELETE /task-runs/{id}`, and to a running attempt when the Workflow service deploys? In each case, does the turn still end with every driver line stored exactly once?
 
-**What ran.** Branch `phase-1-turn` at `9653581` (on `phase-1-driver` at `2bc08d3`), deployed to `factory-web` and `factory-workflows` on 2026-11-24. Each check started `smokeTurn` through `POST /v1/task-runs`, watched the `runTurn` run with `GET /v1/task-runs/{id}`, and ended with `auditTurn(turn, { terminate: true })`. The audit downloads `events.jsonl` from the sandbox and checks that the file's seqs 1..N equal the stream's versions 1..N line for line (type and payload), that each key `turn:<id>#<seq>` appears once, that the attempt holds one `turn.ended` and one `pr.dispatched`, that every `stage.reported` has one `job.stage_changed`, that the `jobs` and `turns` projections match, and that `ps -u runner` in the sandbox is empty. The model was Haiku. The script is `scratchpad/live.py` in the session (not committed). Times are UTC from the run records and the Workflow service's logs.
+**What ran.** Branch `phase-1-turn` at `9653581` (on `phase-1-driver` at `2bc08d3`) for checks 1 to 4, deployed to `factory-web` and `factory-workflows` on 2026-11-24. Each check started `smokeTurn` through `POST /v1/task-runs`, watched the `runTurn` run with `GET /v1/task-runs/{id}`, and ended with `auditTurn(turn, { terminate: true })`. The audit downloads `events.jsonl` from the sandbox and checks that the file's seqs 1..N equal the stream's versions 1..N line for line (type and payload), that each key `turn:<id>#<seq>` appears once, that the attempt holds one `turn.ended` and one `pr.dispatched`, that every `stage.reported` has one `job.stage_changed`, that the `jobs` and `turns` projections match, and that `ps -u runner` in the sandbox is empty. The model was Haiku. The script is `scratchpad/live.py` in the session (not committed). Times are UTC from the run records and the Workflow service's logs.
 
 **Raw observation.**
 
@@ -301,7 +301,9 @@ check 4, deploy mid-turn      runTurn trn-09t4gdc2rjlito53g00fdtatg  (a 3-minute
 
 **Design consequence.** Liveness after a crash comes from Render's own retry, and correctness never depended on it. A cancelled run needs `reviveTurn`, which the job page's Resume button calls in step 6. A deploy does not interrupt a turn, so one long run per turn stays (the hops alternative is not needed). A turn that started before a deploy finishes on the old code.
 
-**Cost.** 8 turns across both deploys (the four checks, check 4's second run, the first round of checks 1 and 2 on `79a7688`, and one turn whose cancel never reached Render because of a script bug, which ran to `done` and passed its audit): 8 job sandboxes, 15.5 sandbox-minutes in all, including the minutes between a turn's end and its audit. Anthropic: 8 Haiku turns, $0.0252 as reported by the adapter. Every sandbox was terminated by its audit, and a list of non-terminated sandboxes afterwards was empty.
+**Reruns on the final build.** After review fixes, check 2 ran again on `27d4d91` (killed after the batch holding seq 20, attempt 2 started 16:47:06.7, audit pass, 26 lines) and check 1 on `875caa4` (audit pass, 26 lines).
+
+**Cost.** 10 turns in all: the four checks, check 4's second run, the first round of checks 1 and 2 on `79a7688`, one turn whose cancel never reached Render because of a script bug (it ran to `done` and passed its audit), and the two reruns. 10 job sandboxes, 16.4 sandbox-minutes, including the minutes between a turn's end and its audit. Anthropic: 10 Haiku turns, $0.0313 as reported by the adapter. Every sandbox was terminated by its audit, and a list of non-terminated sandboxes afterwards was empty.
 
 ---
 
