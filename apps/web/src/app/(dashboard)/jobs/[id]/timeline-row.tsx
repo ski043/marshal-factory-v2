@@ -35,7 +35,7 @@ import type { TimelineItem } from "../../../../live/timeline";
 
 type Of<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
 
-const CAUSE_TEXT: Record<string, string> = { report: "reported by the agent", turn_failed: "the turn failed", inferred: "inferred by the factory" };
+const CAUSE_TEXT: Record<string, string> = { report: "reported by the agent", turn_failed: "the turn failed", pr_result: "set by the PR result" };
 
 function Row({ icon: Icon, tone, at, children }: { icon: LucideIcon; tone?: "muted" | "success" | "warning" | "destructive" | undefined; at: string; children: ReactNode }) {
   return (

@@ -1,5 +1,20 @@
-import { RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, claimJob, createDatabase, type Database, markBaseSnapshotReady, readStream, recordBuilderSandbox, reserveBaseSnapshotBuild, schema, turnHead } from "@factory/db";
+import { AttemptNumber, attemptBranch, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskStarter, type TurnId } from "@factory/core";
+import {
+  append,
+  appendTurnLines,
+  claimJob,
+  createDatabase,
+  type Database,
+  markBaseSnapshotReady,
+  moveStage,
+  readStream,
+  recordBuilderSandbox,
+  reserveBaseSnapshotBuild,
+  schema,
+  turnHead,
+  turnIdOf,
+} from "@factory/db";
+import { type StageReport, turnRequested } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
 import { gitHubApp, pullRequests } from "@factory/github";
@@ -54,7 +69,10 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     await database?.drop();
   });
 
-  async function openPrInputAfterTurn(edit: string, github = seededGitHub()) {
+  async function openPrInputAfterTurn(edit: string | readonly string[], github = seededGitHub()) {
+    const edits = typeof edit === "string" ? [edit] : edit;
+    const counter = `${api.root}/turns-${randomUUID()}`;
+    const byTurn = `n=$(cat '${counter}' 2>/dev/null || echo 0); echo $((n + 1)) > '${counter}'; case $n in ${edits.map((e, i) => `${i}) ${e};;`).join(" ")} esac`;
     const starts: unknown[][] = [];
     const tasks: TaskStarter = {
       async start(_task, args) {
@@ -72,7 +90,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       tasks,
       networkPolicy: { type: "allow-all" },
       sandboxEnv: {
-        FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `${edit}; exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
+        FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `${byTurn}; exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
         FACTORY_AGENT_USER: "",
         FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
       },
@@ -96,7 +114,23 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       log: () => {},
     });
     const [row] = await pg.db.select({ key: schema.jobs.key }).from(schema.jobs).where(eq(schema.jobs.id, claimed.job));
-    return { claimed, key: row!.key, input, github, prDeps };
+    const nextTurn = async (n: number) => {
+      const turn = turnIdOf(claimed.job, claimed.attempt, n);
+      await pg.db.transaction((tx) =>
+        append(tx, `attempt:${claimed.job}#1`, [{ type: turnRequested, source: "test", payload: { turn_id: turn, n, kind: "answer", prompt: "Go on", model: null }, idempotencyKey: `turn-requested:${turn}` }]),
+      );
+      expect((await runTurn(deps, turn, `trn-turn-${n}`)).outcome).toBe("done");
+      return OpenPrInput.parse(starts.at(-1)?.[0]);
+    };
+    return { claimed, key: row!.key, input, github, prDeps, nextTurn };
+  }
+
+  async function reportStage(claimed: { job: JobId; turn: TurnId }, key: string, report: StageReport) {
+    const seq = (await turnHead(pg.db, claimed.turn)) + 1;
+    await pg.db.transaction(async (tx) => {
+      const [row] = await appendTurnLines(tx, { job: claimed.job, turn: claimed.turn }, [{ kind: "event", seq, event: { type: "stage.reported", payload: report } }]);
+      await moveStage(tx, claimed.job, { stage: report.stage, at: row!.createdAt, eventId: reportMoveId(claimed.turn, seq), branch: attemptBranch(key, AttemptNumber.parse(1)) });
+    });
   }
 
   function seededGitHub(installed = true) {
@@ -158,7 +192,38 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       expect(await openPr(prDeps(), input)).toEqual({ kind: "empty" });
       expect(github.calls).toEqual([]);
       expect(await facts(claimed.job, "pr.opened")).toEqual([]);
-      expect(await jobRow(claimed.job)).toMatchObject({ stage: "waiting", stageEventId: `inferred:waiting:${claimed.turn}` });
+      expect(await jobRow(claimed.job)).toMatchObject({ stage: "waiting", stageEventId: `pr_result:waiting:${claimed.turn}` });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a turn that reported waiting and still left changes opens its PR and ends at pr",
+    async () => {
+      const { claimed, key, input, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
+      await reportStage(claimed, key, { stage: "waiting", summary: "asked", question: { text: "Loud or quiet?", options: ["loud", "quiet"] } });
+      expect((await jobRow(claimed.job))?.stage).toBe("waiting");
+      expect(await openPr(prDeps(), input)).toMatchObject({ kind: "opened" });
+      expect(await jobRow(claimed.job)).toMatchObject({ stage: "pr", stageEventId: `pr_result:pr:${claimed.turn}` });
+      expect(await facts(claimed.job, "job.stage_refused")).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a job at pr whose later turn reverts every change and reports pr ends at waiting",
+    async () => {
+      const { claimed, key, input, github, prDeps, nextTurn } = await openPrInputAfterTurn(["printf 'HELLO\\n' > README.md", "git checkout -q -- README.md"]);
+      expect(await openPr(prDeps(), input)).toMatchObject({ kind: "opened" });
+      expect((await jobRow(claimed.job))?.stage).toBe("pr");
+
+      const second = await nextTurn(2);
+      await reportStage({ job: claimed.job, turn: second.turn_id }, key, { stage: "pr", summary: "reverted" });
+      expect((await jobRow(claimed.job))?.stage).toBe("pr");
+      expect(await openPr(prDeps(), second)).toEqual({ kind: "empty" });
+      expect(await jobRow(claimed.job)).toMatchObject({ stage: "waiting", stageEventId: `pr_result:waiting:${second.turn_id}` });
+      expect(github.pulls).toHaveLength(1);
+      expect(await facts(claimed.job, "job.stage_refused")).toEqual([]);
     },
     TIMEOUT,
   );

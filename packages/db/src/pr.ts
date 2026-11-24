@@ -117,7 +117,7 @@ export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult): Pr
         const [job] = await tx.select({ stage: jobs.stage, now: sql<Date>`now()` }).from(jobs).where(eq(jobs.id, h.job));
         if (!job) throw new Error(`job ${h.job} has no row`);
         if (job.stage === stage) return;
-        await moveStage(tx, h.job, { stage, at: row?.createdAt ?? new Date(job.now), eventId: factoryEventId("inferred", stage, h.turn), branch: h.head.branch });
+        await moveStage(tx, h.job, { stage, at: row?.createdAt ?? new Date(job.now), eventId: factoryEventId("pr_result", stage, h.turn), branch: h.head.branch });
       });
     } catch (error) {
       if (!(error instanceof VersionConflict) || tries >= 3) throw error;
