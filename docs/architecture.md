@@ -338,6 +338,8 @@ envVarGroups:
         sync: false
 ```
 
+A Blueprint gives the Workflow service a slug with a random suffix (the first deploy got `factory-workflows-6r0b`), so task names are `<slug>/<task>` and the web service reads the slug from the Render API at boot, never from a hardcoded name.
+
 The GitHub App is created with the manifest flow from the dashboard's setup checklist, which writes its id and key back through the Render API. That way, a viewer never pastes them by hand.
 
 ## 11. Future: the terminal
