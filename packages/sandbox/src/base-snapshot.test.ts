@@ -1,0 +1,116 @@
+import { baseSnapshotStore, createDatabase, type Database, getBaseSnapshotBuild } from "@factory/db";
+import { migrate } from "@factory/db/migrate";
+import { describeDb, FakeSandboxApi, freshDatabase, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { BASE_SCRIPT_PATH, baseProvision, buildBaseSnapshot, BUILDER_EGRESS, provision } from "./base-snapshot";
+import { ExecFailed, SandboxClient } from "./client";
+
+const VERSIONS = { node: "24.22.1", bun: "1.4.5", git: "2.39.5", claudeAgentAcp: "0.110.1", acpSdk: "2.9.1", runnerUid: 1000 };
+const SCRIPT = fileURLToPath(new URL("../provision/base.sh", import.meta.url));
+
+test("base.sh parses, and its sha256 is the provision hash", () => {
+  expect(spawnSync("bash", ["-n", SCRIPT]).status).toBe(0);
+  const script = readFileSync(SCRIPT, "utf8");
+  expect(baseProvision().hash).toBe(createHash("sha256").update(script).digest("hex") as never);
+  expect(provision(`${script}\n`).hash).not.toBe(baseProvision().hash);
+});
+
+describeDb("buildBaseSnapshot", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 2);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const setup = () => {
+    const api = new FakeSandboxApi();
+    api.onExec = (command) => (command === `bash ${BASE_SCRIPT_PATH} verify` ? { stdout: `base: ok\n${JSON.stringify(VERSIONS)}\n` } : {});
+    const deps = { sandboxes: new SandboxClient(api, { pollMs: 0 }), store: baseSnapshotStore(pg.db), provision: provision(`echo ${randomUUID()}\n`), log: () => {} };
+    return { api, deps };
+  };
+  const onlySandbox = (api: FakeSandboxApi) => {
+    const [sandbox, ...rest] = api.sandboxes.values();
+    expect(rest).toHaveLength(0);
+    if (!sandbox) throw new Error("no sandbox was created");
+    return sandbox;
+  };
+
+  test("a build goes building to ready, provisions under the builder egress, and terminates its builder", async () => {
+    const { api, deps } = setup();
+    const seenDuringInstall: unknown[] = [];
+    const verify = api.onExec;
+    api.onExec = async (command, sandbox) => {
+      if (command.endsWith("install")) seenDuringInstall.push(await getBaseSnapshotBuild(pg.db, sandbox.name as never));
+      return verify(command, sandbox);
+    };
+
+    const result = await buildBaseSnapshot(deps);
+
+    const sandbox = onlySandbox(api);
+    expect(result).toMatchObject({ outcome: "built", sandboxId: sandbox.id, versions: VERSIONS });
+    expect(seenDuringInstall).toMatchObject([{ status: "building", sandboxId: sandbox.id }]);
+    expect(await getBaseSnapshotBuild(pg.db, result.snapshot.id)).toMatchObject({
+      status: "ready",
+      provisionHash: deps.provision.hash,
+      sandboxId: sandbox.id,
+      snapshotId: api.snapshotList[0]?.id,
+    });
+    expect(sandbox.name).toBe(result.snapshot.id);
+    expect(sandbox.networkPolicy).toEqual({ type: "allow-list", rules: BUILDER_EGRESS.type === "allow-list" ? BUILDER_EGRESS.hosts.map((domain) => ({ domain })) : [] });
+    expect(new TextDecoder().decode(sandbox.files.get(BASE_SCRIPT_PATH))).toBe(deps.provision.script);
+    expect(sandbox.commands).toEqual([`mkdir -p /opt/factory`, `bash ${BASE_SCRIPT_PATH} install`, `bash ${BASE_SCRIPT_PATH} verify`]);
+    expect(api.snapshotList[0]).toMatchObject({ sourceSandboxId: sandbox.id, ttlSeconds: 0 });
+    expect(sandbox.status).toBe("terminated");
+  });
+
+  test("a failing install marks the build failed with the error, captures nothing, and still terminates the builder", async () => {
+    const { api, deps } = setup();
+    api.onExec = (command) => (command.endsWith("install") ? { exitCode: 1, stderr: "npm ERR! 404 No match found for version 9.9.9\n" } : {});
+
+    const failure = await buildBaseSnapshot(deps).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ExecFailed);
+    const sandbox = onlySandbox(api);
+    expect(await getBaseSnapshotBuild(pg.db, sandbox.name as never)).toMatchObject({ status: "failed", sandboxId: sandbox.id, error: expect.stringContaining("npm ERR! 404") });
+    expect(api.snapshotList).toHaveLength(0);
+    expect(sandbox.status).toBe("terminated");
+    expect(await deps.store.findReady(deps.provision.hash)).toBeNull();
+  });
+
+  test("a crash right after create leaves a building row that holds the sandbox id", async () => {
+    const { api, deps } = setup();
+    api.stall("get");
+
+    void buildBaseSnapshot(deps);
+    for (let i = 0; i < 200 && !api.calls.includes("get"); i++) await Bun.sleep(5);
+
+    const sandbox = onlySandbox(api);
+    expect(await getBaseSnapshotBuild(pg.db, sandbox.name as never)).toMatchObject({ status: "building", provisionHash: deps.provision.hash, sandboxId: sandbox.id, sandboxGroupId: sandbox.sandboxGroupId });
+    expect(sandbox.status).toBe("running");
+  });
+
+  test("a ready snapshot for the same provision hash is returned without creating a sandbox", async () => {
+    const { api, deps } = setup();
+    const first = await buildBaseSnapshot(deps);
+    const createsAfterFirst = api.calls.filter((call) => call === "create").length;
+
+    const second = await buildBaseSnapshot(deps);
+
+    expect(second).toEqual({ outcome: "existing", snapshot: first.snapshot });
+    expect(api.calls.filter((call) => call === "create")).toHaveLength(createsAfterFirst);
+
+    const changed = await buildBaseSnapshot({ ...deps, provision: provision(`${deps.provision.script}echo changed\n`) });
+    expect(changed.outcome).toBe("built");
+    expect(changed.snapshot.snapshotId).not.toBe(first.snapshot.snapshotId);
+  });
+});
