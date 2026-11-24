@@ -1,0 +1,135 @@
+import { RepoFullName } from "@factory/core";
+import { FakeGitHub } from "@factory/testing";
+import { beforeEach, expect, test } from "bun:test";
+import { gitHubApp } from "./app";
+import type { ChangeSet } from "./changes";
+import { type PrTarget, pullRequests } from "./pulls";
+
+const repo = RepoFullName.parse("ski043/marshal-factory-demo");
+const b64 = (text: string) => Buffer.from(text).toString("base64");
+
+let github: FakeGitHub;
+let baseSha: string;
+let prs: ReturnType<typeof pullRequests>;
+let target: PrTarget;
+
+beforeEach(() => {
+  github = new FakeGitHub();
+  baseSha = github.seedRepo(repo, { "README.md": "hello\n", "old.txt": "remove me\n", "build.sh": { mode: "100755", content: "make\n" } });
+  prs = pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch);
+  target = { repo, base: { branch: "main", sha: baseSha }, head: { branch: "factory/FAC-5" }, title: "Say hello louder", body: "Turn 1" };
+});
+
+const changes = (files: ChangeSet["files"], extra: Partial<ChangeSet> = {}): ChangeSet => ({ baseSha, files, truncated: false, ...extra });
+
+const firstChange = () =>
+  changes([
+    { path: "README.md", mode: "100644", contentBase64: b64("HELLO\n") },
+    { path: "old.txt", deleted: true },
+    { path: "scripts/run.sh", mode: "100755", contentBase64: b64("#!/bin/sh\necho hi\n") },
+    { path: "latest", mode: "120000", contentBase64: b64("scripts/run.sh") },
+  ]);
+
+test("a first openOrUpdate uploads blobs, builds a tree on the base, commits, creates the branch and opens the PR", async () => {
+  const outcome = await prs.openOrUpdate(target, firstChange());
+
+  expect(outcome).toMatchObject({ kind: "pr", number: 1, url: `https://github.com/${repo}/pull/1`, commit: "created", pr: "opened" });
+  if (outcome.kind !== "pr") throw new Error("expected a PR");
+  expect(github.refs.get(`${repo}#factory/FAC-5`)).toBe(outcome.headSha);
+  expect(github.commits.get(outcome.headSha)?.parents).toEqual([baseSha]);
+  expect(github.filesAt(outcome.headSha)).toEqual({
+    "README.md": { mode: "100644", content: "HELLO\n" },
+    "build.sh": { mode: "100755", content: "make\n" },
+    "scripts/run.sh": { mode: "100755", content: "#!/bin/sh\necho hi\n" },
+    latest: { mode: "120000", content: "scripts/run.sh" },
+  });
+  expect(github.pulls).toEqual([expect.objectContaining({ head: "factory/FAC-5", base: "main", title: "Say hello louder", body: "Turn 1", state: "open" })]);
+  expect(github.writes().map((call) => `${call.method} ${call.path.replace(`/repos/${repo}`, "")}`)).toEqual([
+    "POST /git/blobs",
+    "POST /git/blobs",
+    "POST /git/blobs",
+    "POST /git/trees",
+    "POST /git/commits",
+    "POST /git/refs",
+    "POST /pulls",
+  ]);
+});
+
+test("a repeat with the same change set writes nothing and returns the same PR, even when the earlier head was never recorded", async () => {
+  const first = await prs.openOrUpdate(target, firstChange());
+  const writesBefore = github.writes().length;
+
+  const reordered = changes([...firstChange().files].reverse());
+  const second = await prs.openOrUpdate(target, reordered);
+
+  expect(github.writes().length).toBe(writesBefore);
+  expect(second).toEqual({ ...first, commit: "unchanged", pr: "existing" } as typeof second);
+  expect(github.pulls).toHaveLength(1);
+});
+
+test("a changed change set fast-forwards the branch and keeps one PR", async () => {
+  const first = await prs.openOrUpdate(target, firstChange());
+  if (first.kind !== "pr") throw new Error("expected a PR");
+
+  const next = changes([...firstChange().files, { path: "NOTES.md", mode: "100644", contentBase64: b64("turn 2\n") }]);
+  const second = await prs.openOrUpdate({ ...target, title: "Turn 2 title" }, next, [first.headSha]);
+
+  expect(second).toMatchObject({ kind: "pr", number: first.number, commit: "created", pr: "existing" });
+  if (second.kind !== "pr") throw new Error("expected a PR");
+  expect(github.commits.get(second.headSha)?.parents).toEqual([first.headSha]);
+  expect(github.filesAt(second.headSha)["NOTES.md"]).toEqual({ mode: "100644", content: "turn 2\n" });
+  expect(github.filesAt(second.headSha)["old.txt"]).toBeUndefined();
+  expect(github.pulls).toHaveLength(1);
+});
+
+test("a branch whose head this factory did not record is refused before anything is written", async () => {
+  const first = await prs.openOrUpdate(target, firstChange());
+  if (first.kind !== "pr") throw new Error("expected a PR");
+  const human = github.pushAsHuman(repo, "factory/FAC-5", { "README.md": "a reviewer's fix\n" });
+  const writesBefore = github.writes().length;
+
+  const outcome = await prs.openOrUpdate(target, changes([{ path: "README.md", mode: "100644", contentBase64: b64("mine\n") }]), [first.headSha]);
+
+  expect(outcome).toMatchObject({ kind: "refused", reason: "head_unknown" });
+  expect(github.writes().length).toBe(writesBefore);
+  expect(github.refs.get(`${repo}#factory/FAC-5`)).toBe(human);
+});
+
+test("an empty or truncated change set is refused without touching GitHub", async () => {
+  expect(await prs.openOrUpdate(target, changes([]))).toMatchObject({ kind: "refused", reason: "empty" });
+  expect(await prs.openOrUpdate(target, changes(firstChange().files, { truncated: true }))).toMatchObject({ kind: "refused", reason: "truncated" });
+  expect(github.writes()).toEqual([]);
+  expect(github.pulls).toEqual([]);
+});
+
+test("push and PR calls each mint a token for this one repo with only the permission they need", async () => {
+  await prs.openOrUpdate(target, firstChange());
+
+  expect(github.minted).toEqual([
+    { installation: 1, repositories: ["marshal-factory-demo"], permissions: { contents: "write", metadata: "read" } },
+    { installation: 1, repositories: ["marshal-factory-demo"], permissions: { pull_requests: "write", metadata: "read" } },
+  ]);
+});
+
+test("the target must be a factory branch, and paths must stay inside the repo and out of .git", async () => {
+  const write = (path: string) => changes([{ path, mode: "100644", contentBase64: b64("x") }]);
+  await expect(prs.openOrUpdate({ ...target, head: { branch: "main" } }, firstChange())).rejects.toThrow("factory/<key>");
+  await expect(prs.openOrUpdate(target, write(".git/hooks/pre-commit"))).rejects.toThrow("outside .git");
+  await expect(prs.openOrUpdate(target, write("../escape"))).rejects.toThrow("inside the repo");
+  await expect(prs.openOrUpdate(target, write("/etc/passwd"))).rejects.toThrow("inside the repo");
+  await expect(prs.openOrUpdate(target, { ...firstChange(), baseSha: "f".repeat(40) })).rejects.toThrow("but the PR's base is");
+  expect(github.calls).toEqual([]);
+});
+
+test("a PR opened by a concurrent run between the lookup and the create is found instead of duplicated", async () => {
+  const fetchWithRace: typeof github.fetch = async (url, init) => {
+    if (init.method === "POST" && url.endsWith("/pulls")) {
+      github.pulls.push({ repo, number: 7, head: "factory/FAC-5", base: "main", title: "raced", body: "", state: "open" });
+    }
+    return github.fetch(url, init);
+  };
+  const racing = pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: fetchWithRace }), fetchWithRace);
+
+  expect(await racing.openOrUpdate(target, firstChange())).toMatchObject({ kind: "pr", number: 7, pr: "existing" });
+  expect(github.pulls).toHaveLength(1);
+});
