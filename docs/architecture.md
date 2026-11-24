@@ -94,7 +94,7 @@ The main tables only. Column-level detail lives in `packages/db/schema.ts`. Ids 
 
 **Event log (adopted from Render's template, `app/db/store.ts`):** `events` is append-only and organized in streams (`job:<id>`, `attempt:<id>`, `turn:<id>`, `delivery:<source>:<id>`). Each append takes the stream's next version and can require an `expectedVersion`. A `VersionConflict` means someone else acted first. Tables such as `jobs`, `turns` and `inbox_items` are **projections**, updated in the same transaction as the append, and `bun run db:rebuild` recreates them by replaying the log. Ownership of a job attempt is fenced by its stream version, so two Workflow runs can never both drive it.
 
-**The one invariant:** `jobs.stage` changes only through `decideStage()` in `core` (V1's `STAGE_TRANSITIONS`, extended with `takeover` and `handback` causes). Each change is applied in the same transaction that inserts its `events` row.
+**The one invariant:** `jobs.stage` changes only through `decideStage()` in `core` (V1's `STAGE_TRANSITIONS`, plus a `ci_failed` cause for the CI-fix loop; takeover is a flag on the job, not a stage move, see §5.5). Each change is applied in the same transaction that inserts its `events` row. The caller runs `decideStage()` and appends `job.stage_changed` only on `apply`; the `jobs` projection applies that event as a fact and never decides again, so a replay reproduces the same rows.
 
 ## 5. Job lifecycle
 
