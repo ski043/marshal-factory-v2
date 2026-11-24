@@ -306,7 +306,7 @@ services:
     runtime: node
     region: oregon           # Sandboxes are Oregon-only
     buildCommand: bun install && bun run build:workflows
-    startCommand: node apps/workflows/dist/index.js   # Bun start only if the live check passes
+    startCommand: bun apps/workflows/src/index.ts      # confirmed in spike 02 (S4)
     envVars:
       - fromGroup: factory-shared
 
@@ -359,10 +359,10 @@ Two API facts from that research shape the tasks:
 
 | Id | Question | Done when |
 |---|---|---|
-| R1 | Can a Workflow task hold an `exec` for a 2 h turn, and can a retried task reattach by following the log? | **Sandbox side confirmed** (540/540 lines across 3 cuts, no gap or duplicate). The Workflow-task kill waits on R5/R6 |
+| R1 | Can a Workflow task hold an `exec` for a 2 h turn, and can a retried task reattach by following the log? | **Sandbox side confirmed** (540/540 lines across 3 cuts, no gap or duplicate). The Workflow-task kill test runs in Phase 1 |
 | R2 | Snapshot build and restore: time, size, and does the network policy stick? | **Confirmed.** Capture about 8 s for 381 MB (n=1). Restore to first exec 1.39 / 1.40 / 1.59 s min/median/max (n=5, bound by API round trips from Europe). A restore can override the policy |
 | R3 | Each ACP adapter headless in a sandbox: new/load/cancel, MCP injection, usage | **Claude confirmed.** Codex, Cursor and Grok in Phase 4 |
 | R4 | Subscription login without stdin, per provider | A working flow, or a documented paste-token fallback, per provider |
-| R5 | Bun on Render web + workflow (+ cron); `@renderinc/sdk` under Bun | **Blocked:** Render's GitHub access doesn't include the repo yet (API 404 names the repo) |
-| R6 | Workflows: trigger, status and cancel from web; idempotency keys on trigger | **Blocked** with R5 |
+| R5 | Bun on Render web + workflow (+ cron); `@renderinc/sdk` under Bun | **Confirmed for Workflows:** `bun index.ts` starts the service and runs tasks on Bun 1.4.5 ([spike 02](spikes/02-live-results.md#s4-r5--r6-workflow-service-under-bun)). Web and Cron are still checked on first deploy |
+| R6 | Workflows: trigger, status and cancel from web; idempotency keys on trigger | **Confirmed:** an idempotency key dedupes, `DELETE /task-runs/{id}` cancels, and `startTask` from inside a task starts an independent root run |
 | R8 | Egress hosts per harness | **Claude: `api.anthropic.com` only at runtime.** Snapshot builds add npm and GitHub hosts (builder vs job policy) |

@@ -10,7 +10,7 @@ Pin exact versions in `package.json` when the repo is scaffolded. Versions below
 |---|---|---|
 | **TypeScript 5** (strict) | Everything | Same as V1 |
 | **Bun 1.x** | Package manager, workspaces, scripts, test runner, local dev | Same as V1. Fast installs and tests |
-| Production runtime | **Web and Cron: Bun** (included in Render's native `node` runtime; pin with `BUN_VERSION`). **Workflows: Node** (the service supports only `node`/`python`). We build with Bun and start the JS output with `node`, and switch to a Bun start only if the live check passes | [Spike 01](spikes/01-desk-research.md#r5-bun-on-render). Shared packages avoid Bun-only APIs (`bun:sqlite`, `Bun.serve`) |
+| Production runtime | **Web and Cron: Bun** (included in Render's native `node` runtime; pin with `BUN_VERSION`). **Workflows: Bun** on the `node` runtime (the service accepts only `node`/`python`, but `bun` is on the path and starts the service; confirmed in [spike 02](spikes/02-live-results.md)) | [Spike 01](spikes/01-desk-research.md#r5-bun-on-render). Shared packages avoid Bun-only APIs (`bun:sqlite`, `Bun.serve`) |
 | **zod 4** | Every boundary: webhooks, events, ACP payloads, recipe, settings, env | Same as V1 |
 | **ESLint 9** + a boundary lint rule | Keeps `packages/core` pure and stops `apps/web` from importing write paths | V1 had a lint-boundary regression; keep it |
 

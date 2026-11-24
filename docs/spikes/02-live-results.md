@@ -9,7 +9,7 @@ The scripts were throwaway instruments in a local scratch directory and are not 
 | S1 reattach | **CONFIRMED** |
 | S2 snapshots | **CONFIRMED** (restore takes about 1.4 s, and a restore can override the policy) |
 | S3 Claude over ACP + egress | **CONFIRMED**, with two corrections to the desk research |
-| S4 Workflows + Bun | **BLOCKED**. Render can't see the repo |
+| S4 Workflows + Bun | **CONFIRMED** (rerun 2026-11-24 after Render got repo access) |
 | S5 wss under allow-list | **CONFIRMED** (wss passes when the host is listed and fails when it isn't) |
 
 ---
@@ -203,22 +203,35 @@ The full event log is `s3-acp-events.jsonl`. The per-run logs are `s3-A.log`, `s
 
 **Question.** Does a Workflow service start with `bun`? Does an idempotency key dedupe? Does `cancelTaskRun` work? Can a task start another task?
 
-**What ran.** I pushed the throwaway branch `spike/workflows` to `github.com/ski043/marshal-factory-v2` (commit `85d315b` and its amended attribution, holding only `spike/package.json` and `spike/index.ts` with tasks `ping`, `sleepy` and `spawner`). `s4-api.ts create` then called `POST /v1/workflows` with `runtime: node`, `rootDir: spike`, `buildCommand: bun install`, `runCommand: bun index.ts`, region oregon, `autoDeployTrigger: off`, and `RENDER_API_KEY` as an env var.
+**What ran.** The throwaway branch `spike/workflows` on `github.com/ski043/marshal-factory-v2` holds only `spike/package.json` and `spike/index.ts`, with tasks `ping`, `sleepy` and `spawner`. `s4-api.ts create` called `POST /v1/workflows` with `runtime: node`, `rootDir: spike`, `buildCommand: bun install`, `runCommand: bun index.ts`, region oregon, `autoDeployTrigger: off`, and `RENDER_API_KEY` as an env var.
+
+The first attempt (2026-11-23) returned `404 not found: repository … (your connected Git account may not have access)`. After the user installed Render's GitHub App with access to the repo, the same call returned 201. The rerun was on 2026-11-24 between 09:26 and 09:28 UTC.
 
 **Raw observation.**
 
 ```
-POST https://api.render.com/v1/workflows
-404 {"message":"not found: repository https://github.com/ski043/marshal-factory-v2 (it may not exist, or your connected Git account may not have access)"}
+09:26:04  POST /workflows                 201  wfl-dc2lgb68bjmc7382lrrg
+09:26:20  POST /workflowversions          201  wfv-dc2lgf6c6qcc73fd5r90  (autoDeploy off, so the build is triggered by hand)
+09:26:25  version status building
+09:26:41  version status registering
+09:26:43  tasks registered: ping, sleepy, spawner
+09:26:47  version status ready
+
+ping("hello")                           completed  {"runtime":"bun 1.4.5","x":"hello"}
+ping x2, same idempotencyKey            both return trn-09t4gdc2lgs2qnrhg00f9rjsg, input ["idem-1"] (the second input is ignored)
+sleepy(300), DELETE /task-runs/{id}     204; status canceled, completedAt 17 s after start (the run was asked for 300 s)
+spawner("spike-workflows")              completed  {"parent":"trn-…jg","child":"trn-…t0"}
+  child ping                            completed  {"runtime":"bun 1.4.5","x":"from-inside-trn-…jg"}
+  child parentTaskRunId ""              rootTaskRunId = its own id
 ```
 
-No workflow service was created. I stopped S4 here as instructed and did not work around it.
+**Answers.**
+- (a) Bun as the start command: **CONFIRMED.** `bun index.ts` boots the SDK, registers the tasks and runs them. `Bun.version` inside a task is 1.4.5, which is Render's current default (not 1.1.0 as the desk research assumed).
+- (b) Idempotency key: **CONFIRMED.** A repeated start with the same key returns the first run, and its input is ignored.
+- (c) Cancel: **CONFIRMED.** `DELETE /task-runs/{id}` returns 204, and the run moves to `canceled` within seconds.
+- (d) Task-in-task `startTask`: **CONFIRMED.** `new Render().workflows.startTask` works from inside a task with `RENDER_API_KEY` in env. The child is its own root run (`parentTaskRunId` is empty), so it isn't cancelled with its starter. That is the fire-and-forget behavior the turn loop needs.
 
-**What the user must do.** Give Render access to the private repo. In the Render dashboard, connect GitHub for "Jan's workspace" (Account or Workspace Settings, then Git credentials, or any "New → Workflow" flow that offers "Connect GitHub"). Then, in GitHub, go to Settings → Applications → Installed GitHub Apps → Render → Configure → Repository access, and add `ski043/marshal-factory-v2` (or grant all repositories). These click paths are Render's usual flow and were not verified here. After that, `bun s4-api.ts create` can be rerun as is.
-
-**Answer: BLOCKED.** R5 (Bun as the Workflow start command) and R6 (idempotency, cancel, task-from-task) remain unverified. The template's `app/workflows/start-task.ts` already uses `new Render().workflows.startTask` from inside a task, which is evidence for (d) but not a live run.
-
-**Design consequence.** Keep the documented fallback (build to JS, start with `node`) in §10 until S4 runs. Onboarding must include "grant Render access to the factory repo", because the API's only signal is a 404 that names the repo.
+**Design consequence.** The Workflow service starts with Bun from TypeScript source, so §10 drops the build-to-JS `node` fallback. Pin `BUN_VERSION` to the version we test with. A child started with `startTask` doesn't inherit cancellation, so cancelling a job must cancel its active turn run by id (the outbox already records it). Onboarding needs a "grant Render's GitHub App access to the factory repo" step, because the API's only signal is a 404 that names the repo.
 
 ---
 
@@ -241,7 +254,7 @@ Extra probes on r5: `http://github.com` (listed host, plain HTTP) gave `000` (bl
 
 ## Resources and cleanup
 
-All created resources are in `resources.json`: 7 sandboxes (of the 8 allowed; at most 3 alive at once), 1 snapshot, 0 workflow services, 0 images. The branch `spike/workflows` is left on origin so that S4 can be rerun after access is granted. Delete it with `git push origin --delete spike/workflows` if that's not wanted.
+All created resources are in `resources.json`: 7 sandboxes (of the 8 allowed; at most 3 alive at once), 1 snapshot, 0 images, and 1 workflow service from the S4 rerun. That service (`wfl-dc2lgb68bjmc7382lrrg`) was deleted right after the rerun (DELETE 204), and a list then returned no workflows. The branch `spike/workflows` can now be deleted with `git push origin --delete spike/workflows`.
 
 Verification after cleanup (00:12:46 UTC), via `get` per recorded id plus `list` calls:
 
