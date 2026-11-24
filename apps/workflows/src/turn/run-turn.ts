@@ -1,7 +1,6 @@
 import { nextTurnStep, TURN_DEADLINE_MS, turnCost, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
 import { loadTurnProgress, recordTurnFact } from "@factory/db";
-import { driverHost, type TurnInputFields } from "@factory/driver/host";
-import { statusOf } from "@factory/sandbox";
+import { driverHost, isGone, type TurnInputFields } from "@factory/driver/host";
 import type { TurnDeps } from "./deps";
 import { attachSandbox, prepareWorkspace } from "./ensure-sandbox";
 import { type StreamEnd, streamTurn } from "./stream-turn";
@@ -20,9 +19,8 @@ export async function runTurn(deps: TurnDeps, turnId: TurnId, runId: string): Pr
     try {
       await performTurnStep(deps, progress, step, runId);
     } catch (error) {
-      const status = statusOf(error);
-      if ((step.kind !== "prepare_workspace" && step.kind !== "start_turn") || (status !== 404 && status !== 410)) throw error;
-      deps.log("the sandbox is gone", { turn: turnId, step: step.kind, status });
+      if (!("sandboxId" in step) || !isGone(error)) throw error;
+      deps.log("the sandbox is gone", { turn: turnId, step: step.kind, error: String(error) });
       await endTurnUnlessDecided(deps, turnId, "failed_sandbox");
     }
   }

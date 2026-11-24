@@ -22,6 +22,8 @@ import {
 import { fileURLToPath } from "node:url";
 
 export type { ControlMessage, ReapResult, StartResult };
+/** A 404 or 410 from the sandbox API is definitive: retrying a start against it can only loop. */
+export type HostStart = StartResult | { kind: "gone" };
 export { DRIVER_PROTOCOL, FOLLOW_SEGMENT_MS } from "./protocol";
 export type TurnInputFields = Omit<TurnInput, "protocol">;
 
@@ -63,7 +65,7 @@ export interface DriverHost {
   install(): Promise<void>;
   putInput(turn: TurnId, input: TurnInputFields): Promise<void>;
   /** Idempotent: one driver per turn, ever. */
-  start(turn: TurnId): Promise<StartResult>;
+  start(turn: TurnId): Promise<HostStart>;
   /** Calls `onLine` for each complete line after seq `after`, in order. */
   follow(turn: TurnId, after: number, onLine: (line: string) => void, opts?: FollowOptions): Promise<FollowEnd>;
   control(turn: TurnId, message: ControlMessage): Promise<void>;
@@ -83,6 +85,11 @@ const EXIT_TO_END = new Map<number, PlainEnd | "protocol_mismatch">([
 ]);
 
 const nonce = () => randomBytes(6).toString("hex");
+
+export const isGone = (error: unknown) => {
+  const status = statusOf(error);
+  return status === 404 || status === 410;
+};
 
 export interface DriverHostOptions {
   bundle?: DriverBundle;
@@ -132,6 +139,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
       try {
         return await lastJsonLine(`${opts.record ? "FACTORY_ACP_RECORD=1 " : ""}${driverCommand(paths(), "start", turn)}`, StartResultSchema);
       } catch (error) {
+        if (isGone(error)) return { kind: "gone" };
         return { kind: "start_failed", detail: String((error as Error).message).slice(0, 4_000) };
       }
     },
@@ -158,8 +166,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
         if (end) return end;
         return { kind: "dropped", error: new Error(`follow exited ${code}: ${stderr}`) };
       } catch (error) {
-        const status = statusOf(error);
-        return status === 404 || status === 410 ? { kind: "gone" } : { kind: "dropped", error };
+        return isGone(error) ? { kind: "gone" } : { kind: "dropped", error };
       }
     },
 

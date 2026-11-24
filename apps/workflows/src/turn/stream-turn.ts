@@ -41,6 +41,8 @@ export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<
       return { kind: "not_started", detail: started.detail };
     case "protocol_mismatch":
       return { kind: "protocol_mismatch", detail: started.detail };
+    case "gone":
+      return { kind: "sandbox_gone" };
   }
 
   const hard = step.deadline.getTime() + HARD_DEADLINE_GRACE_MS;

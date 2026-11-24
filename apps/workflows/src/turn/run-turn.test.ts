@@ -341,4 +341,51 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     },
     TIMEOUT,
   );
+
+  test(
+    "a revived turn whose sandbox is gone ends failed_sandbox on the first run, without retrying the start",
+    async () => {
+      const counting = Object.create(api) as LocalSandboxApi;
+      let starts = 0;
+      counting.exec = async (id, command, owner, signal) => {
+        if (command.includes(" 'start' ")) starts++;
+        return api.exec(id, command, owner, signal);
+      };
+      const s = await scenario({ crash: throwOnNthHit("after-turn-started", 1).hook }, { sandboxApi: counting as unknown as SandboxApi });
+      await expect(runTurn(s.deps, s.claimed.turn, "trn-first")).rejects.toBeInstanceOf(Crash);
+      const p = await loadTurnProgress(pg.db, s.claimed.turn);
+      if (p.sandbox.state !== "attached") throw new Error("no sandbox attached");
+      await api.terminate(p.sandbox.sandboxId);
+      expect(await runTurn(s.deps, s.claimed.turn, "trn-revived")).toEqual({ turnId: s.claimed.turn, outcome: "failed_sandbox" });
+      expect(starts, "one start, no retry against a gone sandbox").toBe(1);
+      const [job] = await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, s.claimed.job));
+      expect(job?.stage).toBe("failed");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a sandbox that vanishes before the reap of a lost driver ends the turn failed_sandbox instead of failing every retry",
+    async () => {
+      const vanishing = Object.create(api) as LocalSandboxApi;
+      vanishing.exec = async (id, command, owner, signal) => {
+        if (command.includes(" 'reap' ")) await api.terminate(id);
+        return api.exec(id, command, owner, signal);
+      };
+      let killed = false;
+      const s = await scenario(
+        {
+          crash: (point) => {
+            if (point !== "ingest-after-commit" || killed) return;
+            killed = true;
+            const owner = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/owner.json`, "utf8")) as { pid: number };
+            process.kill(owner.pid, "SIGKILL");
+          },
+        },
+        { agentDelayMs: 50, sandboxApi: vanishing as unknown as SandboxApi },
+      );
+      expect(await runTurn(s.deps, s.claimed.turn, "trn-vanished")).toEqual({ turnId: s.claimed.turn, outcome: "failed_sandbox" });
+    },
+    TIMEOUT,
+  );
 });
