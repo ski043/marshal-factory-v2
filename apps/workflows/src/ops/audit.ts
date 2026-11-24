@@ -1,0 +1,74 @@
+import { type TurnId, turnStateOf } from "@factory/core";
+import { type Db, loadTurnProgress, readStream, schema } from "@factory/db";
+import { driverHost, type DriverHostOptions } from "@factory/driver/host";
+import { lineRejected, parseLine, stageReported, type TurnEvent } from "@factory/events";
+import type { SandboxClient } from "@factory/sandbox";
+import { eq } from "drizzle-orm";
+
+const toEvent = (raw: string): TurnEvent => {
+  const line = parseLine(raw);
+  return line.kind === "event" ? line.event : { type: lineRejected.type, payload: { type: line.type, reason: line.reason, detail: line.detail } };
+};
+
+/**
+ * Compares the sandbox's events.jsonl with turn:<id> and checks the facts around it: one
+ * turn.ended, one job stage move per stage report, one pr.dispatched for a done turn, and the
+ * job's stage projection. With `terminate`, terminates the attempt's sandbox afterwards.
+ */
+export async function auditTurn(deps: { db: Db; sandboxes: SandboxClient; driver: DriverHostOptions }, turn: TurnId, { terminate = false } = {}) {
+  const p = await loadTurnProgress(deps.db, turn);
+  if (p.sandbox.state !== "attached") throw new Error(`turn ${turn} has no sandbox to audit`);
+  const failures: string[] = [];
+  const check = (ok: boolean, what: string) => {
+    if (!ok) failures.push(what);
+  };
+
+  const file = (await driverHost(deps.sandboxes, p.sandbox.sandboxId, deps.driver).readLog(turn)).split("\n").filter(Boolean);
+  const fileSeqs = file.map((raw) => parseLine(raw).seq);
+  const rows = await readStream(deps.db, `turn:${turn}`, 0, 100_000);
+  check(fileSeqs.every((seq, i) => seq === i + 1), "the file's seqs are 1..N");
+  check(rows.every((row, i) => row.streamVersion === i + 1), "the stream's versions are 1..N");
+  check(rows.length === file.length, `the stream holds ${rows.length} lines and the file ${file.length}`);
+  const mismatch = file.findIndex((raw, i) => {
+    const event = toEvent(raw);
+    return rows[i]?.type !== event.type || !Bun.deepEquals(rows[i]?.payload, event.payload);
+  });
+  check(mismatch === -1, `line ${mismatch + 1} differs between the file and the stream`);
+  const keys = rows.map((row) => row.idempotencyKey);
+  check(new Set(keys).size === keys.length && keys.every((key, i) => key === `turn:${turn}#${i + 1}`), "each line's key appears once, as turn:<id>#<seq>");
+
+  const facts = (await readStream(deps.db, `attempt:${p.job.id}#${p.attempt}`, 0, 10_000)).filter((e) => (e.payload as { turn_id?: string }).turn_id === turn);
+  const count = (type: string) => facts.filter((e) => e.type === type).length;
+  check(count("turn.ended") === 1, `${count("turn.ended")} turn.ended facts`);
+  const outcome = p.turn.life.phase === "ended" ? p.turn.life.outcome : null;
+  if (outcome === "done") check(count("pr.dispatched") === 1, `${count("pr.dispatched")} pr.dispatched facts`);
+
+  const reports = rows.filter((row) => row.type === stageReported.type).map((row) => ({ seq: row.streamVersion, stage: (row.payload as { stage: string }).stage }));
+  const moves = (await readStream(deps.db, `job:${p.job.id}`, 0, 10_000))
+    .filter((e) => (e.payload as { move_id?: string }).move_id?.startsWith(`report:${turn}:`))
+    .map((e) => ({ type: e.type, seq: Number((e.payload as { move_id: string }).move_id.split(":").at(-1)), to: (e.payload as { to: string }).to }));
+  check(Bun.deepEquals(moves.map((m) => m.seq), reports.map((r) => r.seq)), "one stage move per stage report, in order");
+  const [jobRow] = await deps.db.select().from(schema.jobs).where(eq(schema.jobs.id, p.job.id));
+  const [turnRow] = await deps.db.select().from(schema.turns).where(eq(schema.turns.id, turn));
+  const applied = moves.filter((m) => m.type === "job.stage_changed").at(-1);
+  if (applied && outcome === "done") check(jobRow?.stage === applied.to, `the job's stage is ${jobRow?.stage}, the last applied report ${applied.to}`);
+  check(turnRow?.state === turnStateOf(p.turn.life) && turnRow?.lastSeq === rows.length, "the turns projection matches the facts");
+
+  if (terminate) await deps.sandboxes.terminate(p.sandbox.sandboxId);
+  return {
+    pass: failures.length === 0,
+    failures,
+    turn,
+    job: p.job.id,
+    sandboxId: p.sandbox.sandboxId,
+    terminated: terminate,
+    outcome,
+    lines: { file: file.length, stream: rows.length },
+    types: rows.reduce<Record<string, number>>((acc, row) => ({ ...acc, [row.type]: (acc[row.type] ?? 0) + 1 }), {}),
+    reports,
+    moves,
+    facts: facts.map((e) => e.type),
+    jobStage: jobRow?.stage ?? null,
+    turnRow: turnRow ? { state: turnRow.state, runId: turnRow.runId, generation: turnRow.generation, lastSeq: turnRow.lastSeq, costUsd: turnRow.costUsd, sessionCostUsd: turnRow.sessionCostUsd } : null,
+  };
+}
