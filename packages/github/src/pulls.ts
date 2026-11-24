@@ -1,4 +1,4 @@
-import { RepoFullName } from "@factory/core";
+import { PR_BODY_MAX, PR_TITLE_MAX, RepoFullName } from "@factory/core";
 import { z } from "zod";
 import type { GitHubApp } from "./app";
 import { ChangeSet } from "./changes";
@@ -9,8 +9,8 @@ export const PrTarget = z.object({
   repo: RepoFullName,
   base: z.object({ branch: z.string().min(1).max(200), sha: GitSha }),
   head: z.object({ branch: FactoryBranch }),
-  title: z.string().trim().min(1).max(256),
-  body: z.string().max(60_000),
+  title: z.string().trim().min(1).max(PR_TITLE_MAX),
+  body: z.string().max(PR_BODY_MAX),
 });
 export type PrTarget = z.input<typeof PrTarget>;
 

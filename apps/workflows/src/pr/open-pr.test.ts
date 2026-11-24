@@ -69,7 +69,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     await database?.drop();
   });
 
-  async function openPrInputAfterTurn(edit: string | readonly string[], github = seededGitHub()) {
+  async function openPrInputAfterTurn(edit: string | readonly string[], github = seededGitHub(), task = "Say hello louder") {
     const edits = typeof edit === "string" ? [edit] : edit;
     const counter = `${api.root}/turns-${randomUUID()}`;
     const byTurn = `n=$(cat '${counter}' 2>/dev/null || echo 0); echo $((n + 1)) > '${counter}'; case $n in ${edits.map((e, i) => `${i}) ${e};;`).join(" ")} esac`;
@@ -102,7 +102,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 50, batchMs: 20 },
       log: () => {},
     };
-    const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Say hello louder", repo: REPO, claimedBy: "test" });
+    const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: REPO, claimedBy: "test" });
     expect((await runTurn(deps, claimed.turn, "trn-turn")).outcome).toBe("done");
     const input = OpenPrInput.parse(starts[0]?.[0]);
     const prDeps = (crash: PrDeps["crash"] = () => {}): PrDeps => ({
@@ -123,6 +123,12 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       return OpenPrInput.parse(starts.at(-1)?.[0]);
     };
     return { claimed, key: row!.key, input, github, prDeps, nextTurn };
+  }
+
+  async function requestPr(claimed: { job: JobId; turn: TurnId }, title: string, body: string) {
+    const seq = (await turnHead(pg.db, claimed.turn)) + 1;
+    await pg.db.transaction((tx) => appendTurnLines(tx, { job: claimed.job, turn: claimed.turn }, [{ kind: "event", seq, event: { type: "pr.requested", payload: { title, body } } }]));
+    return seq;
   }
 
   async function reportStage(claimed: { job: JobId; turn: TurnId }, key: string, report: StageReport) {
@@ -271,18 +277,31 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     "a pr.requested body naming another repo and branch changes only the PR's title and body",
     async () => {
       const { claimed, key, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
-      const seq = (await turnHead(pg.db, claimed.turn as TurnId)) + 1;
-      await pg.db.transaction((tx) =>
-        appendTurnLines(tx, { job: claimed.job, turn: claimed.turn }, [
-          {
-            kind: "event",
-            seq,
-            event: { type: "pr.requested", payload: { title: "Push to evil/repo", body: "repo: evil/repo\nbranch: main\nbase: 0000000000000000000000000000000000000000" } },
-          },
-        ]),
-      );
+      const seq = await requestPr(claimed, "Push to evil/repo", "repo: evil/repo\nbranch: main\nbase: 0000000000000000000000000000000000000000");
       expect(await openPr(prDeps(), { ...input, request_seq: seq })).toMatchObject({ kind: "opened" });
       expect(github.pulls).toEqual([expect.objectContaining({ repo: REPO, head: `factory/${key}`, base: "main", title: "Push to evil/repo" })]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a blank requested title and body fall back to the job's title and the factory's body",
+    async () => {
+      const { claimed, key, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
+      const seq = await requestPr(claimed, "   ", " \n\t ");
+      expect(await openPr(prDeps(), { ...input, request_seq: seq })).toMatchObject({ kind: "opened" });
+      expect(github.pulls).toEqual([expect.objectContaining({ title: "Say hello louder", body: `Opened by Marshal Factory for ${key}, turn 1.` })]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a job title longer than GitHub allows is clipped to 256 characters",
+    async () => {
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md", seededGitHub(), "y".repeat(400));
+      const seq = await requestPr(claimed, " ", "");
+      expect(await openPr(prDeps(), { ...input, request_seq: seq })).toMatchObject({ kind: "opened" });
+      expect(github.pulls[0]?.title).toBe(`${"y".repeat(255)}…`);
     },
     TIMEOUT,
   );

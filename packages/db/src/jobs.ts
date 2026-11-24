@@ -26,7 +26,7 @@ export const sandboxNameOf = (job: JobId, attempt: AttemptNumber) => `fx-${diges
 export const JobDraft = z.strictObject({
   source: Source,
   externalId: z.string().min(1),
-  task: z.string().min(1).max(TASK_MAX),
+  task: z.string().max(TASK_MAX).refine((task) => task.trim() !== "", "a task needs text"),
   repo: RepoFullName,
   claimedBy: z.string().min(1),
   model: z.string().min(1).max(MODEL_MAX).nullish(),

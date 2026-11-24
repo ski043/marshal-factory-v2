@@ -272,6 +272,9 @@ export class FakeGitHub {
       return [200, this.pulls.filter((p) => p.repo === repo && (!head || p.head === head) && (!base || p.base === base) && p.state === state).map(view)];
     }
     const head = String(body.head);
+    if (String(body.title).trim() === "") throw new Refusal(422, "title can't be blank");
+    if (String(body.title).length > 256) throw new Refusal(422, "title is too long (maximum is 256 characters)");
+    if (String(body.body).length > 65_536) throw new Refusal(422, "body is too long (maximum is 65536 characters)");
     if (!this.refs.has(`${repo}#${head}`)) throw new Refusal(422, "head does not exist");
     if (this.pulls.some((p) => p.repo === repo && p.head === head && p.state === "open")) throw new Refusal(422, "A pull request already exists");
     const pull: Pull = { repo, number: this.pulls.length + 1, head, base: String(body.base), title: String(body.title), body: String(body.body), state: "open" };

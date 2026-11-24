@@ -1,4 +1,4 @@
-import { type AttemptNumber, attemptBranch, factoryEventId, type JobId, RepoFullName, type SandboxId, type Stage, type TurnId } from "@factory/core";
+import { type AttemptNumber, attemptBranch, factoryEventId, type JobId, PR_BODY_MAX, PR_TITLE_MAX, RepoFullName, type SandboxId, type Stage, type TurnId } from "@factory/core";
 import { clip, type PrFailure, prFailed, prOpened, prRequested, sandboxAttached, TITLE_MAX, turnRequested, workspacePrepared } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "./pool";
@@ -10,8 +10,6 @@ import { attemptStream, turnStream } from "./streams";
 import { turnHome } from "./turns";
 
 export const BASE_BRANCH = "main";
-const TITLE_LIMIT = 256;
-const BODY_LIMIT = 60_000;
 
 export type PrSettled = { kind: "opened"; number: number; url: string; headSha: string } | { kind: "failed"; reason: PrFailure };
 
@@ -81,8 +79,8 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
     sandboxId,
     mode: workspace.mode,
     text: {
-      title: clip(request?.title ?? job.title, TITLE_LIMIT),
-      body: clip(request?.body ?? `Opened by Marshal Factory for ${job.key}, turn ${n}.`, BODY_LIMIT),
+      title: clip(request?.title.trim() || job.title, PR_TITLE_MAX),
+      body: clip(request?.body.trim() || `Opened by Marshal Factory for ${job.key}, turn ${n}.`, PR_BODY_MAX),
     },
     ownedHeads,
     settled,
