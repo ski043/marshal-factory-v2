@@ -1,20 +1,17 @@
 import { migrationCount } from "@factory/db";
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
-import { auth } from "../auth";
+import { requireOwner } from "../owner";
 import { db } from "../services";
 import { signOut } from "./actions";
 
 export const dynamic = "force-dynamic";
 
 export default async function Home() {
-  const session = await auth().api.getSession({ headers: await headers() });
-  if (!session) redirect("/sign-in");
+  const owner = await requireOwner();
   const migrations = await migrationCount(db().db);
   return (
     <main>
       <h1>Marshal Factory</h1>
-      <p>Signed in as {session.user.githubLogin}</p>
+      <p>Signed in as {owner.githubLogin}</p>
       <form action={signOut}>
         <button type="submit">Sign out</button>
       </form>

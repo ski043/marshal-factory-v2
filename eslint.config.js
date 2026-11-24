@@ -17,6 +17,8 @@ const coreBoundary = (allowed) => ({
   "no-restricted-globals": ["error", ...["process", "Buffer", "fetch", "require", "__dirname", "__filename"].map((name) => ({ name, message: PURE_CORE }))],
 });
 
+const ONE_GATE = "Pages and server actions learn who is signed in from requireOwner() in apps/web/src/owner.ts, which re-checks the owner on every request.";
+
 export default defineConfig([
   globalIgnores(["**/node_modules/**", "**/dist/**", "packages/db/drizzle/**", "**/.next/**", "**/next-env.d.ts"]),
   ...tseslint.configs.recommended,
@@ -27,4 +29,9 @@ export default defineConfig([
   },
   { files: ["packages/core/**/*.ts"], rules: coreBoundary(ZOD_OR_SIBLING_ONLY) },
   { files: ["packages/core/**/*.test.ts"], rules: coreBoundary(ZOD_BUN_TEST_OR_SIBLING_ONLY) },
+  {
+    files: ["apps/web/src/**/*.{ts,tsx}"],
+    ignores: ["apps/web/src/auth.ts", "apps/web/src/**/*.test.ts"],
+    rules: { "no-restricted-syntax": ["error", { selector: "MemberExpression[property.name='getSession']", message: ONE_GATE }] },
+  },
 ]);

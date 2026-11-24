@@ -8,7 +8,7 @@ const REFUSALS: Record<SignInRefusal["reason"], { title: string; body: string }>
   },
   owner_account_mismatch: {
     title: "Owner account changed",
-    body: describeRefusal({ reason: "owner_account_mismatch", githubLogin: "The configured owner", setting: OWNER_LOGIN_SETTING }),
+    body: `The configured owner login now belongs to a different GitHub account than the one bound as owner. If the owner renamed their GitHub account, set ${OWNER_LOGIN_SETTING} to their new login.`,
   },
   owner_not_configured: {
     title: "No owner configured",

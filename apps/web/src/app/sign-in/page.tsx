@@ -1,4 +1,4 @@
-import { signInWithGitHub } from "../actions";
+import { signInWithGitHub } from "./actions";
 
 export default function SignIn() {
   return (

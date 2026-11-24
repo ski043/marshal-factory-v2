@@ -2,7 +2,7 @@ import { migrate } from "@factory/db/migrate";
 import { createDatabase, type Database, schema } from "@factory/db";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
-import { type Auth, authConfig, type AuthConfig, authorizeOwner, createAuth } from "./auth";
+import { type Auth, authConfig, type AuthConfig, authorizeOwner, createAuth, deniedPath } from "./auth";
 
 const BASE = "http://factory.test";
 const CONFIG: AuthConfig = {
@@ -78,6 +78,15 @@ describe("authConfig", () => {
     const env = { ...ENV, BETTER_AUTH_URL: BASE };
     expect(authConfig(env).ownerLogin).toBeUndefined();
     expect(authConfig({ ...env, FACTORY_OWNER_GITHUB_LOGIN: "octocat" }).ownerLogin).toBe("octocat");
+  });
+});
+
+describe("deniedPath", () => {
+  test("sends a signed-out request to sign-in and a refused one to the refusal page with its reason", () => {
+    expect(deniedPath({ kind: "signed_out" })).toBe("/sign-in");
+    expect(deniedPath({ kind: "refused", refusal: { reason: "owner_account_mismatch", githubLogin: "octocat", setting: "FACTORY_OWNER_GITHUB_LOGIN" } })).toBe(
+      "/sign-in/error?error=owner_account_mismatch",
+    );
   });
 });
 
@@ -207,5 +216,63 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
       rival.release();
     }
     expect(await binding()).toEqual([{ githubId: "583231", githubLogin: "octocat" }]);
+  });
+});
+
+describeDb("the per-request owner check", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  const sessionCount = async () => (await pg.db.select().from(schema.sessions)).length;
+  const check = (auth: Auth, cookie: string) => auth.checkOwner(new Headers({ cookie }));
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 2);
+  });
+  afterEach(async () => {
+    await pg.db.delete(schema.users);
+    await pg.db.delete(schema.ownerBinding);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  test("passes the owner's session and names the owner", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    const { cookie } = await signIn(auth, OCTOCAT);
+    expect(await check(auth, cookie)).toMatchObject({ kind: "owner", user: { githubLogin: "octocat" } });
+  });
+
+  test("sends a request without a session to sign-in", async () => {
+    expect(await check(createAuth(CONFIG, pg.db), "")).toEqual({ kind: "signed_out" });
+  });
+
+  test("once the operator changes the owner login, rejects the former owner's next request and deletes all their sessions", async () => {
+    const before = createAuth(CONFIG, pg.db);
+    const { cookie } = await signIn(before, OCTOCAT);
+    await signIn(before, OCTOCAT);
+    expect(await sessionCount()).toBe(2);
+
+    const after = createAuth({ ...CONFIG, ownerLogin: "hubot" }, pg.db);
+    expect(await check(after, cookie)).toEqual({ kind: "refused", refusal: { reason: "not_invited", githubLogin: "octocat" } });
+    expect(await sessionCount()).toBe(0);
+    expect(await check(after, cookie)).toEqual({ kind: "signed_out" });
+  });
+
+  test("rejects a session whose GitHub account is no longer the bound one", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    const { cookie } = await signIn(auth, OCTOCAT);
+    await pg.db.update(schema.ownerBinding).set({ githubId: "999999" });
+    expect(await check(auth, cookie)).toMatchObject({ kind: "refused", refusal: { reason: "owner_account_mismatch" } });
+    expect(await sessionCount()).toBe(0);
+  });
+
+  test("binds the owner from a session that predates the binding", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    const { cookie } = await signIn(auth, OCTOCAT);
+    await pg.db.delete(schema.ownerBinding);
+    expect(await check(auth, cookie)).toMatchObject({ kind: "owner" });
+    expect(await pg.db.select({ githubId: schema.ownerBinding.githubId }).from(schema.ownerBinding)).toEqual([{ githubId: "583231" }]);
   });
 });
