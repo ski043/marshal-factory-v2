@@ -1,0 +1,8 @@
+{
+  "name": "@factory/workflows",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@renderinc/sdk": "1.10.0"
+  }
+}
