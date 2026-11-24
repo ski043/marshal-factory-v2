@@ -31,12 +31,8 @@ export function authConfig(env: Record<string, string | undefined>): AuthConfig 
 
 const BIND_ATTEMPTS = 3;
 
-/** Stands in for an identity GitHub did not give us. Its empty login matches no configured owner, so it is always refused. */
-const UNKNOWN_ACCOUNT: GitHubAccount = { id: "", login: "" };
-
 export type OwnerDecision = Exclude<SignInDecision, { kind: "bind" }>;
 
-/** Decides against the current binding and writes the binding the decision asks for. A write that loses to a concurrent one reads the winner and decides again. */
 export async function authorizeOwner(database: Db, ownerLogin: string | undefined, account: GitHubAccount): Promise<OwnerDecision> {
   for (let attempt = 1; ; attempt++) {
     const [binding = null] = await database
@@ -47,13 +43,12 @@ export async function authorizeOwner(database: Db, ownerLogin: string | undefine
       console.warn(JSON.stringify({ level: "warn", msg: "owner refused", reason: decision.refusal.reason, githubId: account.id, githubLogin: account.login }));
     }
     if (decision.kind !== "bind") return decision;
-    if (await replaceBinding(database, binding, decision.binding)) return { kind: "allow", role: decision.role };
+    if (await compareAndSetBinding(database, binding, decision.binding)) return { kind: "allow", role: decision.role };
     if (attempt === BIND_ATTEMPTS) throw new Error("The owner binding kept changing while signing in.");
   }
 }
 
-/** Writes `next` only if the row still holds `current`, so a concurrent bind is never overwritten. */
-async function replaceBinding(database: Db, current: OwnerBinding | null, next: OwnerBinding): Promise<boolean> {
+async function compareAndSetBinding(database: Db, current: OwnerBinding | null, next: OwnerBinding): Promise<boolean> {
   const t = schema.ownerBinding;
   const written = await database
     .insert(t)
@@ -91,7 +86,8 @@ export function createAuth(config: AuthConfig, database: Db) {
       additionalFields: { githubLogin: { type: "string", required: true } },
       // Gates creating, linking and signing in a user, so a refusal leaves no user and no session behind.
       validateUserInfo: async ({ source }) => {
-        const account = (source.oauth?.providerId === "github" ? githubAccount(source.oauth.profile) : null) ?? UNKNOWN_ACCOUNT;
+        const account = source.oauth?.providerId === "github" ? githubAccount(source.oauth.profile) : null;
+        if (!account) return { error: "github_profile_invalid", errorDescription: "GitHub returned no account id and login." };
         const decision = await authorizeOwner(database, config.ownerLogin, account);
         if (decision.kind === "allow") return;
         return { error: decision.refusal.reason, errorDescription: describeRefusal(decision.refusal) };
@@ -108,8 +104,7 @@ export function createAuth(config: AuthConfig, database: Db) {
     plugins: [nextCookies()],
   });
 
-  /** Re-decides on every request, so a session outlives neither a change of owner nor a rebinding. A refused user loses all their sessions. */
-  async function checkOwner(headers: Headers): Promise<OwnerCheck> {
+  async function enforceOwner(headers: Headers): Promise<OwnerCheck> {
     const session = await betterAuthInstance.api.getSession({ headers });
     if (!session) return { kind: "signed_out" };
     const { user } = session;
@@ -117,14 +112,15 @@ export function createAuth(config: AuthConfig, database: Db) {
       .select({ id: schema.accounts.accountId })
       .from(schema.accounts)
       .where(and(eq(schema.accounts.userId, user.id), eq(schema.accounts.providerId, "github")));
-    const account = github ? { id: github.id, login: user.githubLogin } : UNKNOWN_ACCOUNT;
-    const decision = await authorizeOwner(database, config.ownerLogin, account);
+    const decision: OwnerDecision = github
+      ? await authorizeOwner(database, config.ownerLogin, { id: github.id, login: user.githubLogin })
+      : { kind: "refuse", refusal: { reason: "not_invited", githubLogin: user.githubLogin } };
     if (decision.kind === "allow") return { kind: "owner", user: { id: user.id, githubLogin: user.githubLogin } };
     await (await betterAuthInstance.$context).internalAdapter.deleteUserSessions(user.id);
     return { kind: "refused", refusal: decision.refusal };
   }
 
-  return { ...betterAuthInstance, checkOwner };
+  return { ...betterAuthInstance, enforceOwner };
 }
 
 export type Auth = ReturnType<typeof createAuth>;

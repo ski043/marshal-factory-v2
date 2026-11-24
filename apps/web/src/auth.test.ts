@@ -223,7 +223,7 @@ describeDb("the per-request owner check", () => {
   let database: TestDatabase;
   let pg: Database;
   const sessionCount = async () => (await pg.db.select().from(schema.sessions)).length;
-  const check = (auth: Auth, cookie: string) => auth.checkOwner(new Headers({ cookie }));
+  const check = (auth: Auth, cookie: string) => auth.enforceOwner(new Headers({ cookie }));
 
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });

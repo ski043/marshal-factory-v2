@@ -2,10 +2,8 @@ export const OWNER_LOGIN_SETTING = "FACTORY_OWNER_GITHUB_LOGIN";
 
 export type Role = "owner";
 
-/** GitHub's numeric user id, as text. Unlike the login, GitHub never reassigns it. */
 export type GitHubAccount = { id: string; login: string };
 
-/** The account the owner login was bound to, and the configured login it was bound under. */
 export type OwnerBinding = { githubId: string; githubLogin: string };
 
 export type SignInRefusal =
@@ -24,16 +22,14 @@ export type SignInInput = {
   binding: OwnerBinding | null;
 };
 
-/**
- * GitHub logins are case-insensitive, so `Octocat` and `octocat` are one login. A binding made
- * under another login is stale: the operator changed the owner, so the new owner binds afresh.
- */
+/** GitHub logins are case-insensitive, so `Octocat` and `octocat` are one login. */
 export function decideSignIn({ account, ownerLogin, binding }: SignInInput): SignInDecision {
   const owner = ownerLogin?.trim().toLowerCase();
   if (!owner) return { kind: "refuse", refusal: { reason: "owner_not_configured", setting: OWNER_LOGIN_SETTING } };
   if (account.login.toLowerCase() !== owner) return { kind: "refuse", refusal: { reason: "not_invited", githubLogin: account.login } };
-  if (binding?.githubLogin.toLowerCase() !== owner) return { kind: "bind", role: "owner", binding: { githubId: account.id, githubLogin: account.login } };
-  if (binding.githubId === account.id) return { kind: "allow", role: "owner" };
+  const current = binding?.githubLogin.toLowerCase() === owner ? binding : null;
+  if (!current) return { kind: "bind", role: "owner", binding: { githubId: account.id, githubLogin: account.login } };
+  if (current.githubId === account.id) return { kind: "allow", role: "owner" };
   return { kind: "refuse", refusal: { reason: "owner_account_mismatch", githubLogin: account.login, setting: OWNER_LOGIN_SETTING } };
 }
 

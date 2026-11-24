@@ -102,7 +102,7 @@ export const verifications = pgTable(
   (t) => [index("verifications_identifier").on(t.identifier)],
 );
 
-/** The GitHub account the owner login was bound to on its first sign-in. Logins can be reassigned on GitHub; ids cannot. */
+/** Logins can be reassigned on GitHub; ids cannot. */
 export const ownerBinding = pgTable(
   "owner_binding",
   {
