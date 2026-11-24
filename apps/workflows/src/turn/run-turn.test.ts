@@ -95,6 +95,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       },
       driver: { bundle, root: `${api.root}/factory` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
+      source: { mode: "scratch" },
       crash: noCrash,
       clock: () => new Date(),
       timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 4, batchMs: 20 },
@@ -226,6 +227,31 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       expect(facts.filter((f) => f.type === "sandbox.attached")).toHaveLength(1);
       expect(await liveSandboxes(s), "the loser terminated its own").toHaveLength(1);
       expect((await audit(s)).failures).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test.each(["failed_github_not_installed", "failed_no_github_app"] as const)(
+    "a repo the GitHub App can't reach ends the turn %s before any sandbox exists, and fails the job once",
+    async (outcome) => {
+      let asked = 0;
+      const s = await scenario({
+        source: {
+          mode: "clone",
+          access: async () => {
+            asked++;
+            return { kind: "blocked", outcome };
+          },
+        },
+      });
+      const created = api.created.length;
+      expect(await runTurn(s.deps, s.claimed.turn, "trn-blocked")).toEqual({ turnId: s.claimed.turn, outcome });
+      expect(await runTurn(s.deps, s.claimed.turn, "trn-blocked-retry")).toEqual({ turnId: s.claimed.turn, outcome });
+      expect(asked, "a retry of an ended turn asks nothing").toBe(1);
+      expect(api.created.length - created, "no sandbox").toBe(0);
+      const [job] = await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, s.claimed.job));
+      expect(job).toMatchObject({ stage: "failed", stageEventId: `turn_failed:${s.claimed.turn}` });
+      expect(s.deps.tasks.starts).toEqual([]);
     },
     TIMEOUT,
   );

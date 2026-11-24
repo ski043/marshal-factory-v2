@@ -44,6 +44,7 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
       },
       driver: { bundle: loadDriverBundle(DRIVER_DIST), root: `${api.root}/factory` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
+      source: { mode: "scratch" },
       crash: noCrash,
       clock: () => new Date(),
       timings: TURN_TIMINGS,

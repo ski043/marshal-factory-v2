@@ -14,19 +14,19 @@ task({ name: "ping", plan: "starter" }, () => ({ ok: true, runtime: `bun ${Bun.v
 
 task({ name: "buildBaseSnapshot", plan: "starter", timeoutSeconds: 3_600 }, () => runBuildBaseSnapshot());
 
-const RunOps = z.strictObject({ crashAt: z.string() }).optional();
+const RunOps = z.strictObject({ crashAt: z.string(), workspace: z.literal("scratch") }).partial().optional();
 
 task({ name: "runTurn", plan: "starter", timeoutSeconds: 4 * 3_600, retry: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 } }, (ctx, turnId: string, ops?: unknown) => {
-  const crashAt = RunOps.parse(ops)?.crashAt;
-  return withTurnDeps(crashAt ? selfKillAt(parseSelfKill(crashAt)) : noCrash, (deps) => runTurn(deps, TurnId.parse(turnId), ctx.metadata.taskRunId ?? "local"));
+  const { crashAt, workspace } = RunOps.parse(ops) ?? {};
+  return withTurnDeps({ crash: crashAt ? selfKillAt(parseSelfKill(crashAt)) : noCrash, ...(workspace ? { workspace } : {}) }, (deps) => runTurn(deps, TurnId.parse(turnId), ctx.metadata.taskRunId ?? "local"));
 });
 
-task({ name: "reviveTurn", plan: "starter" }, (_ctx, turnId: string) => withTurnDeps(noCrash, (deps) => reviveTurn(deps.db, deps.tasks, TurnId.parse(turnId))));
+task({ name: "reviveTurn", plan: "starter" }, (_ctx, turnId: string) => withTurnDeps({ crash: noCrash }, (deps) => reviveTurn(deps.db, deps.tasks, TurnId.parse(turnId))));
 
 task({ name: "openPr", plan: "starter", timeoutSeconds: 1_800, retry: { maxRetries: 4, waitDurationMs: 10_000, backoffScaling: 2 } }, (_ctx, input: unknown) => openPr(OpenPrInput.parse(input)));
 
-task({ name: "smokeTurn", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps(noCrash, (deps) => smokeTurn(deps.db, deps.tasks, SmokeInput.parse(input))));
+task({ name: "smokeTurn", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeTurn(deps.db, deps.tasks, SmokeInput.parse(input))));
 
 task({ name: "auditTurn", plan: "starter", timeoutSeconds: 600 }, (_ctx, turnId: string, opts?: unknown) =>
-  withTurnDeps(noCrash, (deps) => auditTurn(deps, TurnId.parse(turnId), z.strictObject({ terminate: z.boolean() }).partial().parse(opts ?? {}))),
+  withTurnDeps({ crash: noCrash }, (deps) => auditTurn(deps, TurnId.parse(turnId), z.strictObject({ terminate: z.boolean() }).partial().parse(opts ?? {}))),
 );
