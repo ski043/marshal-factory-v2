@@ -4,12 +4,15 @@ import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import pgDriver from "pg";
 import { dispatchTurn, reviveTurn } from "./dispatch";
 import { type Claimed, claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
 import { rebuild } from "./projections";
 import { readStream } from "./read";
+import * as schemaModule from "./schema";
 import { attempts, events, jobs, turns } from "./schema";
 import { moveStage } from "./stage";
 import { VersionConflict } from "./store";
@@ -233,6 +236,42 @@ describeDb("turn storage on Postgres", () => {
       const b = await dispatchTurn(pg.db, tasks, c.turn);
       expect(b).toEqual(a);
       expect((await readStream(pg.db, `attempt:${c.job}#1`)).filter((e) => e.type === "turn.dispatched")).toHaveLength(1);
+    });
+  });
+
+  describe("loadTurnProgress against a concurrent follower", () => {
+    const finished: AgentEvent = { type: "driver.finished", payload: { stop: "end_turn", stopped_by: null, tokens: { input: 1, output: 2, cache_read: 0, cache_write: 0 }, error: null } };
+
+    function dbRunningBefore(nthQuery: number, commit: () => Promise<unknown>) {
+      const pool = new pgDriver.Pool({ connectionString: database.url, max: 1 });
+      let n = 0;
+      let fired = false;
+      pool.on("connect", (client) => {
+        const query = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+        client.query = (async (...args: unknown[]) => {
+          if (n++ === nthQuery) {
+            fired = true;
+            await commit();
+          }
+          return query(...args);
+        }) as unknown as typeof client.query;
+      });
+      return { db: drizzle({ client: pool, schema: schemaModule }), fired: () => fired, end: () => pool.end() };
+    }
+
+    test("a terminal line committed between any two of its reads is seen together with the head that holds it", async () => {
+      const seen: { before: number; head: number; finished: boolean }[] = [];
+      for (let before = 0; before < 10; before++) {
+        const c = await claim();
+        await ingest(c, lines(1, 2));
+        const hooked = dbRunningBefore(before, () => ingest(c, [line(3, finished)]));
+        const p = await loadTurnProgress(hooked.db, c.turn);
+        await hooked.end();
+        if (!hooked.fired()) break;
+        seen.push({ before, head: p.turn.ingestedSeq, finished: p.turn.finished !== null });
+      }
+      expect(seen.length).toBeGreaterThan(1);
+      expect(seen.filter((s) => s.finished !== (s.head === 3))).toEqual([]);
     });
   });
 });

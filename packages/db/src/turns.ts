@@ -56,7 +56,11 @@ export async function turnHome(db: Queryable, turn: TurnId): Promise<{ job: JobI
   return { job: JobId.parse(row.job), attempt: AttemptNumber.parse(row.attempt) };
 }
 
-export async function loadTurnProgress(db: Queryable, turn: TurnId): Promise<TurnProgress> {
+/** One snapshot: a terminal line committed between two reads would otherwise leave the head past a line the facts never saw. */
+export const loadTurnProgress = (db: Db, turn: TurnId): Promise<TurnProgress> =>
+  db.transaction((tx) => readTurnProgress(tx, turn), { isolationLevel: "repeatable read", accessMode: "read only" });
+
+async function readTurnProgress(db: Queryable, turn: TurnId): Promise<TurnProgress> {
   const { job, attempt } = await turnHome(db, turn);
   const [jobRow] = await db.select({ key: jobs.key, repo: jobs.repo }).from(jobs).where(eq(jobs.id, job));
   if (!jobRow) throw new Error(`job ${job} of turn ${turn} has no row`);
