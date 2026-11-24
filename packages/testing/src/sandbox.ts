@@ -1,0 +1,145 @@
+import { randomBytes } from "node:crypto";
+
+type Status = "creating" | "running" | "suspending" | "suspended" | "resuming" | "errored" | "terminated";
+type Policy = { type: "allow-all" | "deny-all" } | { type: "allow-list"; rules: { domain: string }[] };
+
+export interface FakeSandbox {
+  id: string;
+  name: string | null;
+  sandboxGroupId: string;
+  status: Status;
+  networkPolicy: Policy;
+  env: Record<string, string>;
+  snapshotId: string | null;
+  files: Map<string, Uint8Array>;
+  commands: string[];
+}
+
+export interface FakeExecResult {
+  exitCode?: number;
+  stdout?: string;
+  stderr?: string;
+}
+
+type Method = "create" | "get" | "list" | "exec" | "upload" | "download" | "terminate" | "snapshots.create" | "snapshots.get";
+
+const GROUP = "sbg-fakegroup0000000000";
+const id = (prefix: string) => `${prefix}-${randomBytes(10).toString("hex")}`;
+const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { statusCode: 404 });
+
+/**
+ * An in-memory stand-in for the Render SDK's `SandboxesClient`, answering in the API's response shapes.
+ * `onExec` decides each command's result; `stall` makes a method hang forever, as a crashed process would.
+ */
+export class FakeSandboxApi {
+  readonly sandboxes = new Map<string, FakeSandbox>();
+  readonly snapshotList: { id: string; sandboxGroupId: string; sourceSandboxId: string; name: string | null; ttlSeconds: number | null }[] = [];
+  readonly calls: Method[] = [];
+  onExec: (command: string, sandbox: FakeSandbox) => FakeExecResult | Promise<FakeExecResult> = () => ({});
+  private readonly stalled = new Set<Method>();
+  private readonly failures = new Map<Method, unknown[]>();
+
+  stall(method: Method): void {
+    this.stalled.add(method);
+  }
+
+  /** The next calls of `method` throw these errors, in order. */
+  failNext(method: Method, ...errors: unknown[]): void {
+    this.failures.set(method, [...(this.failures.get(method) ?? []), ...errors]);
+  }
+
+  private async enter(method: Method): Promise<void> {
+    this.calls.push(method);
+    if (this.stalled.has(method)) await new Promise(() => {});
+    const error = this.failures.get(method)?.shift();
+    if (error !== undefined) throw error;
+  }
+
+  private sandbox(sandboxId: string): FakeSandbox {
+    const sandbox = this.sandboxes.get(sandboxId);
+    if (!sandbox) throw notFound(`sandbox ${sandboxId}`);
+    return sandbox;
+  }
+
+  private view(sandbox: FakeSandbox) {
+    const { id, name, sandboxGroupId, status, networkPolicy } = sandbox;
+    return { id, name, sandboxGroupId, status, networkPolicy, plan: "starter", region: "oregon", timeoutSeconds: 3600, idleTimeoutSeconds: 900, createdAt: new Date().toISOString() };
+  }
+
+  async create(input: { snapshotId?: string; name?: string; networkPolicy?: Policy; env?: Record<string, string> }) {
+    await this.enter("create");
+    if (input.snapshotId !== undefined && !this.snapshotList.some((snapshot) => snapshot.id === input.snapshotId)) throw notFound(`snapshot ${input.snapshotId}`);
+    const sandbox: FakeSandbox = {
+      id: id("sbx"),
+      name: input.name ?? null,
+      sandboxGroupId: GROUP,
+      status: "running",
+      networkPolicy: input.networkPolicy ?? { type: "allow-all" },
+      env: input.env ?? {},
+      snapshotId: input.snapshotId ?? null,
+      files: new Map(),
+      commands: [],
+    };
+    this.sandboxes.set(sandbox.id, sandbox);
+    return { ...this.view(sandbox), status: "creating" as const };
+  }
+
+  async get(sandboxId: string) {
+    await this.enter("get");
+    return this.view(this.sandbox(sandboxId));
+  }
+
+  async list(input: { status?: Status[]; name?: string } = {}) {
+    await this.enter("list");
+    return [...this.sandboxes.values()]
+      .filter((sandbox) => (!input.status || input.status.includes(sandbox.status)) && (input.name === undefined || sandbox.name === input.name))
+      .map((sandbox) => ({ sandbox: this.view(sandbox), cursor: sandbox.id }));
+  }
+
+  async exec(sandboxId: string, command: string) {
+    await this.enter("exec");
+    const sandbox = this.sandbox(sandboxId);
+    if (sandbox.status === "terminated") throw Object.assign(new Error(`sandbox ${sandboxId} is terminated`), { statusCode: 410 });
+    sandbox.commands.push(command);
+    const result = await this.onExec(command, sandbox);
+    async function* events() {
+      if (result.stdout) yield { type: "output" as const, stream: "stdout" as const, data: result.stdout };
+      if (result.stderr) yield { type: "output" as const, stream: "stderr" as const, data: result.stderr };
+      yield { type: "exit" as const, exit_code: result.exitCode ?? 0 };
+    }
+    return events();
+  }
+
+  async upload(sandboxId: string, path: string, data: string | Uint8Array) {
+    await this.enter("upload");
+    this.sandbox(sandboxId).files.set(path, typeof data === "string" ? new TextEncoder().encode(data) : data);
+  }
+
+  async download(sandboxId: string, path: string) {
+    await this.enter("download");
+    const data = this.sandbox(sandboxId).files.get(path);
+    if (!data) throw notFound(path);
+    return { data: Buffer.from(data), size: data.byteLength };
+  }
+
+  async terminate(sandboxId: string) {
+    await this.enter("terminate");
+    this.sandbox(sandboxId).status = "terminated";
+  }
+
+  readonly snapshots = {
+    create: async (input: { sandboxId: string; name?: string; ttlSeconds?: number }) => {
+      await this.enter("snapshots.create");
+      const source = this.sandbox(input.sandboxId);
+      const snapshot = { id: id("snp"), sandboxGroupId: source.sandboxGroupId, sourceSandboxId: source.id, name: input.name ?? null, ttlSeconds: input.ttlSeconds ?? null };
+      this.snapshotList.push(snapshot);
+      return { ...snapshot, kind: "filesystem", status: "creating" as const, sizeBytes: null };
+    },
+    get: async (input: { sandboxGroupId: string; snapshotId: string }) => {
+      await this.enter("snapshots.get");
+      const snapshot = this.snapshotList.find((candidate) => candidate.id === input.snapshotId && candidate.sandboxGroupId === input.sandboxGroupId);
+      if (!snapshot) throw notFound(`snapshot ${input.snapshotId}`);
+      return { ...snapshot, kind: "filesystem", status: "available" as const, sizeBytes: 380_952_222 };
+    },
+  };
+}
