@@ -17,6 +17,8 @@ fail() {
 	exit 1
 }
 have() { command -v "$1" >/dev/null 2>&1; }
+# runuser keeps root's cwd, and node refuses to start where it can't read the nearest package.json.
+as_runner() { (cd "$WORKSPACE_DIR" && runuser -u "$RUNNER" -- "$@"); }
 npm_quiet() { npm --no-fund --no-audit --no-update-notifier --loglevel=error "$@"; }
 
 install() {
@@ -70,10 +72,10 @@ verify() {
 	runner_uid=$(id -u "$RUNNER" 2>/dev/null) || fail "user $RUNNER is missing"
 	[ "$runner_uid" != 0 ] || fail "$RUNNER is root"
 	[ -d "$WORKSPACE_DIR" ] || fail "$WORKSPACE_DIR is missing"
-	runuser -u "$RUNNER" -- test -w "$WORKSPACE_DIR" || fail "$WORKSPACE_DIR is not writable by $RUNNER"
-	! runuser -u "$RUNNER" -- test -w "$FACTORY_DIR" || fail "$FACTORY_DIR is writable by $RUNNER"
-	runuser -u "$RUNNER" -- bun --version >/dev/null || fail "$RUNNER cannot run bun"
-	runuser -u "$RUNNER" -- node -e "require('$FACTORY_DIR/node_modules/@agentclientprotocol/sdk/package.json')" ||
+	as_runner test -w "$WORKSPACE_DIR" || fail "$WORKSPACE_DIR is not writable by $RUNNER"
+	! as_runner test -w "$FACTORY_DIR" || fail "$FACTORY_DIR is writable by $RUNNER"
+	as_runner bun --version >/dev/null || fail "$RUNNER cannot run bun"
+	as_runner node -e "require('$FACTORY_DIR/node_modules/@agentclientprotocol/sdk/package.json')" ||
 		fail "$RUNNER cannot read @agentclientprotocol/sdk"
 
 	node -e 'const [node, bun, git, claudeAgentAcp, acpSdk, runnerUid] = process.argv.slice(1);
