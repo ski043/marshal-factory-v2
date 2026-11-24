@@ -623,7 +623,7 @@ export async function loadTurnProgress(db: Queryable, turn: TurnId): Promise<Tur
 |---|---|---|---|---|
 | `reserve_sandbox` | `sandbox.reserved { name }`, key `sandbox-reserved:<job>#<a>` | none | | fenced, keyed |
 | `attach_sandbox` | (reserved) | `listFirstPage({ name, status: [creating, running, suspending, suspended, resuming] })`. Adopt the first, or `create({ name, source: { kind: "snapshot", snapshotId }, networkPolicy: JOB_EGRESS, env })`. Then `waitUntilRunning` | `sandbox.attached { sandbox_id, snapshot_id }`, key `sandbox-attached:<job>#<a>` | A crash after create is found by name. If a zombie and a retry both create, the fence picks one winner, and the loser reloads, sees the winner's id, and **terminates its own** |
-| `prepare_workspace` | (attached) | `host.install()`, then the workspace (scratch or clone, below) | `workspace.prepared { path, base_sha, mode }`, key `workspace-prepared:<job>#<a>` | An existing `.git` with a resolvable `HEAD` is reused. The driver hasn't started yet, so `HEAD` is still the base |
+| `prepare_workspace` | (attached) | the workspace (scratch or clone, below); the host installs its bundle before its first driver command | `workspace.prepared { path, base_sha, mode }`, key `workspace-prepared:<job>#<a>` | An existing `.git` with a resolvable `HEAD` is reused. The driver hasn't started yet, so `HEAD` is still the base |
 | `start_turn` | (prepared) | `host.putInput(turn, inputOf(p))`, same bytes every time | `turn.started { run_id, sandbox_id, deadline = now + TURN_DEADLINE }`, key `turn-started:<turn>` | the upload converges, and the fact is fenced |
 | `follow` | `turn.started` | `host.start` (idempotent), then follow segments. The driver starts here | per line: `turn:<t>` rows and stage effects, in the same transaction | the stream head is the cursor, and the claim is `link(2)` |
 | `end_turn` | | `host.reap` first when the result was `lost` or the hard deadline | `turn.ended { outcome, last_seq, cost_usd }`, key `turn-ended:<turn>`, plus `moveStage(failed)` when `failsJob` | the key returns the first. Effects run only when the row was inserted |
@@ -650,7 +650,7 @@ The other facts come *before* their side effects. For example, the sandbox name 
 
 1. Once `now > deadline`, `streamTurn` uploads `control/deadline.json` (`{ type: "stop", control_id: "deadline", reason: "deadline" }`) before each segment and keeps following. The fixed id makes the upload idempotent across retries.
 2. The driver ends the turn with `stop: "stopped", stopped_by: "deadline"`, which maps to `stopped_deadline`.
-3. If no `driver.finished` arrives by `deadline + 2 min` (a hung driver), `performTurnStep` reaps and records `stopped_deadline`.
+3. If no `driver.finished` arrives by `deadline + 2 min` (a hung driver), `performTurnStep` reaps and records `stopped_deadline`. A run that starts after that point, such as a late revive, first follows once from the committed head, so a driver that already finished ends the turn with its own outcome.
 
 The task's `timeoutSeconds` is 4 h, which covers the deadline plus setup.
 
@@ -902,17 +902,19 @@ A zombie only wastes compute until the turn ends.
 |---|---|
 | The driver is `SIGKILL`ed or OOMs | The follower sees no bytes and a dead owner. It prints every complete line, drops the torn tail and exits `lost`. `end_turn` reaps the agent group and records `failed_lost`. The job moves to `failed` (`turn_failed`) |
 | The agent crashes | `agent.exit` → `driver.finished agent_exited` → `failed_agent` |
-| The driver hangs while alive | caught by the deadline: the stop is sent, then a reap at `deadline + 2 min` → `stopped_deadline` |
+| The driver hangs while alive | caught by the deadline: the stop is sent, then, after one catch-up follow, a reap at `deadline + 2 min` → `stopped_deadline` |
 | An exec drops (`ECONNRESET`, 5xx, timeout) | `streamTurn` backs off and reattaches from the committed head |
 | A follower is killed | same as a dropped exec |
 | A task is killed and Render doesn't retry | the orphaned follower keeps the sandbox awake for ≤ 10 min, then the sandbox suspends after 15 min idle and freezes the driver. `reviveTurn` dispatches generation + 1, whose first exec resumes the sandbox, and the driver continues. Agent API calls that were in flight while frozen may fail; the agent handles that |
 | A run is cancelled through the API | no retry; same as above |
 | The workflows service is deployed mid-turn | unmeasured (step 5 experiment). Correctness is unaffected, and liveness comes from a retry or revive |
-| The sandbox is terminated externally | exec or get returns 404 or 410 → `sandbox_gone` → `failed_sandbox` |
+| The sandbox is terminated externally | exec or get returns 404 or 410 from any step that names the sandbox → `failed_sandbox`, with no retry |
 | The sandbox suspends mid-turn with no exec | the next exec resumes it, and processes continue intact (S1) |
 | Postgres is down during ingest | the transaction fails, and the task throws so Render retries. Backpressure aborts the exec past 5 000 pending lines. The driver is unaffected |
 | A line has a broken envelope | `failed_protocol`, visibly, never an endless retry |
 | A line has an unknown type or a bad payload | stored as `line.rejected`; the turn continues |
+| A line holds NUL or an unpaired surrogate | stored with U+FFFD in its place; the turn continues |
+| Two followers commit consecutive reports out of transaction-start order | the reports apply in `seq` order |
 | The web LISTEN connection drops | the 5 s poll delivers. The reconnect wakes everyone |
 | The browser disconnects or reloads | `EventSource` resends `Last-Event-ID`; the server resumes after it. The client dedupes by cursor |
 
@@ -1276,6 +1278,13 @@ Acceptance source for every row: the step 5 owner, checked by the unit's tests (
 | `end_turn` reaps when the result was `lost` or the hard deadline | It reaps for every sandbox-side end except `sandbox_gone` | A protocol error or a refused start can leave a live driver and agent spending money after `turn.ended` (found in review) |
 | `host.start`, then follow | `streamTurn` retries a `start_failed` up to 5 times with the reattach delay before ending the turn `failed_start` | `host.start` reports a dropped exec as `start_failed`, so one blip on a revive would fail a turn whose driver is running (found in review) |
 | A failed commit stops the ingester | A failed commit replaces an earlier protocol stop | Otherwise a commit that failed after a protocol error ended the turn `failed_protocol` short of the good lines (found in review) |
+| A line with an unknown type or a bad payload is stored as `line.rejected` | `parseLine` also replaces NUL and unpaired surrogates, in values and keys, with U+FFFD before anything is stored. The driver and `clip` cut at code-point boundaries (`codePointCut`), so an emoji across the 4,000-unit message split stays whole | Postgres `jsonb` refuses `\u0000` and lone surrogates, so one such string failed its batch on every retry and the turn stopped at that line. `auditTurn` reads the log through `parseLine`, so it compares the same text (found in review) |
+| A gone sandbox (404 or 410) → `sandbox_gone` | `host.start` returns `{ kind: "gone" }` (type `HostStart`), and `runTurn` ends the turn `failed_sandbox` on a 404 or 410 from any step that names a sandbox: prepare, start, and follow with its reap and deadline stop. Other errors still throw | `host.start` folded a 404 into `start_failed`, so the run retried five times, then the reap threw the same 404 and every retry and revive repeated it while the turn stayed `running` (found in review) |
+| A reap at `deadline + 2 min` → `stopped_deadline` | Past the hard deadline the run still makes one short follow from the committed head. A terminal line ends the turn with its real outcome; otherwise the turn ends `stopped_deadline` and is reaped | A run revived after the deadline recorded `stopped_deadline` over a driver that had already written `driver.finished end_turn`, and dropped its output and PR handoff (found in review) |
+| `decideStage` skips a move older than the job's `stage_at` | Two reports of the same turn compare by line `seq` (`reportMoveId(turn, seq)`); other moves still compare `at` | `at` is the line's `created_at`, fixed when its transaction starts. With two followers overlapping, the transaction that started first can commit the later line, and its report was skipped as stale (found in review) |
+| `prepare_workspace` runs `host.install()` | The host installs its bundle once per instance before its first `start`, `follow` or `reap`; `prepareWorkspace` and `streamTurn` don't install | The bundle path is its content hash, and a revive skips `prepare_workspace` once the workspace fact exists, so a run on a newer build invoked a bundle the sandbox never received (found in review) |
+| `loadTurnProgress` reads the facts and the head | In one read-only repeatable-read transaction; it takes a `Db`, not a `Queryable` | A `driver.finished` another follower committed between the terminal-line read and the head read gave a head past an unseen terminal line, and the run followed empty segments until the hard deadline (found in review) |
+| `claimJob(db, draft)` stores the task | `claimJob` parses `JobDraft`: the task is at most `TASK_MAX` (`TEXT_MAX` minus the longest preamble and opener) and the model at most `MODEL_MAX` (100, shared with the driver's `TurnInput`); a bad draft throws a `ZodError` and claims nothing. A stored turn whose input the driver would still refuse ends `failed_start` at `start_turn` (`turnInputIssue`) | `turn.requested` allowed 16,000 characters of task, the driver's limit for the whole prompt, so a long task was claimed and then every run threw while the turn stayed `pending`. The form in step 6 should bound its task with `TASK_MAX` (found in review) |
 
 Guard breaks run once for this unit (each reverted at once):
 
@@ -1283,6 +1292,16 @@ Guard breaks run once for this unit (each reverted at once):
 - Without the version fence, the gap test fails: a skipped line resolves instead of rejecting.
 - Without "effects only for inserted rows", no test fails, because `moveStage`'s per-move key turns a replayed move into a no-op. With that key also removed, the re-ingest test fails with two extra `job.stage_changed` rows. The two guards back each other up.
 - Without the single-writer check in `append`, the store test fails: `append(turn.ended)` reaches the projection instead of being refused.
+
+Guard breaks for the review round of 2026-11-24 (each reverted at once):
+
+- Without `storable` in `parseLine`, the ingest test fails with "unsupported Unicode escape sequence". Without `codePointCut` in the driver, the split test finds a lone surrogate.
+- With `host.start` folding a 404 into `start_failed`, the host test gets `start_failed`. With `runTurn` catching a 404 only for prepare and start, the vanished-before-reap test throws `sandbox ... not found`.
+- With the hard-deadline return back before the follow, the late-revival test ends `stopped_deadline` instead of `done`.
+- With `decideStage` comparing `at` for same-turn reports, the overlapping-ingesters test leaves the job at `implementing`.
+- Without the host's install before a driver command, the newer-build test fails with "Cannot find module".
+- With `loadTurnProgress` outside the repeatable-read transaction, the concurrent-follower test sees head 3 with `finished` null.
+- With `JobDraft` bounded by `TEXT_MAX`, the claim test claims a task too long to start. Without `turnInputIssue` in `start_turn`, the stored-long-task test throws a `ZodError`.
 
 Deviations from `docs/architecture.md` to reconcile there in the unit that builds them. Step 4 reconciled §3 (packages), §5.2 (the driver half of step 4 and the paragraph after it), §6.1, §6.2 and §7 (no live channel). Step 5 reconciled §1, §4 (`turns` has no log offset), §5.1 (`claimJob`, `attachSandbox` and `prepareWorkspace` are functions; `reviveTurn` and the ops tasks are added) and §5.2 (the step loop). The list as it stood:
 
