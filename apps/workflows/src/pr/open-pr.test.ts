@@ -178,6 +178,20 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
+    "a turn that edits a GitHub Actions workflow is refused before GitHub is called: pr.failed workflow_files names the path, the job waits",
+    async () => {
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md; mkdir -p .github/workflows; printf 'on: push\\n' > .github/workflows/test.yml");
+      expect(await openPr(prDeps(), input)).toMatchObject({ kind: "failed", reason: "workflow_files" });
+      expect(github.calls).toEqual([]);
+      expect((await facts(claimed.job, "pr.failed")).map((e) => e.payload)).toEqual([
+        { turn_id: claimed.turn, reason: "workflow_files", detail: "Workflow files: .github/workflows/test.yml" },
+      ]);
+      expect((await jobRow(claimed.job))?.stage).toBe("waiting");
+    },
+    TIMEOUT,
+  );
+
+  test(
     "an App not installed on the repo is a pr.failed not_installed, not a retry loop",
     async () => {
       const { claimed, input, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md", seededGitHub(false));

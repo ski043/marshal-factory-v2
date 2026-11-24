@@ -89,7 +89,7 @@ export const prDispatched = defineEvent(
   z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId }),
 );
 
-export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "head_unknown"] as const;
+export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "workflow_files", "head_unknown"] as const;
 export const PrFailure = z.enum(PR_FAILURES);
 export type PrFailure = z.infer<typeof PrFailure>;
 

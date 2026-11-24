@@ -26,6 +26,7 @@ export const PR_FAILURE_TEXT: Record<PrFailure, string> = {
   not_installed: "No PR: the GitHub App is not installed on this repo",
   scratch_workspace: "No PR: the turn ran in a scratch workspace with no GitHub base",
   truncated: "No PR: the change set passed its size limits",
+  workflow_files: "No PR: the change edits GitHub Actions workflows, which the factory's GitHub App may not push",
   head_unknown: "No PR: the branch has commits the factory did not make",
 };
 

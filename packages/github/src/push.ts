@@ -1,7 +1,7 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/github/git-data.ts and app/changeset/index.ts@21ce196
 import type { RepoFullName } from "@factory/core";
 import { z } from "zod";
-import { blobSha, type ChangeSet, changeSetDigest } from "./changes";
+import { blobSha, type ChangeSet, changeSetDigest, workflowPaths } from "./changes";
 import { type Fetch, GitHubError, GitSha, gitHubCall, repoPath } from "./http";
 
 export const FactoryBranch = z
@@ -27,13 +27,22 @@ export interface PushInput {
   ownedHeads: readonly string[];
 }
 
-export type PushRefusal = "empty" | "truncated" | "head_unknown";
-export type PushResult = { kind: "pushed"; headSha: string; commit: "created" | "unchanged" } | { kind: "refused"; reason: PushRefusal; detail: string };
+export type PushRefusal = "empty" | "truncated" | "workflow_files" | "head_unknown";
+export type Refused = { kind: "refused"; reason: PushRefusal; detail: string };
+export type PushResult = { kind: "pushed"; headSha: string; commit: "created" | "unchanged" } | Refused;
+
+export function refusalOf(changes: ChangeSet): Refused | null {
+  if (changes.truncated) return { kind: "refused", reason: "truncated", detail: "the change set passed its limits, so pushing it would drop files" };
+  if (changes.files.length === 0) return { kind: "refused", reason: "empty", detail: `nothing differs from ${changes.baseSha}` };
+  const workflows = workflowPaths(changes);
+  if (workflows.length > 0) {
+    return { kind: "refused", reason: "workflow_files", detail: `Workflow files: ${workflows.join(", ")}` };
+  }
+  return null;
+}
 
 export async function pushChanges(fetchFn: Fetch, token: string, input: PushInput): Promise<PushResult> {
   const { repo, branch, changes } = input;
-  if (changes.truncated) return { kind: "refused", reason: "truncated", detail: "the change set passed its limits, so pushing it would drop files" };
-  if (changes.files.length === 0) return { kind: "refused", reason: "empty", detail: `nothing differs from ${input.baseSha}` };
 
   const call = <S extends z.ZodType>(method: "GET" | "POST" | "PATCH", path: string, schema: S, body?: unknown) =>
     gitHubCall(fetchFn, { method, path: `${repoPath(repo)}/git${path}`, authorization: `token ${token}`, body }, schema);

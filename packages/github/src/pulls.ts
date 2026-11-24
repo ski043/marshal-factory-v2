@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { GitHubApp } from "./app";
 import { ChangeSet } from "./changes";
 import { type Fetch, GitHubError, GitSha, gitHubCall, repoPath } from "./http";
-import { FactoryBranch, type PushRefusal, pushChanges } from "./push";
+import { FactoryBranch, pushChanges, type Refused, refusalOf } from "./push";
 
 export const PrTarget = z.object({
   repo: RepoFullName,
@@ -16,7 +16,7 @@ export type PrTarget = z.input<typeof PrTarget>;
 
 export type PrOutcome =
   | { kind: "pr"; number: number; url: string; headSha: string; commit: "created" | "unchanged"; pr: "opened" | "existing" }
-  | { kind: "refused"; reason: PushRefusal; detail: string };
+  | Refused;
 
 export interface PullRequests {
   openOrUpdate(target: PrTarget, changes: unknown, ownedHeads?: readonly string[]): Promise<PrOutcome>;
@@ -30,6 +30,8 @@ export function pullRequests(app: GitHubApp, fetchFn: Fetch = fetch): PullReques
       const target = PrTarget.parse(rawTarget);
       const changes = ChangeSet.parse(rawChanges);
       if (changes.baseSha !== target.base.sha) throw new Error(`The change set is against ${changes.baseSha}, but the PR's base is ${target.base.sha}`);
+      const refused = refusalOf(changes);
+      if (refused) return refused;
 
       const installation = await app.installationId(target.repo);
       const push = await app.token(target.repo, "push", installation);

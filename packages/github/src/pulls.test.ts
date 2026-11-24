@@ -4,6 +4,7 @@ import { beforeEach, expect, test } from "bun:test";
 import { gitHubApp } from "./app";
 import type { ChangeSet } from "./changes";
 import { type PrTarget, pullRequests } from "./pulls";
+import { pushChanges } from "./push";
 
 const repo = RepoFullName.parse("ski043/marshal-factory-demo");
 const b64 = (text: string) => Buffer.from(text).toString("base64");
@@ -100,6 +101,37 @@ test("an empty or truncated change set is refused without touching GitHub", asyn
   expect(await prs.openOrUpdate(target, changes(firstChange().files, { truncated: true }))).toMatchObject({ kind: "refused", reason: "truncated" });
   expect(github.writes()).toEqual([]);
   expect(github.pulls).toEqual([]);
+});
+
+test("a change set touching .github/workflows is refused before GitHub is called, naming each workflow path", async () => {
+  const set = changes([
+    { path: "README.md", mode: "100644", contentBase64: b64("HELLO\n") },
+    { path: ".github/workflows/test.yml", mode: "100644", contentBase64: b64("on: push\n") },
+    { path: ".github/workflows/old.yml", deleted: true },
+  ]);
+
+  expect(await prs.openOrUpdate(target, set)).toEqual({
+    kind: "refused",
+    reason: "workflow_files",
+    detail: "Workflow files: .github/workflows/test.yml, .github/workflows/old.yml",
+  });
+  expect(github.calls).toEqual([]);
+});
+
+test("the fake GitHub, like GitHub, rejects a branch write that changes a workflow when the token lacks the Workflows permission", async () => {
+  const app = gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch });
+  const { token } = await app.token(repo, "push");
+  const push = pushChanges(github.fetch, token, {
+    repo,
+    baseSha,
+    branch: "factory/FAC-5",
+    title: "CI",
+    changes: changes([{ path: ".github/workflows/test.yml", mode: "100644", contentBase64: b64("on: push\n") }]),
+    ownedHeads: [],
+  });
+
+  await expect(push).rejects.toThrow("without `workflows` permission");
+  expect(github.refs.has(`${repo}#factory/FAC-5`)).toBe(false);
 });
 
 test("push and PR calls each mint a token for this one repo with only the permission they need", async () => {

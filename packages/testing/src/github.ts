@@ -142,8 +142,8 @@ export class FakeGitHub {
     const [owner = "", name = "", rest = ""] = repoMatch;
     const repo = `${owner}/${name}`;
     if (rest.startsWith("git/")) {
-      this.authorize(authorization, repo, "contents", method === "GET" ? "read" : "write");
-      return this.git(method, repo, rest.slice(4), body);
+      const token = this.authorize(authorization, repo, "contents", method === "GET" ? "read" : "write");
+      return this.git(method, repo, rest.slice(4), body, token);
     }
     if (rest === "pulls") {
       this.authorize(authorization, repo, "pull_requests", method === "GET" ? "read" : "write");
@@ -190,9 +190,20 @@ export class FakeGitHub {
     const name = repo.slice(repo.indexOf("/") + 1);
     if (!token.repositories.includes(name) || this.installations.get(repo) !== token.installation) throw new Refusal(404, "Not Found");
     if (!allows(token.permissions[permission], level)) throw new Refusal(403, "Resource not accessible by integration");
+    return token;
   }
 
-  private git(method: string, repo: string, rest: string, body: Record<string, unknown>): [number, unknown] {
+  private guardWorkflows(token: Token, sha: string) {
+    if (allows(token.permissions.workflows, "write")) return;
+    const commit = this.commits.get(sha);
+    const after = this.trees.get(commit?.tree ?? "") ?? new Map<string, Entry>();
+    const before = this.trees.get(this.commits.get(commit?.parents[0] ?? "")?.tree ?? "") ?? new Map<string, Entry>();
+    const changed = [...new Set([...after.keys(), ...before.keys()])].filter((path) => after.get(path)?.sha !== before.get(path)?.sha || after.get(path)?.mode !== before.get(path)?.mode);
+    const workflow = changed.find((path) => path.startsWith(".github/workflows/"));
+    if (workflow) throw new Refusal(422, `refusing to allow a GitHub App to create or update workflow \`${workflow}\` without \`workflows\` permission`);
+  }
+
+  private git(method: string, repo: string, rest: string, body: Record<string, unknown>, token: Token): [number, unknown] {
     if (method === "POST" && rest === "blobs") {
       const bytes = Buffer.from(String(body.content), body.encoding === "base64" ? "base64" : "utf8");
       const sha = gitBlobSha(bytes);
@@ -230,6 +241,7 @@ export class FakeGitHub {
     if (method === "POST" && rest === "refs") {
       const branch = String(body.ref).replace(/^refs\/heads\//, "");
       if (this.refs.has(`${repo}#${branch}`)) throw new Refusal(422, "Reference already exists");
+      this.guardWorkflows(token, String(body.sha));
       this.refs.set(`${repo}#${branch}`, String(body.sha));
       return [201, { ref: body.ref, object: { sha: body.sha, type: "commit" } }];
     }
@@ -239,6 +251,7 @@ export class FakeGitHub {
       const current = this.refs.get(key);
       if (!current) throw new Refusal(422, "Reference does not exist");
       if (body.force !== true && !this.descends(String(body.sha), current)) throw new Refusal(422, "Update is not a fast forward");
+      this.guardWorkflows(token, String(body.sha));
       this.refs.set(key, String(body.sha));
       return [200, { ref: `refs/heads/${branch}`, object: { sha: body.sha, type: "commit" } }];
     }

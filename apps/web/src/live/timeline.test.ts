@@ -93,6 +93,15 @@ describe("foldTimeline", () => {
     const failed = foldFeed(EMPTY_VIEW, [...claimed(), at({ type: "pr.failed", payload: { turn_id: TURN, reason: "head_unknown", detail: "refs/heads/factory/d-abc moved" } }, "attempt")]);
     expect(failed.pr).toBeNull();
     expect(failed.items.at(-1)).toMatchObject({ kind: "notice", level: "error", text: "No PR: the branch has commits the factory did not make. refs/heads/factory/d-abc moved" });
+    const workflows = foldFeed(EMPTY_VIEW, [
+      ...claimed(),
+      at({ type: "pr.failed", payload: { turn_id: TURN, reason: "workflow_files", detail: "Workflow files: .github/workflows/ci.yml" } }, "attempt"),
+    ]);
+    expect(workflows.items.at(-1)).toMatchObject({
+      kind: "notice",
+      level: "error",
+      text: "No PR: the change edits GitHub Actions workflows, which the factory's GitHub App may not push. Workflow files: .github/workflows/ci.yml",
+    });
   });
 
   test("folding the server's first page, then the live rest, gives the same view as folding it all at once", () => {
