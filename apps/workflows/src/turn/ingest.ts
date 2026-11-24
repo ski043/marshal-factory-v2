@@ -98,9 +98,9 @@ export class TurnIngester {
     else this.timer ??= setTimeout(() => this.kick(), this.deps.batchMs);
   }
 
-  /** Commits everything pushed so far, unless the ingester stopped. */
+  /** Commits everything pushed so far, unless a commit failed. Lines before a protocol error still commit. */
   async flush(): Promise<void> {
-    while (!this.stopped && (this.inflight || this.pending.length > 0)) {
+    while (this.stopped?.kind !== "failed" && (this.inflight || this.pending.length > 0)) {
       this.kick();
       await this.inflight;
     }
@@ -116,13 +116,13 @@ export class TurnIngester {
   private kick(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    if (this.inflight || this.stopped || this.pending.length === 0) return;
+    if (this.inflight || this.stopped?.kind === "failed" || this.pending.length === 0) return;
     const batch = this.pending.splice(0, this.deps.batchLines);
     this.inflight = this.commit(batch)
       .catch((error: unknown) => this.halt({ kind: "failed", error }))
       .finally(() => {
         this.inflight = null;
-        if (this.pending.length > 0 && !this.stopped) this.kick();
+        if (this.pending.length > 0) this.kick();
       });
   }
 

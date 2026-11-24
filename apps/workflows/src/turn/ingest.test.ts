@@ -1,0 +1,102 @@
+import { RepoFullName } from "@factory/core";
+import { type Claimed, claimJob, createDatabase, type Database, jobKeyOf, readJob, readStream, turnHead } from "@factory/db";
+import { migrate } from "@factory/db/migrate";
+import { type AgentEvent, encodeLine } from "@factory/events";
+import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { type CrashHook, noCrash } from "./crash";
+import { TurnIngester } from "./ingest";
+
+const report = (stage: "implementing" | "verifying"): AgentEvent => ({ type: "stage.reported", payload: { stage, summary: stage } });
+const raw = (seq: number, event: AgentEvent) => encodeLine(seq, new Date(), event);
+
+describeDb("TurnIngester on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 4);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo: RepoFullName.parse("acme/web"), by: "test" });
+
+  function ingester(c: Claimed, { after = 0, crash = noCrash }: { after?: number; crash?: CrashHook } = {}) {
+    const aborts: number[] = [];
+    const sink = new TurnIngester({
+      db: pg.db,
+      ctx: { job: c.job, jobKey: jobKeyOf(c.job), attempt: c.attempt, turn: c.turn },
+      after,
+      crash,
+      batchLines: 50,
+      batchMs: 10,
+      abort: () => aborts.push(1),
+    });
+    return { sink, aborts };
+  }
+
+  test("the same lines ingested again from the start store no row and move no stage", async () => {
+    const c = await claim();
+    const lines = [raw(1, report("implementing")), raw(2, report("verifying"))];
+    const first = ingester(c);
+    for (const line of lines) first.sink.push(line);
+    await first.sink.flush();
+    const before = await readJob(pg.db, c.job);
+    expect(before.filter((e) => e.type === "job.stage_changed").map((e) => (e.payload as { to: string }).to)).toEqual(["implementing", "verifying"]);
+
+    const zombie = ingester(c);
+    for (const line of lines) zombie.sink.push(line);
+    await zombie.sink.flush();
+    expect(zombie.sink.committed).toBe(2);
+    expect(await readJob(pg.db, c.job)).toEqual(before);
+  });
+
+  test("a line naming a factory event is stored as line.rejected and moves nothing", async () => {
+    const c = await claim();
+    const forged = JSON.stringify({ v: 1, seq: 1, at: new Date().toISOString(), type: "job.stage_changed", p: { from: "queued", to: "merged", cause: "merged", move_id: "m", at: new Date().toISOString() } });
+    const { sink } = ingester(c);
+    sink.push(forged);
+    await sink.flush();
+    expect((await readStream(pg.db, `turn:${c.turn}`)).map((e) => [e.type, (e.payload as { type: string }).type])).toEqual([["line.rejected", "job.stage_changed"]]);
+    expect((await readStream(pg.db, `job:${c.job}`)).map((e) => e.type)).toEqual(["job.claimed"]);
+  });
+
+  test("a batch whose transaction fails after the append leaves no row and the same head", async () => {
+    const c = await claim();
+    const { sink, aborts } = ingester(c, {
+      crash: (point) => {
+        if (point === "ingest-before-commit") throw new Error("killed before the commit");
+      },
+    });
+    sink.push(raw(1, report("implementing")));
+    await sink.flush();
+    expect(sink.stop).toMatchObject({ kind: "failed" });
+    expect(aborts.length).toBeGreaterThan(0);
+    expect(await turnHead(pg.db, c.turn)).toBe(0);
+    expect((await readStream(pg.db, `job:${c.job}`)).map((e) => e.type)).toEqual(["job.claimed"]);
+  });
+
+  test("a skipped seq or a broken envelope stops the ingester as a protocol error, and lines before it commit", async () => {
+    const c = await claim();
+    const gap = ingester(c);
+    gap.sink.push(raw(1, report("implementing")));
+    gap.sink.push(raw(3, report("verifying")));
+    await gap.sink.flush();
+    expect(gap.sink.stop).toEqual({ kind: "protocol", error: "gap" });
+    expect(await turnHead(pg.db, c.turn)).toBe(1);
+
+    const other = await claim();
+    const broken = ingester(other);
+    broken.sink.push(raw(1, report("implementing")));
+    broken.sink.push('{"v":1,"seq":2,"at":"2026-11-24T10:00:00.000Z","type":"agent.message"');
+    await broken.sink.flush();
+    expect(broken.sink.stop).toMatchObject({ kind: "protocol", error: { code: "bad_json" } });
+    expect(broken.aborts.length).toBeGreaterThan(0);
+    expect(await turnHead(pg.db, other.turn)).toBe(1);
+  });
+});

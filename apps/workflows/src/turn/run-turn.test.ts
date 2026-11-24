@@ -304,7 +304,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
           }
         })();
       };
-      const s = await scenario({}, { sandboxApi: dropping as unknown as SandboxApi, agentDelayMs: 5 });
+      const s = await scenario({}, { sandboxApi: dropping as unknown as SandboxApi, agentDelayMs: 30 });
       expect((await runTurn(s.deps, s.claimed.turn, "trn-drops")).outcome).toBe("done");
       expect(drops).toBeGreaterThan(3);
       expect((await audit(s)).failures).toEqual([]);
