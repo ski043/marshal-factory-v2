@@ -1,6 +1,5 @@
 import type { SandboxId, TurnProgress } from "@factory/core";
 import { loadTurnProgress, readyBaseSnapshot, recordTurnFact } from "@factory/db";
-import { driverHost } from "@factory/driver/host";
 import type { SandboxStatus } from "@factory/sandbox";
 import type { TurnDeps } from "./deps";
 
@@ -54,7 +53,6 @@ const holdLockDir = (lock: string) => [
 ];
 
 export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId): Promise<{ path: string; baseSha: string }> {
-  await driverHost(deps.sandboxes, sandboxId, deps.driver).install();
   const path = `/workspace/${p.job.key}`;
   const dir = q(`${deps.workspace.rootInSandbox}/${p.job.key}`);
   const { user } = deps.workspace;

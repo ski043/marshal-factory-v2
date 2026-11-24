@@ -5,9 +5,9 @@ import { readFileSync } from "node:fs";
 import {
   bundlePaths,
   type BundlePaths,
-  DRIVER_PROTOCOL,
   type ControlMessage,
   driverCommand,
+  DRIVER_PROTOCOL,
   FACTORY_ROOT,
   FOLLOW_EXIT,
   FOLLOW_SEGMENT_MS,
@@ -24,12 +24,10 @@ import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
 export type { ControlMessage, ReapResult, StartResult };
-/** A 404 or 410 from the sandbox API is definitive: retrying a start against it can only loop. */
 export type HostStart = StartResult | { kind: "gone" };
 export { DRIVER_PROTOCOL, FOLLOW_SEGMENT_MS } from "./protocol";
 export type TurnInputFields = Omit<TurnInput, "protocol">;
 
-/** Why the driver would refuse these fields, or null when it would take them. */
 export function turnInputIssue(fields: TurnInputFields): string | null {
   const parsed = TurnInput.safeParse({ protocol: DRIVER_PROTOCOL, ...fields });
   return parsed.success ? null : z.prettifyError(parsed.error);
@@ -119,21 +117,33 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
     return draft;
   }
 
+  async function install() {
+    const b = paths();
+    const present = await sandboxes.exec(sandboxId, `test -s ${q(b.driver)} && test -s ${q(b.reportMcp)}`);
+    if (present.exitCode === 0) return;
+    await sh(`install -d -m 0755 ${q(b.dir)} ${q(turnsDir(root))}`);
+    const driver = await upload(b.driver, bundle().driver);
+    const reportMcp = await upload(b.reportMcp, bundle().reportMcp);
+    await sh(`chmod 0644 ${q(driver)} ${q(reportMcp)} && mv -f ${q(reportMcp)} ${q(b.reportMcp)} && mv -f ${q(driver)} ${q(b.driver)}`);
+  }
+
+  let installed: Promise<void> | undefined;
+  async function invoke(...args: (string | number)[]) {
+    installed ??= install().catch((error: unknown) => {
+      installed = undefined;
+      throw error;
+    });
+    await installed;
+    return driverCommand(paths(), ...args);
+  }
+
   async function lastJsonLine<T>(command: string, schema: { parse(v: unknown): T }): Promise<T> {
     const out = await sh(command);
     return schema.parse(JSON.parse(out.trim().split("\n").at(-1) ?? ""));
   }
 
   return {
-    async install() {
-      const b = paths();
-      const present = await sandboxes.exec(sandboxId, `test -s ${q(b.driver)} && test -s ${q(b.reportMcp)}`);
-      if (present.exitCode === 0) return;
-      await sh(`install -d -m 0755 ${q(b.dir)} ${q(turnsDir(root))}`);
-      const driver = await upload(b.driver, bundle().driver);
-      const reportMcp = await upload(b.reportMcp, bundle().reportMcp);
-      await sh(`chmod 0644 ${q(driver)} ${q(reportMcp)} && mv -f ${q(reportMcp)} ${q(b.reportMcp)} && mv -f ${q(driver)} ${q(b.driver)}`);
-    },
+    install,
 
     async putInput(turn, fields) {
       const t = turnPaths(root, turn);
@@ -145,7 +155,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
 
     async start(turn) {
       try {
-        return await lastJsonLine(`${opts.record ? "FACTORY_ACP_RECORD=1 " : ""}${driverCommand(paths(), "start", turn)}`, StartResultSchema);
+        return await lastJsonLine(`${opts.record ? "FACTORY_ACP_RECORD=1 " : ""}${await invoke("start", turn)}`, StartResultSchema);
       } catch (error) {
         if (isGone(error)) return { kind: "gone" };
         return { kind: "start_failed", detail: String((error as Error).message).slice(0, 4_000) };
@@ -156,7 +166,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
       let partial = "";
       let stderr = "";
       try {
-        const code = await sandboxes.execStream(sandboxId, driverCommand(paths(), "follow", turn, "--after", after, "--max-ms", maxMs), {
+        const code = await sandboxes.execStream(sandboxId, await invoke("follow", turn, "--after", after, "--max-ms", maxMs), {
           timeoutMs: maxMs + 60_000,
           ...(signal ? { signal } : {}),
           onData(stream, data) {
@@ -186,7 +196,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
     },
 
     async reap(turn) {
-      return lastJsonLine(driverCommand(paths(), "reap", turn), ReapResultSchema);
+      return lastJsonLine(await invoke("reap", turn), ReapResultSchema);
     },
 
     async readLog(turn) {

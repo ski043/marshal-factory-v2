@@ -21,8 +21,6 @@ const START_ATTEMPTS = 5;
 export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<TurnStep, { kind: "follow" }>): Promise<StreamEnd> {
   const host = driverHost(deps.sandboxes, step.sandboxId, deps.driver);
   const turn = p.turn.id;
-  // A newer build can follow a turn an older one prepared, and a bundle's path is its content hash.
-  await host.install();
   let started = await host.start(turn);
   for (let failures = 1; started.kind === "start_failed" && failures < START_ATTEMPTS; failures++) {
     deps.log("driver start failed; retrying", { turn, detail: started.detail, failures });
