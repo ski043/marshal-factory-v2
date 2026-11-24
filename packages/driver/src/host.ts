@@ -19,6 +19,7 @@ import {
   turnPaths,
   turnsDir,
 } from "./protocol";
+import { fileURLToPath } from "node:url";
 
 export type { ControlMessage, ReapResult, StartResult };
 export { DRIVER_PROTOCOL, FOLLOW_SEGMENT_MS } from "./protocol";
@@ -30,7 +31,7 @@ export interface DriverBundle {
   reportMcp: string;
 }
 
-export function loadDriverBundle(dir = new URL("../dist/", import.meta.url).pathname): DriverBundle {
+export function loadDriverBundle(dir = fileURLToPath(new URL("../dist/", import.meta.url))): DriverBundle {
   const read = (name: string) => {
     try {
       return readFileSync(`${dir}/${name}`, "utf8");

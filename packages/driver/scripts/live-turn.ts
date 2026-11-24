@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { type DriverHost, driverHost, type FollowEnd, loadDriverBundle } from "../src/host";
 import { FACTORY_ROOT, shellQuote as q, turnPaths } from "../src/protocol";
 import { buildDriver } from "./build";
+import { fileURLToPath } from "node:url";
 
 const { values: args } = parseArgs({
   options: {
@@ -30,7 +31,7 @@ const check = (ok: boolean, what: string, detail: unknown = "") => {
   if (!ok) failures.push(what);
 };
 
-const FIXTURES = new URL("../../testing/fixtures/acp/", import.meta.url).pathname;
+const FIXTURES = fileURLToPath(new URL("../../testing/fixtures/acp/", import.meta.url));
 const WORKSPACE = "/workspace/demo";
 
 const sandboxes = new SandboxClient(renderSandboxApi(renderKey, await resolveWorkspaceId(renderKey, process.env.RENDER_WORKSPACE_ID)));

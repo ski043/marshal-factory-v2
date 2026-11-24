@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
-const PACKAGE = new URL("../", import.meta.url).pathname;
+const PACKAGE = fileURLToPath(new URL("../", import.meta.url));
 export const DIST = `${PACKAGE}dist`;
 
 const ENTRIES = { "driver.mjs": "src/bin/main.ts", "report-mcp.mjs": "src/report-mcp/main.ts" } as const;
@@ -21,7 +22,7 @@ export async function buildDriver(outDir = DIST): Promise<string> {
   return hash.digest("hex").slice(0, 12);
 }
 
-export const BUILD_SCRIPT = new URL(import.meta.url).pathname;
+export const BUILD_SCRIPT = fileURLToPath(import.meta.url);
 
 if (import.meta.main) {
   const outDir = process.argv[2] ?? DIST;

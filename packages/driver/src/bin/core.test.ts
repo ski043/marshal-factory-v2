@@ -7,8 +7,9 @@ import { DRIVER_PROTOCOL, type TurnInput } from "../protocol";
 import { classify } from "./acp";
 import { CLAUDE } from "./claude";
 import { type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, KILL_AFTER_MS, lineDelta, type McpServer } from "./core";
+import { fileURLToPath } from "node:url";
 
-const FIXTURES = new URL("../../../testing/fixtures/acp/", import.meta.url).pathname;
+const FIXTURES = fileURLToPath(new URL("../../../testing/fixtures/acp/", import.meta.url));
 const MCP: McpServer = { name: "factory", command: "node", args: ["/opt/factory/driver/x/report-mcp.mjs"], env: [] };
 const turn = TurnId.parse("turn_test");
 const INPUT: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "do it", resume: null, cwd: "/workspace/demo", model: null };

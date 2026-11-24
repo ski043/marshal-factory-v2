@@ -8,8 +8,9 @@ import { BUILD_SCRIPT } from "../scripts/build";
 import { type DriverBundle, type DriverHost, driverHost, loadDriverBundle, type TurnInputFields } from "./host";
 import { selfOwner } from "./bin/claim";
 import { DRIVER_PROTOCOL, turnPaths } from "./protocol";
+import { fileURLToPath } from "node:url";
 
-const FIXTURES = new URL("../../testing/fixtures/acp/", import.meta.url).pathname;
+const FIXTURES = fileURLToPath(new URL("../../testing/fixtures/acp/", import.meta.url));
 const FIXTURE = `${FIXTURES}claude-0.110.1-turn`;
 
 let api: LocalSandboxApi;

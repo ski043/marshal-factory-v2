@@ -3,9 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { BUILD_SCRIPT } from "../../../scripts/build";
 import { bundlePaths, DRIVER_PROTOCOL, type TurnInput, type TurnPaths, turnPaths } from "../../protocol";
+import { fileURLToPath } from "node:url";
 
-export const WRITER = new URL("./writer.ts", import.meta.url).pathname;
-export const CLAIMER = new URL("./claimer.ts", import.meta.url).pathname;
+export const WRITER = fileURLToPath(new URL("./writer.ts", import.meta.url));
+export const CLAIMER = fileURLToPath(new URL("./claimer.ts", import.meta.url));
 
 export async function driverRoot() {
   const root = mkdtempSync(`${tmpdir()}/driver-root-`);
