@@ -45,6 +45,7 @@ services:
         sync: false
       - key: FACTORY_DEMO_REPO
         value: ski043/marshal-factory-demo
+      - fromGroup: factory-shared
 
   - type: workflow
     name: factory-workflows
@@ -63,3 +64,11 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
+      - fromGroup: factory-shared
+
+envVarGroups:
+  # Web seals the GitHub App's secrets and Workflows unseals them, so both need the same generated key.
+  - name: factory-shared
+    envVars:
+      - key: FACTORY_ENCRYPTION_KEY
+        generateValue: true
