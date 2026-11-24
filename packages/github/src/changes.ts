@@ -18,7 +18,7 @@ const Deleted = z.strictObject({ path: RepoPath, deleted: z.literal(true) });
 export const ChangedFile = z.union([Written, Deleted]);
 export type ChangedFile = z.infer<typeof ChangedFile>;
 
-/** Every file that differs from baseSha, read from the sandbox. A symlink (120000) carries its target as content. */
+/** A symlink (120000) carries its target as content. */
 export const ChangeSet = z
   .strictObject({ baseSha: GitSha, files: z.array(ChangedFile).readonly(), truncated: z.boolean() })
   .refine((set) => new Set(set.files.map((file) => file.path)).size === set.files.length, "a path appears twice");
@@ -27,7 +27,6 @@ export type ChangeSet = z.infer<typeof ChangeSet>;
 export const blobSha = (content: Buffer) =>
   createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
 
-/** Order-independent, so a repeat of the same change set always hashes the same. */
 export function changeSetDigest(set: ChangeSet): string {
   const files = [...set.files]
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))

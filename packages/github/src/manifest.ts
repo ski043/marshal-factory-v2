@@ -5,7 +5,6 @@ export const MANIFEST_FORM_URL = "https://github.com/settings/apps/new";
 export const SETUP_PATH = "/setup/github-app";
 export const CALLBACK_PATH = `${SETUP_PATH}/callback`;
 
-/** The App reads and writes code and PRs and reads checks. It subscribes to no events, so it has no webhook until a receiver exists. */
 export function appManifest(baseUrl: string, suffix: string) {
   const origin = new URL(baseUrl).origin;
   return {
@@ -32,7 +31,6 @@ export const AppRegistration = z.object({
 });
 export type AppRegistration = z.infer<typeof AppRegistration>;
 
-/** The code is single-use and expires an hour after GitHub issues it. */
 export const convertManifest = (code: string, fetchFn: Fetch = fetch): Promise<AppRegistration> =>
   gitHubCall(fetchFn, { method: "POST", path: `/app-manifests/${encodeURIComponent(code)}/conversions` }, AppRegistration);
 

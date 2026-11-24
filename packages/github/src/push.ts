@@ -4,7 +4,6 @@ import { z } from "zod";
 import { blobSha, type ChangeSet, changeSetDigest } from "./changes";
 import { type Fetch, GitHubError, GitSha, gitHubCall, repoPath } from "./http";
 
-/** The only branches the factory writes (§9): factory/<KEY> or factory/<KEY>-aN. */
 export const FactoryBranch = z
   .string()
   .regex(/^factory\/[A-Za-z0-9][A-Za-z0-9._-]{0,180}$/, "expected factory/<key>")
@@ -25,7 +24,6 @@ export interface PushInput {
   branch: string;
   title: string;
   changes: ChangeSet;
-  /** Heads this factory recorded for the branch. Any other head is someone else's commit, and the push refuses to build on it. */
   ownedHeads: readonly string[];
 }
 

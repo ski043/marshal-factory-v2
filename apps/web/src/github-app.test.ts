@@ -33,8 +33,9 @@ beforeEach(() => {
     convert: (code) => convertManifest(code, github.fetch),
     save: async (app, secrets) => {
       saves.push(secrets);
-      stored ??= { ...app, createdAt: new Date(now) };
-      return stored;
+      if (stored) return { kind: "already_stored", app: stored };
+      stored = { ...app, createdAt: new Date(now) };
+      return { kind: "saved", app: stored };
     },
   };
   github.manifestCodes.set("code-1", {

@@ -22,7 +22,6 @@ class Refusal extends Error {
   }
 }
 
-/** An in-memory GitHub for the App, Git Data and Pulls APIs. It checks the App JWT and each token's repo and permissions. */
 export class FakeGitHub {
   readonly appId = "424242";
   readonly privateKey: string;
@@ -61,7 +60,6 @@ export class FakeGitHub {
     }
   };
 
-  /** Writes are the calls that change GitHub: everything but GETs and token minting. */
   writes() {
     return this.calls.filter((call) => call.method !== "GET" && !call.path.endsWith("/access_tokens"));
   }
@@ -74,7 +72,6 @@ export class FakeGitHub {
     return sha;
   }
 
-  /** A commit someone else pushed onto a branch. */
   pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>): string {
     const parent = this.refs.get(`${repo}#${branch}`) ?? this.refs.get(`${repo}#main`) ?? "";
     const tree = new Map(this.trees.get(this.commits.get(parent)?.tree ?? ""));

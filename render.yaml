@@ -67,7 +67,6 @@ services:
       - fromGroup: factory-shared
 
 envVarGroups:
-  # Web seals the GitHub App's secrets and Workflows unseals them, so both need the same generated key.
   - name: factory-shared
     envVars:
       - key: FACTORY_ENCRYPTION_KEY

@@ -5,7 +5,6 @@ import { ChangeSet } from "./changes";
 import { type Fetch, GitHubError, GitSha, gitHubCall, repoPath } from "./http";
 import { FactoryBranch, type PushRefusal, pushChanges } from "./push";
 
-/** The part of the turn's PrHandoff the push reads. Every field comes from rows, never from the agent's payload. */
 export const PrTarget = z.object({
   repo: RepoFullName,
   base: z.object({ branch: z.string().min(1).max(200), sha: GitSha }),
@@ -20,10 +19,6 @@ export type PrOutcome =
   | { kind: "refused"; reason: PushRefusal; detail: string };
 
 export interface PullRequests {
-  /**
-   * Git Data API: blobs, a tree on base.sha, a commit, then create or fast-forward refs/heads/<head>. Then it finds the open PR by head
-   * or opens one. A repeat with the same change set writes nothing.
-   */
   openOrUpdate(target: PrTarget, changes: unknown, ownedHeads?: readonly string[]): Promise<PrOutcome>;
 }
 

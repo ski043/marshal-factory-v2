@@ -40,8 +40,8 @@ describeDb("the stored GitHub App on Postgres", () => {
     const first = await saveGitHubApp(pg.db, key, app(1), secrets);
     const second = await saveGitHubApp(pg.db, key, app(2), { ...secrets, privateKey: "other" });
 
-    expect(first).toMatchObject(app(1));
-    expect(second).toEqual(first);
+    expect(first).toMatchObject({ kind: "saved", app: app(1) });
+    expect(second).toEqual({ kind: "already_stored", app: first.app });
     const [row] = await pg.db.select({ secrets: githubApp.secrets }).from(githubApp);
     expect(row?.secrets).not.toContain("PRIVATE KEY");
     expect(row?.secrets).not.toContain("client-secret");

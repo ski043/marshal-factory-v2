@@ -28,7 +28,6 @@ export interface GitHubRequest {
   body?: unknown;
 }
 
-/** Requests never echo their body into errors: bodies carry file contents, and token responses carry tokens. */
 export async function gitHubCall<S extends z.ZodType>(fetchFn: Fetch, request: GitHubRequest, schema: S): Promise<z.output<S>> {
   const response = await fetchFn(`${GITHUB_API}${request.path}`, {
     method: request.method,

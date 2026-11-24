@@ -7,13 +7,11 @@ const TAG_BYTES = 16;
 declare const sealingKey: unique symbol;
 export type SealingKey = Buffer & { readonly [sealingKey]: true };
 
-/** FACTORY_ENCRYPTION_KEY, which the Blueprint generates. Hashing accepts any encoding Render picks for it. */
 export function sealingKeyFrom(value: string | undefined): SealingKey {
   if (!value || value.length < 32) throw new Error("FACTORY_ENCRYPTION_KEY is not set, or is shorter than 32 characters");
   return createHash("sha256").update(value).digest() as SealingKey;
 }
 
-/** AES-256-GCM. The purpose is bound as associated data, so a value sealed for one column can't be opened as another. */
 export function seal(key: SealingKey, purpose: string, plaintext: string): string {
   const iv = randomBytes(IV_BYTES);
   const cipher = createCipheriv("aes-256-gcm", key, iv).setAAD(Buffer.from(purpose));

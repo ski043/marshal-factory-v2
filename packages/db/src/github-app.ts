@@ -31,15 +31,18 @@ const info = (row: typeof githubApp.$inferSelect): GitHubAppInfo => ({
   createdAt: row.createdAt,
 });
 
-/** The first App saved stays. A later save returns that App, so the caller learns its own registration was not kept. */
-export async function saveGitHubApp(db: Queryable, key: SealingKey, app: Omit<GitHubAppInfo, "createdAt">, secrets: GitHubAppSecrets): Promise<GitHubAppInfo> {
-  await db
+export type SavedGitHubApp = { kind: "saved"; app: GitHubAppInfo } | { kind: "already_stored"; app: GitHubAppInfo };
+
+export async function saveGitHubApp(db: Queryable, key: SealingKey, app: Omit<GitHubAppInfo, "createdAt">, secrets: GitHubAppSecrets): Promise<SavedGitHubApp> {
+  const [inserted] = await db
     .insert(githubApp)
     .values({ ...app, secrets: seal(key, PURPOSE, JSON.stringify(secrets)) })
-    .onConflictDoNothing();
+    .onConflictDoNothing()
+    .returning();
+  if (inserted) return { kind: "saved", app: info(inserted) };
   const stored = await storedGitHubApp(db);
   if (!stored) throw new Error("The GitHub App row vanished right after it was saved");
-  return stored;
+  return { kind: "already_stored", app: stored };
 }
 
 export async function storedGitHubApp(db: Queryable): Promise<GitHubAppInfo | null> {
@@ -47,7 +50,6 @@ export async function storedGitHubApp(db: Queryable): Promise<GitHubAppInfo | nu
   return row ? info(row) : null;
 }
 
-/** App id and private key for minting tokens. Only the Workflow side and the setup page's installation check call this. */
 export async function gitHubAppCredentials(db: Queryable, key: SealingKey): Promise<{ appId: string; privateKey: string } | null> {
   const [row] = await db.select({ appId: githubApp.appId, secrets: githubApp.secrets }).from(githubApp);
   if (!row) return null;

@@ -156,7 +156,6 @@ export const ownerBinding = pgTable(
   (t) => [check("owner_binding_one_row", sql`${t.singleton}`)],
 );
 
-/** The one GitHub App, from the manifest flow. Its client secret, webhook secret and private key are sealed together in `secrets`. */
 export const githubApp = pgTable(
   "github_app",
   {

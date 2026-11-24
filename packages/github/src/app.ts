@@ -12,7 +12,6 @@ export interface AppCredentials {
 type Level = "read" | "write";
 export type Permissions = Readonly<Partial<Record<"contents" | "pull_requests" | "checks", Level>>>;
 
-/** Each call names its grant, and a token carries only that grant on one repo. Metadata read comes with every token. */
 export const GRANTS = {
   clone: { contents: "read" },
   push: { contents: "write" },
@@ -98,7 +97,6 @@ export interface CloneAccess {
   expiresAt: Date;
 }
 
-/** A read-only token for one repo and the clone URL that carries it. The caller removes both from the sandbox before the agent starts. */
 export async function cloneAccess(app: GitHubApp, repo: RepoFullName): Promise<CloneAccess> {
   const { token, expiresAt } = await app.token(repo, "clone");
   return { token, expiresAt, cloneUrl: `https://x-access-token:${token}@github.com/${repo}.git` };
