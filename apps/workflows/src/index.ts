@@ -4,6 +4,7 @@ import { task } from "@renderinc/sdk/workflows";
 import { z } from "zod";
 import { runBuildBaseSnapshot } from "./base-snapshot";
 import { auditTurn } from "./ops/audit";
+import { ControlInput, controlTurn } from "./ops/control";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { withPrDeps, withTurnDeps } from "./services";
@@ -30,3 +31,5 @@ task({ name: "smokeTurn", plan: "starter" }, (_ctx, input: unknown) => withTurnD
 task({ name: "auditTurn", plan: "starter", timeoutSeconds: 600 }, (_ctx, turnId: string, opts?: unknown) =>
   withTurnDeps({ crash: noCrash }, (deps) => auditTurn(deps, TurnId.parse(turnId), z.strictObject({ terminate: z.boolean() }).partial().parse(opts ?? {}))),
 );
+
+task({ name: "controlTurn", plan: "starter", timeoutSeconds: 900 }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => controlTurn(deps, ControlInput.parse(input))));
