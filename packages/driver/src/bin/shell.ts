@@ -4,7 +4,7 @@ import { basename } from "node:path";
 import { type AgentPid, ControlMessage, REPORT_SOCKET_ENV, type ReportReply, type TurnInput, type TurnPaths } from "../protocol";
 import { AcpConnection } from "./acp";
 import type { HarnessProfile } from "./claude";
-import { type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, type ReportConnectionId } from "./core";
+import { type DriverFinished, type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, type ReportConnectionId } from "./core";
 import type { LogWriter } from "./log";
 import { killAgentProcesses, stopAgent } from "./processes";
 import { serveReports } from "./report-socket";
@@ -40,8 +40,8 @@ export async function runDriver(run: DriverRun): Promise<void> {
   };
 
   let state: DriverState = initialDriverState;
-  let done!: () => void;
-  const finished = new Promise<void>((resolve) => (done = resolve));
+  let done!: (terminal: DriverFinished) => void;
+  const finished = new Promise<DriverFinished>((resolve) => (done = resolve));
   const replies = new Map<ReportConnectionId, (r: ReportReply) => void>();
   let nextReply = 0;
 
@@ -90,8 +90,13 @@ export async function runDriver(run: DriverRun): Promise<void> {
   agent.stdin.on("error", () => {});
 
   let killed = false;
+  let terminal: DriverFinished | null = null;
+  async function sweepAgent() {
+    if (!agentPid) return;
+    if (killed || agent.exitCode !== null || agent.signalCode !== null) killAgentProcesses(agentPid);
+    else await stopAgent(agentPid, TERM_GRACE_MS);
+  }
 
-  let exiting = false;
   function perform(output: DriverOutput) {
     switch (output.kind) {
       case "emit": {
@@ -116,21 +121,21 @@ export async function runDriver(run: DriverRun): Promise<void> {
         killed = true;
         if (agentPid) killAgentProcesses(agentPid);
         return;
-      case "exit":
-        exiting = true;
+      case "end":
+        terminal = output.event;
         return;
     }
   }
 
   function dispatch(next: DriverInput) {
-    if (exiting) {
+    if (terminal) {
       if (next.kind === "report") replies.get(next.replyTo)?.({ ok: false, error: "The turn has ended." });
       return;
     }
     const step = driverStep(state, next);
     state = step.state;
     for (const output of step.out) perform(output);
-    if (exiting) done();
+    if (terminal) done(terminal);
   }
 
   const ticker = setInterval(() => dispatch({ kind: "tick", now: Date.now() }), TICK_MS);
@@ -141,12 +146,13 @@ export async function runDriver(run: DriverRun): Promise<void> {
 
   dispatch({ kind: "boot", input, profile, mcp: { name: "factory", command: "node", args: [run.reportMcp], env: [{ name: REPORT_SOCKET_ENV, value: paths.socket }] }, now: Date.now() });
 
-  await finished;
+  const last = await finished;
   clearInterval(ticker);
   clearInterval(poller);
   for (const reply of replies.values()) reply({ ok: false, error: "The turn has ended." });
   await reports.close();
-  if (agentPid && !killed && agent.exitCode === null && agent.signalCode === null) await stopAgent(agentPid, TERM_GRACE_MS);
+  await sweepAgent();
+  log.event(last, new Date());
   log.close();
 }
 

@@ -28,7 +28,7 @@ class Harness {
     return batch;
   }
   get events(): AgentEvent[] {
-    return this.out.flatMap((o) => (o.kind === "emit" ? [o.event] : []));
+    return this.out.flatMap((o) => (o.kind === "emit" || o.kind === "end" ? [o.event] : []));
   }
   requests(method: string) {
     return this.out.flatMap((o) => (o.kind === "acp.request" && o.method === method ? [o] : []));
@@ -183,7 +183,7 @@ describe("driverStep lifecycle", () => {
     expect(stop).toContainEqual({ kind: "acp.notify", method: "session/cancel", params: { sessionId: "s1" } });
     expect(h.feed({ kind: "tick", now: 1_000 + CLAUDE.cancelGraceMs - 1 })).toEqual([]);
     const late = h.feed({ kind: "tick", now: 1_000 + CLAUDE.cancelGraceMs });
-    expect(late.map((o) => o.kind)).toEqual(["killAgent", "emit", "exit"]);
+    expect(late.map((o) => o.kind)).toEqual(["killAgent", "end"]);
     expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: "deadline" } });
     expect(h.events.filter((e) => e.type === "prompt.sent")).toHaveLength(1);
     expect(h.feed(chunk("too late"), { kind: "acp.response", request: 3, result: { stopReason: "cancelled" } })).toEqual([]);
@@ -228,7 +228,7 @@ describe("driverStep lifecycle", () => {
     ]);
     expect(h.events.at(-1)).toMatchObject({ payload: { stop: "error" } });
     expect(h.requests("session/prompt")).toEqual([]);
-    expect(h.out.at(-1)).toEqual({ kind: "exit" });
+    expect(h.out.at(-1)).toMatchObject({ kind: "end", event: { type: "driver.finished" } });
   });
 
   test("the agent exiting mid-turn ends it agent_exited, after flushing the open message", () => {

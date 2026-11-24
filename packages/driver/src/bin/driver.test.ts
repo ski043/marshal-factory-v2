@@ -5,7 +5,7 @@ import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AgentPid, REPORT_SOCKET_ENV, type ReportReply, StartResult, type TurnPaths } from "../protocol";
-import { alive, CLAIMER, type DriverRoot, driverRoot, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
+import { alive, CLAIMER, type DriverRoot, driverRoot, LEAKY_AGENT, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
 import { LogWriter } from "./log";
 
 let root: DriverRoot;
@@ -125,6 +125,58 @@ describe("stop", () => {
     writeFileSync(`${paths.control}/0001.json`, JSON.stringify({ type: "stop", control_id: "job-stop-1", reason: "job_stopped" }));
     await waitFor(() => !alive(started.pid), 2_000);
     await closed;
+  });
+});
+
+describe("the end of a turn", () => {
+  async function startLeaky(mode: "crash" | "exit_on_cancel" | "end_turn") {
+    const { turn, paths } = root.turn(true);
+    const pidFile = `${paths.dir}/tool.pids`;
+    const env = { FACTORY_AGENT_COMMAND: JSON.stringify(["bun", LEAKY_AGENT, mode, pidFile]), FACTORY_AGENT_USER: "", FACTORY_WORKSPACE_ROOT: root.workspace };
+    const started = StartResult.parse(JSON.parse((await runDriverCommand(root, ["start", turn], env)).stdout));
+    if (started.kind !== "started") throw new Error(`start: ${started.kind}`);
+    await waitFor(() => existsSync(pidFile) && Bun.file(pidFile).size > 0);
+    const { runner, tool } = JSON.parse(readFileSync(pidFile, "utf8")) as { runner: number; tool: number };
+    const groupOf = (pid: number) => Number(Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(pid)], { stdout: "pipe" }).stdout.toString().trim());
+    expect(groupOf(tool)).toBe(tool);
+    expect(groupOf(runner)).toBe(AgentPid.parse(JSON.parse(readFileSync(paths.agentPid, "utf8"))).pgid);
+    return { paths, driver: started.pid, runner, tool };
+  }
+
+  async function aliveWithDriverFrozenAtTerminalLine(paths: TurnPaths, driver: number, pids: number[]) {
+    const end = Date.now() + 15_000;
+    while (!(existsSync(paths.log) && readFileSync(paths.log, "latin1").includes('"driver.finished"'))) {
+      if (Date.now() > end) throw new Error("no driver.finished");
+      await sleep(1);
+    }
+    process.kill(driver, "SIGSTOP");
+    try {
+      return pids.map(alive);
+    } finally {
+      process.kill(driver, "SIGCONT");
+    }
+  }
+
+  test("an agent that crashes while its tool runs in its own process group: the tool is gone before driver.finished is written", async () => {
+    const { paths, driver, runner, tool } = await startLeaky("crash");
+    expect(await aliveWithDriverFrozenAtTerminalLine(paths, driver, [runner, tool])).toEqual([false, false]);
+    expect(logLines(paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "agent_exited", error: "agent exited (code 3)" } } });
+    await waitFor(() => !alive(driver), 2_000);
+  });
+
+  test("an agent that exits during cancelling: its tool is gone before driver.finished stopped is written", async () => {
+    const { paths, driver, runner, tool } = await startLeaky("exit_on_cancel");
+    writeFileSync(`${paths.control}/0001.json`, JSON.stringify({ type: "stop", control_id: "job-stop-1", reason: "job_stopped" }));
+    expect(await aliveWithDriverFrozenAtTerminalLine(paths, driver, [runner, tool])).toEqual([false, false]);
+    expect(logLines(paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "stopped", stopped_by: "job-stop-1", error: null } } });
+    await waitFor(() => !alive(driver), 2_000);
+  });
+
+  test("a turn that ends end_turn with a background process left: it is gone before driver.finished is written", async () => {
+    const { paths, driver, runner, tool } = await startLeaky("end_turn");
+    expect(await aliveWithDriverFrozenAtTerminalLine(paths, driver, [runner, tool])).toEqual([false, false]);
+    expect(logLines(paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "end_turn" } } });
+    await waitFor(() => !alive(driver), 2_000);
   });
 });
 

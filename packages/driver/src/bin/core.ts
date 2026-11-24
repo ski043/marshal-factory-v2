@@ -71,14 +71,16 @@ export type DriverInput =
 
 export type AcpMethod = "initialize" | "session/new" | "session/load" | "session/set_mode" | "session/prompt";
 
+export type DriverFinished = Extract<AgentEvent, { type: "driver.finished" }>;
+
 export type DriverOutput =
-  | { kind: "emit"; event: AgentEvent; replyTo?: ReportConnectionId }
+  | { kind: "emit"; event: Exclude<AgentEvent, DriverFinished>; replyTo?: ReportConnectionId }
   | { kind: "reportError"; replyTo: ReportConnectionId; error: string }
   | { kind: "acp.request"; request: RequestId; method: AcpMethod; params: unknown }
   | { kind: "acp.notify"; method: "session/cancel"; params: { sessionId: string } }
   | { kind: "acp.permissionReply"; request: RequestId; optionId: string | null }
   | { kind: "killAgent" }
-  | { kind: "exit" };
+  | { kind: "end"; event: DriverFinished };
 
 const NO_TOKENS: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
 
@@ -94,7 +96,7 @@ class Step {
   readonly out: DriverOutput[] = [];
   constructor(public state: DriverState) {}
 
-  private emit(event: AgentEvent, replyTo?: ReportConnectionId) {
+  private emit(event: Exclude<AgentEvent, DriverFinished>, replyTo?: ReportConnectionId) {
     this.out.push(replyTo === undefined ? { kind: "emit", event } : { kind: "emit", event, replyTo });
   }
 
@@ -245,9 +247,8 @@ class Step {
 
   private finish(stop: StopReason, stoppedBy: string | null, tokens: Tokens, error: string | null) {
     this.endMessage();
-    this.emit({ type: "driver.finished", payload: { stop, stopped_by: stoppedBy, tokens, error: error === null ? null : clip(error, SUMMARY_MAX) } });
     this.setPhase({ kind: "ended" });
-    this.out.push({ kind: "exit" });
+    this.out.push({ kind: "end", event: { type: "driver.finished", payload: { stop, stopped_by: stoppedBy, tokens, error: error === null ? null : clip(error, SUMMARY_MAX) } } });
   }
 
   private endMessage() {
