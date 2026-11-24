@@ -79,6 +79,7 @@ The main tables only. Column-level detail lives in `packages/db/schema.ts`. Ids 
 | `owner_binding` | The GitHub account the owner login is bound to (one row) | `github_id`, `github_login` (the configured login it was bound under), `bound_at` |
 | `invites` | Member invitations | `github_login` or `email`, `role`, `expires_at`, `accepted_by` |
 | `repos` | Repos the factory works in | `full_name`, `default_branch`, `enabled`, `autonomy` (`off`, `trial` or `auto`, default `auto`), `require_bugbot`, `default_harness`, `default_model`, `onboarding_state`, `recipe_hash`, `warm_snapshot_id`, `snapshot_state` |
+| `base_snapshots` | One row per base snapshot build | `id` (`base_<uuid>`, also the builder sandbox's name), `provision_hash`, `status` (`building`, `ready` or `failed`), `sandbox_id`, `sandbox_group_id`, `snapshot_id`, `error`, `started_at`, `finished_at`. The current base snapshot is the newest `ready` row for the shipped script's hash |
 | `repo_secrets` | Secrets the recipe's checks need | `repo`, `name`, `ciphertext` |
 | `connections` | Provider credentials | `provider` (`anthropic`, `openai`, `cursor`, `xai`), `kind` (`api_key` or `subscription`), `label`, `ciphertext`, `max_parallel`, `status`, `last_verified_at` |
 | `connection_leases` | One running job per subscription login | `connection_id` (pk part), `slot`, `job_id` |
@@ -115,7 +116,8 @@ Tasks are small, single-purpose, and safe to retry. Each one starts by loading t
 | `stopJob(jobId, reason)` | label removed, issue cancelled, Stop button | Cancel the running turn (§6.4), confirm the driver exited, settle the job, write back |
 | `finishJob(jobId)` | merged, closed, failed | Delete the sandbox, or keep it 3 days on failure. Release leases. Write back. Archive later |
 | `onboardRepo(repo)` | Add repository | Recipe PR if needed, then ask for secrets, then `buildSnapshot` |
-| `buildSnapshot(repo)` | onboarding, recipe or lockfile change on main | Sandbox from the base image, clone, run the recipe's setup and checks, filesystem snapshot, swap `warm_snapshot_id`, delete the old snapshot |
+| `buildBaseSnapshot()` | deploy, or by hand after `packages/sandbox/provision/base.sh` changes | Return the ready `base_snapshots` row for the script's sha256 if there is one. Otherwise write a `building` row, create a builder sandbox named after it under the install-time allow-list (npm, GitHub, Debian), store its id as soon as create returns, run `base.sh install` and `base.sh verify` (pinned Bun, `claude-agent-acp`, ACP SDK, `runner` user, `/workspace`, `/opt/factory`), capture a filesystem snapshot that never expires, mark the row `ready` or `failed`, and terminate the builder either way |
+| `buildSnapshot(repo)` | onboarding, recipe or lockfile change on main | Sandbox from the base snapshot, clone, run the recipe's setup and checks, filesystem snapshot, swap `warm_snapshot_id`, delete the old snapshot |
 | `connectLogin(connectionId)` | Connections → Connect account | Short-lived sandbox runs the provider's login, the device code goes to the browser, and the resulting credential files are saved encrypted (§8) |
 | `flushOutbox()` | after any outbox insert, plus reconcile | Perform due outbox entries; each is safe to run twice because it is keyed by its id |
 

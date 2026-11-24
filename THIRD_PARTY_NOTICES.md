@@ -2,7 +2,7 @@
 
 ## render-examples/software-factory
 
-Parts of `packages/db` are adapted from [render-examples/software-factory](https://github.com/render-examples/software-factory) at commit `21ce196`. Each adapted file names its source path in a header line.
+Parts of `packages/db` and `packages/sandbox` are adapted from [render-examples/software-factory](https://github.com/render-examples/software-factory) at commit `21ce196`. Each adapted file names its source path in a header line.
 
 ```
 MIT License
