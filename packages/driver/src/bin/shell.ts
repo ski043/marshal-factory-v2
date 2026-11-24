@@ -2,12 +2,12 @@ import { spawn } from "node:child_process";
 import { appendFileSync, chmodSync, chownSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { Server } from "node:net";
 import { basename } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
-import { ControlMessage, REPORT_SOCKET_ENV, type ReportReply, type TurnInput, type TurnPaths } from "../protocol";
+import { type AgentPid, ControlMessage, REPORT_SOCKET_ENV, type ReportReply, type TurnInput, type TurnPaths } from "../protocol";
 import { AcpConnection } from "./acp";
 import type { HarnessProfile } from "./claude";
 import { type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, type ReportConnectionId } from "./core";
 import type { LogWriter } from "./log";
+import { killAgentProcesses, stopAgent } from "./processes";
 import { serveReports } from "./report-socket";
 
 export interface AgentUser {
@@ -63,8 +63,8 @@ export async function runDriver(run: DriverRun): Promise<void> {
     stdio: ["pipe", "pipe", "inherit"],
     ...(user ? { uid: user.uid, gid: user.gid } : {}),
   });
-  const agentGroup = agent.pid;
-  if (agentGroup !== undefined) writeFileSync(paths.agentPid, JSON.stringify({ pgid: agentGroup, uid: user?.uid ?? null }), { mode: 0o644 });
+  const agentPid: AgentPid | null = agent.pid === undefined ? null : { pgid: agent.pid, uid: user?.uid ?? null };
+  if (agentPid) writeFileSync(paths.agentPid, JSON.stringify(agentPid), { mode: 0o644 });
   agent.on("error", (error) => {
     process.stderr.write(`agent spawn failed: ${error.message}\n`);
     dispatch({ kind: "agent.exit", code: null, signal: null });
@@ -90,13 +90,7 @@ export async function runDriver(run: DriverRun): Promise<void> {
   );
   agent.stdin.on("error", () => {});
 
-  const killAgent = async () => {
-    if (agentGroup === undefined || agent.exitCode !== null || agent.signalCode !== null) return;
-    signalGroup(agentGroup, "SIGTERM");
-    const until = Date.now() + TERM_GRACE_MS;
-    while (Date.now() < until && agent.exitCode === null && agent.signalCode === null) await sleep(50);
-    signalGroup(agentGroup, "SIGKILL");
-  };
+  let killed = false;
 
   let exiting = false;
   function perform(output: DriverOutput) {
@@ -120,7 +114,8 @@ export async function runDriver(run: DriverRun): Promise<void> {
       case "acp.permissionReply":
         return acp.respond(output.request, { outcome: output.optionId === null ? { outcome: "cancelled" } : { outcome: "selected", optionId: output.optionId } });
       case "killAgent":
-        void killAgent();
+        killed = true;
+        if (agentPid) killAgentProcesses(agentPid);
         return;
       case "exit":
         exiting = true;
@@ -152,7 +147,7 @@ export async function runDriver(run: DriverRun): Promise<void> {
   clearInterval(poller);
   server.close();
   for (const reply of replies.values()) reply({ ok: false, error: "The turn has ended." });
-  await killAgent();
+  if (agentPid && !killed && agent.exitCode === null && agent.signalCode === null) await stopAgent(agentPid, TERM_GRACE_MS);
   log.close();
 }
 
@@ -167,14 +162,6 @@ function agentEnv(profile: HarnessProfile, input: TurnInput, user: AgentUser | n
   if (process.env.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
   if (input.model) env.ANTHROPIC_MODEL = input.model;
   return env;
-}
-
-function signalGroup(pgid: number, signal: NodeJS.Signals) {
-  try {
-    process.kill(-pgid, signal);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-  }
 }
 
 /** A file that doesn't parse yet is retried until the grace runs out, then dropped. */

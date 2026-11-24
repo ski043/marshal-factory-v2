@@ -1,6 +1,6 @@
 import { TurnId } from "@factory/core";
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -19,6 +19,7 @@ import { claimTurn, ownerState, selfOwner } from "./claim";
 import { CLAUDE, type HarnessProfile } from "./claude";
 import { follow } from "./follow";
 import { LogWriter } from "./log";
+import { stopAgent, stopGroup } from "./processes";
 import { type AgentUser, runDriver } from "./shell";
 
 const driverPath = process.argv[1] as string;
@@ -125,54 +126,13 @@ function lookupUser(name: string): AgentUser {
   return { name, uid: Number(uid), gid: Number(gid), home };
 }
 
+const REAP_GRACE_MS = 5_000;
+
 async function reap(paths: TurnPaths): Promise<ReapResult> {
   const agent = existsSync(paths.agentPid) ? AgentPid.parse(JSON.parse(readFileSync(paths.agentPid, "utf8"))) : null;
   const owner = ownerState(paths);
-  const [a, d] = await Promise.all([stopGroup(agent?.pgid ?? null), stopGroup(owner.kind === "alive" ? owner.owner.pid : null)]);
-  return { agent: a, driver: d, strays: agent?.uid ? killProcessesOf(agent.uid) : 0 };
-}
-
-/** The agent user runs nothing but this sandbox's one turn. */
-function killProcessesOf(uid: number): number {
-  if (process.platform !== "linux") return 0;
-  let killed = 0;
-  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
-    let status: string;
-    try {
-      status = readFileSync(`/proc/${pid}/status`, "latin1");
-    } catch {
-      continue;
-    }
-    if (Number(/^Uid:\s+(\d+)/m.exec(status)?.[1]) !== uid) continue;
-    try {
-      process.kill(Number(pid), "SIGKILL");
-      killed++;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    }
-  }
-  return killed;
-}
-
-const groupExists = (pgid: number) => {
-  try {
-    process.kill(-pgid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-};
-
-async function stopGroup(pgid: number | null): Promise<ReapResult["agent"]> {
-  if (pgid === null || !groupExists(pgid)) return "absent";
-  process.kill(-pgid, "SIGTERM");
-  const until = Date.now() + 5_000;
-  while (Date.now() < until) {
-    if (!groupExists(pgid)) return "terminated";
-    await sleep(100);
-  }
-  process.kill(-pgid, "SIGKILL");
-  return "killed";
+  const [stopped, driver] = await Promise.all([agent ? stopAgent(agent, REAP_GRACE_MS) : null, stopGroup(owner.kind === "alive" ? owner.owner.pid : null, REAP_GRACE_MS)]);
+  return { agent: stopped?.group ?? "absent", driver, strays: stopped?.strays ?? 0 };
 }
 
 async function print(lines: string): Promise<void> {

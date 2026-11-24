@@ -84,6 +84,7 @@ export type Owner = z.infer<typeof Owner>;
 
 /** Tool commands start their own groups, so reap also sweeps the agent user's processes. */
 export const AgentPid = z.strictObject({ pgid: z.number().int().positive(), uid: z.number().int().positive().nullable() });
+export type AgentPid = z.infer<typeof AgentPid>;
 
 const detail = z.string().max(4_000);
 export const StartResult = z.discriminatedUnion("kind", [
