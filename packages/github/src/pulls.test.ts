@@ -1,8 +1,8 @@
 import { RepoFullName } from "@factory/core";
-import { FakeGitHub } from "@factory/testing";
+import { FakeGitHub, HUMAN } from "@factory/testing";
 import { beforeEach, expect, test } from "bun:test";
 import { gitHubApp } from "./app";
-import type { ChangeSet } from "./changes";
+import { type ChangeSet, changeSetDigest } from "./changes";
 import { type PrTarget, pullRequests } from "./pulls";
 import { pushChanges } from "./push";
 
@@ -96,6 +96,29 @@ test("a branch whose head this factory did not record is refused before anything
   expect(github.refs.get(`${repo}#factory/FAC-5`)).toBe(human);
 });
 
+test.each([
+  ["a collaborator", {}],
+  ["a collaborator claiming the App's bot as author and committer", { as: { name: "marshal-factory-test[bot]", email: "9000001+marshal-factory-test[bot]@users.noreply.github.com" } }],
+  ["GitHub's web editor, signed by GitHub for a collaborator", { web: true }],
+] as const)("a commit by %s that carries the change set's own digest trailer is refused as head_unknown", async (_who, options) => {
+  const set = changes([{ path: "README.md", mode: "100644", contentBase64: b64("HELLO\n") }]);
+  const forged = github.pushAsHuman(repo, "factory/FAC-5", { "README.md": "HELLO\n" }, { ...options, message: `Say hello louder\n\nFactory-Changes: ${changeSetDigest(set)}` });
+  const writesBefore = github.writes().length;
+
+  expect(await prs.openOrUpdate(target, set)).toMatchObject({ kind: "refused", reason: "head_unknown" });
+  expect(github.writes().length).toBe(writesBefore);
+  expect(github.refs.get(`${repo}#factory/FAC-5`)).toBe(forged);
+  expect(github.pulls).toEqual([]);
+});
+
+test("the factory's own commit is GitHub-verified and made by the App's bot", async () => {
+  const outcome = await prs.openOrUpdate(target, firstChange());
+  if (outcome.kind !== "pr") throw new Error("expected a PR");
+
+  expect(github.commits.get(outcome.headSha)).toMatchObject({ author: github.bot, committer: github.bot, signer: "web-flow" });
+  expect(github.commits.get(baseSha)).toMatchObject({ author: HUMAN, signer: null });
+});
+
 test("an empty or truncated change set is refused without touching GitHub", async () => {
   expect(await prs.openOrUpdate(target, changes([]))).toMatchObject({ kind: "refused", reason: "empty" });
   expect(await prs.openOrUpdate(target, changes(firstChange().files, { truncated: true }))).toMatchObject({ kind: "refused", reason: "truncated" });
@@ -128,6 +151,7 @@ test("the fake GitHub, like GitHub, rejects a branch write that changes a workfl
     title: "CI",
     changes: changes([{ path: ".github/workflows/test.yml", mode: "100644", contentBase64: b64("on: push\n") }]),
     ownedHeads: [],
+    botLogin: app.botLogin,
   });
 
   await expect(push).rejects.toThrow("without `workflows` permission");

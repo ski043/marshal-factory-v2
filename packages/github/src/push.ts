@@ -12,11 +12,32 @@ export const FactoryBranch = z
 export const DIGEST_TRAILER = "Factory-Changes";
 const trailerOf = (message: string) => new RegExp(`^${DIGEST_TRAILER}: ([0-9a-f]{64})$`, "m").exec(message)?.[1];
 
-const Commit = z.object({ sha: GitSha, tree: z.object({ sha: GitSha }), message: z.string() });
+const Person = z.object({ name: z.string(), email: z.string() });
+type Person = z.infer<typeof Person>;
+const Commit = z.object({
+  sha: GitSha,
+  tree: z.object({ sha: GitSha }),
+  message: z.string(),
+  author: Person,
+  committer: Person,
+  verification: z.object({ verified: z.boolean(), reason: z.string() }),
+});
+type Commit = z.infer<typeof Commit>;
+
 const Ref = z.object({ ref: z.string(), object: z.object({ sha: GitSha, type: z.string() }) });
 const Created = z.object({ sha: GitSha });
 
 const BLOB_UPLOADS = 8;
+
+/**
+ * GitHub signs a commit an App makes through the API with no custom author, committer or signature,
+ * and attributes it to the App's bot. Nobody else can get a valid signature for the bot's noreply
+ * address, so a verified commit by that address was made by this App.
+ */
+function madeByApp(commit: Commit, botLogin: string): boolean {
+  const isBot = ({ name, email }: Person) => name === botLogin && /^\d+\+/.test(email) && email.slice(email.indexOf("+") + 1) === `${botLogin}@users.noreply.github.com`;
+  return commit.verification.verified && commit.verification.reason === "valid" && isBot(commit.author) && isBot(commit.committer);
+}
 
 export interface PushInput {
   repo: RepoFullName;
@@ -25,6 +46,7 @@ export interface PushInput {
   title: string;
   changes: ChangeSet;
   ownedHeads: readonly string[];
+  botLogin: () => Promise<string>;
 }
 
 export type PushRefusal = "empty" | "truncated" | "workflow_files" | "head_unknown";
@@ -51,7 +73,7 @@ export async function pushChanges(fetchFn: Fetch, token: string, input: PushInpu
   const digest = changeSetDigest(changes);
   const current = await readRef(call, heads, branch);
   const head = current ? await call("GET", `/commits/${current}`, Commit) : null;
-  if (head && trailerOf(head.message) === digest) return { kind: "pushed", headSha: head.sha, commit: "unchanged" };
+  if (head && trailerOf(head.message) === digest && madeByApp(head, await input.botLogin())) return { kind: "pushed", headSha: head.sha, commit: "unchanged" };
   if (current && current !== input.baseSha && !input.ownedHeads.includes(current)) {
     return { kind: "refused", reason: "head_unknown", detail: `refs/heads/${branch} points at ${current}, which this factory did not record` };
   }

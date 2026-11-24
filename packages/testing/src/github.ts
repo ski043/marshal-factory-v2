@@ -3,10 +3,14 @@ import { createHash, createVerify, generateKeyPairSync, type KeyObject } from "n
 type Level = "read" | "write";
 type Permissions = Record<string, Level>;
 type Entry = { mode: string; sha: string };
-type Commit = { tree: string; parents: string[]; message: string };
+type Person = { name: string; email: string };
+type Signer = "web-flow" | null;
+type Commit = { tree: string; parents: string[]; message: string; author: Person; committer: Person; signer: Signer };
 type Pull = { repo: string; number: number; head: string; base: string; title: string; body: string; state: "open" | "closed" };
 type Token = { installation: number; repositories: string[]; permissions: Permissions };
 export type FakeFile = string | { mode: "100644" | "100755" | "120000"; content: string };
+export const HUMAN: Person = { name: "A Reviewer", email: "1234+reviewer@users.noreply.github.com" };
+const WEB_FLOW: Person = { name: "GitHub", email: "noreply@github.com" };
 
 const APP_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write", checks: "read", metadata: "read" };
 const sha1 = (value: string | Buffer) => createHash("sha1").update(value).digest("hex");
@@ -24,6 +28,8 @@ class Refusal extends Error {
 
 export class FakeGitHub {
   readonly appId = "424242";
+  readonly slug = "marshal-factory-test";
+  readonly bot: Person = { name: "marshal-factory-test[bot]", email: "9000001+marshal-factory-test[bot]@users.noreply.github.com" };
   readonly privateKey: string;
   private readonly publicKey: KeyObject;
   readonly calls: { method: string; path: string }[] = [];
@@ -67,18 +73,30 @@ export class FakeGitHub {
   seedRepo(repo: string, files: Record<string, FakeFile>, installation: number | null = 1, realLocalSha?: string): string {
     if (installation !== null) this.installations.set(repo, installation);
     const tree = this.storeTree(new Map(Object.entries(files).map(([path, file]) => [path, this.storeFile(file)])));
-    const commit = { tree, parents: [], message: "initial" };
+    const commit: Commit = { tree, parents: [], message: "initial", author: HUMAN, committer: HUMAN, signer: null };
     const sha = realLocalSha ?? this.storeCommit(commit);
     if (realLocalSha) this.commits.set(realLocalSha, commit);
     this.refs.set(`${repo}#main`, sha);
     return sha;
   }
 
-  pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>): string {
+  /**
+   * A collaborator's commit. `as` sets the author and committer it claims; `web` makes it the way
+   * GitHub's web editor does, committed and signed by GitHub for the signed-in human.
+   */
+  pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>, options: { message?: string; as?: Person; web?: boolean } = {}): string {
     const parent = this.refs.get(`${repo}#${branch}`) ?? this.refs.get(`${repo}#main`) ?? "";
     const tree = new Map(this.trees.get(this.commits.get(parent)?.tree ?? ""));
     for (const [path, file] of Object.entries(files)) tree.set(path, this.storeFile(file));
-    const sha = this.storeCommit({ tree: this.storeTree(tree), parents: [parent], message: "a human commit" });
+    const author = options.as ?? HUMAN;
+    const sha = this.storeCommit({
+      tree: this.storeTree(tree),
+      parents: [parent],
+      message: options.message ?? "a human commit",
+      author,
+      committer: options.web ? WEB_FLOW : author,
+      signer: options.web ? "web-flow" : null,
+    });
     this.refs.set(`${repo}#${branch}`, sha);
     return sha;
   }
@@ -128,6 +146,10 @@ export class FakeGitHub {
     if (method === "GET" && at("/app/installations")) {
       this.verifyJwt(authorization);
       return [200, [...new Set(this.installations.values())].map((id) => ({ id, account: { login: "ski043" } }))];
+    }
+    if (method === "GET" && at("/app")) {
+      this.verifyJwt(authorization);
+      return [200, { id: Number(this.appId), slug: this.slug, name: "Marshal Factory (test)" }];
     }
     if (method === "POST" && (match = at("/app/installations/*/access_tokens"))) return this.mint(Number(match[0]), body, authorization);
     if (method === "GET" && (match = at("/repos/*/*/installation"))) {
@@ -222,7 +244,16 @@ export class FakeGitHub {
       return [201, { sha: this.storeTree(tree) }];
     }
     if (method === "POST" && rest === "commits") {
-      const commit = { tree: String(body.tree), parents: body.parents as string[], message: String(body.message) };
+      const custom = body.author !== undefined || body.committer !== undefined || body.signature !== undefined;
+      const author = (body.author as Person | undefined) ?? this.bot;
+      const commit: Commit = {
+        tree: String(body.tree),
+        parents: body.parents as string[],
+        message: String(body.message),
+        author,
+        committer: (body.committer as Person | undefined) ?? author,
+        signer: custom ? null : "web-flow",
+      };
       if (!this.trees.has(commit.tree) || commit.parents.some((parent) => !this.commits.has(parent))) throw new Refusal(422, "tree or parent missing");
       return [201, { sha: this.storeCommit(commit) }];
     }
@@ -230,7 +261,20 @@ export class FakeGitHub {
       const sha = rest.slice("commits/".length);
       const commit = this.commits.get(sha);
       if (!commit) throw new Refusal(404, "Not Found");
-      return [200, { sha, tree: { sha: commit.tree }, message: commit.message, parents: commit.parents.map((parent) => ({ sha: parent })) }];
+      return [
+        200,
+        {
+          sha,
+          tree: { sha: commit.tree },
+          message: commit.message,
+          author: { ...commit.author, date: "2026-11-24T00:00:00Z" },
+          committer: { ...commit.committer, date: "2026-11-24T00:00:00Z" },
+          parents: commit.parents.map((parent) => ({ sha: parent })),
+          verification: commit.signer
+            ? { verified: true, reason: "valid", signature: "-----BEGIN PGP SIGNATURE-----\n…\n-----END PGP SIGNATURE-----", payload: commit.message, verified_at: "2026-11-24T00:00:00Z" }
+            : { verified: false, reason: "unsigned", signature: null, payload: null, verified_at: null },
+        },
+      ];
     }
     if (method === "GET" && rest.startsWith("ref/heads/")) {
       const branch = rest.slice("ref/heads/".length);

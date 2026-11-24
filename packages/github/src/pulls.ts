@@ -42,6 +42,7 @@ export function pullRequests(app: GitHubApp, fetchFn: Fetch = fetch): PullReques
         title: target.title,
         changes,
         ownedHeads,
+        botLogin: app.botLogin,
       });
       if (pushed.kind === "refused") return pushed;
 

@@ -36,7 +36,11 @@ export interface InstallationToken {
   expiresAt: Date;
 }
 
+const AppInfo = z.object({ slug: z.string().min(1) });
+
 export interface GitHubApp {
+  /** The login of the bot user GitHub commits as when this App writes through the API: `<slug>[bot]`. */
+  botLogin(): Promise<string>;
   installations(): Promise<Installations>;
   installationId(repo: RepoFullName): Promise<number>;
   token(repo: RepoFullName, grant: Grant, installationId?: number): Promise<InstallationToken>;
@@ -57,6 +61,7 @@ export function gitHubApp(credentials: AppCredentials, options: GitHubAppOptions
     (await gitHubCall(fetchFn, { method: "GET", path: `${repoPath(repo)}/installation`, authorization: asApp() }, Installation)).id;
 
   return {
+    botLogin: async () => `${(await gitHubCall(fetchFn, { method: "GET", path: "/app", authorization: asApp() }, AppInfo)).slug}[bot]`,
     installations: () => gitHubCall(fetchFn, { method: "GET", path: "/app/installations?per_page=100", authorization: asApp() }, Installations),
     installationId,
     async token(repo, grant, installation) {
