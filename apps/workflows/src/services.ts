@@ -1,51 +1,11 @@
-import type { RunStatus, TaskName, TaskStarter } from "@factory/core";
 import { createDatabase, type Database } from "@factory/db";
-import { baseProvision, renderSandboxApi, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient } from "@factory/sandbox";
-import { Render } from "@renderinc/sdk";
-import { z } from "zod";
+import { baseProvision, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { CrashHook } from "./turn/crash";
 import { TURN_TIMINGS, type TurnDeps } from "./turn/deps";
 
 type Env = Record<string, string | undefined>;
 
 export const JOB_EGRESS = { type: "allow-list", hosts: ["api.anthropic.com", "registry.npmjs.org", "github.com", "codeload.github.com"] } as const;
-
-const RUN_STATUS: Readonly<Record<string, RunStatus>> = {
-  pending: "pending",
-  running: "running",
-  paused: "running",
-  suspended: "running",
-  sleeping: "running",
-  completed: "succeeded",
-  succeeded: "succeeded",
-  failed: "failed",
-  canceled: "canceled",
-};
-
-const Workflows = z.array(z.object({ workflow: z.object({ name: z.string(), slug: z.string() }) }));
-
-async function workflowSlug(apiKey: string, env: Env): Promise<string> {
-  if (env.FACTORY_WORKFLOW_SLUG) return env.FACTORY_WORKFLOW_SLUG;
-  const name = env.FACTORY_WORKFLOW_NAME ?? "factory-workflows";
-  const response = await fetch("https://api.render.com/v1/workflows?limit=100", { headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" } });
-  if (!response.ok) throw new Error(`GET /v1/workflows returned ${response.status}`);
-  const found = Workflows.parse(await response.json()).filter((entry) => entry.workflow.name === name);
-  if (found.length !== 1 || !found[0]) throw new Error(`${found.length} workflows are named ${name}; set FACTORY_WORKFLOW_SLUG`);
-  return found[0].workflow.slug;
-}
-
-export function renderTasks(apiKey: string, slug: string): TaskStarter {
-  const workflows = new Render({ token: apiKey }).workflows;
-  return {
-    async start(task: TaskName, args: unknown[], idempotencyKey: string) {
-      const run = await workflows.startTask(`${slug}/${task}`, args, { idempotencyKey });
-      return { runId: run.taskRunId };
-    },
-    async status(runId) {
-      return RUN_STATUS[(await workflows.getTaskRun(runId)).status] ?? "unknown";
-    },
-  };
-}
 
 const required = (env: Env, ...names: string[]) => {
   const missing = names.filter((name) => !env[name]);
