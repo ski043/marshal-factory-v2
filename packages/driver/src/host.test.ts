@@ -48,6 +48,15 @@ describe("DriverHost", () => {
     expect(readFileSync(`${root}/driver/${bundle.sha12}/driver.mjs`, "utf8")).toBe(bundle.driver);
   });
 
+  test("start on a terminated sandbox is gone, not the retryable start_failed a dropped exec gives", async () => {
+    const turn = newTurn();
+    api.dropNextExecs(1);
+    expect((await host.start(turn)).kind).toBe("start_failed");
+    const doomed = (await sandboxes.create({ name: "host-gone", groupId: SandboxGroupId.parse("sbg-local000000000000000"), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } })).id;
+    await api.terminate(doomed);
+    expect(await driverHost(sandboxes, doomed, { bundle, root }).start(turn)).toEqual({ kind: "gone" });
+  });
+
   test("putInput twice writes the same bytes", async () => {
     const turn = newTurn();
     await host.putInput(turn, fields(turn));

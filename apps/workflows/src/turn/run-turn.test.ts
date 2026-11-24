@@ -343,12 +343,12 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   );
 
   test(
-    "a revived turn whose sandbox is gone ends failed_sandbox on the first run, without retrying the start",
+    "a revived turn whose sandbox is gone ends failed_sandbox on the first run, after one exec",
     async () => {
       const counting = Object.create(api) as LocalSandboxApi;
-      let starts = 0;
+      let execs = 0;
       counting.exec = async (id, command, owner, signal) => {
-        if (command.includes(" 'start' ")) starts++;
+        execs++;
         return api.exec(id, command, owner, signal);
       };
       const s = await scenario({ crash: throwOnNthHit("after-turn-started", 1).hook }, { sandboxApi: counting as unknown as SandboxApi });
@@ -356,8 +356,9 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const p = await loadTurnProgress(pg.db, s.claimed.turn);
       if (p.sandbox.state !== "attached") throw new Error("no sandbox attached");
       await api.terminate(p.sandbox.sandboxId);
+      execs = 0;
       expect(await runTurn(s.deps, s.claimed.turn, "trn-revived")).toEqual({ turnId: s.claimed.turn, outcome: "failed_sandbox" });
-      expect(starts, "one start, no retry against a gone sandbox").toBe(1);
+      expect(execs, "no retry against a gone sandbox").toBe(1);
       const [job] = await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, s.claimed.job));
       expect(job?.stage).toBe("failed");
     },
@@ -425,6 +426,20 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const { pid } = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/owner.json`, "utf8")) as { pid: number };
       expect(() => process.kill(pid, 0), "the driver is gone").toThrow();
       expect((await audit(s)).failures).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a run on a newer driver build installs its bundle before it starts and follows a turn an older build started",
+    async () => {
+      const s = await scenario({ crash: throwOnNthHit("after-driver-start", 1).hook }, { agentDelayMs: 20 });
+      await expect(runTurn(s.deps, s.claimed.turn, "trn-old-build")).rejects.toBeInstanceOf(Crash);
+      const newer = { ...s.deps, crash: noCrash, driver: { ...s.deps.driver, bundle: { ...bundle, sha12: "feedfacecafe" } } };
+      expect((await runTurn(newer, s.claimed.turn, "trn-new-build")).outcome).toBe("done");
+      expect(existsSync(`${api.root}/factory/driver/feedfacecafe/driver.mjs`)).toBe(true);
+      expect((await audit(s)).failures).toEqual([]);
+      expect(spawns(s), "one agent spawned").toBe(1);
     },
     TIMEOUT,
   );
