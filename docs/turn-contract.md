@@ -66,7 +66,7 @@ export async function createJob(form: FormData): Promise<never> {
 }
 ```
 
-The ids derive from `submissionId`, so a double submit claims once. If `dispatchTurn` fails after the claim commits, the turn sits `pending` with no run, and `reviveTurn` repairs it.
+The ids derive from `submissionId` plus the task: `startJob` claims with the external id `sha256(submissionId, task)` (`externalIdOf` in `apps/web/src/jobs/start-job.ts`), so a double submit of the same form claims once, and a reused id with another task claims a new job. If `dispatchTurn` fails after the claim commits, the turn sits `pending` with no run, and `reviveTurn` repairs it.
 
 ### Call site 2: the Workflow task (step 5, `apps/workflows/src/index.ts`)
 
@@ -939,7 +939,7 @@ No separate cross-judge ran in this pass. The scoring below is the synthesis jud
 - **From B:**
   - `DriverHost` as the only import of `@factory/driver/host`. Sandbox layout, CLI flags and exit codes are private to `packages/driver`, which fixes A's leakage.
   - `recordTurnFact` as the single writer of lifecycle facts, with effects in the same transaction.
-  - Deterministic ids from the form's `submissionId` (`claimJob`, `turnIdOf`).
+  - Deterministic ids from the form's `submissionId` and the task's hash (`claimJob`, `turnIdOf`).
   - The empty-after-notify re-reads at 250/500/1 000 ms for the xmin gate.
   - `workspace.prepared { base_sha }` for step 7.
   - `reap` for a lost driver's agent group.
@@ -1352,6 +1352,48 @@ Deviations from `docs/architecture.md` to reconcile there in the unit that build
 - §6.2: the commands are `start`, `run`, `follow`, `reap` and `changes`.
 - §3: `report-mcp` becomes a bundle entry inside `packages/driver`.
 - §7: there is no `live` delta channel in Phase 1.
+
+### Step 7 (GitHub App, push and PR)
+
+Acceptance source for every row: the step 7 owner, checked by the unit's tests (`packages/github/src/{app,pulls,manifest}.test.ts`, `packages/db/src/github-app.test.ts`, `packages/driver/src/host.test.ts` (changes), `apps/workflows/src/turn/{ensure-sandbox,run-turn}.test.ts`, `apps/workflows/src/pr/open-pr.test.ts`, `apps/web/src/live/timeline.test.ts`, `apps/web/src/github-app.test.ts`) and the live checks of 2026-11-24 below. Each row keeps §6: the push target comes only from rows, the sandbox never holds a write token, and the clone token is gone before the agent starts.
+
+| Contract | Built | Why |
+|---|---|---|
+| The App's id and private key are written to both services' env through the Render API | The manifest callback seals the App's secrets into the one-row `github_app` table (migration `0008_github_app`; `0007` was taken by `0007_turns`). Web and workflows unseal them with the shared `FACTORY_ENCRYPTION_KEY` | The key is usable at once, with no env write and no redeploy. See architecture §8 |
+| Permissions `contents: write`, `pull_requests: write`, `metadata: read` | The manifest also asks `checks: read`. Every token is minted per call for one repo and one grant (`clone`, `push`, `pullRequests`), and a token wider than asked is refused | Checks are read in Phase 2; a grant per call keeps each token to the one permission its call needs |
+| `ensure-sandbox.ts`: clone mode through `fetchToken` | `TurnDeps.source` is a `WorkspaceSource`: `{ mode: "clone", access(repo) }` in production, `{ mode: "scratch" }` for tests and ops. `access` returns `granted` (the clone URL and token from `cloneAccess`) or `blocked` with a `GitHubBlock` outcome | The two modes are one union, so the scratch path can't reach GitHub and the clone path can't skip the token check |
+| A missing App or installation (not in the contract) | Two new outcomes, `failed_no_github_app` and `failed_github_not_installed`, both `failsJob`. `attach_sandbox` asks `access` before it creates a sandbox, so a blocked turn ends without one. `prepare_workspace` returns the same outcome if the App went away between the two steps. The ended row reads "GitHub App not installed on <repo>" | A typed outcome the timeline names, no sandbox spent, and no retry loop: the turn ends, and a retry of an ended turn asks nothing |
+| The clone token is removed and verified gone | The prepare script clones `main` as the agent user with `credential.helper=` and `core.askPass=` into a temp dir, points `origin` at the URL without credentials, and moves the checkout into place. It then greps the workspace root, the agent's home, `/etc/gitconfig` and root's git config and credentials for the token. A trace removes the checkout and exits 3, which `prepareWorkspace` throws as `TokenLeft` | With helpers off, git can keep a credential only in config or the checkout; the scan proves it didn't. The token never enters the sandbox env. It is in the prepare exec's command line while that exec runs, before any agent process exists |
+| `workspace.prepared { base_sha }` | Recorded with `mode: "clone"` or `"scratch"` | `openPr` refuses a scratch base, which exists only in the sandbox |
+| `ChangeSet` and `ChangeLimits` in `packages/driver/src/host.ts` | `ChangeSet` (zod) lives in `@factory/github` (`changes.ts`), which `host.changes` parses with. `ChangeLimits` and `CHANGE_LIMITS` (2 000 files, 40 MiB, 20 MiB per file) live in the driver's `protocol.ts`. A truncated set carries no files | One schema for the producer's output and `openOrUpdate`'s input. The Workflow holds the whole set in memory as base64 inside JSON while it uploads |
+| `host.changes(base.sha, limits)` | `host.changes(turn, baseSha, limits?)`. `driver.mjs changes <turn> <base>` reads the checkout from the turn's `input.json`, stages the working tree into a throwaway index (`git add -A`, so ignored files stay out and the agent's index is untouched), diffs it with `diff-index --raw -z --no-renames`, writes `turns/<t>/changes.json` and prints a summary line. The host downloads the file and checks it against the summary. Git runs as the agent user, with `core.fsmonitor` off and replace objects ignored. Gitlinks (nested repos) are skipped | Buffered exec keeps only 256 KiB. Running git as root in a checkout the agent controls would hand root to the agent's `.git/config` |
+| `loadPrHandoff` in `packages/db/src/turns.ts` | `packages/db/src/pr.ts`: `loadPrHandoff` and `recordPrResult`. `PrHandoff` adds `mode`, `ownedHeads` (the attempt's `pr.opened` head shas) and `settled` (this turn's `pr.opened` or `pr.failed`); it has no workspace path, since the driver reads the checkout from `input.json` | `recordPrResult` is the single writer of `pr.opened` and `pr.failed`; `append` refuses both |
+| `PullRequests.openOrUpdate(handoff, changes)` returns `{ number, url, headSha }` | `openOrUpdate(target, changes, ownedHeads)` returns `{ kind: "pr", … }` or `{ kind: "refused", reason: "empty" \| "truncated" \| "head_unknown" }`. The commit carries a `Factory-Changes: <digest>` trailer | A repeat with the same set finds its own commit by the trailer even when the earlier head was never recorded, so a run that died after the push converges without a second commit |
+| `openPr` step 1: return if `pr.opened` exists | Returns `{ kind: "already" }` when the turn has `pr.opened` or `pr.failed` | A refusal is settled too; retrying it would repeat the same refusal |
+| Step 3: an empty set moves the job to `waiting` | Also every refusal: `scratch_workspace`, `no_github_app`, `not_installed` (a 404 on `/installation`), `truncated` and `head_unknown` record `pr.failed { reason, detail }` and move the job to `waiting` (`inferred:waiting:<turn>`). A PR records `pr.opened` and moves it to `pr` (`inferred:pr:<turn>`). The move is skipped when the job is already at that stage | Each is an operator decision. An agent that reported `pr` itself would otherwise get a refused `pr → pr` row |
+| `pr.opened` only | Adds the attempt fact `pr.failed` (`PrFailure` enum, detail ≤ 500) | The timeline shows why a done turn has no PR |
+| Kill matrix (§7) | `openPr` has its own crash points, `PR_CRASH_POINTS` in `apps/workflows/src/pr/open-pr.ts`: `after-changes` (the set collected, nothing on GitHub) and `after-push` (commit and PR exist, no `pr.opened`). Each converges to one commit, one PR and one `pr.opened` | `crash.ts` lists `runTurn`'s points; `openPr` is another task with other state |
+| Timeline | `pr.opened` adds a `pr_opened` row with a link and sets `JobView.pr`, which the header shows as "PR #n". `pr.failed` is an error row. The ended mark carries `text`, from `outcomeText(outcome, repo)` | The not-installed text names the repo, which only the view knows |
+| A setup link from `app/page.tsx` | "GitHub App" in the site header, on every dashboard page | Step 6 made `/` the job list; the header is where the owner looks |
+| — | `controlTurn` (ops task): SIGKILL the turn's driver or send it a stop, then list `ps -u runner` the moment `driver.finished` and `turn.ended` are stored | The step 5 live check of a turn that ends in the sandbox |
+| — | `bunfig.toml` preloads `tests/hermetic-git.ts`, which drops `GIT_DIR` and the other repository variables; the test git helpers pass `env: { ...process.env }` | Found in the rebase: under `git rebase --exec`, git exports `GIT_DIR`, and the changes test's `git init` reinitialized this repository (setting `core.bare = true`) and committed into it. Bun's spawn reads the startup environment unless given one |
+
+Guard breaks run once for this unit (each reverted at once):
+
+- Without the per-file size check in `collectChanges`, the truncation test gets the files instead of a truncated set. Staging in the agent's index instead of the throwaway one fails "the agent's own index is untouched".
+- Without `git remote set-url`, the scan finds the token in `.git/config` and both clone tests fail with `TokenLeft`. Without the set-url and the scan, the test's own grep finds the token in `.git/config`, and the planted-token test no longer throws.
+- Without the digest trailer check in `pushChanges`, the `after-push` crash test fails: the rerun is refused `head_unknown`. Without the settled check in `openPr`, a repeat no longer returns `already`: the clean test, both crash tests and the not-installed test fail. Without the stage move for an empty set, the empty test finds the job at its last reported stage instead of `waiting`.
+- Without the test preload, `GIT_DIR=/nonexistent bun test packages/driver/src/host.test.ts` fails three tests.
+
+**Live checks, 2026-11-24** (both services deployed from `phase-1-github` on `phase-1-timeline` at `89c63bf`).
+
+- `/api/health` returned 200 with `{"db":"ok","kv":"ok"}`, after the pre-deploy migration applied `0008_github_app`. Signed out, `/setup/github-app` and its callback redirect 307 to `/sign-in`.
+- `smokeTurn` against `ski043/marshal-factory-demo` in clone mode, with no App stored yet: the run completed in 1.1 s with no retries, outcome `failed_no_github_app`, and no sandbox was created (the list of live sandboxes was empty before and after).
+- Driver killed mid-turn (scratch workspace, Haiku, a 300 s foreground tool call): `controlTurn kill_driver` SIGKILLed the driver (pid 698) while `ps -u runner` showed the agent, its Claude process, `report-mcp` and the tool's `bash` and `sleep`. `turn.ended failed_lost` was stored 2.8 s later, and `ps -u runner` was empty at that moment. `runTurn` returned `failed_lost` with no retries; the audit passed (8 lines in the file and the stream) and terminated the sandbox.
+- Stop: `controlTurn stop` sent a stop control during the same kind of tool call. `driver.finished` was stored 1.06 s later with `ps -u runner` already empty, and `turn.ended cancelled` at 1.19 s. The audit passed (12 lines) and terminated the sandbox.
+- Cost: no sandbox for the blocked turn; two `1c-2g` sandboxes for about 3.5 sandbox-minutes (about $0.002); Anthropic $0.0015 reported for the stopped turn and none for the killed one, which died before its first usage line. No sandbox was left running.
+
+The end-to-end PR check (Step 7 live check items 1 to 5) waits for the operator to create and install the App.
 
 ## Open questions and risks
 

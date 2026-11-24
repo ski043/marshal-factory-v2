@@ -237,7 +237,7 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 
 | Credential | Stored | Reaches the sandbox? |
 |---|---|---|
-| GitHub App private key | `github_app.secrets`, encrypted, written by the manifest callback and read by web (installation list) and workflows (tokens) | **No.** `ensureSandbox` fetches the exact ref with a temporary **read-only** single-repo token, then removes the token and verifies it's gone before the agent starts (Render template pattern). The agent runs as an unprivileged user. Writes happen on the Workflow side |
+| GitHub App private key | `github_app.secrets`, encrypted, written by the manifest callback and read by web (installation list) and workflows (tokens) | **No.** `prepare_workspace` clones `main` with a temporary **read-only** single-repo token and credential helpers off, points `origin` at the URL without credentials, then greps the workspace, the agent's home and the git configs for the token and fails the step (`TokenLeft`) if any trace is left, all before the agent starts. Without a stored App or an installation on the repo, the turn ends `failed_no_github_app` or `failed_github_not_installed` before a sandbox is created. The agent runs as an unprivileged user. Writes happen on the Workflow side (`openPr`) |
 | Database URL, KV URL | env (Blueprint `fromDatabase`) | **No** |
 | Provider API keys | `connections`, encrypted | Yes, as an env var or credential file for the duration of the job |
 | Subscription logins | `connections`, encrypted credential files | Yes, written to `/factory/creds` and pointed to by the harness's config dir env var |
@@ -260,7 +260,9 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 
 Encryption: AES-256-GCM with `FACTORY_ENCRYPTION_KEY`, which the Blueprint generates (`generateValue: true`) once in the `factory-shared` env group, so web and workflows hold the same key. Each sealed value is bound to its column as associated data (`seal()` in `packages/db/src/sealed.ts`). Key rotation is a script that re-encrypts every row.
 
-**GitHub tokens** are minted per call by `packages/github`, each for one repo and one grant: `clone` is `contents: read` (handed to `ensureSandbox` with the clone URL that carries it), `push` is `contents: write`, and `pullRequests` is `pull_requests: write`. A token GitHub grants wider than asked is refused.
+**GitHub App storage.** The manifest callback writes the one `github_app` row (migration `0008_github_app`). Its public fields (`app_id`, `slug`, `html_url`, `owner_login`, `client_id`) are plain columns; the client secret, webhook secret and private key are one JSON value sealed with `seal(key, "github_app.secrets", …)`, so a ciphertext copied into another column fails to open. Web unseals it to list installations on the setup page; workflows unseal it per task to mint tokens. The first App saved stays; a second callback finds it instead of overwriting it.
+
+**GitHub tokens** are minted per call by `packages/github`, each for one repo and one grant: `clone` is `contents: read` (handed to `prepare_workspace` with the clone URL that carries it), `push` is `contents: write`, and `pullRequests` is `pull_requests: write`. A token GitHub grants wider than asked is refused. Push and PR tokens exist only in the `openPr` task.
 
 ## 9. Security model
 
