@@ -56,93 +56,94 @@ export async function turnHome(db: Queryable, turn: TurnId): Promise<{ job: JobI
   return { job: JobId.parse(row.job), attempt: AttemptNumber.parse(row.attempt) };
 }
 
-/** One snapshot: a terminal line committed between two reads would otherwise leave the head past a line the facts never saw. */
-export const loadTurnProgress = (db: Db, turn: TurnId): Promise<TurnProgress> =>
-  db.transaction((tx) => readTurnProgress(tx, turn), { isolationLevel: "repeatable read", accessMode: "read only" });
+export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
+  return db.transaction(
+    async (tx) => {
+      const { job, attempt } = await turnHome(tx, turn);
+      const [jobRow] = await tx.select({ key: jobs.key, repo: jobs.repo }).from(jobs).where(eq(jobs.id, job));
+      if (!jobRow) throw new Error(`job ${job} of turn ${turn} has no row`);
 
-async function readTurnProgress(db: Queryable, turn: TurnId): Promise<TurnProgress> {
-  const { job, attempt } = await turnHome(db, turn);
-  const [jobRow] = await db.select({ key: jobs.key, repo: jobs.repo }).from(jobs).where(eq(jobs.id, job));
-  if (!jobRow) throw new Error(`job ${job} of turn ${turn} has no row`);
+      let attemptVersion = 0;
+      let sandbox: SandboxSlot = { state: "none", name: sandboxNameOf(job, attempt) };
+      let workspace: TurnProgress["workspace"] = null;
+      let requested: { n: number; kind: TurnProgress["turn"]["kind"]; prompt: string; model: string | null } | null = null;
+      let life: TurnLife = { phase: "pending" };
+      let dispatched = false;
+      for (const fact of await readStream(tx, attemptStream(job, attempt), 0, 10_000)) {
+        attemptVersion = fact.streamVersion;
+        switch (fact.type) {
+          case sandboxReserved.type:
+            sandbox = { state: "reserved", name: sandboxReserved.payload.parse(fact.payload).name };
+            break;
+          case sandboxAttached.type: {
+            const { name, sandbox_id } = sandboxAttached.payload.parse(fact.payload);
+            sandbox = { state: "attached", name, sandboxId: sandbox_id };
+            break;
+          }
+          case workspacePrepared.type: {
+            const { path, base_sha } = workspacePrepared.payload.parse(fact.payload);
+            workspace = { path, baseSha: base_sha };
+            break;
+          }
+          case turnRequested.type: {
+            const { turn_id, n, kind, prompt, model } = turnRequested.payload.parse(fact.payload);
+            if (turn_id === turn) requested = { n, kind, prompt, model };
+            break;
+          }
+          case turnStarted.type: {
+            const { turn_id, deadline } = turnStarted.payload.parse(fact.payload);
+            if (turn_id === turn) life = { phase: "running", deadline: new Date(deadline) };
+            break;
+          }
+          case turnEnded.type: {
+            const { turn_id, outcome } = turnEnded.payload.parse(fact.payload);
+            if (turn_id === turn) life = { phase: "ended", outcome };
+            break;
+          }
+          case prDispatched.type:
+            if (prDispatched.payload.parse(fact.payload).turn_id === turn) dispatched = true;
+            break;
+        }
+      }
+      if (!requested) throw new UnknownTurn(turn);
 
-  let attemptVersion = 0;
-  let sandbox: SandboxSlot = { state: "none", name: sandboxNameOf(job, attempt) };
-  let workspace: TurnProgress["workspace"] = null;
-  let requested: { n: number; kind: TurnProgress["turn"]["kind"]; prompt: string; model: string | null } | null = null;
-  let life: TurnLife = { phase: "pending" };
-  let dispatched = false;
-  for (const fact of await readStream(db, attemptStream(job, attempt), 0, 10_000)) {
-    attemptVersion = fact.streamVersion;
-    switch (fact.type) {
-      case sandboxReserved.type:
-        sandbox = { state: "reserved", name: sandboxReserved.payload.parse(fact.payload).name };
-        break;
-      case sandboxAttached.type: {
-        const { name, sandbox_id } = sandboxAttached.payload.parse(fact.payload);
-        sandbox = { state: "attached", name, sandboxId: sandbox_id };
-        break;
+      let finished: TurnProgress["turn"]["finished"] = null;
+      let sessionCostUsd: number | null = null;
+      let prRequestSeq: number | null = null;
+      const lines = await tx
+        .select(EVENT_COLUMNS)
+        .from(events)
+        .where(and(eq(events.stream, turnStream(turn)), inArray(events.type, [driverFinished.type, agentUsage.type, prRequested.type])))
+        .orderBy(asc(events.streamVersion));
+      for (const line of lines) {
+        if (line.type === driverFinished.type) {
+          const { stop, stopped_by } = driverFinished.payload.parse(line.payload);
+          finished = { stop, stoppedBy: stopped_by };
+        } else if (line.type === agentUsage.type) sessionCostUsd = agentUsage.payload.parse(line.payload).session_cost_usd;
+        else prRequestSeq = line.streamVersion;
       }
-      case workspacePrepared.type: {
-        const { path, base_sha } = workspacePrepared.payload.parse(fact.payload);
-        workspace = { path, baseSha: base_sha };
-        break;
-      }
-      case turnRequested.type: {
-        const { turn_id, n, kind, prompt, model } = turnRequested.payload.parse(fact.payload);
-        if (turn_id === turn) requested = { n, kind, prompt, model };
-        break;
-      }
-      case turnStarted.type: {
-        const { turn_id, deadline } = turnStarted.payload.parse(fact.payload);
-        if (turn_id === turn) life = { phase: "running", deadline: new Date(deadline) };
-        break;
-      }
-      case turnEnded.type: {
-        const { turn_id, outcome } = turnEnded.payload.parse(fact.payload);
-        if (turn_id === turn) life = { phase: "ended", outcome };
-        break;
-      }
-      case prDispatched.type:
-        if (prDispatched.payload.parse(fact.payload).turn_id === turn) dispatched = true;
-        break;
-    }
-  }
-  if (!requested) throw new UnknownTurn(turn);
 
-  let finished: TurnProgress["turn"]["finished"] = null;
-  let sessionCostUsd: number | null = null;
-  let prRequestSeq: number | null = null;
-  const lines = await db
-    .select(EVENT_COLUMNS)
-    .from(events)
-    .where(and(eq(events.stream, turnStream(turn)), inArray(events.type, [driverFinished.type, agentUsage.type, prRequested.type])))
-    .orderBy(asc(events.streamVersion));
-  for (const line of lines) {
-    if (line.type === driverFinished.type) {
-      const { stop, stopped_by } = driverFinished.payload.parse(line.payload);
-      finished = { stop, stoppedBy: stopped_by };
-    } else if (line.type === agentUsage.type) sessionCostUsd = agentUsage.payload.parse(line.payload).session_cost_usd;
-    else prRequestSeq = line.streamVersion;
-  }
-
-  return {
-    job: { id: job, key: jobRow.key, repo: RepoFullName.parse(jobRow.repo) },
-    attempt,
-    attemptVersion,
-    sandbox,
-    workspace,
-    turn: {
-      id: turn,
-      ...requested,
-      life,
-      ingestedSeq: await turnHead(db, turn),
-      finished,
-      sessionCostUsd,
-      priorSessionCostUsd: null,
-      prRequestSeq,
-      prDispatched: dispatched,
+      return {
+        job: { id: job, key: jobRow.key, repo: RepoFullName.parse(jobRow.repo) },
+        attempt,
+        attemptVersion,
+        sandbox,
+        workspace,
+        turn: {
+          id: turn,
+          ...requested,
+          life,
+          ingestedSeq: await turnHead(tx, turn),
+          finished,
+          sessionCostUsd,
+          priorSessionCostUsd: null,
+          prRequestSeq,
+          prDispatched: dispatched,
+        },
+      };
     },
-  };
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }
 
 function factEvent(p: TurnProgress, fact: TurnFact): NewEvent {
