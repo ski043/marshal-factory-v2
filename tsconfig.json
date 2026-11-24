@@ -18,5 +18,5 @@
     "noEmit": true
   },
   "exclude": ["apps/web"],
-  "include": ["packages/*/src/**/*.ts", "packages/*/*.ts", "apps/*/src/**/*.ts", "tests/**/*.ts"]
+  "include": ["packages/*/src/**/*.ts", "packages/*/scripts/**/*.ts", "packages/*/*.ts", "apps/*/src/**/*.ts", "tests/**/*.ts"]
 }

@@ -21,6 +21,10 @@ const pureBoundary = (allowed, message) => ({
   "no-restricted-globals": ["error", ...["process", "Buffer", "fetch", "require", "__dirname", "__filename"].map((name) => ({ name, message }))],
 });
 
+const SANDBOX_SIDE =
+  "The driver bundles run inside the untrusted sandbox: they may not import @factory/db or @factory/sandbox, which hold the factory's credentials and clients.";
+const HOST_SIDE = "packages/driver/src/host.ts runs on the Workflow side: it speaks to the driver only through the commands in ./protocol, never by importing ./bin.";
+
 const ONE_GATE = "Pages and server actions learn who is signed in from requireOwner() in apps/web/src/owner.ts, which re-checks the owner on every request.";
 
 export default defineConfig([
@@ -35,6 +39,14 @@ export default defineConfig([
   { files: ["packages/core/**/*.test.ts"], rules: pureBoundary(ZOD_BUN_TEST_OR_SIBLING_ONLY, PURE_CORE) },
   { files: ["packages/events/**/*.ts"], rules: pureBoundary(ZOD_CORE_OR_SIBLING_ONLY, PURE_EVENTS) },
   { files: ["packages/events/**/*.test.ts"], rules: pureBoundary(ZOD_CORE_BUN_TEST_OR_SIBLING_ONLY, PURE_EVENTS) },
+  {
+    files: ["packages/driver/src/bin/**/*.ts", "packages/driver/src/report-mcp/**/*.ts"],
+    rules: { "no-restricted-imports": ["error", { patterns: [{ regex: "^@factory/(db|sandbox)(/|$)", message: SANDBOX_SIDE }] }] },
+  },
+  {
+    files: ["packages/driver/src/host.ts"],
+    rules: { "no-restricted-imports": ["error", { patterns: [{ regex: "^\\./bin/", message: HOST_SIDE }] }] },
+  },
   {
     files: ["apps/web/src/**/*.{ts,tsx}"],
     ignores: ["apps/web/src/auth.ts", "apps/web/src/**/*.test.ts"],
