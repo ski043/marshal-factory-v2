@@ -15,6 +15,7 @@ export const FEED_PAGE = 500;
 export interface FeedSource {
   read(after: JobCursor): Promise<FeedPage>;
   subscribe(wake: () => void): () => void;
+  allowed(): Promise<boolean>;
 }
 
 const encoder = new TextEncoder();
@@ -45,6 +46,7 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
 
   const gaps = timing.rereadAfterWakeMs.map((at, i) => at - (timing.rereadAfterWakeMs[i - 1] ?? 0));
   let keepalive: ReturnType<typeof setInterval> | undefined;
+  let ownerCheck: ReturnType<typeof setInterval> | undefined;
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -54,6 +56,7 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
       const finish = () => {
         stop.abort();
         clearInterval(keepalive);
+        clearInterval(ownerCheck);
         unsubscribe();
         signal.removeEventListener("abort", abort);
         try {
@@ -62,6 +65,12 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
       };
       send(`retry: ${timing.retryMs}\n\n`);
       keepalive = setInterval(() => send(": keepalive\n\n"), timing.keepaliveMs);
+      ownerCheck = setInterval(() => {
+        source.allowed().then(
+          (allowed) => allowed || stop.abort(),
+          () => stop.abort(),
+        );
+      }, timing.ownerCheckMs);
 
       (async () => {
         let cursor = after;
