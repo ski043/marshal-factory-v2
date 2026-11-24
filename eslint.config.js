@@ -18,7 +18,7 @@ const coreBoundary = (allowed) => ({
 });
 
 export default defineConfig([
-  globalIgnores(["**/node_modules/**", "**/dist/**", "packages/db/drizzle/**"]),
+  globalIgnores(["**/node_modules/**", "**/dist/**", "packages/db/drizzle/**", "**/.next/**", "**/next-env.d.ts"]),
   ...tseslint.configs.recommended,
   {
     rules: {
