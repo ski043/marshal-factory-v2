@@ -82,7 +82,6 @@ function Header({ view, status, resume }: { view: JobView; status: FeedStatus; r
   );
 }
 
-/** Follows the page while the reader is at its end, and leaves them alone once they scroll up. */
 function useFollowBottom(count: number) {
   const atBottom = useRef(true);
   useEffect(() => {

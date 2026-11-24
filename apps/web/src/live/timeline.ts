@@ -6,7 +6,6 @@ export type TurnMark = { phase: "requested"; prompt: string } | { phase: "starte
 
 export type Diff = { path: string; added: number; removed: number };
 
-/** One rendered row. Each is folded from stored events only: `key` is the cursor of the event that opened it. */
 export type TimelineItem = { key: string; at: string } & (
   | { kind: "queued"; title: string; repo: string }
   | { kind: "stage"; from: Stage; to: Stage; cause: Cause }
@@ -25,11 +24,9 @@ export interface TurnSummary {
   n: number;
   state: TurnState;
   outcome: TurnOutcome | null;
-  /** The turn's cost: turn.ended's, or the session's cost so far while it runs. */
   costUsd: number | null;
 }
 
-/** The job page's whole state, folded from its feed on the server and then live in the browser. Plain data, so it crosses the server/client boundary. */
 export interface JobView {
   title: string | null;
   repo: string | null;
@@ -37,10 +34,8 @@ export interface JobView {
   stage: Stage;
   turns: TurnSummary[];
   items: TimelineItem[];
-  /** The last folded event's cursor, as `<tx>-<seq>`. Anything at or before it is a duplicate. */
   cursor: string;
   events: number;
-  /** Where an item that later events update lives: `message:<turn>:<id>`, `tool:<turn>:<call>`, `plan:<turn>`. */
   slots: Record<string, number>;
 }
 
@@ -55,7 +50,6 @@ export function jobCost(view: JobView): number | null {
   return known.length === 0 ? null : Math.round(known.reduce((a, b) => a + b, 0) * 1e6) / 1e6;
 }
 
-/** Folds feed events into the view. An event at or before the view's cursor is dropped, which is what dedupes a reconnect racing the server render. */
 export function foldFeed(view: JobView, events: readonly FeedEvent[]): JobView {
   let last = cursorOf(view.cursor);
   const fresh = events.filter((event) => {

@@ -2,12 +2,9 @@ import type { JobCursor } from "@factory/core";
 import type { FeedPage } from "@factory/db";
 
 export interface FeedTiming {
-  /** A reader with no wake reads again after this long, so a lost notify costs latency, never an event. */
   pollMs: number;
-  /** After a wake whose read came back empty, read again at these times after the wake: readJob withholds rows while an older transaction is open. */
   rereadAfterWakeMs: readonly number[];
   keepaliveMs: number;
-  /** The reconnect delay EventSource is told to use. */
   retryMs: number;
 }
 
@@ -21,7 +18,6 @@ export interface FeedSource {
 
 const encoder = new TextEncoder();
 
-/** An SSE body: every event after `after`, then each new one as it commits, until `signal` aborts or the client goes away. */
 export function jobFeedStream(source: FeedSource, after: JobCursor, signal: AbortSignal, timing: FeedTiming = FEED_TIMING, pageSize = FEED_PAGE): ReadableStream<Uint8Array> {
   const stop = new AbortController();
   const abort = () => stop.abort();

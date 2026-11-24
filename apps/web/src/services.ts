@@ -41,7 +41,6 @@ export function tasks(): Promise<TaskStarter> {
   return starter;
 }
 
-/** Phase 1 has one target repo, shown on the form rather than typed. */
 export const demoRepo = () => RepoFullName.parse(env("FACTORY_DEMO_REPO"));
 
 export function keyValue(): Redis {

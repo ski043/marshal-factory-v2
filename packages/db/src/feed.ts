@@ -4,12 +4,10 @@ import type { Queryable } from "./pool";
 import { type LogEvent, readJob } from "./read";
 import { parseStream } from "./streams";
 
-/** One stored event as the dashboard sees it: parsed against its spec, so LogEvent never leaves packages/db. */
 export interface FeedEvent {
   cursor: string;
   at: string;
   stream: StreamKind;
-  /** The turn the event belongs to: its turn stream's, or the turn an attempt fact names. */
   turn: TurnId | null;
   streamVersion: number;
   event: StoredEvent;

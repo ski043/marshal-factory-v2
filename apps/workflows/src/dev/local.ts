@@ -1,6 +1,3 @@
-// The Workflow service for local dashboard work: `render workflows dev -- "bun apps/workflows/src/dev/local.ts"`.
-// runTurn runs the real task code against DATABASE_URL, with the sandbox and the agent replaced by
-// LocalSandboxApi and the recorded ACP fixture, so a local turn costs nothing and needs no Render account.
 import { SandboxGroupId, SandboxId, SnapshotId, TurnId } from "@factory/core";
 import { createDatabase, markBaseSnapshotReady, readyBaseSnapshot, recordBuilderSandbox, reserveBaseSnapshotBuild, reviveTurn } from "@factory/db";
 import { loadDriverBundle } from "@factory/driver/host";

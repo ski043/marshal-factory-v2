@@ -8,12 +8,11 @@ import { foldFeed, type JobView } from "./timeline";
 export type FeedStatus = "connecting" | "live" | "reconnecting";
 
 const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
-/** EventSource retries a dropped stream by itself, with Last-Event-ID; past this many failures in a row we back off instead. */
+/** EventSource retries a dropped stream by itself, with Last-Event-ID. */
 const NATIVE_RETRIES = 2;
 
 declare global {
   interface Window {
-    /** Hand-to-React time minus commit time, per event, for the live check's latency numbers. */
     __factoryFeedLag?: { cursor: string; type: string; at: string; receivedAt: number; lagMs: number }[];
   }
 }
@@ -26,7 +25,6 @@ function recordLag(event: FeedEvent) {
   if (process.env.NODE_ENV !== "production") console.debug(`[feed] ${event.event.type} ${event.cursor} receive − createdAt = ${lagMs} ms`);
 }
 
-/** The job view, kept live from the SSE feed: batched per frame, deduped by cursor, reconnecting with backoff. */
 export function useJobFeed(job: string, initial: JobView): { view: JobView; status: FeedStatus; arrived: number } {
   const [view, setView] = useState(initial);
   const [status, setStatus] = useState<FeedStatus>("connecting");

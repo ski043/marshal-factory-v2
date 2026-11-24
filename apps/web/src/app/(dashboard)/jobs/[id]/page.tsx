@@ -1,5 +1,5 @@
 import { isTerminalTurn, JobId } from "@factory/core";
-import { readJobFeed, revivalOf } from "@factory/db";
+import { readJobFeed, revivalDecision } from "@factory/db";
 import { ArrowLeftIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -26,7 +26,7 @@ async function resumable(view: JobView): Promise<boolean> {
   const turn = latestTurn(view);
   if (!turn || isTerminalTurn(turn.state)) return false;
   try {
-    return (await revivalOf(db().db, await tasks(), turn.id)).kind === "dispatch";
+    return (await revivalDecision(db().db, await tasks(), turn.id)).kind === "dispatch";
   } catch (error) {
     console.error(JSON.stringify({ level: "warn", component: "web", msg: "could not ask Render for the run's status", error: String(error) }));
     return false;

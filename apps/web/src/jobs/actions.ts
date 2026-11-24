@@ -1,7 +1,7 @@
 "use server";
 
 import { TurnId } from "@factory/core";
-import { revivalOf, reviveTurn } from "@factory/db";
+import { revivalDecision, reviveTurn } from "@factory/db";
 import { redirect } from "next/navigation";
 import { jobPath, NewJobForm, startJob } from "./start-job";
 import { requireOwner } from "../owner";
@@ -27,10 +27,9 @@ export async function resumeTurn(_previous: ActionState, form: FormData): Promis
   return { error: result === "done" ? "This turn has already ended." : null };
 }
 
-/** Whether Resume should show: the turn has not ended, and its last run is gone (decideRevive). */
 export async function canResume(turnId: string): Promise<boolean> {
   await requireOwner();
   const turn = TurnId.safeParse(turnId);
   if (!turn.success) return false;
-  return (await revivalOf(db().db, await tasks(), turn.data)).kind === "dispatch";
+  return (await revivalDecision(db().db, await tasks(), turn.data)).kind === "dispatch";
 }

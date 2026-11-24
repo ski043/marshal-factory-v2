@@ -24,7 +24,6 @@ function fakeGitHub(profile: GitHubProfile) {
 
 const cookiesOf = (response: Response) => response.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
 
-/** Signs in through Better Auth's real OAuth callback, with GitHub answered by a fake. */
 export async function signIn(auth: Auth, profile: GitHubProfile, base = "http://factory.test") {
   const restore = fakeGitHub(profile);
   try {

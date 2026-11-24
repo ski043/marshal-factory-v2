@@ -10,7 +10,6 @@ export interface JobSummary {
   stage: Stage;
   claimedAt: Date;
   lastActivityAt: Date;
-  /** Ended turns' costs plus a running turn's session cost so far; null when no cost was reported. */
   costUsd: number | null;
 }
 

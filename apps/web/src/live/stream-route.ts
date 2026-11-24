@@ -18,7 +18,6 @@ const decoded = (param: string) => {
   }
 };
 
-/** GET /api/jobs/<id>/stream. The proxy already gates the path; the route repeats the owner check, like every page and action. */
 export async function streamJob(request: Request, jobParam: string, deps: StreamDeps): Promise<Response> {
   if (!(await deps.isOwner(request.headers))) return new Response("Sign in as the owner to follow this job.", { status: 401 });
   const job = JobId.safeParse(decoded(jobParam));

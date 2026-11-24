@@ -17,7 +17,6 @@ const notice = (seq: number): ParsedLine => ({ kind: "event", seq, event: { type
 
 type Frame = { id?: string; data?: string; retry?: number; comment?: string };
 
-/** Reads SSE frames off a response body, one at a time, with a deadline per frame. */
 function frames(response: Response) {
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";

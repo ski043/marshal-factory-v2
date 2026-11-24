@@ -1,7 +1,6 @@
 import type { JobId } from "@factory/core";
 import pg from "pg";
 
-/** Wakes the readers of a job when its events commit. A wake carries nothing: each reader reads from its own cursor. */
 export interface JobHub {
   onJob(job: JobId, wake: () => void): () => void;
   close(): Promise<void>;
@@ -12,14 +11,13 @@ const RECONNECT_MS = 5_000;
 
 const warn = (msg: string, error: unknown) => console.error(JSON.stringify({ level: "warn", component: "hub", msg, error: error instanceof Error ? error.message : String(error) }));
 
-/** One LISTEN connection, outside the pool. Every (re)connect wakes every reader, which is their catch-up for notifies missed while it was down. */
 export function createHub(connectionString: string, { reconnectMs = RECONNECT_MS } = {}): JobHub {
   const readers = new Map<string, Set<() => void>>();
   let current: pg.Client | null = null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
 
-  const wakeAll = () => {
+  const catchUpAllReaders = () => {
     for (const set of readers.values()) for (const wake of set) wake();
   };
 
@@ -43,7 +41,7 @@ export function createHub(connectionString: string, { reconnectMs = RECONNECT_MS
     client
       .connect()
       .then(() => client.query(`listen ${CHANNEL}`))
-      .then(wakeAll, (error) => retry(client, error));
+      .then(catchUpAllReaders, (error) => retry(client, error));
   }
 
   connect();

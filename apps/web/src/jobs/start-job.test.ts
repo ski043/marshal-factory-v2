@@ -8,7 +8,6 @@ import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import { NewJobForm, startJob } from "./start-job";
 
-/** Render's startTask: a repeated idempotency key returns the first run. */
 function renderLike(): TaskStarter & { starts: string[]; runs: Map<string, string> } {
   const runs = new Map<string, string>();
   const starts: string[] = [];

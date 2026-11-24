@@ -11,7 +11,6 @@ const everyHalfMinute = (notify: () => void) => {
 const clock = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-/** The viewer's local time. The server doesn't know the viewer's zone, so it renders nothing and the browser fills it in. */
 export function LocalTime({ iso, className }: { iso: string; className?: string }) {
   const text = useSyncExternalStore(noSubscription, () => clock.format(new Date(iso)), () => "");
   return (

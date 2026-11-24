@@ -34,7 +34,6 @@ const isOwnerCheck = (statement) => {
   return expression?.type === "AwaitExpression" && expression.argument.type === "CallExpression" && expression.argument.callee.name === "requireOwner";
 };
 
-/** Every exported function of a "use server" module calls requireOwner() before anything else. */
 const actionsRequireOwner = {
   meta: { type: "problem", schema: [] },
   create(context) {

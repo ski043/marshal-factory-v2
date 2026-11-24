@@ -21,8 +21,7 @@ export async function dispatchTurn(db: Db, tasks: TaskStarter, turn: TurnId, { g
   }
 }
 
-/** What reviveTurn would do now, without doing it: the job page shows Resume when this is a dispatch. */
-export async function revivalOf(db: Db, tasks: TaskStarter, turn: TurnId): Promise<Revive> {
+export async function revivalDecision(db: Db, tasks: TaskStarter, turn: TurnId): Promise<Revive> {
   const progress = await loadTurnProgress(db, turn);
   let lastDispatch: { generation: number; runId: string } | null = null;
   for (const fact of await readStream(db, attemptStream(progress.job.id, progress.attempt), 0, 10_000)) {
@@ -34,7 +33,7 @@ export async function revivalOf(db: Db, tasks: TaskStarter, turn: TurnId): Promi
 }
 
 export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Promise<"done" | "alive" | { dispatched: number; runId: string }> {
-  const decision = await revivalOf(db, tasks, turn);
+  const decision = await revivalDecision(db, tasks, turn);
   if (decision.kind !== "dispatch") return decision.kind;
   const { runId } = await dispatchTurn(db, tasks, turn, { generation: decision.generation });
   return { dispatched: decision.generation, runId };

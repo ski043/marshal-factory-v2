@@ -139,7 +139,6 @@
     }
 }
 @layer components {
-  /* Rows that arrive live settle in; rows rendered with the page don't move. */
   .timeline-enter {
     transition: opacity 220ms var(--ease-out), transform 220ms var(--ease-out);
     @starting-style {
