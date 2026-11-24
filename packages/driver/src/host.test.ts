@@ -124,7 +124,7 @@ describe("DriverHost", () => {
   describe("changes", () => {
     const dir = () => `${api.root}/workspace/changes`;
     const gitAt = (cwd: string, ...args: string[]) => {
-      const run = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stderr: "pipe" });
+      const run = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stderr: "pipe", env: { ...process.env } });
       if (run.exitCode !== 0) throw new Error(run.stderr.toString());
       return run.stdout.toString().trim();
     };
