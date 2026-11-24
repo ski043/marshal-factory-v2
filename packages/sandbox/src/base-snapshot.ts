@@ -58,11 +58,11 @@ export interface ReadyBaseSnapshot {
 }
 
 /** Implemented by `baseSnapshotStore` in `@factory/db`. */
-export interface BaseSnapshotStore<Ready extends ReadyBaseSnapshot = ReadyBaseSnapshot> {
-  findReady(hash: ProvisionHash): Promise<Ready | null>;
+export interface BaseSnapshotStore {
+  findReady(hash: ProvisionHash): Promise<ReadyBaseSnapshot | null>;
   reserve(hash: ProvisionHash): Promise<BaseSnapshotBuildId>;
   recordSandbox(id: BaseSnapshotBuildId, sandbox: { id: SandboxId; groupId: SandboxGroupId }): Promise<void>;
-  markReady(id: BaseSnapshotBuildId, snapshotId: SnapshotId): Promise<Ready>;
+  markReady(id: BaseSnapshotBuildId, snapshotId: SnapshotId): Promise<ReadyBaseSnapshot>;
   markFailed(id: BaseSnapshotBuildId, error: string): Promise<void>;
 }
 
@@ -70,16 +70,16 @@ export type Log = (msg: string, fields?: Record<string, unknown>) => void;
 
 const stderrLog: Log = (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "base-snapshot", msg, ...fields }));
 
-export interface BuildBaseSnapshotDeps<Ready extends ReadyBaseSnapshot> {
+export interface BuildBaseSnapshotDeps {
   sandboxes: SandboxClient;
-  store: BaseSnapshotStore<Ready>;
+  store: BaseSnapshotStore;
   provision?: Provision;
   log?: Log;
 }
 
-export type BaseSnapshotResult<Ready extends ReadyBaseSnapshot = ReadyBaseSnapshot> =
-  | { outcome: "existing"; snapshot: Ready }
-  | { outcome: "built"; snapshot: Ready; sandboxId: SandboxId; versions: ToolVersions };
+export type BaseSnapshotResult =
+  | { outcome: "existing"; snapshot: ReadyBaseSnapshot }
+  | { outcome: "built"; snapshot: ReadyBaseSnapshot; sandboxId: SandboxId; versions: ToolVersions };
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -88,7 +88,7 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
  * The build row is written before the builder sandbox exists and the sandbox is named after it, so a crash
  * at any point leaves a row that leads to the sandbox. The builder is terminated however the build ends.
  */
-export async function buildBaseSnapshot<Ready extends ReadyBaseSnapshot>(deps: BuildBaseSnapshotDeps<Ready>): Promise<BaseSnapshotResult<Ready>> {
+export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<BaseSnapshotResult> {
   const { sandboxes, store } = deps;
   const log = deps.log ?? stderrLog;
   const { script, hash } = deps.provision ?? baseProvision();

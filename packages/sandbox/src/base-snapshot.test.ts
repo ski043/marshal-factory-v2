@@ -1,3 +1,4 @@
+import { BaseSnapshotBuildId, ProvisionHash } from "@factory/core";
 import { baseSnapshotStore, createDatabase, type Database, getBaseSnapshotBuild } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, FakeSandboxApi, freshDatabase, type TestDatabase } from "@factory/testing";
@@ -15,7 +16,7 @@ const SCRIPT = fileURLToPath(new URL("../provision/base.sh", import.meta.url));
 test("base.sh parses, and its sha256 is the provision hash", () => {
   expect(spawnSync("bash", ["-n", SCRIPT]).status).toBe(0);
   const script = readFileSync(SCRIPT, "utf8");
-  expect(baseProvision().hash).toBe(createHash("sha256").update(script).digest("hex") as never);
+  expect(baseProvision().hash).toBe(ProvisionHash.parse(createHash("sha256").update(script).digest("hex")));
   expect(provision(`${script}\n`).hash).not.toBe(baseProvision().hash);
 });
 
@@ -50,7 +51,7 @@ describeDb("buildBaseSnapshot", () => {
     const seenDuringInstall: unknown[] = [];
     const verify = api.onExec;
     api.onExec = async (command, sandbox) => {
-      if (command.endsWith("install")) seenDuringInstall.push(await getBaseSnapshotBuild(pg.db, sandbox.name as never));
+      if (command.endsWith("install")) seenDuringInstall.push(await getBaseSnapshotBuild(pg.db, BaseSnapshotBuildId.parse(sandbox.name)));
       return verify(command, sandbox);
     };
 
@@ -81,7 +82,7 @@ describeDb("buildBaseSnapshot", () => {
 
     expect(failure).toBeInstanceOf(ExecFailed);
     const sandbox = onlySandbox(api);
-    expect(await getBaseSnapshotBuild(pg.db, sandbox.name as never)).toMatchObject({ status: "failed", sandboxId: sandbox.id, error: expect.stringContaining("npm ERR! 404") });
+    expect(await getBaseSnapshotBuild(pg.db, BaseSnapshotBuildId.parse(sandbox.name))).toMatchObject({ status: "failed", sandboxId: sandbox.id, error: expect.stringContaining("npm ERR! 404") });
     expect(api.snapshotList).toHaveLength(0);
     expect(sandbox.status).toBe("terminated");
     expect(await deps.store.findReady(deps.provision.hash)).toBeNull();
@@ -95,7 +96,7 @@ describeDb("buildBaseSnapshot", () => {
     for (let i = 0; i < 200 && !api.calls.includes("get"); i++) await Bun.sleep(5);
 
     const sandbox = onlySandbox(api);
-    expect(await getBaseSnapshotBuild(pg.db, sandbox.name as never)).toMatchObject({ status: "building", provisionHash: deps.provision.hash, sandboxId: sandbox.id, sandboxGroupId: sandbox.sandboxGroupId });
+    expect(await getBaseSnapshotBuild(pg.db, BaseSnapshotBuildId.parse(sandbox.name))).toMatchObject({ status: "building", provisionHash: deps.provision.hash, sandboxId: sandbox.id, sandboxGroupId: sandbox.sandboxGroupId });
     expect(sandbox.status).toBe("running");
   });
 
