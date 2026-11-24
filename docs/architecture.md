@@ -10,8 +10,8 @@ From Render's Sandboxes and Workflows docs (public beta, checked 2026-11-23):
 |---|---|
 | Sandboxes accept **no inbound connections** (no ports, URLs, SSH or tunnels) | Nothing connects into a sandbox. All control goes through `exec` and the file transfer API, started by our services |
 | `exec` streams stdout/stderr and an exit code. There is **no stdin and no PTY** | The agent can't be driven over stdio from outside. An in-sandbox **driver** owns the agent's stdio (§6) |
-| A command keeps running when the `exec` client disconnects | A crashed Workflow task can reattach to a running turn by following its log file |
-| Background processes don't keep a sandbox awake | The driver runs in the foreground of an `exec` the Workflow task holds for the whole turn |
+| A command keeps running when the `exec` client disconnects, and keeps the sandbox awake past its idle timeout (measured: [spike 02](spikes/02-live-results.md)) | A crashed Workflow task can reattach to a running turn by following its log file |
+| Background processes don't keep a sandbox awake. Suspension freezes them, and they resume on the next exec (measured) | The driver runs in the foreground of an `exec` the Workflow task holds for the whole turn |
 | Auto-suspend when idle (default 15 min). Files survive. Resumable for 30 days | Waiting jobs cost nothing. Session state on disk survives |
 | Runtime and filesystem snapshots | Warm image per repo = a filesystem snapshot, restored per job |
 | Egress allowlist (≤ 100 hosts, HTTPS only when set) | Every host a harness or recipe needs must be listed |
@@ -132,7 +132,7 @@ runTurn(turnId)
         - if one is (we are a retry): don't start anything, just follow
         stdout = the turn's event log from offset, as newline-delimited JSON, until the turn ends
   5. for each event: normalize → insert into events (dedupe by id) → publish to KV → apply effects
-        (stage report → decideStage; question → inbox + outbox; request_pr → enqueue openPr; usage → turn.usage)
+        (stage report → decideStage; question → inbox + outbox; request_pr → enqueue openPr; usage → turn.usage as the delta of the session's cumulative cost)
         advance turn.log_offset in batches
   6. on turn end: mark done/failed with stop reason; enqueue whatever comes next
         (nothing if waiting; prLoop if a PR exists; nudge timers are handled by reconcile)
@@ -183,7 +183,7 @@ A single bundled JS file at `/opt/factory/driver.js`, baked into the base image 
 
 | Command | Behavior |
 |---|---|
-| `driver turn <n> --from <offset>` | Start turn `n` if no live driver owns it, then stream `events.jsonl` from `offset` until `exit.json` exists |
+| `driver turn <n> --from <offset>` | Start turn `n` if no live driver owns it (liveness from `driver.pid`, never `pgrep -f`, which matches its own shell), then stream `events.jsonl` from `offset` until `exit.json` exists. Event lines are ASCII-escaped JSON, so byte offsets equal character offsets |
 | `driver status` | JSON: running turn, pid, session id, last event offset |
 | `driver diff --base <ref>` | `git diff` as JSON (files, hunks) for the Diff tab |
 | `driver tree` / `driver read <path>` | Files tab |
@@ -199,12 +199,12 @@ A single bundled JS file at `/opt/factory/driver.js`, baked into the base image 
 
 | Harness | ACP entrypoint | Known quirks ([spike 01](spikes/01-desk-research.md#r3-the-four-agents-over-acp)) |
 |---|---|---|
-| Claude Code | `@agentclientprotocol/claude-agent-acp` | Set `IS_SANDBOX=1` or `bypassPermissions` silently degrades under root. Reports USD cost. pstack via `_meta.claudeCode.options.plugins` or `~/.claude` in the image |
+| Claude Code | `@agentclientprotocol/claude-agent-acp` | Default mode is `auto`. Under root, `bypassPermissions` exists only with `IS_SANDBOX=1` and `set_mode` errors otherwise, so the driver sets `IS_SANDBOX=1` and switches mode after `session/new`. Cost is USD and cumulative per session, including across `session/load`. A cancelled turn reports 0 tokens in `usage`; the real counts are in `_meta.quota.model_usage`. The agent finds MCP tools via `ToolSearch`, so `report-mcp` tool descriptions must be clear. Runtime egress: `api.anthropic.com` only. pstack via `_meta.claudeCode.options.plugins` or `~/.claude` in the image |
 | Codex | `@agentclientprotocol/codex-acp` | `INITIAL_AGENT_MODE=agent-full-access`. Tokens only, so we compute cost |
 | Cursor | `agent acp` | Some tools always prompt, so the driver must answer `request_permission`. No usage reporting. API key auth only |
 | Grok Build | `grok agent --always-approve stdio` | Reports cost. Sessions in `~/.grok/sessions` |
 
-The driver speaks ACP protocol v1 and always answers permission requests itself. After `session/load` it drains the replayed history before sending the new prompt.
+The driver speaks ACP protocol v1 and always answers permission requests itself. After `session/load` it ignores `session/update` notifications until the load response resolves (that's the replayed history) and only then sends the new prompt. Measured for Claude: `session/cancel` stops a turn in under 0.1 s and the session accepts the next prompt ([spike 02](spikes/02-live-results.md#s3-r3--r8-claude-code-over-acp-in-an-allow-list-sandbox)).
 
 If a harness lacks `session/load`, the driver starts a new session and prepends `resume_context` (V1 behavior): the previous question, the answer, and a summary of what changed in the branch.
 
@@ -306,7 +306,7 @@ services:
     runtime: node
     region: oregon           # Sandboxes are Oregon-only
     buildCommand: bun install && bun run build:workflows
-    startCommand: node apps/workflows/dist/index.js   # Bun start only if the live check passes
+    startCommand: bun apps/workflows/src/index.ts      # confirmed in spike 02 (S4)
     envVars:
       - fromGroup: factory-shared
 
@@ -345,7 +345,7 @@ Not part of V2. The design keeps the door open:
 
 - The driver is already the one process in the sandbox that can host a PTY (`node-pty` + `tmux`).
 - Option A (once Render ships SSH or public URLs): expose the PTY directly.
-- Option B (now): the driver dials **out** over `wss://` to the web service, which relays to xterm.js or ghostty-web in the browser. This needs a spike to confirm WebSocket upgrades pass the HTTPS-only egress allowlist.
+- Option B (now): the driver dials **out** over `wss://` to the web service, which relays to xterm.js or ghostty-web in the browser. Confirmed live: `wss://` passes the allowlist when the host is listed, and fails when it isn't. Plain `ws://` and unlisted subdomains are blocked.
 - "Take over in the real TUI" = `claude --resume <session>` / `codex resume <id>` in that PTY, then **Hand back** returns to ACP.
 
 ## 12. Spikes
@@ -359,10 +359,10 @@ Two API facts from that research shape the tasks:
 
 | Id | Question | Done when |
 |---|---|---|
-| R1 | Can a Workflow task hold an `exec` for a 2 h turn, and can a retried task reattach by following the log? | Kill the task in the middle of a turn. The retry follows from its offset, with no duplicate and no gap in events |
-| R2 | Snapshot build and restore: time, size, and does the network policy stick? | A warm restore reaches its first command in N s (record N). The policy is verified after a restore |
-| R3 | Each ACP adapter headless in a sandbox: new/load/cancel, MCP injection, usage | A matrix filled in for all four harnesses |
+| R1 | Can a Workflow task hold an `exec` for a 2 h turn, and can a retried task reattach by following the log? | **Sandbox side confirmed** (540/540 lines across 3 cuts, no gap or duplicate). The Workflow-task kill test runs in Phase 1 |
+| R2 | Snapshot build and restore: time, size, and does the network policy stick? | **Confirmed.** Capture about 8 s for 381 MB (n=1). Restore to first exec 1.39 / 1.40 / 1.59 s min/median/max (n=5, bound by API round trips from Europe). A restore can override the policy |
+| R3 | Each ACP adapter headless in a sandbox: new/load/cancel, MCP injection, usage | **Claude confirmed.** Codex, Cursor and Grok in Phase 4 |
 | R4 | Subscription login without stdin, per provider | A working flow, or a documented paste-token fallback, per provider |
-| R5 | Bun on Render web + workflow (+ cron); `@renderinc/sdk` under Bun | Bun runtime confirmed or the Node fallback chosen; Blueprint validated |
-| R6 | Workflows: trigger, status and cancel from web; idempotency keys on trigger | A duplicate trigger leads to one effective run |
-| R8 | Egress hosts per harness | The allowlist in `packages/harness` passes a real turn per harness |
+| R5 | Bun on Render web + workflow (+ cron); `@renderinc/sdk` under Bun | **Confirmed for Workflows:** `bun index.ts` starts the service and runs tasks on Bun 1.4.5 ([spike 02](spikes/02-live-results.md#s4-r5--r6-workflow-service-under-bun)). Web and Cron are still checked on first deploy |
+| R6 | Workflows: trigger, status and cancel from web; idempotency keys on trigger | **Confirmed:** an idempotency key dedupes, `DELETE /task-runs/{id}` cancels, and `startTask` from inside a task starts an independent root run |
+| R8 | Egress hosts per harness | **Claude: `api.anthropic.com` only at runtime.** Snapshot builds add npm and GitHub hosts (builder vs job policy) |
