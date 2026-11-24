@@ -9,8 +9,7 @@ type Proc = { pid: number; ppid: number; pgid: number; uid: number };
 
 const systemKill: Kill = (pid, signal) => process.kill(pid, signal);
 
-/** False when the target is already gone. */
-function signal(pid: number, sig: NodeJS.Signals | 0, kill: Kill): boolean {
+function signalUnlessGone(pid: number, sig: NodeJS.Signals | 0, kill: Kill): boolean {
   try {
     kill(pid, sig);
     return true;
@@ -22,7 +21,7 @@ function signal(pid: number, sig: NodeJS.Signals | 0, kill: Kill): boolean {
 
 const groupExists = (pgid: number, kill: Kill) => {
   try {
-    return signal(-pgid, 0, kill);
+    return signalUnlessGone(-pgid, 0, kill);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "EPERM") return true;
     throw error;
@@ -30,20 +29,16 @@ const groupExists = (pgid: number, kill: Kill) => {
 };
 
 export async function stopGroup(pgid: number | null, graceMs: number, kill: Kill = systemKill): Promise<GroupOutcome> {
-  if (pgid === null || !signal(-pgid, "SIGTERM", kill)) return "absent";
+  if (pgid === null || !signalUnlessGone(-pgid, "SIGTERM", kill)) return "absent";
   const until = Date.now() + graceMs;
   while (Date.now() < until) {
     if (!groupExists(pgid, kill)) return "terminated";
     await sleep(50);
   }
-  return signal(-pgid, "SIGKILL", kill) ? "killed" : "terminated";
+  return signalUnlessGone(-pgid, "SIGKILL", kill) ? "killed" : "terminated";
 }
 
-/**
- * The agent's group, every descendant of it, and with an agent user every process of that uid:
- * Claude runs each Bash tool in its own process group, and a tool orphaned by the agent's exit
- * keeps only its uid.
- */
+/** Claude runs each Bash tool in its own process group, and a tool orphaned by the agent's exit keeps only its uid. */
 function agentProcesses(agent: AgentPid, procs: readonly Proc[]): Proc[] {
   const members = new Set(procs.filter((p) => p.pgid === agent.pgid || p.uid === agent.uid).map((p) => p.pid));
   for (let grew = true; grew; ) {
@@ -62,14 +57,14 @@ function freeze(agent: AgentPid, frozen: Set<number>, spareGroup: boolean, kill:
   for (let round = 0; round < 10; round++) {
     const fresh = agentProcesses(agent, listProcesses()).filter((p) => !frozen.has(p.pid) && !(spareGroup && p.pgid === agent.pgid));
     if (fresh.length === 0) break;
-    for (const p of fresh) if (signal(p.pid, "SIGSTOP", kill)) frozen.add(p.pid);
+    for (const p of fresh) if (signalUnlessGone(p.pid, "SIGSTOP", kill)) frozen.add(p.pid);
   }
   return frozen;
 }
 
 export function killAgentProcesses(agent: AgentPid, kill: Kill = systemKill, frozen = new Set<number>()): number {
   let killed = 0;
-  for (const pid of freeze(agent, frozen, false, kill)) if (signal(pid, "SIGKILL", kill)) killed++;
+  for (const pid of freeze(agent, frozen, false, kill)) if (signalUnlessGone(pid, "SIGKILL", kill)) killed++;
   return killed;
 }
 

@@ -5,7 +5,7 @@ import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AgentPid, REPORT_SOCKET_ENV, type ReportReply, StartResult, type TurnPaths } from "../protocol";
-import { CLAIMER, type DriverRoot, driverRoot, running, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
+import { alive, CLAIMER, type DriverRoot, driverRoot, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
 import { LogWriter } from "./log";
 
 let root: DriverRoot;
@@ -100,13 +100,13 @@ describe("stop", () => {
     await waitFor(() => existsSync(toolPidFile) && Bun.file(toolPidFile).size > 0);
     const tool = Number(readFileSync(toolPidFile, "utf8"));
     const agent = AgentPid.parse(JSON.parse(readFileSync(paths.agentPid, "utf8")));
-    expect(running(tool)).toBe(true);
+    expect(alive(tool)).toBe(true);
     expect(tool).not.toBe(agent.pgid);
 
     writeFileSync(`${paths.control}/0001.json`, JSON.stringify({ type: "stop", control_id: "deadline", reason: "deadline" }));
     await waitFor(() => logLines(paths).some((l) => l.kind === "event" && l.event.type === "driver.finished"));
     expect(logLines(paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "stopped", stopped_by: "deadline", error: "the agent did not stop within 0.3 s of session/cancel" } } });
-    await waitFor(() => !running(tool) && !running(agent.pgid), 1_000);
+    await waitFor(() => !alive(tool) && !alive(agent.pgid), 1_000);
   });
 
   test("the driver exits promptly after a stop while a report connection sits open and silent", async () => {
@@ -123,7 +123,7 @@ describe("stop", () => {
     await new Promise((resolve) => silent.once("connect", resolve));
 
     writeFileSync(`${paths.control}/0001.json`, JSON.stringify({ type: "stop", control_id: "job-stop-1", reason: "job_stopped" }));
-    await waitFor(() => !running(started.pid), 2_000);
+    await waitFor(() => !alive(started.pid), 2_000);
     await closed;
   });
 });

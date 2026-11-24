@@ -9,7 +9,6 @@ export interface ReportServer {
 
 type ReportLimits = { readMs: number; maxBytes: number };
 
-/** report-mcp writes its whole request as soon as it connects; a slower client is not report-mcp. */
 const LIMITS: ReportLimits = { readMs: 5_000, maxBytes: REPORT_REQUEST_MAX_BYTES };
 
 /** The path is relative to the process's cwd: sun_path holds 104 to 108 bytes, less than a long turn directory. */

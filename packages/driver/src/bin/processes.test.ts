@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { setTimeout as sleep } from "node:timers/promises";
-import { running } from "./fixtures/root";
+import { alive } from "./fixtures/root";
 import { type Kill, stopAgent } from "./processes";
 
 const dir = mkdtempSync(`${tmpdir()}/processes-`);
@@ -15,12 +15,12 @@ test("a stop whose agent group is already gone at SIGKILL still kills the tool i
   const pgid = agent.pid as number;
   while (!existsSync(toolPidFile) || readFileSync(toolPidFile, "utf8") === "") await sleep(20);
   const tool = Number(readFileSync(toolPidFile, "utf8"));
-  expect(running(tool)).toBe(true);
+  expect(alive(tool)).toBe(true);
 
   const vanishesBeforeKill: Kill = (pid, signal) => {
     process.kill(pid, signal);
     if (pid === -pgid && signal === "SIGKILL") throw Object.assign(new Error("kill ESRCH"), { code: "ESRCH" });
   };
   expect(await stopAgent({ pgid, uid: null }, 200, vanishesBeforeKill)).toEqual({ group: "terminated", strays: 1 });
-  expect(running(tool)).toBe(false);
+  expect(alive(tool)).toBe(false);
 });

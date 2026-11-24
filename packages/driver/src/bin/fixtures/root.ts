@@ -9,8 +9,7 @@ export const WRITER = fileURLToPath(new URL("./writer.ts", import.meta.url));
 export const CLAIMER = fileURLToPath(new URL("./claimer.ts", import.meta.url));
 export const STUBBORN_AGENT = fileURLToPath(new URL("./stubborn-agent.ts", import.meta.url));
 
-/** A stopped (T) process is still running; a zombie is not. */
-export function running(pid: number): boolean {
+export function alive(pid: number): boolean {
   const stat = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)], { stdout: "pipe" }).stdout.toString().trim();
   return stat !== "" && !stat.startsWith("Z");
 }
