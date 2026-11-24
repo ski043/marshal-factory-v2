@@ -76,6 +76,7 @@ The main tables only. Column-level detail lives in `packages/db/schema.ts`. Ids 
 |---|---|---|
 | `users`, `sessions`, `accounts`, `verifications`, `passkeys` | Better Auth | Better Auth's own schema, plus `github_login` and `role` (`owner` or `member`) |
 | `owner_binding` | The GitHub account the owner login is bound to (one row) | `github_id`, `github_login` (the configured login it was bound under), `bound_at` |
+| `github_app` | The one GitHub App, from the manifest flow (one row) | `app_id`, `slug`, `html_url`, `owner_login`, `client_id`, `secrets` (client secret, webhook secret and private key, sealed together). The first App saved stays |
 | `invites` | Member invitations | `github_login` or `email`, `role`, `expires_at`, `accepted_by` |
 | `repos` | Repos the factory works in | `full_name`, `default_branch`, `enabled`, `autonomy` (`off`, `trial` or `auto`, default `auto`), `require_bugbot`, `default_harness`, `default_model`, `onboarding_state`, `recipe_hash`, `warm_snapshot_id`, `snapshot_state` |
 | `base_snapshots` | One row per base snapshot build | `id` (`base_<uuid>`, also the builder sandbox's name), `provision_hash`, `status` (`building`, `ready`, `failed`, or `gone` once Render no longer has the snapshot), `sandbox_id`, `sandbox_group_id`, `snapshot_id`, `error`, `started_at`, `finished_at`, `retired_at`. The current base snapshot is the newest `ready` row for the shipped script's hash in the sandbox group job sandboxes run in, because Render restores a snapshot only inside its own group |
@@ -236,7 +237,7 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 
 | Credential | Stored | Reaches the sandbox? |
 |---|---|---|
-| GitHub App private key | env var on web and workflows | **No.** `ensureSandbox` fetches the exact ref with a temporary **read-only** single-repo token, then removes the token and verifies it's gone before the agent starts (Render template pattern). The agent runs as an unprivileged user. Writes happen on the Workflow side |
+| GitHub App private key | `github_app.secrets`, encrypted, written by the manifest callback and read by web (installation list) and workflows (tokens) | **No.** `ensureSandbox` fetches the exact ref with a temporary **read-only** single-repo token, then removes the token and verifies it's gone before the agent starts (Render template pattern). The agent runs as an unprivileged user. Writes happen on the Workflow side |
 | Database URL, KV URL | env (Blueprint `fromDatabase`) | **No** |
 | Provider API keys | `connections`, encrypted | Yes, as an env var or credential file for the duration of the job |
 | Subscription logins | `connections`, encrypted credential files | Yes, written to `/factory/creds` and pointed to by the harness's config dir env var |
@@ -257,7 +258,9 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 
 **Upgrade path:** the Sandbox SDK's `credentials` API (Render Credential Brokering, early access) injects API keys into outbound requests at the network layer, so they never enter the sandbox. It's kept out of the starter template and planned as a setting once it's generally available.
 
-Encryption: AES-256-GCM with `FACTORY_ENCRYPTION_KEY`, which the Blueprint generates (`generateValue: true`). Key rotation is a script that re-encrypts every row.
+Encryption: AES-256-GCM with `FACTORY_ENCRYPTION_KEY`, which the Blueprint generates (`generateValue: true`) once in the `factory-shared` env group, so web and workflows hold the same key. Each sealed value is bound to its column as associated data (`seal()` in `packages/db/src/sealed.ts`). Key rotation is a script that re-encrypts every row.
+
+**GitHub tokens** are minted per call by `packages/github`, each for one repo and one grant: `clone` is `contents: read` (handed to `ensureSandbox` with the clone URL that carries it), `push` is `contents: write`, and `pullRequests` is `pull_requests: write`. A token GitHub grants wider than asked is refused.
 
 ## 9. Security model
 
@@ -304,8 +307,6 @@ services:
         fromDatabase: { name: factory-db, property: connectionString }
       - key: KV_URL
         fromService: { type: keyvalue, name: factory-kv, property: connectionString }
-      - key: FACTORY_ENCRYPTION_KEY
-        generateValue: true
       - key: BETTER_AUTH_SECRET
         generateValue: true
       - key: GITHUB_CLIENT_ID      # the GitHub OAuth app used for sign-in only
@@ -344,10 +345,8 @@ databases:
 envVarGroups:
   - name: factory-shared
     envVars:
-      - key: GITHUB_APP_ID
-        sync: false
-      - key: GITHUB_APP_PRIVATE_KEY
-        sync: false
+      - key: FACTORY_ENCRYPTION_KEY
+        generateValue: true
       - key: RENDER_API_KEY
         sync: false
 ```
@@ -356,7 +355,7 @@ A Blueprint gives the Workflow service a slug with a random suffix (the first de
 
 The Blueprint sets no public URL either. Sign-in takes its base URL from `BETTER_AUTH_URL` when it is set (local dev, a custom domain) and otherwise from `RENDER_EXTERNAL_URL`, which Render sets on every web service. GitHub sends the OAuth callback to `<base URL>/api/auth/callback/github`, so each deploy's GitHub OAuth app names its own URL.
 
-The GitHub App is created with the manifest flow from the dashboard's setup checklist, which writes its id and key back through the Render API. That way, a viewer never pastes them by hand.
+The GitHub App is created with the manifest flow from the owner-only page `/setup/github-app`. The page posts a manifest to `github.com/settings/apps/new`: contents and pull requests write, metadata and checks read, no events and no webhook until a receiver exists. Its `state` is an HMAC of the owner's session id and an expiry under `BETTER_AUTH_SECRET`, so a callback from another session is refused. The callback at `/setup/github-app/callback` exchanges the code (`POST /app-manifests/{code}/conversions`) and seals the App's secrets into `github_app`. The code is single-use, so a reload finds the stored App instead of converting again. That way, a viewer never pastes the key by hand, and the key is usable at once, with no env write or redeploy. The page then links to the App's install page and lists where it is installed.
 
 ## 11. Future: the terminal
 
