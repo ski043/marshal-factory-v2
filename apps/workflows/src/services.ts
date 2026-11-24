@@ -3,7 +3,7 @@ import { createDatabase, type Database } from "@factory/db";
 import { baseProvision, renderSandboxApi, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient } from "@factory/sandbox";
 import { Render } from "@renderinc/sdk";
 import { z } from "zod";
-import { type CrashHook, noCrash } from "./turn/crash";
+import type { CrashHook } from "./turn/crash";
 import { TURN_TIMINGS, type TurnDeps } from "./turn/deps";
 
 type Env = Record<string, string | undefined>;
@@ -54,7 +54,6 @@ const required = (env: Env, ...names: string[]) => {
 
 const log = (msg: string, fields: Record<string, unknown> = {}) => console.error(JSON.stringify({ level: "info", component: "turn", msg, ...fields }));
 
-/** Builds the deps for one task run and closes its pool when the run ends. */
 export async function withTurnDeps<T>(crash: CrashHook, run: (deps: TurnDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, "DATABASE_URL", "RENDER_API_KEY", "ANTHROPIC_API_KEY");
   const apiKey = env.RENDER_API_KEY as string;
@@ -70,8 +69,8 @@ export async function withTurnDeps<T>(crash: CrashHook, run: (deps: TurnDeps) =>
       networkPolicy: JOB_EGRESS,
       sandboxEnv: { ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY as string },
       driver: {},
-      workspace: { root: "/workspace", user: "runner" },
-      crash: crash ?? noCrash,
+      workspace: { rootInSandbox: "/workspace", user: "runner" },
+      crash,
       clock: () => new Date(),
       timings: TURN_TIMINGS,
       log,

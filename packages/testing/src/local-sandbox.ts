@@ -13,7 +13,6 @@ export class LocalSandboxApi {
   readonly root = mkdtempSync(`${tmpdir()}/local-sandbox-`);
   readonly execs: string[] = [];
   readonly uploads: string[] = [];
-  /** Every sandbox create, in order, by id. */
   readonly created: string[] = [];
   private readonly env = new Map<string, Record<string, string>>();
   private readonly names = new Map<string, string | null>();
@@ -40,7 +39,6 @@ export class LocalSandboxApi {
     return this.view(sandboxId);
   }
 
-  /** Every live sandbox is running, so a status filter that leaves out running lists nothing. */
   async list(input: { status?: string[]; name?: string } = {}) {
     if (input.status && !input.status.includes("running")) return [];
     return [...this.env.keys()].filter((id) => input.name === undefined || this.names.get(id) === input.name).map((id) => ({ sandbox: this.view(id), cursor: id }));

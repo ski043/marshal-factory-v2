@@ -38,11 +38,10 @@ describeDb("turn storage on Postgres", () => {
     await database?.drop();
   });
 
-  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, by: "owner" });
+  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" });
   const ingest = (c: Claimed, batch: readonly ParsedLine[]) => pg.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, batch));
   const keysOf = async (turn: TurnId) => (await readStream(pg.db, turnStream(turn))).map((e) => e.idempotencyKey);
 
-  /** Runs `work` in a transaction that stays open until `release`. */
   async function hold<T>(work: (tx: Tx) => Promise<T>) {
     const { promise: released, resolve: release } = Promise.withResolvers<void>();
     const { promise: result, resolve: ready } = Promise.withResolvers<T>();
@@ -160,7 +159,7 @@ describeDb("turn storage on Postgres", () => {
 
   describe("claimJob", () => {
     test("twice, and concurrently, claims one job, one attempt and one turn with the same ids", async () => {
-      const draft = { source: "dashboard" as const, externalId: randomUUID(), task: "Create hello.txt", repo, by: "owner" };
+      const draft = { source: "dashboard" as const, externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" };
       const [a, b] = await Promise.all([claimJob(pg.db, draft), claimJob(pg.db, draft)]);
       const c = await claimJob(pg.db, draft);
       expect(b).toEqual(a);

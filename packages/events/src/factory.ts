@@ -23,7 +23,6 @@ export const jobStageChanged = defineEvent(
   z.strictObject({ from: Stage, to: Stage, cause: Cause, move_id: id, at: z.iso.datetime({ offset: true }) }),
 );
 
-/** A stage move decideStage refused; the job kept its stage. */
 export const jobStageRefused = defineEvent(
   "job",
   "job.stage_refused",
@@ -47,7 +46,6 @@ const sandboxName = z.string().min(1).max(64);
 const runId = id;
 const count = z.number().int().nonnegative();
 
-/** Everything below lives on attempt:<job>#<n>. `prompt` is the owner's text; the factory preamble is added when the input is built. */
 export const turnRequested = defineEvent(
   "attempt",
   "turn.requested",
@@ -57,7 +55,6 @@ export const turnRequested = defineEvent(
 
 export const turnDispatched = defineEvent("attempt", "turn.dispatched", 1, z.strictObject({ turn_id: TurnId, generation: z.number().int().positive(), run_id: runId }));
 
-/** Recorded before create, so a crash can never leave a sandbox the factory can't find by name. */
 export const sandboxReserved = defineEvent("attempt", "sandbox.reserved", 1, z.strictObject({ name: sandboxName }));
 
 export const sandboxAttached = defineEvent("attempt", "sandbox.attached", 1, z.strictObject({ name: sandboxName, sandbox_id: SandboxId, snapshot_id: SnapshotId }));
@@ -69,7 +66,6 @@ export const workspacePrepared = defineEvent(
   z.strictObject({ path: z.string().min(1).max(300), base_sha: sha, mode: z.enum(["scratch", "clone"]) }),
 );
 
-/** Recorded before the driver can start. A retry keeps this deadline. */
 export const turnStarted = defineEvent(
   "attempt",
   "turn.started",
@@ -84,7 +80,6 @@ export const turnEnded = defineEvent(
   z.strictObject({ turn_id: TurnId, outcome: TurnOutcome, last_seq: count, cost_usd: z.number().nonnegative().nullable() }),
 );
 
-/** Recorded after startTask: its idempotency key makes the start repeatable, and the run id is the payload. */
 export const prDispatched = defineEvent(
   "attempt",
   "pr.dispatched",

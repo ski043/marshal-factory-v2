@@ -70,7 +70,7 @@ const OWNERS: ReadonlyMap<string, string> = new Map([
  * projections in the same transaction. With expectedVersion, the first event must land right after
  * that version. Two appends racing for the same version both see it free; the unique
  * (stream, stream_version) index makes the second wait for the first and then fail, so exactly
- * one commits. Turn streams and the event types in OWNERS each have one writer, which this refuses.
+ * one commits.
  */
 export async function append(tx: Tx, stream: string, batch: readonly NewEvent[], opts: AppendOptions = {}): Promise<Appended[]> {
   if (parseStream(stream).kind === "turn") throw new Error(`${stream} is a turn stream: only appendTurnLines writes it`);
@@ -81,7 +81,6 @@ export async function append(tx: Tx, stream: string, batch: readonly NewEvent[],
   return insertEvents(tx, stream, batch, opts);
 }
 
-/** append without the single-writer checks, for the writers that own them. NOTIFYs `events` once per job among the inserted rows. */
 export async function insertEvents(tx: Tx, stream: string, batch: readonly NewEvent[], { expectedVersion }: AppendOptions = {}): Promise<Appended[]> {
   const key = parseStream(stream);
   const streamJob = jobOfStream(key);
@@ -118,12 +117,11 @@ export async function insertEvents(tx: Tx, stream: string, batch: readonly NewEv
   return appended;
 }
 
-async function existingOrConflict(tx: Tx, stream: string, event: NewEvent, anyType: boolean): Promise<LogEvent> {
+async function existingOrConflict(tx: Tx, stream: string, event: NewEvent, firstRowWins: boolean): Promise<LogEvent> {
   if (!event.idempotencyKey) throw new VersionConflict(stream);
   const [found] = await tx.select(EVENT_COLUMNS).from(events).where(eq(events.idempotencyKey, event.idempotencyKey));
   if (!found) throw new VersionConflict(stream);
-  // On a turn stream the first row stored at a seq is the truth, even when another build parsed that line differently.
-  if (found.stream !== stream || (!anyType && found.type !== event.type.type)) {
+  if (found.stream !== stream || (!firstRowWins && found.type !== event.type.type)) {
     throw new Error(`idempotency key ${event.idempotencyKey} already names a ${found.type} event on ${found.stream}`);
   }
   return found;

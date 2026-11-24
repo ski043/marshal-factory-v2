@@ -7,7 +7,7 @@ import { auditTurn } from "./ops/audit";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { withTurnDeps } from "./services";
-import { noCrash, selfKillAt } from "./turn/crash";
+import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
 task({ name: "ping", plan: "starter" }, () => ({ ok: true, runtime: `bun ${Bun.version}` }));
@@ -18,7 +18,7 @@ const RunOps = z.strictObject({ crashAt: z.string() }).optional();
 
 task({ name: "runTurn", plan: "starter", timeoutSeconds: 4 * 3_600, retry: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 } }, (ctx, turnId: string, ops?: unknown) => {
   const crashAt = RunOps.parse(ops)?.crashAt;
-  return withTurnDeps(crashAt ? selfKillAt(crashAt) : noCrash, (deps) => runTurn(deps, TurnId.parse(turnId), ctx.metadata.taskRunId ?? "local"));
+  return withTurnDeps(crashAt ? selfKillAt(parseSelfKill(crashAt)) : noCrash, (deps) => runTurn(deps, TurnId.parse(turnId), ctx.metadata.taskRunId ?? "local"));
 });
 
 task({ name: "reviveTurn", plan: "starter" }, (_ctx, turnId: string) => withTurnDeps(noCrash, (deps) => reviveTurn(deps.db, deps.tasks, TurnId.parse(turnId))));

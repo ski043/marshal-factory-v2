@@ -15,10 +15,6 @@ export const readAcpFixture = (path: string): AcpRecord[] =>
     .filter(Boolean)
     .map((line) => JSON.parse(line) as AcpRecord);
 
-/**
- * Replays the agent's side of a recording. `delayMs` paces the agent's frames, and a
- * session/cancel answers the open prompt with stopReason cancelled, as Claude does.
- */
 async function replay(records: AcpRecord[], delayMs: number): Promise<void> {
   const inbox: Record<string, unknown>[] = [];
   let wake: (() => void) | null = null;

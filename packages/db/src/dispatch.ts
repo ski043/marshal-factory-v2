@@ -6,10 +6,9 @@ import { append } from "./store";
 import { attemptStream } from "./streams";
 import { loadTurnProgress, turnHome } from "./turns";
 
-/** Starts runTurn under the key runTurn:<turn>:<generation>, then records turn.dispatched. `extra` is a second task argument, for ops runs only. */
-export async function dispatchTurn(db: Db, tasks: TaskStarter, turn: TurnId, { generation = 1, extra }: { generation?: number; extra?: unknown } = {}): Promise<{ runId: string }> {
+export async function dispatchTurn(db: Db, tasks: TaskStarter, turn: TurnId, { generation = 1, ops }: { generation?: number; ops?: unknown } = {}): Promise<{ runId: string }> {
   const { job, attempt } = await turnHome(db, turn);
-  const { runId } = await tasks.start("runTurn", extra === undefined ? [turn] : [turn, extra], `runTurn:${turn}:${generation}`);
+  const { runId } = await tasks.start("runTurn", ops === undefined ? [turn] : [turn, ops], `runTurn:${turn}:${generation}`);
   await db.transaction((tx) =>
     append(tx, attemptStream(job, attempt), [
       { type: turnDispatched, source: "factory", payload: { turn_id: turn, generation, run_id: runId }, idempotencyKey: `turn-dispatched:${turn}:${generation}` },
@@ -18,7 +17,6 @@ export async function dispatchTurn(db: Db, tasks: TaskStarter, turn: TurnId, { g
   return { runId };
 }
 
-/** Dispatches the next generation when the turn is not terminal and its last run is gone. Safe to call any time. */
 export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Promise<"done" | "alive" | { dispatched: number; runId: string }> {
   const progress = await loadTurnProgress(db, turn);
   let lastDispatch: { generation: number; runId: string } | null = null;

@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { and, asc, eq } from "drizzle-orm";
+import { asc, eq } from "drizzle-orm";
 import { auditTurn } from "../ops/audit";
 import { CRASH_POINTS, type CrashHook, type CrashPoint, noCrash } from "./crash";
 import type { TurnDeps } from "./deps";
@@ -23,8 +23,7 @@ class Crash extends Error {
   override readonly name = "Crash";
 }
 
-/** Throws at the k-th time a run reaches `point`, counted across every run that shares the hook. */
-function crashAt(point: CrashPoint, k: number) {
+function throwOnNthHit(point: CrashPoint, k: number) {
   let hits = 0;
   const hook: CrashHook = (at) => {
     if (at === point && ++hits === k) throw new Crash(`${point} #${k}`);
@@ -94,21 +93,20 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
       },
       driver: { bundle, root: `${api.root}/factory` },
-      workspace: { root: `${api.root}/workspace`, user: null },
+      workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       crash: noCrash,
       clock: () => new Date(),
-      timings: { segmentMs: 30_000, backoffMs: () => 10, batchLines: 4, batchMs: 20 },
+      timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 4, batchMs: 20 },
       log: () => {},
       ...over,
     } satisfies TurnDeps;
-    return claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), by: "test" }).then((claimed) => ({
+    return claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "test" }).then((claimed) => ({
       claimed,
       deps: deps as Scenario["deps"],
       marker,
     }));
   }
 
-  /** Reruns a crashed run, as a Render retry or a revive would, until one returns. */
   async function untilReturns(deps: TurnDeps, turn: TurnId): Promise<{ result: TurnResult; runs: number }> {
     for (let run = 1; run <= 20; run++) {
       try {
@@ -120,8 +118,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     throw new Error(`turn ${turn} did not finish in 20 runs`);
   }
 
-  /** The job's events by stream kind and version, and the turn stream's types without the timing-dependent message parts. */
-  async function shape(c: Claimed): Promise<string[]> {
+  async function eventsWithoutMessageParts(c: Claimed): Promise<string[]> {
     const rows = await pg.db
       .select({ stream: schema.events.stream, version: schema.events.streamVersion, type: schema.events.type })
       .from(schema.events)
@@ -138,13 +135,12 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   const spawns = (s: Scenario) => (existsSync(s.marker) ? readFileSync(s.marker, "utf8").trim().split("\n").length : 0);
   const liveSandboxes = async (s: Scenario) => s.deps.sandboxes.listFirstPage({ name: (await loadTurnProgress(pg.db, s.claimed.turn)).sandbox.name });
 
-  /** The reference every crashed run must converge to, run once. */
   const clean = () =>
     (cleanRun ??= scenario().then(async (s) => {
       const before = api.created.length;
       const result = await runTurn(s.deps, s.claimed.turn, "trn-clean");
       return { s, created: api.created.length - before, result };
-    })).then(async (run) => ({ ...run, shape: await shape(run.s.claimed) }));
+    })).then(async (run) => ({ ...run, shape: await eventsWithoutMessageParts(run.s.claimed) }));
 
   test(
     "a clean run stores every line once, moves the stage per report, and dispatches openPr",
@@ -177,13 +173,13 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       "%s, hit %d",
       async (point, k) => {
         const reference = await clean();
-        const crash = crashAt(point, k);
+        const crash = throwOnNthHit(point, k);
         const s = await scenario({ crash: crash.hook });
         const created = api.created.length;
         const { result } = await untilReturns(s.deps, s.claimed.turn);
         if (k === 1) expect(crash.fired(), `${point} was reached`).toBe(true);
         expect(result.outcome).toBe("done");
-        expect(await shape(s.claimed)).toEqual(reference.shape);
+        expect(await eventsWithoutMessageParts(s.claimed)).toEqual(reference.shape);
         expect((await audit(s)).failures).toEqual([]);
         expect(api.created.length - created, "one sandbox created").toBe(1);
         expect(spawns(s), "one agent spawned").toBe(1);
@@ -199,7 +195,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const s = await scenario();
       const [a, b] = await Promise.all([runTurn(s.deps, s.claimed.turn, "trn-zombie"), runTurn(s.deps, s.claimed.turn, "trn-retry")]);
       expect([a.outcome, b.outcome]).toEqual(["done", "done"]);
-      expect(await shape(s.claimed)).toEqual((await clean()).shape);
+      expect(await eventsWithoutMessageParts(s.claimed)).toEqual((await clean()).shape);
       expect((await audit(s)).failures).toEqual([]);
       expect(await liveSandboxes(s)).toHaveLength(1);
       expect(spawns(s)).toBe(1);
@@ -265,7 +261,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     "a retry past the stored deadline stops the turn stopped_deadline; it never gets a fresh deadline",
     async () => {
       let now = Date.now();
-      const crash = crashAt("after-driver-start", 1);
+      const crash = throwOnNthHit("after-driver-start", 1);
       const s = await scenario(
         {
           clock: () => new Date(now),
@@ -308,7 +304,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       expect((await runTurn(s.deps, s.claimed.turn, "trn-drops")).outcome).toBe("done");
       expect(drops).toBeGreaterThan(3);
       expect((await audit(s)).failures).toEqual([]);
-      expect(await shape(s.claimed)).toEqual((await clean()).shape);
+      expect(await eventsWithoutMessageParts(s.claimed)).toEqual((await clean()).shape);
     },
     TIMEOUT,
   );
@@ -320,7 +316,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const created = api.created.length;
       expect((await runTurn(s.deps, s.claimed.turn, "trn-none")).outcome).toBe("failed_start");
       expect(api.created.length).toBe(created);
-      const [turn] = await pg.db.select().from(schema.turns).where(and(eq(schema.turns.id, s.claimed.turn)));
+      const [turn] = await pg.db.select().from(schema.turns).where(eq(schema.turns.id, s.claimed.turn));
       expect(turn).toMatchObject({ state: "failed", outcome: "failed_start" });
     },
     TIMEOUT,

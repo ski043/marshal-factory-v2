@@ -38,7 +38,6 @@ export const jobs = pgTable("jobs", {
   attempt: integer("attempt").notNull(),
 });
 
-/** Projection of the attempt streams. */
 export const attempts = pgTable(
   "attempts",
   {
@@ -54,7 +53,6 @@ export const attempts = pgTable(
   (t) => [primaryKey({ columns: [t.job, t.n] })],
 );
 
-/** Projection of the turn facts on the attempt streams and the session facts on the turn streams. There is no log offset: the cursor is the turn stream's head. */
 export const turns = pgTable(
   "turns",
   {

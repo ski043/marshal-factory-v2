@@ -65,7 +65,6 @@ export function turnCost(prior: number | null, final: number | null): number | n
 }
 
 export const TURN_DEADLINE_MS = 3 * 3_600_000;
-/** How long past the deadline a driver that ignores the stop is given before it is reaped. */
 export const HARD_DEADLINE_GRACE_MS = 2 * 60_000;
 
 export type SandboxSlot = { state: "none"; name: string } | { state: "reserved"; name: string } | { state: "attached"; name: string; sandboxId: SandboxId };
@@ -74,11 +73,9 @@ export type TurnLife = { phase: "pending" } | { phase: "running"; deadline: Date
 
 export const turnStateOf = (life: TurnLife): TurnState => (life.phase === "ended" ? OUTCOMES[life.outcome].state : life.phase);
 
-/** Everything runTurn decides from, folded from attempt:<job>#<n> and turn:<id>. */
 export interface TurnProgress {
   job: { id: JobId; key: string; repo: RepoFullName };
   attempt: AttemptNumber;
-  /** The attempt stream's head: the expectedVersion of the next fact. */
   attemptVersion: number;
   sandbox: SandboxSlot;
   workspace: { path: string; baseSha: string } | null;
@@ -89,7 +86,6 @@ export interface TurnProgress {
     prompt: string;
     model: string | null;
     life: TurnLife;
-    /** The turn stream's head. */
     ingestedSeq: number;
     finished: { stop: StopReason; stoppedBy: string | null } | null;
     sessionCostUsd: number | null;
@@ -109,7 +105,6 @@ export type TurnStep =
   | { kind: "dispatch_pr"; requestSeq: number | null }
   | { kind: "finished"; outcome: TurnOutcome };
 
-/** Pure and total: the same progress always yields the same step, which is what makes every retry converge. */
 export function nextTurnStep(p: TurnProgress): TurnStep {
   const { turn, sandbox } = p;
   if (turn.life.phase === "ended") {

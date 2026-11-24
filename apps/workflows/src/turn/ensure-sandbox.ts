@@ -1,4 +1,4 @@
-import type { SandboxId, SnapshotId, TurnProgress } from "@factory/core";
+import type { SandboxId, TurnProgress } from "@factory/core";
 import { loadTurnProgress, readyBaseSnapshot, recordTurnFact } from "@factory/db";
 import { driverHost } from "@factory/driver/host";
 import type { SandboxStatus } from "@factory/sandbox";
@@ -11,11 +11,6 @@ const IDLE_TIMEOUT_SECONDS = 900;
 
 export type Attach = { kind: "attached"; sandboxId: SandboxId } | { kind: "no_snapshot" };
 
-/**
- * Adopts the sandbox named for the attempt, or creates it from the current base snapshot, then
- * records sandbox.attached. A crash after create is found by name next time. When two runs both
- * created one, the fence picks the winner and the loser terminates its own.
- */
 export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: string): Promise<Attach> {
   const base = await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId);
   if (!base) return { kind: "no_snapshot" };
@@ -35,7 +30,7 @@ export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: strin
     await deps.crash("after-create");
   }
   if (sandbox.status === "creating") await deps.sandboxes.waitUntilRunning(sandbox.id);
-  await recordTurnFact(deps.db, p, { kind: "sandbox_attached", name, sandboxId: sandbox.id, snapshotId: base.snapshotId satisfies SnapshotId });
+  await recordTurnFact(deps.db, p, { kind: "sandbox_attached", name, sandboxId: sandbox.id, snapshotId: base.snapshotId });
   if (created) {
     const now = (await loadTurnProgress(deps.db, p.turn.id)).sandbox;
     if (now.state === "attached" && now.sandboxId !== sandbox.id) {
@@ -46,16 +41,22 @@ export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: strin
   return { kind: "attached", sandboxId: sandbox.id };
 }
 
+const STALE_LOCK_MINUTES = 1;
+
 /**
- * Installs the driver and makes /workspace/<job key> a git checkout owned by the agent user. In
- * scratch mode (no GitHub credential before step 7) that is an empty repo with one commit, whose
- * HEAD is the base. A rerun reuses whatever an earlier run left: the driver hasn't started, so
- * HEAD is still the base.
+ * Shell lines that wait for a lock directory and free it when the script exits. A zombie run and
+ * its retry can prepare one checkout at once, and the command outlives a task that dies.
  */
+const holdLockDir = (lock: string) => [
+  `lock=${q(lock)}`,
+  `until mkdir "$lock" 2>/dev/null; do find "$lock" -maxdepth 0 -mmin +${STALE_LOCK_MINUTES} -exec rmdir {} \\; 2>/dev/null || true; sleep 0.2; done`,
+  `trap 'rmdir "$lock"' EXIT`,
+];
+
 export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId): Promise<{ path: string; baseSha: string }> {
   await driverHost(deps.sandboxes, sandboxId, deps.driver).install();
   const path = `/workspace/${p.job.key}`;
-  const dir = q(`${deps.workspace.root}/${p.job.key}`);
+  const dir = q(`${deps.workspace.rootInSandbox}/${p.job.key}`);
   const { user } = deps.workspace;
   const as = user ? `runuser -u ${q(user)} -- ` : "";
   const git = `${as}git -c user.name=factory -c user.email=factory@localhost`;
@@ -63,11 +64,7 @@ export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxI
     sandboxId,
     [
       "set -e",
-      // A zombie and its retry can prepare at once; git init and the first commit must not interleave.
-      // The command outlives a dead task, so its trap frees the lock; a lock older than a minute is stale.
-      `lock=${q(`${deps.workspace.root}/.${p.job.key}.prepare`)}`,
-      `until mkdir "$lock" 2>/dev/null; do find "$lock" -maxdepth 0 -mmin +1 -exec rmdir {} \\; 2>/dev/null || true; sleep 0.2; done`,
-      `trap 'rmdir "$lock"' EXIT`,
+      ...holdLockDir(`${deps.workspace.rootInSandbox}/.${p.job.key}.prepare`),
       `[ -d ${dir} ] || install -d ${user ? `-o ${q(user)} -g ${q(user)} ` : ""}${dir}`,
       `cd ${dir}`,
       `[ -d .git ] || ${git} init -q -b main`,

@@ -11,10 +11,6 @@ export interface TurnResult {
   outcome: TurnOutcome;
 }
 
-/**
- * Loads the turn's facts, does the one step they call for, and repeats until the turn is
- * finished. A retry, a revived run and a zombie all run this same loop over the same facts.
- */
 export async function runTurn(deps: TurnDeps, turnId: TurnId, runId: string): Promise<TurnResult> {
   for (;;) {
     const progress = await loadTurnProgress(deps.db, turnId);
@@ -27,12 +23,11 @@ export async function runTurn(deps: TurnDeps, turnId: TurnId, runId: string): Pr
       const status = statusOf(error);
       if ((step.kind !== "prepare_workspace" && step.kind !== "start_turn") || (status !== 404 && status !== 410)) throw error;
       deps.log("the sandbox is gone", { turn: turnId, step: step.kind, status });
-      await endTurn(deps, turnId, "failed_sandbox");
+      await endTurnUnlessDecided(deps, turnId, "failed_sandbox");
     }
   }
 }
 
-/** Derived from facts only, so every retry uploads the same bytes. */
 const inputOf = (p: TurnProgress, cwd: string): TurnInputFields => ({
   turn_id: p.turn.id,
   input_id: p.turn.id,
@@ -61,7 +56,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: Exclude<Tu
       const attached = await attachSandbox(deps, p, step.name);
       if (attached.kind === "no_snapshot") {
         deps.log("no base snapshot; run buildBaseSnapshot", { turn: p.turn.id, provisionHash: deps.provisionHash, groupId: deps.groupId });
-        return endTurn(deps, p.turn.id, "failed_start");
+        return endTurnUnlessDecided(deps, p.turn.id, "failed_start");
       }
       await crash("after-attach");
       return;
@@ -86,7 +81,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: Exclude<Tu
       if (end.kind === "finished") return;
       deps.log("the turn ended in the sandbox", { turn: p.turn.id, end });
       if (end.kind === "lost" || end.kind === "hard_deadline") await driverHost(deps.sandboxes, step.sandboxId, deps.driver).reap(p.turn.id);
-      return endTurn(deps, p.turn.id, STREAM_OUTCOMES[end.kind]);
+      return endTurnUnlessDecided(deps, p.turn.id, STREAM_OUTCOMES[end.kind]);
     }
     case "end_turn":
       await crash("after-finished-ingested");
@@ -105,11 +100,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: Exclude<Tu
 const ended = (p: TurnProgress, outcome: TurnOutcome) =>
   ({ kind: "turn_ended", outcome, lastSeq: p.turn.ingestedSeq, costUsd: turnCost(p.turn.priorSessionCostUsd, p.turn.sessionCostUsd) }) as const;
 
-/**
- * Ends a turn for a reason the log can't show. It reloads first: the stream may have stored
- * driver.finished meanwhile, or another run may have ended the turn, and then the loop decides.
- */
-async function endTurn(deps: TurnDeps, turn: TurnId, outcome: TurnOutcome): Promise<void> {
+async function endTurnUnlessDecided(deps: TurnDeps, turn: TurnId, outcome: TurnOutcome): Promise<void> {
   const fresh = await loadTurnProgress(deps.db, turn);
   if (fresh.turn.life.phase === "ended" || fresh.turn.finished) return;
   await recordTurnFact(deps.db, fresh, ended(fresh, outcome));

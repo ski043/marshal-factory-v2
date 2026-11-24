@@ -7,11 +7,6 @@ import { jobs } from "./schema";
 import { insertEvents } from "./store";
 import { jobStream } from "./streams";
 
-/**
- * The only caller of decideStage. The job row is locked for the decision, so two moves on one job
- * decide one after the other. An applied move appends job.stage_changed and a refused one
- * job.stage_refused, each keyed by the move id; a skip appends nothing.
- */
 export async function moveStage(tx: Tx, job: JobId, move: StageMove, source = "factory"): Promise<StageVerdict> {
   const [row] = await tx.select().from(jobs).where(eq(jobs.id, job)).for("update");
   if (!row) throw new Error(`job ${job} was never claimed`);

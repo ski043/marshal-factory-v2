@@ -10,10 +10,8 @@ export interface IngestCtx {
   turn: TurnId;
 }
 
-/** Lines waiting past this abort the exec until the backlog commits, so a database outage can't grow memory without bound. */
-const BACKLOG_MAX = 5_000;
+const MAX_UNCOMMITTED_LINES = 5_000;
 
-/** Effects of one newly inserted turn row, in its append transaction. A move's `at` is the row's database time, never the sandbox clock. */
 async function applyTurnEffect(tx: Tx, ctx: IngestCtx, row: TurnRow): Promise<void> {
   switch (row.event.type) {
     case "stage.reported":
@@ -38,11 +36,6 @@ async function applyTurnEffect(tx: Tx, ctx: IngestCtx, row: TurnRow): Promise<vo
 
 export type IngestStop = { kind: "protocol"; error: LineProtocolError | "gap" } | { kind: "failed"; error: unknown };
 
-/**
- * The follower's per-line sink. Lines are parsed as they arrive and committed in batches, one
- * batch in flight, each in one transaction with the effects of its inserted rows. A line at or
- * below the last one seen is skipped; one past the next is a gap.
- */
 export class TurnIngester {
   private readonly pending: ParsedLine[] = [];
   private seen: number;
@@ -60,7 +53,6 @@ export class TurnIngester {
       crash: CrashHook;
       batchLines: number;
       batchMs: number;
-      /** Called when the exec feeding this should stop: a protocol error, a failed commit, or a backlog. */
       abort: () => void;
     },
   ) {
@@ -93,14 +85,18 @@ export class TurnIngester {
     if (line.seq !== this.seen + 1) return this.halt({ kind: "protocol", error: "gap" });
     this.seen = line.seq;
     this.pending.push(line);
-    if (this.pending.length > BACKLOG_MAX) this.deps.abort();
+    if (this.pending.length > MAX_UNCOMMITTED_LINES) this.deps.abort();
     if (this.pending.length >= this.deps.batchLines) this.kick();
     else this.timer ??= setTimeout(() => this.kick(), this.deps.batchMs);
   }
 
-  /** Commits everything pushed so far, unless a commit failed. Lines before a protocol error still commit. */
+  /** A protocol stop still commits the lines before the bad one; only a failed commit ends committing. */
+  private get commitFailed(): boolean {
+    return this.stopped?.kind === "failed";
+  }
+
   async flush(): Promise<void> {
-    while (this.stopped?.kind !== "failed" && (this.inflight || this.pending.length > 0)) {
+    while (!this.commitFailed && (this.inflight || this.pending.length > 0)) {
       this.kick();
       await this.inflight;
     }
@@ -116,7 +112,7 @@ export class TurnIngester {
   private kick(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
-    if (this.inflight || this.stopped?.kind === "failed" || this.pending.length === 0) return;
+    if (this.inflight || this.commitFailed || this.pending.length === 0) return;
     const batch = this.pending.splice(0, this.deps.batchLines);
     this.inflight = this.commit(batch)
       .catch((error: unknown) => this.halt({ kind: "failed", error }))
@@ -128,15 +124,15 @@ export class TurnIngester {
 
   private async commit(batch: ParsedLine[]): Promise<void> {
     const { db, ctx, crash } = this.deps;
-    const lines = { from: batch[0]!.seq, to: batch.at(-1)!.seq };
+    const range = { from: batch[0]!.seq, to: batch.at(-1)!.seq };
     const rows = await db.transaction(async (tx) => {
       const stored = await appendTurnLines(tx, { job: ctx.job, turn: ctx.turn }, batch);
       for (const row of stored) if (row.inserted) await applyTurnEffect(tx, ctx, row);
-      await crash("ingest-before-commit", lines);
+      await crash("ingest-before-commit", range);
       return stored;
     });
-    this.head = lines.to;
+    this.head = range.to;
     if (rows.some((row) => row.event.type === "driver.finished")) this.terminal = true;
-    await crash("ingest-after-commit", lines);
+    await crash("ingest-after-commit", range);
   }
 }

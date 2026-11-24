@@ -24,7 +24,7 @@ describeDb("TurnIngester on Postgres", () => {
     await database?.drop();
   });
 
-  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo: RepoFullName.parse("acme/web"), by: "test" });
+  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo: RepoFullName.parse("acme/web"), claimedBy: "test" });
 
   function ingester(c: Claimed, { after = 0, crash = noCrash }: { after?: number; crash?: CrashHook } = {}) {
     const aborts: number[] = [];

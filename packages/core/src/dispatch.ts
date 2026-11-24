@@ -11,7 +11,6 @@ export interface TaskStarter {
 
 export type Revive = { kind: "done" } | { kind: "alive" } | { kind: "dispatch"; generation: number };
 
-/** A status this build can't read counts as alive: a second live run costs more than a late revive. */
 export function decideRevive(turn: { state: TurnState; lastDispatch: { generation: number; runId: string } | null }, run: RunStatus | null): Revive {
   if (isTerminalTurn(turn.state)) return { kind: "done" };
   if (turn.lastDispatch && (run === "pending" || run === "running" || run === "unknown")) return { kind: "alive" };

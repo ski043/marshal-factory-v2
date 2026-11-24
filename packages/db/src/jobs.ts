@@ -7,7 +7,6 @@ import { attemptStream, jobStream } from "./streams";
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 
-/** `n` lowercase base32 characters of sha256(input): stable names that fit Render's 64 and the turn id's 200. */
 function digest32(input: string, n: number): string {
   const bytes = createHash("sha256").update(input).digest();
   let out = "";
@@ -28,8 +27,7 @@ export interface JobDraft {
   externalId: string;
   task: string;
   repo: RepoFullName;
-  /** Who claimed it, such as the owner's GitHub login. */
-  by: string;
+  claimedBy: string;
   model?: string | null;
   kind?: TurnKind;
 }
@@ -40,19 +38,18 @@ export interface Claimed {
   turn: TurnId;
 }
 
-/** Claims the job with its first attempt and turn. Every id derives from the draft, so a repeat claims nothing new and returns the same ids. */
 export async function claimJob(db: Db, draft: JobDraft): Promise<Claimed> {
   const job = jobId(draft.source, draft.externalId);
   const attempt = AttemptNumber.parse(1);
   const turn = turnIdOf(job, attempt, 1);
   const title = clip(draft.task.trim().split("\n")[0] || draft.task.trim(), TITLE_MAX);
   await db.transaction(async (tx) => {
-    await append(tx, jobStream(job), [{ type: jobClaimed, source: draft.by, payload: { key: jobKeyOf(job), title, repo: draft.repo }, idempotencyKey: `job-claimed:${job}` }]);
+    await append(tx, jobStream(job), [{ type: jobClaimed, source: draft.claimedBy, payload: { key: jobKeyOf(job), title, repo: draft.repo }, idempotencyKey: `job-claimed:${job}` }]);
     await append(tx, attemptStream(job, attempt), [
-      { type: attemptStarted, source: draft.by, payload: {}, idempotencyKey: `attempt-started:${job}#${attempt}` },
+      { type: attemptStarted, source: draft.claimedBy, payload: {}, idempotencyKey: `attempt-started:${job}#${attempt}` },
       {
         type: turnRequested,
-        source: draft.by,
+        source: draft.claimedBy,
         payload: { turn_id: turn, n: 1, kind: draft.kind ?? "start", prompt: draft.task, model: draft.model ?? null },
         idempotencyKey: `turn-requested:${turn}`,
       },

@@ -10,12 +10,6 @@ const toEvent = (raw: string): TurnEvent => {
   return line.kind === "event" ? line.event : { type: lineRejected.type, payload: { type: line.type, reason: line.reason, detail: line.detail } };
 };
 
-/**
- * Compares the sandbox's events.jsonl with turn:<id> and checks the facts around it: one
- * turn.ended, one job stage move per stage report, one pr.dispatched for a done turn, and the
- * job's stage projection, and that no agent-user process outlives an ended turn. With
- * `terminate`, terminates the attempt's sandbox afterwards.
- */
 export async function auditTurn(deps: { db: Db; sandboxes: SandboxClient; driver: DriverHostOptions }, turn: TurnId, { terminate = false } = {}) {
   const p = await loadTurnProgress(deps.db, turn);
   if (p.sandbox.state !== "attached") throw new Error(`turn ${turn} has no sandbox to audit`);

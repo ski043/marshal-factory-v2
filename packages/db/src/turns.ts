@@ -50,14 +50,12 @@ export class UnknownTurn extends Error {
   }
 }
 
-/** Where a turn lives: its job and attempt. */
 export async function turnHome(db: Queryable, turn: TurnId): Promise<{ job: JobId; attempt: AttemptNumber }> {
   const [row] = await db.select({ job: turns.job, attempt: turns.attempt }).from(turns).where(eq(turns.id, turn));
   if (!row) throw new UnknownTurn(turn);
   return { job: JobId.parse(row.job), attempt: AttemptNumber.parse(row.attempt) };
 }
 
-/** Folds the attempt stream's facts and the turn stream's head into what runTurn decides from. */
 export async function loadTurnProgress(db: Queryable, turn: TurnId): Promise<TurnProgress> {
   const { job, attempt } = await turnHome(db, turn);
   const [jobRow] = await db.select({ key: jobs.key, repo: jobs.repo }).from(jobs).where(eq(jobs.id, job));
@@ -168,12 +166,6 @@ function factEvent(p: TurnProgress, fact: TurnFact): NewEvent {
   }
 }
 
-/**
- * The only writer of turn lifecycle facts. One transaction: the fact on the attempt stream at
- * p.attemptVersion under its derived key, then, only when it was inserted, its effect: a failing
- * turn_ended moves the job to failed. "conflict": another run wrote first, so reload. "already":
- * the fact exists.
- */
 export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): Promise<"recorded" | "already" | "conflict"> {
   const stream = attemptStream(p.job.id, p.attempt);
   try {

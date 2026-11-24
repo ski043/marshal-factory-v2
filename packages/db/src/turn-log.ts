@@ -7,7 +7,6 @@ import { turnStream } from "./streams";
 
 export interface TurnRow {
   seq: number;
-  /** False when this seq was already stored; its effects then ran with the first insert. */
   inserted: boolean;
   createdAt: Date;
   event: TurnEvent;
@@ -24,11 +23,6 @@ export function turnEventOf(row: LogEvent): TurnEvent {
 const toEvent = (line: ParsedLine): TurnEvent =>
   line.kind === "event" ? line.event : { type: lineRejected.type, payload: { type: line.type, reason: line.reason, detail: line.detail } };
 
-/**
- * The only writer of turn:<id>. Line seq is stored at stream version seq under the key
- * turn:<id>#<seq>: a repeated line hits the key and comes back with inserted false, and a skipped
- * line makes the next one a VersionConflict. Lines must be contiguous.
- */
 export async function appendTurnLines(tx: Tx, ctx: { job: JobId; turn: TurnId }, lines: readonly ParsedLine[]): Promise<TurnRow[]> {
   const stream = turnStream(ctx.turn);
   const rows: TurnRow[] = [];

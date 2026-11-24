@@ -16,13 +16,6 @@ export type StreamEnd =
 
 const MIN_SEGMENT_MS = 1_000;
 
-/**
- * Starts the driver (idempotent) and follows its log in bounded segments from the committed head
- * until driver.finished is stored or the sandbox says the turn can't finish. A paused segment
- * reattaches at once and a dropped one after a backoff. Past the deadline it uploads the stop
- * before every segment, and past deadline + grace it gives up. A failed commit throws, so the run
- * retries from the stream head.
- */
 export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<TurnStep, { kind: "follow" }>): Promise<StreamEnd> {
   const host = driverHost(deps.sandboxes, step.sandboxId, deps.driver);
   const turn = p.turn.id;
@@ -86,7 +79,7 @@ export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<
       case "dropped":
         dropped++;
         deps.log("follow segment dropped", { turn, after: ingester.committed, end: end.kind, error: end.kind === "dropped" ? String(end.error) : null, dropped });
-        await sleep(deps.timings.backoffMs(dropped));
+        await sleep(deps.timings.reattachDelayMs(dropped));
     }
   }
 }
