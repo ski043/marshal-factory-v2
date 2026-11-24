@@ -13,7 +13,10 @@ export class LocalSandboxApi {
   readonly root = mkdtempSync(`${tmpdir()}/local-sandbox-`);
   readonly execs: string[] = [];
   readonly uploads: string[] = [];
+  /** Every sandbox create, in order, by id. */
+  readonly created: string[] = [];
   private readonly env = new Map<string, Record<string, string>>();
+  private readonly names = new Map<string, string | null>();
   private readonly children = new Set<ChildProcess>();
   private failExec = 0;
 
@@ -27,16 +30,20 @@ export class LocalSandboxApi {
   async create(input: { name?: string; env?: Record<string, string> }) {
     const id = `sbx-${randomBytes(10).toString("hex")}`;
     this.env.set(id, input.env ?? {});
-    return this.view(id, input.name ?? null);
+    this.names.set(id, input.name ?? null);
+    this.created.push(id);
+    return this.view(id);
   }
 
   async get(sandboxId: string) {
     if (!this.env.has(sandboxId)) throw notFound(`sandbox ${sandboxId}`);
-    return this.view(sandboxId, null);
+    return this.view(sandboxId);
   }
 
-  async list() {
-    return [...this.env.keys()].map((id) => ({ sandbox: this.view(id, null), cursor: id }));
+  /** Every live sandbox is running, so a status filter that leaves out running lists nothing. */
+  async list(input: { status?: string[]; name?: string } = {}) {
+    if (input.status && !input.status.includes("running")) return [];
+    return [...this.env.keys()].filter((id) => input.name === undefined || this.names.get(id) === input.name).map((id) => ({ sandbox: this.view(id), cursor: id }));
   }
 
   async exec(sandboxId: string, command: string, _owner?: undefined, signal?: AbortSignal): Promise<AsyncIterable<ExecEvent>> {
@@ -71,6 +78,7 @@ export class LocalSandboxApi {
 
   async terminate(sandboxId: string) {
     this.env.delete(sandboxId);
+    this.names.delete(sandboxId);
   }
 
   async listGroups() {
@@ -91,8 +99,8 @@ export class LocalSandboxApi {
     rmSync(this.root, { recursive: true, force: true });
   }
 
-  private view(id: string, name: string | null) {
-    return { id, name, sandboxGroupId: LOCAL_GROUP, status: "running" as const, networkPolicy: { type: "allow-all" as const } };
+  private view(id: string) {
+    return { id, name: this.names.get(id) ?? null, sandboxGroupId: LOCAL_GROUP, status: "running" as const, networkPolicy: { type: "allow-all" as const } };
   }
 }
 

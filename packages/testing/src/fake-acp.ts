@@ -14,14 +14,27 @@ export const readAcpFixture = (path: string): AcpRecord[] =>
     .filter(Boolean)
     .map((line) => JSON.parse(line) as AcpRecord);
 
-async function replay(records: AcpRecord[]): Promise<void> {
+/**
+ * Replays the agent's side of a recording. `delayMs` paces the agent's frames, and a
+ * session/cancel answers the open prompt with stopReason cancelled, as Claude does.
+ */
+async function replay(records: AcpRecord[], delayMs: number): Promise<void> {
   const inbox: Record<string, unknown>[] = [];
   let wake: (() => void) | null = null;
   let closed = false;
+  let prompt: unknown = null;
+  let cancelled = false;
+  const send = (frame: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(frame)}\n`);
   const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
   lines.on("line", (line) => {
     if (!line.trim()) return;
-    inbox.push(JSON.parse(line) as Record<string, unknown>);
+    const frame = JSON.parse(line) as Record<string, unknown>;
+    if (frame.method === "session/cancel") {
+      cancelled = true;
+      if (prompt !== null) send({ jsonrpc: "2.0", id: prompt, result: { stopReason: "cancelled" } });
+      return;
+    }
+    inbox.push(frame);
     wake?.();
   });
   lines.on("close", () => {
@@ -38,9 +51,9 @@ async function replay(records: AcpRecord[]): Promise<void> {
 
   const ids = new Map<unknown, unknown>();
   let socket: string | null = null;
-  const send = (frame: Record<string, unknown>) => process.stdout.write(`${JSON.stringify(frame)}\n`);
 
   for (const record of records) {
+    if (cancelled) break;
     const { frame } = record;
     if (record.dir === "out") {
       const live = await next();
@@ -49,8 +62,11 @@ async function replay(records: AcpRecord[]): Promise<void> {
         process.exit(3);
       }
       if (frame.method !== undefined && frame.id !== undefined) ids.set(frame.id, live.id);
+      if (live.method === "session/prompt") prompt = live.id;
       if (live.method === "session/new" || live.method === "session/load") socket = socketOf(live) ?? socket;
     } else if (record.dir === "in") {
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (cancelled) break;
       send(frame.method === undefined && frame.id !== undefined ? { ...frame, id: ids.get(frame.id) ?? frame.id } : frame);
     } else if (socket) {
       await report(socket, frame);
@@ -77,5 +93,5 @@ function report(socket: string, request: Record<string, unknown>): Promise<void>
 if (import.meta.main) {
   const [fixture] = process.argv.slice(2);
   if (!fixture) throw new Error("usage: fake-acp.ts <fixture.jsonl>");
-  await replay(readAcpFixture(fixture));
+  await replay(readAcpFixture(fixture), Number(process.env.FAKE_ACP_DELAY_MS ?? 0));
 }
