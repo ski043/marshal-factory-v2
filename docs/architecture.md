@@ -301,8 +301,6 @@ services:
         generateValue: true
       - key: BETTER_AUTH_SECRET
         generateValue: true
-      - key: BETTER_AUTH_URL       # the public URL; OAuth callbacks go to <it>/api/auth/callback/github
-        value: https://factory-web-a78w.onrender.com
       - key: GITHUB_CLIENT_ID      # the GitHub OAuth app used for sign-in only
         sync: false
       - key: GITHUB_CLIENT_SECRET
@@ -348,6 +346,8 @@ envVarGroups:
 ```
 
 A Blueprint gives the Workflow service a slug with a random suffix (the first deploy got `factory-workflows-6r0b`), so task names are `<slug>/<task>` and the web service reads the slug from the Render API at boot, never from a hardcoded name.
+
+The Blueprint sets no public URL either. Sign-in takes its base URL from `BETTER_AUTH_URL` when it is set (local dev, a custom domain) and otherwise from `RENDER_EXTERNAL_URL`, which Render sets on every web service. GitHub sends the OAuth callback to `<base URL>/api/auth/callback/github`, so each deploy's GitHub OAuth app names its own URL.
 
 The GitHub App is created with the manifest flow from the dashboard's setup checklist, which writes its id and key back through the Render API. That way, a viewer never pastes them by hand.
 

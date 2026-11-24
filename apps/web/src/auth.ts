@@ -5,7 +5,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { db } from "./services";
 
-const REQUIRED = ["BETTER_AUTH_SECRET", "BETTER_AUTH_URL", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"] as const;
+const REQUIRED = ["BETTER_AUTH_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"] as const;
 
 export interface AuthConfig {
   secret: string;
@@ -15,12 +15,14 @@ export interface AuthConfig {
 }
 
 export function authConfig(env: Record<string, string | undefined>): AuthConfig {
-  const missing = REQUIRED.filter((name) => !env[name]);
+  const baseURL = env.BETTER_AUTH_URL || env.RENDER_EXTERNAL_URL;
+  const missing: string[] = REQUIRED.filter((name) => !env[name]);
+  if (!baseURL) missing.push("BETTER_AUTH_URL or RENDER_EXTERNAL_URL");
   if (missing.length > 0) throw new Error(`Sign-in is not configured: set ${missing.join(", ")}.`);
   const value = (name: (typeof REQUIRED)[number]) => env[name] ?? "";
   return {
     secret: value("BETTER_AUTH_SECRET"),
-    baseURL: value("BETTER_AUTH_URL"),
+    baseURL: baseURL ?? "",
     github: { clientId: value("GITHUB_CLIENT_ID"), clientSecret: value("GITHUB_CLIENT_SECRET") },
     ownerLogin: env.FACTORY_OWNER_GITHUB_LOGIN,
   };
