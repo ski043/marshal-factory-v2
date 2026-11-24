@@ -108,6 +108,24 @@ describe("stop", () => {
     expect(logLines(paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "stopped", stopped_by: "deadline", error: "the agent did not stop within 0.3 s of session/cancel" } } });
     await waitFor(() => !running(tool) && !running(agent.pgid), 1_000);
   });
+
+  test("the driver exits promptly after a stop while a report connection sits open and silent", async () => {
+    const { turn, paths } = root.turn(true);
+    const started = StartResult.parse(JSON.parse((await runDriverCommand(root, ["start", turn], blockingAgent(`${paths.dir}/spawned`))).stdout));
+    if (started.kind !== "started") throw new Error(`start: ${started.kind}`);
+    await waitFor(() => existsSync(paths.socket));
+    const previous = process.cwd();
+    process.chdir(dirname(paths.socket));
+    const silent = createConnection({ path: basename(paths.socket) });
+    process.chdir(previous);
+    silent.on("error", () => {});
+    const closed = new Promise((resolve) => silent.once("close", resolve));
+    await new Promise((resolve) => silent.once("connect", resolve));
+
+    writeFileSync(`${paths.control}/0001.json`, JSON.stringify({ type: "stop", control_id: "job-stop-1", reason: "job_stopped" }));
+    await waitFor(() => !running(started.pid), 2_000);
+    await closed;
+  });
 });
 
 describe("LogWriter", () => {

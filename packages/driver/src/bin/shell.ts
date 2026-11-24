@@ -1,6 +1,5 @@
 import { spawn } from "node:child_process";
 import { appendFileSync, chmodSync, chownSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import type { Server } from "node:net";
 import { basename } from "node:path";
 import { type AgentPid, ControlMessage, REPORT_SOCKET_ENV, type ReportReply, type TurnInput, type TurnPaths } from "../protocol";
 import { AcpConnection } from "./acp";
@@ -47,7 +46,7 @@ export async function runDriver(run: DriverRun): Promise<void> {
   let nextReply = 0;
 
   process.chdir(paths.dir);
-  const server: Server = await serveReports(basename(paths.socket), (request, reply) => {
+  const reports = await serveReports(basename(paths.socket), (request, reply) => {
     const replyTo = nextReply++;
     replies.set(replyTo, reply);
     record("report", request);
@@ -145,8 +144,8 @@ export async function runDriver(run: DriverRun): Promise<void> {
   await finished;
   clearInterval(ticker);
   clearInterval(poller);
-  server.close();
   for (const reply of replies.values()) reply({ ok: false, error: "The turn has ended." });
+  await reports.close();
   if (agentPid && !killed && agent.exitCode === null && agent.signalCode === null) await stopAgent(agentPid, TERM_GRACE_MS);
   log.close();
 }
