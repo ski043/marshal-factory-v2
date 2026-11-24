@@ -58,7 +58,6 @@ export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<
   });
   for (let dropped = 0; ; ) {
     const now = deps.clock().getTime();
-    if (now >= hard) return { kind: "hard_deadline" };
     if (now >= step.deadline.getTime()) await host.control(turn, { type: "stop", control_id: DEADLINE_CONTROL_ID, reason: "deadline" });
     const until = now < step.deadline.getTime() ? step.deadline.getTime() : hard;
     const controller = new AbortController() as unknown as { abort(): void; signal: AbortSignal };
@@ -82,10 +81,12 @@ export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<
       case "gone":
         return { kind: "sandbox_gone" };
       case "paused":
+        if (now >= hard) return { kind: "hard_deadline" };
         dropped = 0;
         continue;
       case "finished":
       case "dropped":
+        if (now >= hard) return { kind: "hard_deadline" };
         dropped++;
         deps.log("follow segment dropped", { turn, after: ingester.committed, end: end.kind, error: end.kind === "dropped" ? String(end.error) : null, dropped });
         await sleep(deps.timings.reattachDelayMs(dropped));

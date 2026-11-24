@@ -1,5 +1,5 @@
 import { RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskStarter, type TurnId } from "@factory/core";
-import { type Claimed, claimJob, createDatabase, type Database, loadTurnProgress, markBaseSnapshotReady, readStream, recordBuilderSandbox, reserveBaseSnapshotBuild, schema } from "@factory/db";
+import { type Claimed, claimJob, createDatabase, type Database, loadTurnProgress, markBaseSnapshotReady, readStream, recordBuilderSandbox, reserveBaseSnapshotBuild, schema, turnHead } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
 import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox";
@@ -385,6 +385,46 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         { agentDelayMs: 50, sandboxApi: vanishing as unknown as SandboxApi },
       );
       expect(await runTurn(s.deps, s.claimed.turn, "trn-vanished")).toEqual({ turnId: s.claimed.turn, outcome: "failed_sandbox" });
+    },
+    TIMEOUT,
+  );
+
+  const logOf = (s: Scenario) => `${api.root}/factory/turns/${s.claimed.turn}/events.jsonl`;
+  async function untilDriverFinished(s: Scenario) {
+    for (let i = 0; i < 400; i++) {
+      if (existsSync(logOf(s)) && readFileSync(logOf(s), "utf8").includes('"type":"driver.finished"')) return;
+      await Bun.sleep(25);
+    }
+    throw new Error("the driver did not finish");
+  }
+
+  test(
+    "a run revived past the hard deadline after its driver finished ingests the whole log and ends with the driver's outcome",
+    async () => {
+      let now = Date.now();
+      const s = await scenario({ clock: () => new Date(now), crash: throwOnNthHit("after-driver-start", 1).hook });
+      await expect(runTurn(s.deps, s.claimed.turn, "trn-first")).rejects.toBeInstanceOf(Crash);
+      await untilDriverFinished(s);
+      now += 4 * 3_600_000;
+      expect((await untilReturns(s.deps, s.claimed.turn)).result.outcome).toBe("done");
+      expect((await audit(s)).failures).toEqual([]);
+      expect(await eventsWithoutMessageParts(s.claimed)).toEqual((await clean()).shape);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a run revived past the hard deadline while its driver still runs ingests what it wrote and ends stopped_deadline with the driver gone",
+    async () => {
+      let now = Date.now();
+      const s = await scenario({ clock: () => new Date(now), crash: throwOnNthHit("after-driver-start", 1).hook }, { agentDelayMs: 2_000 });
+      await expect(runTurn(s.deps, s.claimed.turn, "trn-first")).rejects.toBeInstanceOf(Crash);
+      now += 4 * 3_600_000;
+      expect((await untilReturns(s.deps, s.claimed.turn)).result.outcome).toBe("stopped_deadline");
+      expect(await turnHead(pg.db, s.claimed.turn), "the lines written so far were ingested").toBeGreaterThan(0);
+      const { pid } = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/owner.json`, "utf8")) as { pid: number };
+      expect(() => process.kill(pid, 0), "the driver is gone").toThrow();
+      expect((await audit(s)).failures).toEqual([]);
     },
     TIMEOUT,
   );
