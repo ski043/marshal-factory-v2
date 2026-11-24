@@ -8,7 +8,6 @@ export type SignInDecision = { kind: "allow"; role: Role } | { kind: "refuse"; r
 
 export type SignInInput = {
   githubLogin: string;
-  /** The configured owner's GitHub login; undefined or blank when none is set. */
   ownerLogin: string | undefined;
 };
 
@@ -19,8 +18,6 @@ export function decideSignIn({ githubLogin, ownerLogin }: SignInInput): SignInDe
   if (githubLogin.toLowerCase() === owner.toLowerCase()) return { kind: "allow", role: "owner" };
   return { kind: "refuse", refusal: { reason: "not_invited", githubLogin } };
 }
-
-export const REFUSAL_REASONS = ["not_invited", "owner_not_configured"] as const satisfies readonly SignInRefusal["reason"][];
 
 export function describeRefusal(refusal: SignInRefusal): string {
   switch (refusal.reason) {
