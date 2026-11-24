@@ -273,7 +273,7 @@ export const sandboxAttached = defineEvent("attempt", "sandbox.attached", 1, z.s
 export const workspacePrepared = defineEvent("attempt", "workspace.prepared", 1, z.strictObject({ path: z.string().max(300), base_sha: z.string().regex(/^[0-9a-f]{40}$/), mode: z.enum(["scratch", "clone"]) }));
 export const turnStarted     = defineEvent("attempt", "turn.started", 1, z.strictObject({ turn_id: TurnId, run_id: id, sandbox_id: SandboxId, deadline: z.iso.datetime({ offset: true }) }));
 export const turnEnded       = defineEvent("attempt", "turn.ended", 1, z.strictObject({ turn_id: TurnId, outcome: TurnOutcome, last_seq: count, cost_usd: z.number().nonnegative().nullable() }));
-export const prDispatched    = defineEvent("attempt", "pr.dispatched", 1, z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive(), run_id: id }));
+export const prDispatched    = defineEvent("attempt", "pr.dispatched", 1, z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: id }));
 export const prOpened        = defineEvent("attempt", "pr.opened", 1, z.strictObject({ turn_id: TurnId, number: z.number().int().positive(), url: z.url(), head_sha: z.string().regex(/^[0-9a-f]{40}$/) })); // step 7
 ```
 
@@ -564,7 +564,7 @@ export type TurnProgress = {
     sessionCostUsd: number | null;              // last agent.usage of this turn
     priorSessionCostUsd: number | null;         // last ended turn on the same session (null in Phase 1)
     outcome: TurnOutcome | null;
-    prRequestSeq: number | null;                // last pr.requested of this turn
+    prRequestSeq: number | null;                // last pr.requested of this turn (title and body for the PR; not a gate)
     prDispatched: boolean;
   };
 };
@@ -576,7 +576,7 @@ export type TurnStep =
   | { kind: "start_turn"; sandboxId: SandboxId }
   | { kind: "follow"; sandboxId: SandboxId; after: number; deadline: Date }
   | { kind: "end_turn"; outcome: TurnOutcome }
-  | { kind: "dispatch_pr"; requestSeq: number }
+  | { kind: "dispatch_pr"; requestSeq: number | null }
   | { kind: "finished"; outcome: TurnOutcome };
 
 /** Pure and total. The same progress always yields the same step, which is what makes every retry converge. */
@@ -587,7 +587,7 @@ The rows are checked in order, and the first match wins:
 
 | Progress | Step |
 |---|---|
-| `turn.state` terminal, outcome `done`, `prRequestSeq` set, not `prDispatched` | `dispatch_pr` |
+| `turn.state` terminal, outcome `done`, not `prDispatched` | `dispatch_pr(prRequestSeq)` |
 | `turn.state` terminal | `finished` |
 | `finished` set | `end_turn(outcomeOf(finished))` |
 | sandbox `none` | `reserve_sandbox` |
@@ -607,7 +607,7 @@ export type TurnFact =
   | { kind: "workspace_prepared"; path: string; baseSha: string; mode: "scratch" | "clone" }
   | { kind: "turn_started"; runId: string; sandboxId: SandboxId; deadline: Date }
   | { kind: "turn_ended"; outcome: TurnOutcome; lastSeq: number; costUsd: number | null }
-  | { kind: "pr_dispatched"; requestSeq: number; runId: string };
+  | { kind: "pr_dispatched"; requestSeq: number | null; runId: string };
 
 /**
  * The only writer of turn lifecycle facts. One transaction: append to attempt:<job>#<n> with
@@ -819,13 +819,13 @@ The pool setting `idle_in_transaction_session_timeout = 30 s` protects the xmin 
 
 ### 6. The step 7 seam
 
-**When.** The PR is dispatched after `turn.ended` with outcome `done`, and only if the turn has a `pr.requested`. It is not dispatched on the `pr.requested` line itself, because the agent often keeps working after asking. A tree that is quiet at turn end needs no lock.
+**When.** `openPr` is dispatched after every `turn.ended` with outcome `done` (operator decision, 2026-11-24). A `pr.requested` is not required: it only supplies the title and body. `openPr` collects the change set first. A non-empty diff opens or updates the PR. An empty diff opens nothing and moves the job to `waiting` (`inferred:waiting:<turn>`), so the owner sees a turn that ended without work. It is not dispatched on the `pr.requested` line itself, because the agent often keeps working after asking. A tree that is quiet at turn end needs no lock.
 
 **What.** The input is ids only. `openPr` reads everything else from facts, so nothing the agent wrote decides the repo, branch or base (§9).
 
 ```ts
 // apps/workflows/src/pr/open-pr.ts
-export const OpenPrInput = z.strictObject({ job: JobId, attempt: AttemptNumber, turn_id: TurnId, request_seq: z.number().int().positive() });
+export const OpenPrInput = z.strictObject({ job: JobId, attempt: AttemptNumber, turn_id: TurnId, request_seq: z.number().int().positive().nullable() });
 
 // packages/db/src/turns.ts
 export interface PrHandoff {
@@ -834,7 +834,7 @@ export interface PrHandoff {
   base: { branch: string; sha: string };       // default branch (config, "main" in Phase 1); attempts.base_sha
   head: { branch: string };                    // attemptBranch(job.key, attempt), never the agent's
   sandboxId: SandboxId; workspace: string;     // attempts
-  title: string; body: string;                 // the pr.requested row at request_seq, clipped
+  title: string; body: string;                 // the pr.requested row at request_seq, clipped; with no request, the job title and a body naming the turn
 }
 export async function loadPrHandoff(db: Queryable, input: OpenPrInput): Promise<PrHandoff>;
 
@@ -854,7 +854,7 @@ export interface PullRequests {
 
 1. If `pr.opened` for the turn exists, return.
 2. Otherwise run `loadPrHandoff`, then `host.changes(base.sha, limits)` (written to a file and downloaded).
-3. Run `openOrUpdate`. It finds the PR by the deterministic head branch, so a repeat after a deploy (where the startTask dedupe doesn't apply) updates the PR instead of opening a second one.
+3. If the change set is empty, `moveStage(waiting)` with the `inferred` cause (`inferred:waiting:<turn>`) and return. Otherwise run `openOrUpdate`. It finds the PR by the deterministic head branch, so a repeat after a deploy (where the startTask dedupe doesn't apply) updates the PR instead of opening a second one.
 4. Append `pr.opened` (key `pr-opened:<turn>`) and `moveStage(pr)` with the existing `inferred` cause (`inferred:pr:<turn>`).
 
 The GitHub App token exists on the Workflow side only. The sandbox never holds a write credential, and the driver can't ask for one.
@@ -1176,7 +1176,7 @@ Each test names the defect it catches. Postgres tests use `packages/testing`'s d
 
 | Unit | Test | Defect caught |
 |---|---|---|
-| `core/nextTurnStep` | one case per table row, plus adjacent pairs (`reserved` with `pending`, `attached` with `running` past the deadline, terminal `done` with `pr.requested` and dispatched) | a retry choosing a step that repeats a side effect |
+| `core/nextTurnStep` | one case per table row, plus adjacent pairs (`reserved` with `pending`, `attached` with `running` past the deadline, terminal `done` without `pr.requested` (still `dispatch_pr`), terminal `done` and dispatched) | a retry choosing a step that repeats a side effect |
 | `core/decideRevive` | terminal → done; run `running` → alive; run `failed` or `canceled` → generation + 1; no dispatch → generation 1 | a revive starting a duplicate live run, or never resuming |
 | `db/store` | `append` returns `inserted: false` for a repeated key and `true` otherwise. `append` on `turn:` throws and names `appendTurnLines`. A spec on the wrong stream kind throws | effects running twice; a second turn-stream writer |
 | | a listener gets one `events` notify (the job id) for a committed 50-row batch and none for a rolled-back one | dashboards waking on events that don't exist |
@@ -1238,12 +1238,12 @@ Deviations from `docs/architecture.md` to reconcile there in the unit that build
 
 - Does Render retry a task attempt whose process was `SIGKILL`ed? This is unmeasured. Step 5 measures it with `FACTORY_CRASH_AT`. Until then the default is "maybe": correctness never depends on it, and `reviveTurn` provides liveness either way.
 - What happens to a running task attempt when the workflows service deploys: does it continue, get killed and retried, or get killed silently? The cheapest experiment is in step 5: deploy while `smokeTurn` runs. The default is a single long run plus revive. Switch to hops (Alternatives) only if deploys kill runs without a retry.
-- Should a `done` start turn without `pr.requested` still open a PR from whatever diff exists, or move the job to `waiting`? The default is neither: the stage stays where the agent's reports left it, the timeline shows the turn ended, and the Phase 1 prompt tells the agent to call `request_pr`.
-- `turn_failed` widens `STAGE_TRANSITIONS` (working stages → `failed`). Is that acceptable, or should failed turns reuse `watchdog`? The default is `turn_failed`.
+- **Settled (operator, 2026-11-24):** a `done` turn with a non-empty diff opens a PR even without `request_pr`. An empty diff moves the job to `waiting`.
+- **Settled (operator, 2026-11-24):** a dead driver, and every other failing outcome, moves the job with the new `turn_failed` cause (working stages → `failed`). `watchdog` stays for the reconcile cron.
 - If `link(2)` misbehaves on the sandbox filesystem, the claim falls back to `open(O_EXCL)` with the record written afterwards, and readers retry a partial parse. Step 4's live check exercises the claim race on the real filesystem.
-- Is an empty diff at `openPr` a `failed` or a `waiting` job? This is step 7's call. The default is `waiting` with a `driver.notice`-style note on the timeline.
+- **Settled (operator, 2026-11-24):** an empty diff at `openPr` moves the job to `waiting`.
 - Suspended-agent API failures: if a sandbox freezes mid-request (no task and no revive for more than 25 minutes), Claude Code's request may fail after the resume. Is "the turn may end `failed_agent` after a long outage" acceptable for Phase 1?
-- The coalesced timeline moves in about 1 s steps. Is that an acceptable demo experience, or should the `live` delta channel come in step 6? It is additive: a new line kind that isn't stored, plus one NOTIFY channel.
+- **Settled (operator, 2026-11-24):** the timeline uses coalesced message parts of about 1 s. There is no live token channel in Phase 1. It stays additive later: a new line kind that isn't stored, plus one NOTIFY channel.
 
 ## Next implementation step
 
