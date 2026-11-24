@@ -41,6 +41,10 @@ services:
         sync: false
       - key: FACTORY_OWNER_GITHUB_LOGIN
         sync: false
+      - key: RENDER_API_KEY
+        sync: false
+      - key: FACTORY_DEMO_REPO
+        value: ski043/marshal-factory-demo
 
   - type: workflow
     name: factory-workflows

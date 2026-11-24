@@ -25,6 +25,36 @@ const SANDBOX_SIDE =
   "The driver bundles run inside the untrusted sandbox: they may not import @factory/db or @factory/sandbox, which hold the factory's credentials and clients.";
 const HOST_SIDE = "packages/driver/src/host.ts runs on the Workflow side: it speaks to the driver only through the commands in ./protocol, never by importing ./bin.";
 
+const WEB_WRITES =
+  "apps/web writes events only through claimJob, dispatchTurn and reviveTurn: append, appendTurnLines, recordTurnFact and moveStage belong to the Workflow side.";
+const ACTION_GATE = "A server action is a public endpoint: its first statement must be `await requireOwner()`.";
+
+const isOwnerCheck = (statement) => {
+  const expression = statement?.type === "VariableDeclaration" ? statement.declarations[0]?.init : statement?.type === "ExpressionStatement" ? statement.expression : null;
+  return expression?.type === "AwaitExpression" && expression.argument.type === "CallExpression" && expression.argument.callee.name === "requireOwner";
+};
+
+/** Every exported function of a "use server" module calls requireOwner() before anything else. */
+const actionsRequireOwner = {
+  meta: { type: "problem", schema: [] },
+  create(context) {
+    const program = context.sourceCode.ast;
+    if (!program.body.some((node) => node.type === "ExpressionStatement" && node.directive === "use server")) return {};
+    const check = (fn, node) => {
+      if (fn.type !== "FunctionDeclaration" && fn.type !== "FunctionExpression" && fn.type !== "ArrowFunctionExpression") return;
+      if (fn.body.type !== "BlockStatement" || !isOwnerCheck(fn.body.body[0])) context.report({ node, message: ACTION_GATE });
+    };
+    return {
+      "ExportNamedDeclaration > FunctionDeclaration"(node) {
+        check(node, node);
+      },
+      "ExportNamedDeclaration > VariableDeclaration > VariableDeclarator"(node) {
+        if (node.init) check(node.init, node);
+      },
+    };
+  },
+};
+
 const ONE_GATE = "Pages and server actions learn who is signed in from requireOwner() in apps/web/src/owner.ts, which re-checks the owner on every request.";
 
 export default defineConfig([
@@ -51,5 +81,18 @@ export default defineConfig([
     files: ["apps/web/src/**/*.{ts,tsx}"],
     ignores: ["apps/web/src/auth.ts", "apps/web/src/**/*.test.ts"],
     rules: { "no-restricted-syntax": ["error", { selector: "MemberExpression[property.name='getSession']", message: ONE_GATE }] },
+  },
+  {
+    files: ["apps/web/src/**/*.{ts,tsx}"],
+    ignores: ["apps/web/src/**/*.test.ts"],
+    rules: {
+      "no-restricted-imports": ["error", { paths: [{ name: "@factory/db", importNames: ["append", "appendTurnLines", "recordTurnFact", "moveStage"], message: WEB_WRITES }] }],
+    },
+  },
+  {
+    files: ["apps/web/src/**/*.{ts,tsx}"],
+    ignores: ["apps/web/src/**/*.test.ts", "apps/web/src/app/sign-in/**"],
+    plugins: { factory: { rules: { "actions-require-owner": actionsRequireOwner } } },
+    rules: { "factory/actions-require-owner": "error" },
   },
 ]);

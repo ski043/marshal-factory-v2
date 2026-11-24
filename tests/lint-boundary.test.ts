@@ -68,3 +68,34 @@ describe("packages/driver boundaries", () => {
     expect(await coreErrors('import { turnPaths } from "./protocol";\nimport { SandboxClient } from "@factory/sandbox";\nexport const x = [turnPaths, SandboxClient];', "packages/driver/src/host.ts")).toEqual([]);
   });
 });
+
+describe("apps/web write boundary", () => {
+  test.each(["append", "appendTurnLines", "recordTurnFact", "moveStage"])("refuses importing %p from @factory/db", async (name) => {
+    expect(await coreErrors(`import { ${name} } from "@factory/db";\nexport const x = ${name};`, "apps/web/src/jobs/probe.ts")).toEqual(["no-restricted-imports"]);
+  });
+
+  test("allows the read and dispatch paths", async () => {
+    expect(await coreErrors('import { claimJob, readJobFeed, reviveTurn } from "@factory/db";\nexport const x = [claimJob, readJobFeed, reviveTurn];', "apps/web/src/jobs/probe.ts")).toEqual([]);
+  });
+});
+
+describe("server actions check the owner first", () => {
+  const actionErrors = async (code: string) => {
+    const [result] = await eslint.lintText(code, { filePath: "apps/web/src/jobs/probe.ts" });
+    return (result?.messages ?? []).map((m) => m.ruleId);
+  };
+  const gate = 'import { requireOwner } from "../owner";\n';
+
+  test.each([
+    ['"use server";\nexport async function act() { return 1; }'],
+    [`"use server";\n${gate}export async function act(form: FormData) { const x = form.get("a"); await requireOwner(); return x; }`],
+    [`"use server";\n${gate}export const act = async () => { return requireOwner(); };`],
+  ])("refuses an action that does not start with await requireOwner(): %p", async (code) => {
+    expect(await actionErrors(code)).toContain("factory/actions-require-owner");
+  });
+
+  test("allows an action that starts with it, and ignores modules that are not server actions", async () => {
+    expect(await actionErrors(`"use server";\n${gate}export async function act() { const owner = await requireOwner(); return owner; }`)).toEqual([]);
+    expect(await actionErrors("export async function helper() { return 1; }")).toEqual([]);
+  });
+});
