@@ -7,13 +7,14 @@ import { describeDb, FAKE_ACP_AGENT, freshDatabase, LocalSandboxApi, type TestDa
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { and, asc, eq } from "drizzle-orm";
 import { auditTurn } from "../ops/audit";
 import { CRASH_POINTS, type CrashHook, type CrashPoint, noCrash } from "./crash";
 import type { TurnDeps } from "./deps";
 import { runTurn, type TurnResult } from "./run-turn";
 
-const REPO_ROOT = new URL("../../../../", import.meta.url).pathname;
+const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
 const GROUP = SandboxGroupId.parse("sbg-local000000000000000");
 const TIMEOUT = 60_000;
