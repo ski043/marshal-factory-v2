@@ -110,7 +110,7 @@ Metrics are a filter: a feature request that moves none of these waits.
 **Team and auth**
 
 - Better Auth with GitHub OAuth and passkeys.
-- Roles: **owner** and **member**. The first sign-in after deploy becomes the owner, and the owner invites members.
+- Roles: **owner** and **member**. The deployer names the owner's GitHub login at deploy (`FACTORY_OWNER_GITHUB_LOGIN`). That account's first sign-in binds the owner to its GitHub id, so a different account that later takes over the login is refused. The owner invites members.
 - An activity log records who filed, answered, steered, took over, merged, retried or changed settings.
 
 **Notifications**
@@ -140,7 +140,7 @@ Metrics are a filter: a feature request that moves none of these waits.
 ### 5.1 Deploy and set up (owner)
 
 1. Click **Deploy to Render** in the README. Render creates the Web Service, Workflow service, Postgres, Key Value and Cron Job, and generates the factory's encryption and session secrets.
-2. Open the dashboard and sign in with GitHub. The first sign-in is the owner. Add a passkey.
+2. Open the dashboard and sign in with GitHub as the owner login set at deploy. Add a passkey.
 3. The setup checklist walks through:
    - creating the GitHub App (manifest flow, one click)
    - connecting at least one provider (API key or subscription login)
@@ -237,7 +237,7 @@ Priority: **P0** is required for V2, **P1** should ship with V2, and **P2** is n
 
 ### 6.7 Team, auth and secrets
 
-- **P0** Better Auth with GitHub OAuth and passkeys. Sign-up is closed except by invite, apart from the first owner.
+- **P0** Better Auth with GitHub OAuth and passkeys. Sign-up is closed except by invite, apart from the owner login set at deploy.
 - **P0** Roles:
   - **Owner:** everything.
   - **Member:** file, answer, steer, take over, approve merges, retry.
