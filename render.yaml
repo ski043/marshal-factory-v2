@@ -3,6 +3,7 @@ databases:
     region: oregon
     plan: basic-256mb
     postgresMajorVersion: "17"
+    ipAllowList: []
 
 services:
   - type: keyvalue
