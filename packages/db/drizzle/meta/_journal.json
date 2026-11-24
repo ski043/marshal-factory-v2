@@ -29,6 +29,13 @@
       "when": 1795522537833,
       "tag": "0003_owner_binding",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1795526957987,
+      "tag": "0004_base_snapshots",
+      "breakpoints": true
     }
   ]
 }
