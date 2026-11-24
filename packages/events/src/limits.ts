@@ -10,7 +10,7 @@ export const MODEL_MAX = 100;
 /** `n`, or one less when cutting at `n` would split a surrogate pair. */
 export const codePointCut = (s: string, n: number) => {
   const high = s.charCodeAt(n - 1);
-  return n < s.length && high >= 0xd800 && high <= 0xdbff ? n - 1 : n;
+  return high >= 0xd800 && high <= 0xdbff ? n - 1 : n;
 };
 
 /** The zod `.max()`s count the same UTF-16 units. */

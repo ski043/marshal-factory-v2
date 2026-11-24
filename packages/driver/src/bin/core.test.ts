@@ -308,6 +308,14 @@ describe("driverStep message coalescing", () => {
     expect(texts.join("")).toBe(`${"x".repeat(3_999)}😀${"y".repeat(10)}${"z".repeat(3_995)}😀 done`);
     expect(texts.filter((t) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(t))).toEqual([]);
   });
+
+  test("a buffer that fills to exactly MESSAGE_PART_MAX on an emoji's first half keeps the emoji whole", () => {
+    const h = new Harness().prompting();
+    h.feed(chunk(`${"x".repeat(3_999)}\ud83d`), chunk("\ude00 done"), { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    const texts = h.events.flatMap((e) => (e.type === "agent.message" ? [e.payload.text] : []));
+    expect(texts.join("")).toBe(`${"x".repeat(3_999)}😀 done`);
+    expect(texts.filter((t) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(t))).toEqual([]);
+  });
 });
 
 describe("driverStep tools", () => {
