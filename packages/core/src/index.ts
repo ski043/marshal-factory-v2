@@ -1,5 +1,6 @@
 export * from "./assessment";
 export * from "./branch";
+export * from "./dispatch";
 export * from "./evidence";
 export * from "./globs";
 export * from "./ids";

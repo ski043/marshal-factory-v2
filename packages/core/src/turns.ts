@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
 
 export const TURN_KINDS = ["start", "answer", "steer", "ci_fix", "conflict", "changes", "nudge", "handback"] as const;
 export const TurnKind = z.enum(TURN_KINDS);
@@ -61,4 +62,64 @@ export function turnCost(prior: number | null, final: number | null): number | n
   if (final === null) return null;
   if (prior === null || final < prior) return final;
   return Math.round((final - prior) * 1e9) / 1e9;
+}
+
+export const TURN_DEADLINE_MS = 3 * 3_600_000;
+/** How long past the deadline a driver that ignores the stop is given before it is reaped. */
+export const HARD_DEADLINE_GRACE_MS = 2 * 60_000;
+
+export type SandboxSlot = { state: "none"; name: string } | { state: "reserved"; name: string } | { state: "attached"; name: string; sandboxId: SandboxId };
+
+export type TurnLife = { phase: "pending" } | { phase: "running"; deadline: Date } | { phase: "ended"; outcome: TurnOutcome };
+
+export const turnStateOf = (life: TurnLife): TurnState => (life.phase === "ended" ? OUTCOMES[life.outcome].state : life.phase);
+
+/** Everything runTurn decides from, folded from attempt:<job>#<n> and turn:<id>. */
+export interface TurnProgress {
+  job: { id: JobId; key: string; repo: RepoFullName };
+  attempt: AttemptNumber;
+  /** The attempt stream's head: the expectedVersion of the next fact. */
+  attemptVersion: number;
+  sandbox: SandboxSlot;
+  workspace: { path: string; baseSha: string } | null;
+  turn: {
+    id: TurnId;
+    n: number;
+    kind: TurnKind;
+    prompt: string;
+    model: string | null;
+    life: TurnLife;
+    /** The turn stream's head. */
+    ingestedSeq: number;
+    finished: { stop: StopReason; stoppedBy: string | null } | null;
+    sessionCostUsd: number | null;
+    priorSessionCostUsd: number | null;
+    prRequestSeq: number | null;
+    prDispatched: boolean;
+  };
+}
+
+export type TurnStep =
+  | { kind: "reserve_sandbox"; name: string }
+  | { kind: "attach_sandbox"; name: string }
+  | { kind: "prepare_workspace"; sandboxId: SandboxId }
+  | { kind: "start_turn"; sandboxId: SandboxId }
+  | { kind: "follow"; sandboxId: SandboxId; after: number; deadline: Date }
+  | { kind: "end_turn"; outcome: TurnOutcome }
+  | { kind: "dispatch_pr"; requestSeq: number | null }
+  | { kind: "finished"; outcome: TurnOutcome };
+
+/** Pure and total: the same progress always yields the same step, which is what makes every retry converge. */
+export function nextTurnStep(p: TurnProgress): TurnStep {
+  const { turn, sandbox } = p;
+  if (turn.life.phase === "ended") {
+    const { outcome } = turn.life;
+    return outcome === "done" && !turn.prDispatched ? { kind: "dispatch_pr", requestSeq: turn.prRequestSeq } : { kind: "finished", outcome };
+  }
+  if (turn.finished) return { kind: "end_turn", outcome: outcomeOf(turn.finished) };
+  if (sandbox.state === "none") return { kind: "reserve_sandbox", name: sandbox.name };
+  if (sandbox.state === "reserved") return { kind: "attach_sandbox", name: sandbox.name };
+  if (!p.workspace) return { kind: "prepare_workspace", sandboxId: sandbox.sandboxId };
+  if (turn.life.phase === "pending") return { kind: "start_turn", sandboxId: sandbox.sandboxId };
+  return { kind: "follow", sandboxId: sandbox.sandboxId, after: turn.ingestedSeq, deadline: turn.life.deadline };
 }
