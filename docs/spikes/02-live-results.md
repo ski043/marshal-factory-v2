@@ -252,6 +252,59 @@ Extra probes on r5: `http://github.com` (listed host, plain HTTP) gave `000` (bl
 
 ---
 
+## S6 (step 5): The turn task on the deployed Workflow service
+
+**Questions.** Does Render retry a task attempt whose process was `SIGKILL`ed? What happens to a run cancelled with `DELETE /task-runs/{id}`, and to a running attempt when the Workflow service deploys? In each case, does the turn still end with every driver line stored exactly once?
+
+**What ran.** Branch `phase-1-turn` at `9653581` (on `phase-1-driver` at `2bc08d3`), deployed to `factory-web` and `factory-workflows` on 2026-11-24. Each check started `smokeTurn` through `POST /v1/task-runs`, watched the `runTurn` run with `GET /v1/task-runs/{id}`, and ended with `auditTurn(turn, { terminate: true })`. The audit downloads `events.jsonl` from the sandbox and checks that the file's seqs 1..N equal the stream's versions 1..N line for line (type and payload), that each key `turn:<id>#<seq>` appears once, that the attempt holds one `turn.ended` and one `pr.dispatched`, that every `stage.reported` has one `job.stage_changed`, that the `jobs` and `turns` projections match, and that `ps -u runner` in the sandbox is empty. The model was Haiku. The script is `scratchpad/live.py` in the session (not committed). Times are UTC from the run records and the Workflow service's logs.
+
+**Raw observation.**
+
+```
+check 1, normal turn          runTurn trn-09t4gdc2rfba1vrg000993qlg  1 attempt  16:13:33.5 → 16:13:53.7 (20.2 s)
+  audit pass   29 lines in file and stream, reports 6 investigating, 11 implementing, 20 verifying → 3 job.stage_changed
+               one turn.ended done, one pr.dispatched, jobs.stage verifying, ps -u runner empty, cost $0.0038
+
+check 2, self-SIGKILL         runTurn trn-09t4gdc2rflaqnrhg00f9rtpg  crashAt ingest-after-commit@seq20
+  16:14:18.1  step follow, head 0
+  16:14:27.8  crashAt: SIGKILL after committing lines 20..20
+  16:14:32.1  attempt 1 failed "Task exited with non-zero exit code"; attempt 2 starts 16:14:32.1 (retries 1)
+  16:14:37.9  attempt 2: step follow, head 20
+  16:14:38.5  step end_turn, head 25; then dispatch_pr; run completed 16:14:38.9
+  audit pass   25 lines, one turn.ended, one pr.dispatched, ps -u runner empty, cost $0.0030
+  (the same check on 79a7688, before the driver rebase: kill 16:01:58.8 after lines 19..21, attempt 2 at 16:02:01.8,
+   follow from head 21 at 16:02:07.7, audit pass, 29 lines)
+
+check 3, cancelled run        runTurn trn-09t4gdc2rg6es1gv0008j8drg  (a turn with a 60 s foreground command)
+  16:15:25.3  step follow, head 0
+  ~16:15:53   DELETE /task-runs/{id} → status canceled, completedAt 16:15:52.9, retries 0, no further attempt
+  16:15:56.1  reviveTurn → { dispatched: 2 }, runTurn trn-09t4gdc2rgfa1vrg000993qpg
+  16:15:58.4  generation 2: step follow, head 8
+  16:16:39.2  step end_turn, head 25; run completed 16:16:39.6
+  audit pass   25 lines, facts turn.dispatched ×2, turn.started ×1, turn.ended ×1, pr.dispatched ×1, ps -u runner empty
+
+check 4, deploy mid-turn      runTurn trn-09t4gdc2rjlito53g00fdtatg  (a 3-minute foreground command)
+  16:22:46.7  attempt 1 starts
+  16:23:10    POST /workflowversions → wfv-dc2rjrjncjis73dq9uu0 (same commit)
+  16:23:55    version ready; the run stays running on attempt 1
+  16:26:04.8  run completed on attempt 1, retries 0, 2 min 9 s after the new version was ready
+  audit pass   29 lines, one turn.ended, one pr.dispatched, ps -u runner empty
+  (a shorter turn, trn-09t4gdc2rii21vrg000993qr0, ran through a deploy the same way: version ready 16:21:33, run completed 16:21:42.5)
+```
+
+**Answers.**
+- (a) A `SIGKILL`ed attempt: **Render retries it.** The failed attempt was recorded 3 to 4.3 s after the kill, and the next attempt started at once, not after the configured `waitDurationMs` of 5 s. The new process logged its first step 5.8 s later, so the turn resumed about 10 s after the kill, from the stream head the killed attempt had committed. Two runs, both retried.
+- (b) A cancelled run: **canceled within a second, never retried.** The detached driver kept writing while no task ran. `reviveTurn` dispatched generation 2, which followed from head 8 and finished the turn.
+- (c) A deploy during a running attempt: **the attempt keeps running on its old code to the end.** No kill, no retry, no new attempt. Observed for 2 min 9 s after the new version was ready, in one run. Whether Render ever drains or kills an old-version attempt (for example near its 4 h timeout) is not measured.
+- (d) In all four checks the audit passed: every driver line was stored exactly once, with one `turn.ended`, one `pr.dispatched`, and one stage move per report.
+- (e) `ps -u runner` was empty in every audited sandbox. The audit ran 1 to 2 minutes after `driver.finished`, so this shows no agent process outlived the turn, not the state at the instant `driver.finished` was written. No turn in these checks ended by a driver stop or a driver crash; the killed and cancelled processes were Workflow tasks, and their drivers finished normally.
+
+**Design consequence.** Liveness after a crash comes from Render's own retry, and correctness never depended on it. A cancelled run needs `reviveTurn`, which the job page's Resume button calls in step 6. A deploy does not interrupt a turn, so one long run per turn stays (the hops alternative is not needed). A turn that started before a deploy finishes on the old code.
+
+**Cost.** 8 turns across both deploys (the four checks, check 4's second run, the first round of checks 1 and 2 on `79a7688`, and one turn whose cancel never reached Render because of a script bug, which ran to `done` and passed its audit): 8 job sandboxes, 15.5 sandbox-minutes in all, including the minutes between a turn's end and its audit. Anthropic: 8 Haiku turns, $0.0252 as reported by the adapter. Every sandbox was terminated by its audit, and a list of non-terminated sandboxes afterwards was empty.
+
+---
+
 ## Resources and cleanup
 
 All created resources are in `resources.json`: 7 sandboxes (of the 8 allowed; at most 3 alive at once), 1 snapshot, 0 images, and 1 workflow service from the S4 rerun. That service (`wfl-dc2lgb68bjmc7382lrrg`) was deleted right after the rerun (DELETE 204), and a list then returned no workflows. The branch `spike/workflows` can now be deleted with `git push origin --delete spike/workflows`.

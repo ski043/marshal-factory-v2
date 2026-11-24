@@ -11,11 +11,11 @@ From Render's Sandboxes and Workflows docs (public beta, checked 2026-11-23):
 | Sandboxes accept **no inbound connections** (no ports, URLs, SSH or tunnels) | Nothing connects into a sandbox. All control goes through `exec` and the file transfer API, started by our services |
 | `exec` streams stdout/stderr and an exit code. There is **no stdin and no PTY** | The agent can't be driven over stdio from outside. An in-sandbox **driver** owns the agent's stdio (§6) |
 | A command keeps running when the `exec` client disconnects, and keeps the sandbox awake past its idle timeout (measured: [spike 02](spikes/02-live-results.md)) | A crashed Workflow task can reattach to a running turn by following its log file |
-| Background processes don't keep a sandbox awake. Suspension freezes them, and they resume on the next exec (measured) | The driver runs in the foreground of an `exec` the Workflow task holds for the whole turn |
+| Background processes don't keep a sandbox awake. Suspension freezes them, and they resume on the next exec (measured) | The driver runs detached, and the Workflow task holds a `follow` exec on its log in 10-minute segments, which keeps the sandbox awake while the turn runs |
 | Auto-suspend when idle (default 15 min). Files survive. Resumable for 30 days | Waiting jobs cost nothing. Session state on disk survives |
 | Runtime and filesystem snapshots | Warm image per repo = a filesystem snapshot, restored per job |
 | Egress allowlist (≤ 100 hosts, HTTPS only when set) | Every host a harness or recipe needs must be listed |
-| Workflow tasks: up to 24 h per attempt, automatic retries, **no pause or signal primitive** | One Workflow run per agent turn. "Waiting for a human" is the absence of a run, not a run that blocks |
+| Workflow tasks: up to 24 h per attempt, automatic retries, **no pause or signal primitive**. A `SIGKILL`ed attempt is retried about 4 s later; a cancelled run is not; a deploy leaves a running attempt on its old code to the end (measured, step 5) | One Workflow run per agent turn. "Waiting for a human" is the absence of a run, not a run that blocks. `reviveTurn` starts the next run generation for a turn whose run is gone |
 | Env vars in a sandbox are readable by any code in it | Only model credentials and the repo's own check secrets go in. GitHub write access and the DB never do |
 
 ## 2. Components
@@ -84,7 +84,7 @@ The main tables only. Column-level detail lives in `packages/db/schema.ts`. Ids 
 | `connection_leases` | One running job per subscription login | `connection_id` (pk part), `slot`, `job_id` |
 | `jobs` | One per ticket (V1 shape) | `id` = `source:external_id`, `key`, `source`, `title`, `description`, `repo`, `writeback`, `source_state`, `stage`, `stage_at`, `stage_event_id`, `attempt`, `harness`, `model`, `connection_id`, `question`, `pr_url`, `pr_head`, `merge_assessment`, `merge_decision`, `takeover_by`, `takeover_at`, `stop`, `archived_at` |
 | `attempts` | One per attempt of a job | `job_id`, `n`, `branch`, `sandbox_id`, `session_id`, `previous_failure`, `note`, `started_at`, `ended_at`, `outcome` |
-| `turns` | One per agent turn | `id`, `attempt_id`, `n`, `kind` (`start`, `answer`, `steer`, `ci_fix`, `conflict`, `changes`, `nudge`, `handback`), `input` (message), `state` (`pending`, `running`, `done`, `cancelled`, `failed`), `workflow_run_id`, `log_offset`, `usage`, `cost_usd` |
+| `turns` | One per agent turn | `id`, `attempt_id`, `n`, `kind` (`start`, `answer`, `steer`, `ci_fix`, `conflict`, `changes`, `nudge`, `handback`), `input` (message), `state` (`pending`, `running`, `done`, `cancelled`, `failed`), `run_id`, `generation`, `deadline`, `session_id`, `session_cost_usd`, `outcome`, `last_seq`, `cost_usd`. There is no log offset: the read cursor is the head of the `turn:<id>` stream |
 | `events` | Append-only per-job event log | `id` (deterministic), `job_id`, `turn_id`, `at`, `type`, `payload`. Unique on `id`, so duplicates are skipped |
 | `inbox_items` | What needs a human | `job_id`, `kind`, `state`, `resolved_by`, `resolved_at` |
 | `outbox` | External writes still to be done | `id` (deterministic), `target` (`github`, `linear` or `slack`), `op`, `payload`, `state`, `attempts`, `next_at`, `result` |
@@ -105,9 +105,11 @@ Tasks are small, single-purpose, and safe to retry. Each one starts by loading t
 
 | Task | Triggered by | Does |
 |---|---|---|
-| `claimJob(draft)` | webhook, dashboard form, reconcile poll | Insert-or-ignore the job, create attempt 1, `announceClaim` through the outbox, enqueue `runTurn(start)` |
-| `ensureSandbox(attemptId)` | called by `runTurn` | Resume the attempt's sandbox, or create one from the repo's warm snapshot. Store `sandbox_id` **before** create (with a reservation id) so a crash can never leave one we don't know about. Apply the network policy (re-applied after a restore). Write credentials and the job manifest |
+| `claimJob(draft)` (a `packages/db` function, not a task) | webhook, dashboard form, reconcile poll | Insert-or-ignore the job, create attempt 1 and its first turn, with every id derived from the draft. The caller then runs `dispatchTurn`, which starts `runTurn` under the key `runTurn:<turn>:<generation>`. `announceClaim` through the outbox comes later |
+| `attachSandbox` and `prepareWorkspace` (steps of `runTurn`, not tasks) | `runTurn` | Record the attempt's deterministic sandbox name **before** create, so a crash can never leave one we can't find: the next run lists by name and adopts it. Create from the base snapshot (later the repo's warm snapshot) with the job's allow-list. When two runs both create one, the fenced `sandbox.attached` picks the winner and the loser terminates its own. Then install the driver and prepare the checkout |
 | `runTurn(turnId)` | claim, answer, steer, CI failure, conflict, review, nudge, handback | See §5.2 |
+| `reviveTurn(turnId)` | the job page's Resume button (step 6), by hand, later the reconcile cron | If the turn is not terminal and its last run is gone (failed or cancelled), dispatch the next generation. Safe to call any time |
+| `smokeTurn`, `auditTurn` | live checks | Claim a dashboard job for a prompt and dispatch it; compare a turn's sandbox log with its stream and its facts |
 | `openPr(attemptId, request)` | the agent's `request_pr` tool event | Collect a bounded candidate tree from the sandbox (`collect-changes.sh`), write it with the Git Data API on the deterministic branch (refusing to overwrite human commits), open or update the PR, record `pr_url` and `pr_head`. Adopted from Render's template |
 | `prLoop(jobId)` | PR opened or updated, check events, review events | Work out the merge decision (`core`). Either merge, hand to a human (Inbox), enqueue a `ci_fix`/`conflict`/`changes` turn, or wait for the next event |
 | `merge(jobId, via)` | `prLoop` (auto) or a human approval | Re-check the hard limits at the current head, merge, record in `merges`, start the post-merge watch |
@@ -123,23 +125,21 @@ Tasks are small, single-purpose, and safe to retry. Each one starts by loading t
 ### 5.2 One agent turn
 
 ```
-runTurn(turnId)
-  1. load turn; if state ∈ {done, cancelled} → return (retry no-op)
-  2. ensureSandbox(attempt)
-  3. if turn.state = pending:
-        upload /factory/turns/<n>/input.json   (message, kind, session hint)
-        mark turn running (with workflow_run_id)
-  4. exec: driver start <turn>     (idempotent: one detached driver per turn, ever, claimed with link(2))
-     exec: driver follow <turn> --after <seq> --max-ms 600000, in 10-minute segments
-        stdout = the turn's complete log lines after seq, until driver.finished, lost or the segment ends
-  5. for each event: normalize → insert into events (dedupe by id) → publish to KV → apply effects
-        (stage report → decideStage; question → inbox + outbox; request_pr → enqueue openPr; usage → turn.usage as the delta of the session's cumulative cost)
-        advance turn.log_offset in batches
-  6. on turn end: mark done/failed with stop reason; enqueue whatever comes next
-        (nothing if waiting; prLoop if a PR exists; nudge timers are handled by reconcile)
+runTurn(turnId)                       loop: load the facts, nextTurnStep (pure, core), do one step, record one fact
+  reserve_sandbox    sandbox.reserved { name }                      before create
+  attach_sandbox     adopt by name or create; sandbox.attached { sandbox_id }
+  prepare_workspace  install the driver; scratch or cloned checkout; workspace.prepared { base_sha }
+  start_turn         upload input.json; turn.started { deadline = now + 3 h }
+  follow             exec: driver start <turn>   (idempotent: one detached driver per turn, ever, claimed with link(2))
+                     exec: driver follow <turn> --after <stream head> --max-ms 600000, in 10-minute segments
+                     each line seq → turn:<id> at version seq, key turn:<id>#<seq>, batched per transaction,
+                     with the stage effects of the rows inserted (stage report → moveStage → decideStage, at the row's DB time)
+  end_turn           turn.ended { outcome, last_seq, cost_usd }; a failing outcome moves the job to failed (turn_failed)
+  dispatch_pr        a done turn: startTask openPr under key openPr:<turn>, then pr.dispatched
+  finished           return
 ```
 
-The driver runs detached and writes every event as a numbered line of `/opt/factory/turns/<turn>/events.jsonl`; `follow` is a separate, pure viewer. The log file is the source of truth, and `exec` is only a way to watch it. That's what makes reattaching after a crash cheap and exact (measured in the step 4 live check: an aborted follow and a reattach from the last printed seq gave seq 1..N with no gap and no duplicate).
+The driver runs detached and writes every event as a numbered line of `/opt/factory/turns/<turn>/events.jsonl`; `follow` is a separate, pure viewer. The log file is the source of truth, and `exec` is only a way to watch it. That's what makes reattaching after a crash cheap and exact (measured in the step 4 live check: an aborted follow and a reattach from the last printed seq gave seq 1..N with no gap and no duplicate). The turn stream's head is the only cursor, so a retried, revived or zombie run resumes from the database, never from the sandbox. Step 5 measured it on Render: a run `SIGKILL`ed right after committing seq 20 was retried and resumed from head 20, a cancelled run was revived from head 8, and in both the stream equalled the log line for line ([spike 02, S6](spikes/02-live-results.md)).
 
 ### 5.3 Waiting, answers and steering
 

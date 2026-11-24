@@ -868,7 +868,7 @@ The GitHub App itself:
 
 ### 7. Kill matrix
 
-**Task-side crash points.** These are named in `apps/workflows/src/turn/crash.ts`. The list is the matrix. Production uses a no-op. Tests throw at the k-th hit. A test deploy sets `FACTORY_CRASH_AT=<point>[@seq<N>]` to self-`SIGKILL` once.
+**Task-side crash points.** These are named in `apps/workflows/src/turn/crash.ts`. The list is the matrix. Production uses a no-op. Tests throw at the k-th hit. A live check passes `crashAt: "<point>[@seq<N>]"` to `smokeTurn`, which hands it to the one `runTurn` run it dispatches, and that run self-`SIGKILL`s at the point. `parseSelfKill` accepts only `ingest-after-commit@seq<N>`, which fires in the one batch that commits seq N, and the points a run reaches once; a retry reaches the others again with the same arguments and would die again. See the step 5 reconciliation.
 
 | Point | State left behind | The next run (retry, revive or zombie) | Invariant |
 |---|---|---|---|
@@ -1079,8 +1079,8 @@ Each unit is one PR. Each ends in a check against the real platform, not a proxy
 
 **Live check** on the deployed Workflow service. Everything that needs the DB runs as a task, started through the Render API from the laptop.
 
-1. Set `FACTORY_CRASH_AT=ingest-after-commit@seq20` on the service and deploy.
-2. Start `smokeTurn("create hello.txt containing hi, report implementing, then request_pr")`. It returns `{ job, turn }`.
+1. (Built instead: no service env. The crash spec is an argument of the one run, below.)
+2. Start `smokeTurn({ prompt, model: "haiku", crashAt: "ingest-after-commit@seq20" })`. It returns `{ job, attempt, turn, runId }`.
 3. Watch `getTaskRun` for `runTurn`. The first attempt dies by `SIGKILL` right after the commit that moves the head past seq 20. **Record whether Render starts another attempt.** If it doesn't, start `reviveTurn(turn)` and check that generation 2 runs.
 4. When the turn ends, start `auditTurn(turn)`. It downloads `events.jsonl` and compares it to the stream. Expect:
    - file seqs `1..N` equal to stream versions `1..N`;
@@ -1250,7 +1250,38 @@ Acceptance source for every row: the step 4 owner, checked by the unit's tests a
 | Fixtures `claude-0.110.1-*.jsonl` | `claude-0.110.1-turn.acp.jsonl` (raw frames plus `report` records), `claude-0.110.1-turn.events.jsonl` (that turn's live log), `claude-0.110.1-lost.events.jsonl` (the killed turn) | The reducer test replays the frames and must reproduce the live log; `FakeAcpAgent` replays them for the host tests |
 | Open question: does `link(2)` misbehave on the sandbox filesystem? | Settled: two concurrent `start`s on Render gave exactly one `started` and one `running` with the same pid, and one driver process | Live check, 2026-11-24 |
 
-Deviations from `docs/architecture.md` to reconcile there in the unit that builds them. Step 4 reconciled §3 (packages), §5.2 (the driver half of step 4 and the paragraph after it), §6.1, §6.2 and §7 (no live channel); the rest belong to step 5:
+### Step 5 (Workflow turn task, ingest, kill and retry)
+
+Acceptance source for every row: the step 5 owner, checked by the unit's tests (`packages/core/src/turn-step.test.ts`, `packages/db/src/{store,turns}.test.ts`, `apps/workflows/src/turn/{ingest,run-turn}.test.ts`) and the live checks of 2026-11-24 ([spike 02, S6](spikes/02-live-results.md)). Each row keeps the §4 invariants: the stream head is the only cursor, one writer per stream or fact, and effects only for inserted rows.
+
+| Contract | Built | Why |
+|---|---|---|
+| `nextTurnStep(p, now)`; `turn.state`, `deadline` and `outcome` as separate fields | `nextTurnStep(p)`. `turn.life` is `{ phase: "pending" } \| { phase: "running"; deadline } \| { phase: "ended"; outcome }`, and `turnStateOf(life)` derives `TurnState` | No row of the table reads the clock: the deadline decides inside `streamTurn`. The union makes "running without a deadline" and "ended without an outcome" unrepresentable |
+| `FACTORY_CRASH_AT` service env, self-kill "once" | A second `runTurn` argument `{ crashAt }`, passed only by `smokeTurn` through `dispatchTurn(…, { ops })`. `parseSelfKill` accepts only `ingest-after-commit@seq<N>` and the points a run reaches once, and `selfKillAt` fires at the ingest point only for the batch whose seq range holds N | A service env would kill every run on the service until another deploy, and "once" would need memory across a `SIGKILL`. The batch that holds seq N commits once, so a retry or a revive passes the point alive. A retry reaches `after-prepare`, `after-input`, `ingest-before-commit` (rolled back) and `after-finished-ingested` again, so those are refused |
+| `dispatchTurn(db, tasks, turn, generation?)`; `reviveTurn` returns `{ dispatched }` | `dispatchTurn(db, tasks, turn, { generation, ops })`; `reviveTurn` returns `{ dispatched, runId }` | `ops` carries the argument above; the run id lets a caller watch the revived run |
+| Migration `0005_turns` | `0007_turns` | Step 3 took 0005 and 0006 |
+| `insertEvents` dedupes by key through `on conflict do nothing` | A keyed insert runs in a savepoint. A keyed insert that loses its race on the `(stream, stream_version)` index, rather than on the key, returns the winner's row | Measured: two concurrent `claimJob`s failed with `VersionConflict`, because Postgres checks the arbiter index before the insert and the other unique index after it. The same race exists between a zombie and its retry ingesting one line |
+| `append` refuses turn streams | `append` also refuses the lifecycle facts (`sandbox.*`, `workspace.prepared`, `turn.started`, `turn.ended`, `pr.dispatched`: "written only by recordTurnFact") and `job.stage_changed` / `job.stage_refused` ("written only by moveStage") | The single writers are enforced at runtime, not by convention; `insertEvents` stays internal to `packages/db` |
+| Stage keys `stage:<move_id>`, `stage-refused:<move_id>` | `stage:<job>:<move_id>`, `stage-refused:<job>:<move_id>` | Idempotency keys are global and a move id is unique only within its job |
+| Ingest retries a batch 3 times on a job-stream `VersionConflict` | No retry: any failed commit stops the ingester, `streamTurn` throws, and the run retries from the stream head | `moveStage` holds the job row `FOR UPDATE` while it reads the job stream's head, so that conflict can't happen |
+| A protocol error ends the turn `failed_protocol` | Lines before the bad line still commit before the turn ends, so `last_seq` covers every good line | The good lines are part of the turn |
+| `prepare_workspace`: reuse an existing `.git` | The prepare script also takes a lock directory (stale after a minute) | Measured in the zombie test: two runs preparing one checkout at once failed `git init` ("File exists"), and two first commits would give two base shas |
+| Adopt, then `waitUntilRunning` | `waitUntilRunning` only when the sandbox is `creating` | Polling never resumes a suspended sandbox; the next exec does |
+| `DriverHost` with `install`, `putInput`, `start`, `follow`, `control`, `reap` | Adds `readLog(turn)` | `auditTurn` needs the whole file, and buffered exec keeps only 256 KiB |
+| Workspace `/workspace/<name>` | `/workspace/<job key>`. `TurnDeps.workspace` names the sandbox's root and the agent user; tests move both | The driver already remaps `/workspace` with `FACTORY_WORKSPACE_ROOT` in tests |
+| `turn.requested.prompt` holds the prompt | It holds the owner's task text; `turnPrompt(kind, task)` is applied when `input.json` is built | The factory preamble is code, not a fact; a retry before `turn.started` uploads the current build's preamble, which is what the driver will run |
+| `render.yaml`: `FACTORY_DEMO_REPO` on the workflows service | Not added; `smokeTurn` defaults to the demo repo and takes `repo`. The workflow slug comes from `FACTORY_WORKFLOW_SLUG` or a lookup of the service named `factory-workflows` | Step 5 has no other reader. The deployed service also lacked `&& bun run build:driver` in its build command (it was not synced to `render.yaml`); step 5 set it through the API |
+| `auditTurn` compares the log and the stream | It also checks one stage move per report, one `turn.ended`, one `pr.dispatched`, the `jobs` and `turns` projections, and that `ps -u runner` is empty once the turn has ended | The audit is the live checks' proof |
+| `pr.opened` | Not added | Step 7 |
+
+Guard breaks run once for this unit (each reverted at once):
+
+- Without the per-line key, the re-ingest test fails: line 5 again is a `VersionConflict`, so a reattach would wedge the turn.
+- Without the version fence, the gap test fails: a skipped line resolves instead of rejecting.
+- Without "effects only for inserted rows", no test fails, because `moveStage`'s per-move key turns a replayed move into a no-op. With that key also removed, the re-ingest test fails with two extra `job.stage_changed` rows. The two guards back each other up.
+- Without the single-writer check in `append`, the store test fails: `append(turn.ended)` reaches the projection instead of being refused.
+
+Deviations from `docs/architecture.md` to reconcile there in the unit that builds them. Step 4 reconciled §3 (packages), §5.2 (the driver half of step 4 and the paragraph after it), §6.1, §6.2 and §7 (no live channel). Step 5 reconciled §1, §4 (`turns` has no log offset), §5.1 (`claimJob`, `attachSandbox` and `prepareWorkspace` are functions; `reviveTurn` and the ops tasks are added) and §5.2 (the step loop). The list as it stood:
 
 - §1 and §5.2: the driver is detached, and the held exec is a pure viewer in 10-minute segments (`start` and `follow` replace `turn --from`).
 - §4: there is no `turns.log_offset`. The cursor is the turn stream head.
@@ -1262,8 +1293,9 @@ Deviations from `docs/architecture.md` to reconcile there in the unit that build
 
 ## Open questions and risks
 
-- Does Render retry a task attempt whose process was `SIGKILL`ed? This is unmeasured. Step 5 measures it with `FACTORY_CRASH_AT`. Until then the default is "maybe": correctness never depends on it, and `reviveTurn` provides liveness either way.
-- What happens to a running task attempt when the workflows service deploys: does it continue, get killed and retried, or get killed silently? The cheapest experiment is in step 5: deploy while `smokeTurn` runs. The default is a single long run plus revive. Switch to hops (Alternatives) only if deploys kill runs without a retry.
+- **Settled (step 5 live check, 2026-11-24):** Render retries a task attempt whose process was `SIGKILL`ed. The next attempt starts 3 to 4 s after the kill and resumes the turn from the stream head about 10 s after it. Correctness never depended on it; `reviveTurn` covers a run that is gone for any other reason. ([spike 02, S6](spikes/02-live-results.md))
+- **Settled (step 5 live check):** a run cancelled with `DELETE /task-runs/{id}` is not retried. `reviveTurn` resumes it as the next generation from the stream head.
+- **Settled (step 5 live check), with one observation:** a deploy leaves a running attempt on its old code to the end (2 min 9 s after the new version was ready, no kill, no retry). One long run per turn stays; hops are not needed. Unmeasured: whether Render drains old-version attempts near their timeout.
 - **Settled (operator, 2026-11-24):** a `done` turn with a non-empty diff opens a PR even without `request_pr`. An empty diff moves the job to `waiting`.
 - **Settled (operator, 2026-11-24):** a dead driver, and every other failing outcome, moves the job with the new `turn_failed` cause (working stages → `failed`). `watchdog` stays for the reconcile cron.
 - **Settled (step 4 live check):** `link(2)` claims work on the sandbox filesystem: two concurrent `start`s gave one `started` and one `running` with the same pid.
