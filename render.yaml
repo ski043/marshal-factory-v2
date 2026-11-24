@@ -1,0 +1,48 @@
+databases:
+  - name: factory-db
+    region: oregon
+    plan: basic-256mb
+    postgresMajorVersion: "17"
+
+services:
+  - type: keyvalue
+    name: factory-kv
+    region: oregon
+    plan: free
+    ipAllowList: []
+
+  - type: web
+    name: factory-web
+    runtime: node
+    region: oregon
+    plan: starter
+    buildCommand: bun install --frozen-lockfile && bun run build:web
+    preDeployCommand: bun run db:migrate
+    startCommand: bun run start:web
+    healthCheckPath: /api/health
+    envVars:
+      - key: BUN_VERSION
+        value: 1.4.5
+      - key: DATABASE_URL
+        fromDatabase:
+          name: factory-db
+          property: connectionString
+      - key: KV_URL
+        fromService:
+          type: keyvalue
+          name: factory-kv
+          property: connectionString
+
+  - type: workflow
+    name: factory-workflows
+    runtime: node
+    region: oregon
+    buildCommand: bun install --frozen-lockfile
+    startCommand: bun apps/workflows/src/index.ts
+    envVars:
+      - key: BUN_VERSION
+        value: 1.4.5
+      - key: DATABASE_URL
+        fromDatabase:
+          name: factory-db
+          property: connectionString
