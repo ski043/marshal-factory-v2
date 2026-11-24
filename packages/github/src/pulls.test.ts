@@ -98,8 +98,8 @@ test("a branch whose head this factory did not record is refused before anything
 
 test.each([
   ["a collaborator", {}],
-  ["a collaborator claiming the App's bot as author and committer", { as: { name: "marshal-factory-test[bot]", email: "9000001+marshal-factory-test[bot]@users.noreply.github.com" } }],
-  ["GitHub's web editor, signed by GitHub for a collaborator", { web: true }],
+  ["a collaborator claiming the App's bot as author and committer", { claimedAs: { name: "marshal-factory-test[bot]", email: "9000001+marshal-factory-test[bot]@users.noreply.github.com" } }],
+  ["GitHub's web editor, signed by GitHub for a collaborator", { viaWebEditor: true }],
 ] as const)("a commit by %s that carries the change set's own digest trailer is refused as head_unknown", async (_who, options) => {
   const set = changes([{ path: "README.md", mode: "100644", contentBase64: b64("HELLO\n") }]);
   const forged = github.pushAsHuman(repo, "factory/FAC-5", { "README.md": "HELLO\n" }, { ...options, message: `Say hello louder\n\nFactory-Changes: ${changeSetDigest(set)}` });

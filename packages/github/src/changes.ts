@@ -26,12 +26,7 @@ export type ChangeSet = z.infer<typeof ChangeSet>;
 
 const WORKFLOWS = ".github/workflows";
 
-/** Case-folded because refusing a near-miss path costs nothing, while letting a real one through ends in GitHub's rejection. */
-export const workflowPaths = (set: ChangeSet) =>
-  set.files.map((file) => file.path).filter((path) => {
-    const folded = path.toLowerCase();
-    return folded === WORKFLOWS || folded.startsWith(`${WORKFLOWS}/`);
-  });
+export const workflowPaths = (set: ChangeSet) => set.files.map((file) => file.path).filter((path) => path === WORKFLOWS || path.startsWith(`${WORKFLOWS}/`));
 
 export const blobSha = (content: Buffer) =>
   createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");

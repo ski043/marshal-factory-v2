@@ -29,7 +29,7 @@ class Refusal extends Error {
 export class FakeGitHub {
   readonly appId = "424242";
   readonly slug = "marshal-factory-test";
-  readonly bot: Person = { name: "marshal-factory-test[bot]", email: "9000001+marshal-factory-test[bot]@users.noreply.github.com" };
+  readonly bot: Person = { name: `${this.slug}[bot]`, email: `9000001+${this.slug}[bot]@users.noreply.github.com` };
   readonly privateKey: string;
   private readonly publicKey: KeyObject;
   readonly calls: { method: string; path: string }[] = [];
@@ -80,22 +80,18 @@ export class FakeGitHub {
     return sha;
   }
 
-  /**
-   * A collaborator's commit. `as` sets the author and committer it claims; `web` makes it the way
-   * GitHub's web editor does, committed and signed by GitHub for the signed-in human.
-   */
-  pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>, options: { message?: string; as?: Person; web?: boolean } = {}): string {
+  pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>, options: { message?: string; claimedAs?: Person; viaWebEditor?: boolean } = {}): string {
     const parent = this.refs.get(`${repo}#${branch}`) ?? this.refs.get(`${repo}#main`) ?? "";
     const tree = new Map(this.trees.get(this.commits.get(parent)?.tree ?? ""));
     for (const [path, file] of Object.entries(files)) tree.set(path, this.storeFile(file));
-    const author = options.as ?? HUMAN;
+    const author = options.claimedAs ?? HUMAN;
     const sha = this.storeCommit({
       tree: this.storeTree(tree),
       parents: [parent],
       message: options.message ?? "a human commit",
       author,
-      committer: options.web ? WEB_FLOW : author,
-      signer: options.web ? "web-flow" : null,
+      committer: options.viaWebEditor ? WEB_FLOW : author,
+      signer: options.viaWebEditor ? "web-flow" : null,
     });
     this.refs.set(`${repo}#${branch}`, sha);
     return sha;
