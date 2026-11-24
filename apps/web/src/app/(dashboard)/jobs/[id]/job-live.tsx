@@ -16,6 +16,8 @@ import { TimelineRow } from "./timeline-row";
 
 const RESUME_CHECK_MS = 15_000;
 
+const STATUS_TEXT: Record<FeedStatus, string> = { connecting: "Connecting", live: "Live", reconnecting: "Reconnecting", signed_out: "Signed out" };
+
 function TurnStatus({ turn }: { turn: TurnSummary | null }) {
   if (!turn) return null;
   const live = !isTerminalTurn(turn.state);
@@ -32,7 +34,7 @@ function Connection({ status }: { status: FeedStatus }) {
   return (
     <span className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
       <span className={cn("size-1.5 rounded-full transition-colors", status === "live" ? "bg-success" : "bg-muted-foreground/40")} />
-      {status === "live" ? "Live" : status === "connecting" ? "Connecting" : "Reconnecting"}
+      {STATUS_TEXT[status]}
     </span>
   );
 }

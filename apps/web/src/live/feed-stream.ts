@@ -6,9 +6,10 @@ export interface FeedTiming {
   rereadAfterWakeMs: readonly number[];
   keepaliveMs: number;
   retryMs: number;
+  ownerCheckMs: number;
 }
 
-export const FEED_TIMING: FeedTiming = { pollMs: 5_000, rereadAfterWakeMs: [250, 500, 1_000], keepaliveMs: 15_000, retryMs: 2_000 };
+export const FEED_TIMING: FeedTiming = { pollMs: 5_000, rereadAfterWakeMs: [250, 500, 1_000], keepaliveMs: 15_000, retryMs: 2_000, ownerCheckMs: 15_000 };
 export const FEED_PAGE = 500;
 
 export interface FeedSource {

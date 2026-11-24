@@ -1,5 +1,5 @@
 import { formatCursor, JOB_START, jobId, RepoFullName } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, createDatabase, type Database, type FeedEvent, readJobFeed } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, createDatabase, type Database, type FeedEvent, readJobFeed, schema } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
@@ -238,6 +238,54 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
       const response = await streamJob(new Request(`http://factory.test/api/jobs/x/stream`, { headers: { cookie: own } }), c.job, ownerChanged);
       expect(response.status).toBe(401);
       ({ cookie } = await signIn(auth(), OCTOCAT));
+    });
+
+    async function closes(next: ReturnType<typeof frames>, withinMs: number): Promise<number> {
+      const started = Date.now();
+      for (;;) {
+        try {
+          if ((await next(withinMs)) === "timeout") return Infinity;
+        } catch {
+          return Date.now() - started;
+        }
+      }
+    }
+
+    test("an open stream closes within the owner check interval after its session is deleted", async () => {
+      const c = await claim();
+      const { cookie: own } = await signIn(auth(), OCTOCAT);
+      const { response, abort } = open(c, { headers: { cookie: own }, timing: { ...FEED_TIMING, ownerCheckMs: 200 } });
+      const next = frames(await response);
+      await drain(next, 3);
+      expect(await nextEvent(next, 300), "still open while the session lives").toBe("timeout");
+      try {
+        await db.db.delete(schema.sessions);
+        expect(await closes(next, 1_000)).toBeLessThan(400);
+        const again = await streamJob(new Request(`http://factory.test/api/jobs/x/stream`, { headers: { cookie: own } }), c.job, deps());
+        expect(again.status, "and its reconnect gets a 401").toBe(401);
+      } finally {
+        abort.abort();
+        ({ cookie } = await signIn(auth(), OCTOCAT));
+      }
+    });
+
+    test("an open stream closes within the owner check interval after the owner config changes", async () => {
+      const c = await claim();
+      let ownerLogin = "octocat";
+      const { response, abort } = open(c, {
+        isOwner: async (headers) => (await createAuth({ ...AUTH, ownerLogin }, db.db).enforceOwner(headers)).kind === "owner",
+        timing: { ...FEED_TIMING, ownerCheckMs: 200 },
+      });
+      const next = frames(await response);
+      await drain(next, 3);
+      expect(await nextEvent(next, 300), "still open while the owner is octocat").toBe("timeout");
+      try {
+        ownerLogin = "hubot";
+        expect(await closes(next, 1_000)).toBeLessThan(400);
+      } finally {
+        abort.abort();
+        ({ cookie } = await signIn(auth(), OCTOCAT));
+      }
     });
 
     test("the owner gets the stream; a malformed cursor gets a 400 and a malformed job a 404", async () => {

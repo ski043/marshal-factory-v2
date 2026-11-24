@@ -18,6 +18,21 @@ const decoded = (param: string) => {
   }
 };
 
+// A session can end or lose the owner while its stream stays open. The stream closes then, and
+// EventSource's reconnect gets the 401.
+function whileOwner(request: Request, isOwner: StreamDeps["isOwner"], everyMs: number): AbortSignal {
+  const revoked = new AbortController();
+  const timer = setInterval(() => {
+    isOwner(request.headers).then(
+      (owner) => owner || revoked.abort(),
+      () => revoked.abort(),
+    );
+  }, everyMs);
+  const signal = AbortSignal.any([request.signal, revoked.signal]);
+  signal.addEventListener("abort", () => clearInterval(timer), { once: true });
+  return signal;
+}
+
 export async function streamJob(request: Request, jobParam: string, deps: StreamDeps): Promise<Response> {
   if (!(await deps.isOwner(request.headers))) return new Response("Sign in as the owner to follow this job.", { status: 401 });
   const job = JobId.safeParse(decoded(jobParam));
@@ -25,8 +40,9 @@ export async function streamJob(request: Request, jobParam: string, deps: Stream
   const wire = request.headers.get("last-event-id") ?? new URL(request.url).searchParams.get("after");
   const after = wire === null ? JOB_START : parseCursor(wire);
   if (!after) return new Response("The cursor must look like <tx>-<seq>.", { status: 400 });
+  const timing = deps.timing ?? FEED_TIMING;
   const source = { read: (cursor: JobCursor) => deps.read(job.data, cursor), subscribe: (wake: () => void) => deps.hub.onJob(job.data, wake) };
-  return new Response(jobFeedStream(source, after, request.signal, deps.timing ?? FEED_TIMING), {
+  return new Response(jobFeedStream(source, after, whileOwner(request, deps.isOwner, timing.ownerCheckMs), timing), {
     headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" },
   });
 }

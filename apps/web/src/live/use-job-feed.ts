@@ -5,7 +5,7 @@ import type { FeedEvent } from "@factory/db";
 import { useEffect, useRef, useState } from "react";
 import { foldFeed, type JobView } from "./timeline";
 
-export type FeedStatus = "connecting" | "live" | "reconnecting";
+export type FeedStatus = "connecting" | "live" | "reconnecting" | "signed_out";
 
 const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
 /** EventSource retries a dropped stream by itself, with Last-Event-ID. */
@@ -25,6 +25,17 @@ function recordLag(event: FeedEvent) {
   if (process.env.NODE_ENV !== "production") console.debug(`[feed] ${event.event.type} ${event.cursor} receive − createdAt = ${lagMs} ms`);
 }
 
+// EventSource hides the status of a refused reconnect, so ask once more with fetch.
+async function signedOut(url: string): Promise<boolean> {
+  try {
+    const response = await fetch(url, { cache: "no-store" });
+    await response.body?.cancel();
+    return response.status === 401;
+  } catch {
+    return false;
+  }
+}
+
 export function useJobFeed(job: string, initial: JobView): { view: JobView; status: FeedStatus; arrived: number } {
   const [view, setView] = useState(initial);
   const [status, setStatus] = useState<FeedStatus>("connecting");
@@ -33,6 +44,7 @@ export function useJobFeed(job: string, initial: JobView): { view: JobView; stat
 
   useEffect(() => {
     let source: EventSource | null = null;
+    let unmounted = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let failures = 0;
     let frame = 0;
@@ -49,7 +61,8 @@ export function useJobFeed(job: string, initial: JobView): { view: JobView; stat
     const connect = () => {
       clearTimeout(timer);
       source?.close();
-      source = new EventSource(`/api/jobs/${encodeURIComponent(job)}/stream?after=${last.current}`);
+      const url = `/api/jobs/${encodeURIComponent(job)}/stream?after=${last.current}`;
+      source = new EventSource(url);
       source.onopen = () => {
         failures = 0;
         setStatus("live");
@@ -67,7 +80,15 @@ export function useJobFeed(job: string, initial: JobView): { view: JobView; stat
         setStatus("reconnecting");
         if (source?.readyState === EventSource.CONNECTING && failures <= NATIVE_RETRIES) return;
         source?.close();
-        timer = setTimeout(connect, BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)]);
+        void signedOut(url).then((out) => {
+          if (unmounted) return;
+          if (!out) {
+            timer = setTimeout(connect, BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)]);
+            return;
+          }
+          setStatus("signed_out");
+          window.location.assign("/sign-in");
+        });
       };
     };
 
@@ -78,6 +99,7 @@ export function useJobFeed(job: string, initial: JobView): { view: JobView; stat
     connect();
     window.addEventListener("online", online);
     return () => {
+      unmounted = true;
       window.removeEventListener("online", online);
       clearTimeout(timer);
       cancelAnimationFrame(frame);
