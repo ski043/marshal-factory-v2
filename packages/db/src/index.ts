@@ -1,10 +1,12 @@
 export * from "./base-snapshots";
-export { dispatchTurn, reviveTurn } from "./dispatch";
+export { dispatchTurn, revivalOf, reviveTurn } from "./dispatch";
+export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed } from "./feed";
+export { type JobSummary, listJobs } from "./job-list";
 export { claimJob, type Claimed, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";
 export { migrationCount } from "./migrations";
 export { createDatabase, type Database, type Db, type Queryable, type Tx } from "./pool";
 export { type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projections";
-export { JOB_START, type JobCursor, type LogEvent, readJob, readStream, streamHead } from "./read";
+export { type LogEvent, readJob, readStream, streamHead } from "./read";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
 export { loadTurnProgress, recordTurnFact, type TurnFact, turnHome, UnknownTurn } from "./turns";

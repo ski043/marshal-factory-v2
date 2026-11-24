@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), tests/db-postgres.test.ts@21ce196
-import { AttemptNumber, JobId, jobId } from "@factory/core";
+import { AttemptNumber, JOB_START, JobId, jobId } from "@factory/core";
 import { attemptStarted, defineEvent, deliveryRecorded, jobClaimed, jobStageChanged, sessionReady, turnEnded } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -8,7 +8,7 @@ import { z } from "zod";
 import journal from "../drizzle/meta/_journal.json";
 import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
-import { JOB_START, readJob, readStream } from "./read";
+import { readJob, readStream } from "./read";
 import { events } from "./schema";
 import { append, MAX_PAYLOAD_BYTES, VersionConflict, type NewEvent } from "./store";
 import { attemptStream, DeliveryId, deliveryStream, InvalidStream, jobStream } from "./streams";

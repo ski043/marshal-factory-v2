@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/read.ts@21ce196
-import type { JobId } from "@factory/core";
+import { JOB_START, type JobCursor, type JobId } from "@factory/core";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 import { events } from "./schema";
@@ -41,14 +41,6 @@ export async function readStream(db: Queryable, stream: string, afterVersion = 0
     .orderBy(asc(events.streamVersion))
     .limit(limit);
 }
-
-/** Where a reader of a job's events stopped: the last event it read. */
-export interface JobCursor {
-  tx: string;
-  seq: number;
-}
-
-export const JOB_START: JobCursor = { tx: "0", seq: 0 };
 
 /**
  * A job's events across all its streams, after the cursor. Events are ordered by writing
