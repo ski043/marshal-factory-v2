@@ -78,3 +78,15 @@ describe("line size", () => {
     for (const stage of REPORTED_STAGES.filter((s) => s !== "waiting")) expect(agent.StageReport.safeParse({ stage, summary: "s" }).success).toBe(true);
   });
 });
+
+describe("pr.opened", () => {
+  const opened = (url: string) => factory.prOpened.payload.safeParse({ turn_id: "dashboard_0f0f.1.1", number: 7, url, head_sha: "a".repeat(40) });
+
+  test("keeps an https link to the pull request", () => {
+    expect(opened("https://github.com/o/r/pull/7").success).toBe(true);
+  });
+
+  test.each(["javascript:alert(1)", "data:text/html,hi", "http://github.com/o/r/pull/7", "vbscript:x"])("refuses %p, which the dashboard would render as a link", (url) => {
+    expect(opened(url).success).toBe(false);
+  });
+});

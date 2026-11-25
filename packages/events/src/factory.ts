@@ -7,6 +7,9 @@ import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
 const name = z.string().min(1).max(100);
 const id = z.string().min(1).max(ID_MAX);
 
+/** The dashboard renders these as links, so a `javascript:` or `data:` URL must never parse. */
+export const HttpsUrl = z.url({ protocol: /^https$/ }).max(500);
+
 /** A job enters the factory, at queued. Its stream is `job:<id>`. */
 export const jobClaimed = defineEvent(
   "job",
@@ -97,7 +100,7 @@ export const prOpened = defineEvent(
   "attempt",
   "pr.opened",
   1,
-  z.strictObject({ turn_id: TurnId, number: z.number().int().positive(), url: z.url().max(500), head_sha: sha }),
+  z.strictObject({ turn_id: TurnId, number: z.number().int().positive(), url: HttpsUrl, head_sha: sha }),
 );
 
 export const prFailed = defineEvent("attempt", "pr.failed", 1, z.strictObject({ turn_id: TurnId, reason: PrFailure, detail: z.string().max(TITLE_MAX) }));

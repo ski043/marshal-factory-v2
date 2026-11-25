@@ -5,9 +5,10 @@ describe("job cursors", () => {
   test("round-trip through the wire form", () => {
     expect(parseCursor(formatCursor({ tx: "9007199254740993", seq: 42 }))).toEqual({ tx: "9007199254740993", seq: 42 });
     expect(parseCursor("0-0")).toEqual(JOB_START);
+    expect(parseCursor("18446744073709551615-9007199254740991")).toEqual({ tx: "18446744073709551615", seq: 9007199254740991 });
   });
 
-  test.each(["", "12", "12-", "-3", "a-1", "1-2-3", "123456789012345678901-1", " 1-2"])("refuse %p", (wire) => {
+  test.each(["", "12", "12-", "-3", "a-1", "1-2-3", "123456789012345678901-1", " 1-2", "18446744073709551616-1", "1-9007199254740992", "1-99999999999999999"])("refuse %p", (wire) => {
     expect(parseCursor(wire)).toBeNull();
   });
 
