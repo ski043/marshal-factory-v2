@@ -31,12 +31,13 @@ const BLOB_UPLOADS = 8;
 
 /**
  * GitHub signs a commit an App makes through the API with no custom author, committer or signature,
- * and attributes it to the App's bot. Nobody else can get a valid signature for the bot's noreply
- * address, so a verified commit by that address was made by this App.
+ * with the App's bot as author and GitHub (`web-flow`) as committer. Nobody else can get a valid
+ * signature for the bot's noreply address, so a verified commit by that address was made by this App.
  */
 function madeByApp(commit: Commit, botLogin: string): boolean {
   const isBot = ({ name, email }: Person) => name === botLogin && /^\d+\+/.test(email) && email.slice(email.indexOf("+") + 1) === `${botLogin}@users.noreply.github.com`;
-  return commit.verification.verified && commit.verification.reason === "valid" && isBot(commit.author) && isBot(commit.committer);
+  const isGitHub = ({ name, email }: Person) => name === "GitHub" && email === "noreply@github.com";
+  return commit.verification.verified && commit.verification.reason === "valid" && isBot(commit.author) && (isGitHub(commit.committer) || isBot(commit.committer));
 }
 
 export interface PushInput {

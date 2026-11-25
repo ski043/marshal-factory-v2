@@ -10,7 +10,7 @@ type Pull = { repo: string; number: number; head: string; base: string; title: s
 type Token = { installation: number; repositories: string[]; permissions: Permissions };
 export type FakeFile = string | { mode: "100644" | "100755" | "120000"; content: string };
 export const HUMAN: Person = { name: "A Reviewer", email: "1234+reviewer@users.noreply.github.com" };
-const WEB_FLOW: Person = { name: "GitHub", email: "noreply@github.com" };
+export const WEB_FLOW: Person = { name: "GitHub", email: "noreply@github.com" };
 
 const APP_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write", checks: "read", metadata: "read" };
 const sha1 = (value: string | Buffer) => createHash("sha1").update(value).digest("hex");
@@ -247,7 +247,7 @@ export class FakeGitHub {
         parents: body.parents as string[],
         message: String(body.message),
         author,
-        committer: (body.committer as Person | undefined) ?? author,
+        committer: (body.committer as Person | undefined) ?? (custom ? author : WEB_FLOW),
         signer: custom ? null : "web-flow",
       };
       if (!this.trees.has(commit.tree) || commit.parents.some((parent) => !this.commits.has(parent))) throw new Refusal(422, "tree or parent missing");

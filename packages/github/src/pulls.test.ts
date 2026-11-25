@@ -1,5 +1,5 @@
 import { RepoFullName } from "@factory/core";
-import { FakeGitHub, HUMAN } from "@factory/testing";
+import { FakeGitHub, HUMAN, WEB_FLOW } from "@factory/testing";
 import { beforeEach, expect, test } from "bun:test";
 import { gitHubApp } from "./app";
 import { type ChangeSet, changeSetDigest } from "./changes";
@@ -111,12 +111,46 @@ test.each([
   expect(github.pulls).toEqual([]);
 });
 
-test("the factory's own commit is GitHub-verified and made by the App's bot", async () => {
+test("the factory's own commit is GitHub-verified, authored by the App's bot and committed by GitHub", async () => {
   const outcome = await prs.openOrUpdate(target, firstChange());
   if (outcome.kind !== "pr") throw new Error("expected a PR");
 
-  expect(github.commits.get(outcome.headSha)).toMatchObject({ author: github.bot, committer: github.bot, signer: "web-flow" });
+  expect(github.commits.get(outcome.headSha)).toMatchObject({ author: github.bot, committer: WEB_FLOW, signer: "web-flow" });
   expect(github.commits.get(baseSha)).toMatchObject({ author: HUMAN, signer: null });
+});
+
+test("a branch head in the shape GitHub gave the App's real commit 4b95343 is the factory's own, and nothing is written", async () => {
+  const realBase = "1e08bd75693f8b43d3c866273c6ca57258f7bb95";
+  const real = {
+    sha: "4b953434503e118c7f7edb9444c25c2f63ec2008",
+    tree: { sha: "3e90d67516ffb8a04f0c02526be9e934e49f23e0" },
+    message: 'Add hello.txt containing "hi"\n\nFactory-Changes: 34399aaaca4211b1d0aa3b71971d9ccecdf9995c04a5e1baf829162fd59e0fe4',
+    author: { name: "marshal-factory-9f4514[bot]", email: "361059021+marshal-factory-9f4514[bot]@users.noreply.github.com", date: "2026-11-25T09:34:22Z" },
+    committer: { name: "GitHub", email: "noreply@github.com", date: "2026-11-25T09:34:22Z" },
+    parents: [{ sha: realBase }],
+    verification: { verified: true, reason: "valid", signature: "-----BEGIN PGP SIGNATURE-----", payload: "tree …", verified_at: "2026-11-25T09:34:22Z" },
+  };
+  const calls: string[] = [];
+  const realGitHub = async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname.replace(`/repos/${repo}/git`, "");
+    calls.push(`${init.method} ${path}`);
+    if (init.method === "GET" && path === "/ref/heads/factory/d-zjz6mfwm") return Response.json({ ref: "refs/heads/factory/d-zjz6mfwm", object: { sha: real.sha, type: "commit" } });
+    if (init.method === "GET" && path === `/commits/${real.sha}`) return Response.json(real);
+    return Response.json({ message: "Not Found" }, { status: 404 });
+  };
+
+  const pushed = await pushChanges(realGitHub, "ghs_test", {
+    repo,
+    baseSha: realBase,
+    branch: "factory/d-zjz6mfwm",
+    title: 'Add hello.txt containing "hi"',
+    changes: { baseSha: realBase, files: [{ path: "hello.txt", mode: "100644", contentBase64: b64("hi\n") }], truncated: false },
+    ownedHeads: [],
+    botLogin: async () => "marshal-factory-9f4514[bot]",
+  });
+
+  expect(pushed).toEqual({ kind: "pushed", headSha: real.sha, commit: "unchanged" });
+  expect(calls).toEqual(["GET /ref/heads/factory/d-zjz6mfwm", `GET /commits/${real.sha}`]);
 });
 
 test("an empty or truncated change set is refused without touching GitHub", async () => {
