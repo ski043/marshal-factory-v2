@@ -39,19 +39,18 @@ export const TurnOutcome = z.enum([
 ]);
 export type TurnOutcome = z.infer<typeof TurnOutcome>;
 
-/** `ends` is the cause recordTurnFact moves the job to failed with; null leaves the stage to what comes next (a PR for done). */
 export const OUTCOMES = {
-  done: { state: "done", ends: null },
-  cancelled: { state: "cancelled", ends: "stop" },
-  failed_agent: { state: "failed", ends: "turn_failed" },
-  failed_lost: { state: "failed", ends: "turn_failed" },
-  failed_start: { state: "failed", ends: "turn_failed" },
-  failed_protocol: { state: "failed", ends: "turn_failed" },
-  failed_sandbox: { state: "failed", ends: "turn_failed" },
-  stopped_deadline: { state: "failed", ends: "turn_failed" },
-  failed_no_github_app: { state: "failed", ends: "turn_failed" },
-  failed_github_not_installed: { state: "failed", ends: "turn_failed" },
-} as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; ends: Extract<FactoryCause, "turn_failed" | "stop"> | null } };
+  done: { state: "done", failsJobWith: null },
+  cancelled: { state: "cancelled", failsJobWith: "stop" },
+  failed_agent: { state: "failed", failsJobWith: "turn_failed" },
+  failed_lost: { state: "failed", failsJobWith: "turn_failed" },
+  failed_start: { state: "failed", failsJobWith: "turn_failed" },
+  failed_protocol: { state: "failed", failsJobWith: "turn_failed" },
+  failed_sandbox: { state: "failed", failsJobWith: "turn_failed" },
+  stopped_deadline: { state: "failed", failsJobWith: "turn_failed" },
+  failed_no_github_app: { state: "failed", failsJobWith: "turn_failed" },
+  failed_github_not_installed: { state: "failed", failsJobWith: "turn_failed" },
+} as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJobWith: Extract<FactoryCause, "turn_failed" | "stop"> | null } };
 
 export const DEADLINE_CONTROL_ID = "deadline";
 

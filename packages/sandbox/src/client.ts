@@ -65,8 +65,8 @@ export interface SandboxTimings {
   bootTimeoutMs: number;
   snapshotTimeoutMs: number;
   execTimeoutMs: number;
-  /** Any call other than exec; a transfer gets three times this, since one download was seen taking 88 s. */
   callTimeoutMs: number;
+  transferTimeoutMs: number;
 }
 
 const DEFAULT_TIMINGS: SandboxTimings = {
@@ -75,6 +75,7 @@ const DEFAULT_TIMINGS: SandboxTimings = {
   snapshotTimeoutMs: 20 * 60_000,
   execTimeoutMs: 10 * 60_000,
   callTimeoutMs: 60_000,
+  transferTimeoutMs: 3 * 60_000,
 };
 
 const OUTPUT_TAIL_CHARS = 256 * 1024;
@@ -94,7 +95,6 @@ export interface ExecOptions {
 
 export type ExecStreamOptions = ExecOptions & { onData: (stream: "stdout" | "stderr", data: string) => void };
 
-/** The message never quotes the command, which may carry what its caller passed in. */
 export class ExecFailed extends Error {
   constructor(
     readonly sandboxId: SandboxId,
@@ -106,7 +106,6 @@ export class ExecFailed extends Error {
   }
 }
 
-/** A Render call that did not answer in time. Nothing says whether it took effect, so it is transient and never retried here. */
 export class CallTimedOut extends Error {
   override readonly name = "CallTimedOut";
 }
@@ -199,11 +198,11 @@ export class SandboxClient {
   }
 
   async writeFile(id: SandboxId, path: string, data: string | Uint8Array): Promise<void> {
-    await this.call(() => this.api.upload(id, path, data), TRANSIENT, 3 * this.timings.callTimeoutMs);
+    await this.call(() => this.api.upload(id, path, data), TRANSIENT, this.timings.transferTimeoutMs);
   }
 
   async readFile(id: SandboxId, path: string): Promise<Uint8Array> {
-    return Download.parse(await this.call(() => this.api.download(id, path), TRANSIENT, 3 * this.timings.callTimeoutMs)).data;
+    return Download.parse(await this.call(() => this.api.download(id, path), TRANSIENT, this.timings.transferTimeoutMs)).data;
   }
 
   /** The sandbox keeps running. */
@@ -240,7 +239,6 @@ export class SandboxClient {
     }
   }
 
-  /** `timeoutMs` null leaves the bound to the caller's signal, as exec does. */
   private async call<T>(fn: () => Promise<T>, retryOn: readonly number[], timeoutMs: number | null = this.timings.callTimeoutMs, attempts = 5): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try {

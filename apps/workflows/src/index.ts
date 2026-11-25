@@ -1,4 +1,4 @@
-import { RETRY, TurnId } from "@factory/core";
+import { RETRY, TASK_TIMEOUT_SECONDS, TurnId } from "@factory/core";
 import { beginTaskAttempt, revivePr, reviveTurn } from "@factory/db";
 import { task } from "@renderinc/sdk/workflows";
 import { z } from "zod";
@@ -17,7 +17,7 @@ task({ name: "buildBaseSnapshot", plan: "starter", timeoutSeconds: 3_600 }, () =
 
 const RunOps = z.strictObject({ crashAt: z.string(), workspace: z.literal("scratch"), keepSandbox: z.literal(true) }).partial().optional();
 
-task({ name: "runTurn", plan: "starter", timeoutSeconds: 4 * 3_600, retry: RETRY.runTurn }, (ctx, turnId: string, ops?: unknown) => {
+task({ name: "runTurn", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.runTurn, retry: RETRY.runTurn }, (ctx, turnId: string, ops?: unknown) => {
   const { crashAt, workspace, keepSandbox } = RunOps.parse(ops) ?? {};
   const options = { crash: crashAt ? selfKillAt(parseSelfKill(crashAt)) : noCrash, ...(workspace ? { workspace } : {}), ...(keepSandbox ? { keepSandbox } : {}) };
   return withTurnDeps(options, async (deps) => runTurn(deps, TurnId.parse(turnId), await beginTaskAttempt(deps.db, "runTurn", ctx.metadata.taskRunId)));
@@ -27,7 +27,7 @@ task({ name: "reviveTurn", plan: "starter" }, (_ctx, turnId: string) => withTurn
 
 task({ name: "revivePr", plan: "starter" }, (_ctx, turnId: string) => withTurnDeps({ crash: noCrash }, (deps) => revivePr(deps.db, deps.tasks, TurnId.parse(turnId))));
 
-task({ name: "openPr", plan: "starter", timeoutSeconds: 1_800, retry: RETRY.openPr }, (ctx, input: unknown) =>
+task({ name: "openPr", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.openPr, retry: RETRY.openPr }, (ctx, input: unknown) =>
   withPrDeps(async (deps) => openPr(deps, OpenPrInput.parse(input), await beginTaskAttempt(deps.db, "openPr", ctx.metadata.taskRunId))),
 );
 

@@ -22,7 +22,6 @@ export type GitHubBlock = Extract<TurnOutcome, "failed_no_github_app" | "failed_
 
 export type RepoAccess = { kind: "granted" } | { kind: "blocked"; outcome: GitHubBlock };
 
-/** A read-only token for one clone: minted only when a checkout is missing, and revoked once the clone is done. */
 export interface CloneCredential {
   cloneUrl: string;
   token: string;
@@ -45,7 +44,6 @@ export interface TurnDeps {
   workspace: { rootInSandbox: string; user: string | null };
   source: WorkspaceSource;
   crash: CrashHook;
-  /** Leaves the sandbox of an ended turn running, for auditTurn to read; otherwise it is terminated once nothing needs it. */
   keepSandbox: boolean;
   clock: () => Date;
   timings: TurnTimings;

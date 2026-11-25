@@ -10,12 +10,11 @@ export type StreamEnd =
   | { kind: "lost" }
   | { kind: "not_started"; detail: string }
   | { kind: "protocol_mismatch"; detail: string }
-  | { kind: "protocol_error"; error: LineProtocolError | "gap" | "finished_unseen" }
+  | { kind: "protocol_error"; error: LineProtocolError | "gap" | "finish_refused" }
   | { kind: "sandbox_gone" }
   | { kind: "hard_deadline" };
 
 const MIN_SEGMENT_MS = 1_000;
-/** The driver says start_failed when its child has not claimed the turn yet; a later start finds it running. */
 const START_ATTEMPTS = 5;
 
 export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<TurnStep, { kind: "follow" }>): Promise<StreamEnd> {
@@ -89,8 +88,7 @@ export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<
         dropped = 0;
         continue;
       case "finished":
-        // The follower printed the log through its terminal line and all of it is committed, so the driver's end was refused.
-        return { kind: "protocol_error", error: "finished_unseen" };
+        return { kind: "protocol_error", error: "finish_refused" };
       case "dropped":
         if (now >= hard) return { kind: "hard_deadline" };
         dropped++;

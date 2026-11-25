@@ -1,16 +1,8 @@
 import { GitHubError } from "@factory/github";
 import { statusOf } from "@factory/sandbox";
 
-/**
- * Why a task step failed, decided once from what the Render and GitHub adapters throw.
- * - `transient`: the same call may succeed later (429, 5xx, a timeout, a dropped connection, anything unrecognized).
- *   Render retries the attempt; the last attempt gives up.
- * - `repeatable`: the same input fails the same way every time (a 4xx, or a step's own `Refused`). Retrying only burns attempts.
- * - `gone`: Render answered 404 or 410 for the sandbox the step works in.
- */
 export type Failure = { kind: "transient" | "repeatable" | "gone"; detail: string };
 
-/** A step's own verdict that its input can never succeed, such as a repo with no main branch. */
 export class Refused extends Error {
   override readonly name = "Refused";
 }

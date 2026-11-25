@@ -88,7 +88,6 @@ export const prDispatched = defineEvent(
   "attempt",
   "pr.dispatched",
   1,
-  /** generation counts the openPr runs dispatched for the turn; absent is 1, the run runTurn dispatches. */
   z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId, generation: z.number().int().min(2).optional() }),
 );
 

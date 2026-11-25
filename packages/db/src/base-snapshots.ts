@@ -63,7 +63,6 @@ export async function readyBaseSnapshot(db: Queryable, provisionHash: ProvisionH
 }
 
 export interface BaseSnapshotBuildLock {
-  /** Fails the building rows a dead holder of this lock left behind, and reserves a new building row. */
   reserve(): Promise<{ id: BaseSnapshotBuildId; abandoned: BaseSnapshotBuildId[] }>;
   release(): Promise<void>;
 }

@@ -19,7 +19,7 @@ export async function runTurn(deps: TurnDeps, turnId: TurnId, attempt: TaskAttem
     const progress = await loadTurnProgress(deps.db, turnId);
     const step = nextTurnStep(progress);
     if (step.kind === "finished") {
-      if (OUTCOMES[step.outcome].ends) await releaseSandbox(deps, progress);
+      if (OUTCOMES[step.outcome].failsJobWith) await releaseSandbox(deps, progress);
       return { turnId, outcome: step.outcome };
     }
     deps.log("turn step", { turn: turnId, run: attempt.runId, step: step.kind, head: progress.turn.ingestedSeq, attemptVersion: progress.attemptVersion });
@@ -31,7 +31,6 @@ export async function runTurn(deps: TurnDeps, turnId: TurnId, attempt: TaskAttem
   }
 }
 
-/** What a step that will not succeed leaves behind: an ended turn, a failed PR, or nothing it can record. */
 type GiveUp = { kind: "end_turn"; outcome: TurnOutcome } | { kind: "fail_pr" } | { kind: "rethrow" };
 
 const GIVE_UP: { readonly [K in ActiveStep["kind"]]: GiveUp } = {
@@ -159,7 +158,6 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
   }
 }
 
-/** The outcome is already decided; a reap the sandbox can't answer must not keep the turn open, and the terminate after it kills what is left. */
 async function reapQuietly(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId): Promise<void> {
   try {
     await driverHost(deps.sandboxes, sandboxId, deps.driver).reap(p.turn.id);

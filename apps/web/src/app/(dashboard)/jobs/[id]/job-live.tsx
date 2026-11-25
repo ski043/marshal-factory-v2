@@ -117,7 +117,6 @@ function useFollowBottom(newest: string) {
   }, [newest]);
 }
 
-/** Whether to offer Resume asks Render for the run's status, so it is checked from here, never while the page renders. */
 export function JobLive({ job, initial }: { job: string; initial: JobView }) {
   const { view, status, lastInitialKey, loadOlder } = useJobFeed(job, initial);
   const [offerResume, setOfferResume] = useState(false);

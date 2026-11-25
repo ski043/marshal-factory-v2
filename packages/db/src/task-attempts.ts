@@ -2,10 +2,6 @@ import { type TaskAttempt, taskAttempt, type TaskName } from "@factory/core";
 import { sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 
-/**
- * Counts this attempt of a Render task run and says whether it is the last. A run with no id runs in-process, where
- * nothing retries it, so every attempt is the last.
- */
 export async function beginTaskAttempt(db: Queryable, task: TaskName, runId: string | undefined): Promise<TaskAttempt> {
   if (!runId) return { runId: "local", last: true };
   const { rows } = await db.execute<{ attempts: number }>(sql`

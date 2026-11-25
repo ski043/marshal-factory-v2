@@ -39,10 +39,6 @@ export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Prom
   return { dispatched: decision.generation, runId };
 }
 
-/**
- * Starts openPr again for a turn that ended done and has no open PR, once its last openPr run is over: after a failure
- * on every attempt, or a refusal whose cause the operator fixed. Each generation has its own Render key.
- */
 export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promise<"done" | "alive" | "not_done" | { dispatched: number; runId: string }> {
   const progress = await loadTurnProgress(db, turn);
   if (progress.turn.life.phase !== "ended" || progress.turn.life.outcome !== "done") return "not_done";

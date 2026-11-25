@@ -309,15 +309,15 @@ export const StopReason = z.enum(["end_turn", "cancelled", "max_tokens", "max_tu
 export const TurnOutcome = z.enum(["done", "cancelled", "failed_agent", "failed_lost", "failed_start", "failed_protocol", "failed_sandbox", "stopped_deadline"]);
 /** The one mapping from an outcome to TURN_TRANSITIONS' terminal state and its stage effect. A total Record: a new outcome fails the build. */
 export const OUTCOMES = {
-  done:             { state: "done",      ends: null },
-  cancelled:        { state: "cancelled", ends: "stop" },
-  failed_agent:     { state: "failed",    ends: "turn_failed" },
-  failed_lost:      { state: "failed",    ends: "turn_failed" },
-  failed_start:     { state: "failed",    ends: "turn_failed" },
-  failed_protocol:  { state: "failed",    ends: "turn_failed" },
-  failed_sandbox:   { state: "failed",    ends: "turn_failed" },
-  stopped_deadline: { state: "failed",    ends: "turn_failed" },
-} as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; ends: "turn_failed" | "stop" | null } };
+  done:             { state: "done",      failsJobWith: null },
+  cancelled:        { state: "cancelled", failsJobWith: "stop" },
+  failed_agent:     { state: "failed",    failsJobWith: "turn_failed" },
+  failed_lost:      { state: "failed",    failsJobWith: "turn_failed" },
+  failed_start:     { state: "failed",    failsJobWith: "turn_failed" },
+  failed_protocol:  { state: "failed",    failsJobWith: "turn_failed" },
+  failed_sandbox:   { state: "failed",    failsJobWith: "turn_failed" },
+  stopped_deadline: { state: "failed",    failsJobWith: "turn_failed" },
+} as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJobWith: "turn_failed" | "stop" | null } };
 /** end_turn → done; cancelled → cancelled; stopped → stopped_by "deadline" ? stopped_deadline : cancelled; the rest → failed_agent. */
 export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null }): TurnOutcome;
 /** Null when no cost was ever reported. A session cost that went down counts as the whole final value. */
@@ -612,7 +612,7 @@ export type TurnFact =
 /**
  * The only writer of turn lifecycle facts. One transaction: append to attempt:<job>#<n> with
  * expectedVersion = progress.attemptVersion and the fact's derived key, then, only if inserted,
- * the fact's effect (turn_ended with OUTCOMES[o].ends → moveStage(failed, "<ends>:<turn>"), so a manual stop moves the job with cause stop).
+ * the fact's effect (turn_ended with OUTCOMES[o].failsJobWith → moveStage(failed, "<failsJobWith>:<turn>"), so a manual stop moves the job with cause stop).
  * "conflict": someone else wrote first; the caller reloads. "already": the key existed.
  */
 export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): Promise<"recorded" | "already" | "conflict">;
@@ -626,7 +626,7 @@ export async function loadTurnProgress(db: Queryable, turn: TurnId): Promise<Tur
 | `prepare_workspace` | (attached) | the workspace (scratch or clone, below); the host installs its bundle before its first driver command | `workspace.prepared { path, base_sha, mode }`, key `workspace-prepared:<job>#<a>` | An existing `.git` with a resolvable `HEAD` is reused. The driver hasn't started yet, so `HEAD` is still the base |
 | `start_turn` | (prepared) | `host.putInput(turn, inputOf(p))`, same bytes every time | `turn.started { run_id, sandbox_id, deadline = now + TURN_DEADLINE }`, key `turn-started:<turn>` | the upload converges, and the fact is fenced |
 | `follow` | `turn.started` | `host.start` (idempotent), then follow segments. The driver starts here | per line: `turn:<t>` rows and stage effects, in the same transaction | the stream head is the cursor, and the claim is `link(2)` |
-| `end_turn` | | a best-effort `host.reap` first for any end but `sandbox_gone`; a reap that fails is logged and never keeps the turn open | `turn.ended { outcome, last_seq, cost_usd }`, key `turn-ended:<turn>`, plus `moveStage(failed)` when `OUTCOMES[o].ends` is set | the key returns the first. Effects run only when the row was inserted |
+| `end_turn` | | a best-effort `host.reap` first for any end but `sandbox_gone`; a reap that fails is logged and never keeps the turn open | `turn.ended { outcome, last_seq, cost_usd }`, key `turn-ended:<turn>`, plus `moveStage(failed)` when `OUTCOMES[o].failsJobWith` is set | the key returns the first. Effects run only when the row was inserted |
 | `dispatch_pr` | none | `tasks.start("openPr", [{ job, attempt, turn_id, request_seq }], "openPr:<turn>")` | `pr.dispatched { request_seq, run_id }`, key `pr-dispatched:<turn>` | Render dedupes the key and returns the first run. The fact stops the step from being chosen again |
 
 `dispatch_pr` is the one step whose fact comes *after* its side effect. With the fact first, a crash would leave the turn dispatched with no run, and the step would never be chosen again. The idempotency key makes the side effect safe to repeat, and the run id it returns is the fact's payload.
@@ -638,7 +638,7 @@ The other facts come *before* their side effects. For example, the sandbox name 
 - `source`: the newest ready `base_snapshots` row for `baseProvision().hash`. If there is none, the turn ends `failed_start` with the notice "no base snapshot; run buildBaseSnapshot".
 - `networkPolicy` is an allow-list: `api.anthropic.com`, `registry.npmjs.org`, `github.com`, `codeload.github.com`.
 - `env`: `{ ANTHROPIC_API_KEY }`.
-- `idleTimeoutSeconds` 900; `timeoutSeconds` 6 h (`JOB_SANDBOX_TIMEOUT_SECONDS`), past runTurn's 4 h and the openPr after it. A turn whose outcome ends the job (`OUTCOMES[o].ends`) terminates its sandbox when runTurn returns, unless the run keeps it (`keepSandbox`, which `smokeTurn` sets so `auditTurn` can read it). A turn with a PR result keeps its sandbox for the attempt's later turns until the timeout.
+- `idleTimeoutSeconds` 900; `timeoutSeconds` 6.5 h (`JOB_SANDBOX_TIMEOUT_SECONDS`): runTurn's 4 h timeout plus every attempt of the openPr after it. A turn whose outcome ends the job (`OUTCOMES[o].failsJobWith`) terminates its sandbox when runTurn returns, unless the run keeps it (`keepSandbox`, which `smokeTurn` sets so `auditTurn` can read it). A turn with a PR result keeps its sandbox for the attempt's later turns until the timeout.
 - `sandboxNameOf(job, attempt)` is `fx-` plus 24 base32 characters of `sha256(job#attempt)`.
 
 **Workspace modes.**
@@ -666,7 +666,7 @@ export type StreamEnd =
 /**
  * host.start, then loop follow segments from the ingester's committed head:
  *   paused → reattach now; dropped (ECONNRESET, abort, timeout, 5xx) → backoff 1, 2, 4 … 30 s and reattach;
- *   exit finished without an ingested driver.finished → protocol_error finished_unseen, which ends the turn failed_protocol at once:
+ *   exit finished without an ingested driver.finished → protocol_error finish_refused, which ends the turn failed_protocol at once:
  *     every line through the terminal one is committed, so the driver's own end was refused;
  *   404/410 on the sandbox → sandbox_gone. Uploads the deadline stop as above.
  */

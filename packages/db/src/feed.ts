@@ -5,7 +5,6 @@ import type { Queryable } from "./pool";
 import { type LogEvent, readJob } from "./read";
 import { parseStream } from "./streams";
 
-/** Stands in for a stored row this build cannot parse, so one bad row neither breaks the feed nor vanishes from it. */
 export interface UnreadableEvent {
   type: "feed.unreadable";
   payload: { type: string; stream: string; reason: string };

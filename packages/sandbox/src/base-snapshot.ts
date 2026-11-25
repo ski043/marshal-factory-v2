@@ -62,7 +62,6 @@ export interface BaseSnapshotBuildLock {
 
 export interface BaseSnapshotStore {
   findReady(hash: ProvisionHash, groupId: SandboxGroupId): Promise<ReadyBaseSnapshot | null>;
-  /** Waits while another live build for this hash and group holds it. */
   lock(hash: ProvisionHash, groupId: SandboxGroupId): Promise<BaseSnapshotBuildLock>;
   recordSandbox(id: BaseSnapshotBuildId, sandbox: { id: SandboxId; groupId: SandboxGroupId }): Promise<void>;
   markReady(id: BaseSnapshotBuildId, snapshotId: SnapshotId): Promise<ReadyBaseSnapshot>;

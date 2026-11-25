@@ -21,7 +21,6 @@ function revive(done: boolean, last: LastDispatch, run: RunStatus | null): Reviv
 
 export const decideRevive = (turn: { state: TurnState; lastDispatch: LastDispatch }, run: RunStatus | null): Revive => revive(isTerminalTurn(turn.state), turn.lastDispatch, run);
 
-/** An open PR is done; any other end of the last openPr run, a refusal included, may go again once its cause is fixed. */
 export const decidePrRevive = (pr: { opened: boolean; lastDispatch: LastDispatch }, run: RunStatus | null): Revive => revive(pr.opened, pr.lastDispatch, run);
 
 export interface RetryPolicy {
@@ -30,16 +29,13 @@ export interface RetryPolicy {
   backoffScaling: number;
 }
 
-/** The one source of each task's Render retry policy: index.ts registers it, and isLastAttempt reads it. */
+export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800 } as const satisfies Record<TaskName, number>;
+
 export const RETRY = {
   runTurn: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 },
   openPr: { maxRetries: 4, waitDurationMs: 10_000, backoffScaling: 2 },
 } as const satisfies Record<TaskName, RetryPolicy>;
 
-/**
- * Which attempt of a task run this process is. On the last one a failure Render would otherwise retry is final, so the
- * task records a terminal outcome instead of leaving the turn or PR open with no run behind it.
- */
 export interface TaskAttempt {
   runId: string;
   last: boolean;

@@ -1,4 +1,4 @@
-import type { SandboxId, TurnProgress } from "@factory/core";
+import { RETRY, type SandboxId, TASK_TIMEOUT_SECONDS, type TurnProgress } from "@factory/core";
 import { loadTurnProgress, type ReadyBaseSnapshot, readyBaseSnapshot, recordTurnFact, retireBaseSnapshot } from "@factory/db";
 import type { SandboxInfo, SandboxStatus } from "@factory/sandbox";
 import { randomBytes } from "node:crypto";
@@ -9,8 +9,7 @@ const q = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
 
 const ALIVE: SandboxStatus[] = ["creating", "running", "suspending", "suspended", "resuming"];
 const IDLE_TIMEOUT_SECONDS = 900;
-/** Outlives runTurn's 4 h timeout and the openPr after it. A failed turn terminates its sandbox at once; one with a PR keeps it for the attempt's later turns until this. */
-export const JOB_SANDBOX_TIMEOUT_SECONDS = 6 * 3_600;
+export const JOB_SANDBOX_TIMEOUT_SECONDS = TASK_TIMEOUT_SECONDS.runTurn + (1 + RETRY.openPr.maxRetries) * TASK_TIMEOUT_SECONDS.openPr;
 
 export type Attach = { kind: "attached"; sandboxId: SandboxId } | { kind: "no_snapshot" };
 
@@ -21,8 +20,8 @@ export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: strin
   let created = false;
   if (!sandbox) {
     const made = await createFrom(deps, base, name);
-    if (!made) return { kind: "no_snapshot" };
-    sandbox = made;
+    if (made.kind === "snapshot_gone") return { kind: "no_snapshot" };
+    sandbox = made.sandbox;
     created = true;
     deps.log("sandbox created", { name, sandboxId: sandbox.id });
     await deps.crash("after-create");
@@ -39,10 +38,9 @@ export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: strin
   return { kind: "attached", sandboxId: sandbox.id };
 }
 
-/** Null when Render refused the create because the ready row's snapshot no longer exists; the row is retired so a build replaces it. */
-async function createFrom(deps: TurnDeps, base: ReadyBaseSnapshot, name: string): Promise<SandboxInfo | null> {
+async function createFrom(deps: TurnDeps, base: ReadyBaseSnapshot, name: string): Promise<{ kind: "created"; sandbox: SandboxInfo } | { kind: "snapshot_gone" }> {
   try {
-    return await deps.sandboxes.create({
+    const sandbox = await deps.sandboxes.create({
       name,
       groupId: deps.groupId,
       source: { kind: "snapshot", snapshotId: base.snapshotId },
@@ -51,15 +49,15 @@ async function createFrom(deps: TurnDeps, base: ReadyBaseSnapshot, name: string)
       idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS,
       timeoutSeconds: JOB_SANDBOX_TIMEOUT_SECONDS,
     });
+    return { kind: "created", sandbox };
   } catch (error) {
     if (classify(error).kind === "transient" || (await deps.sandboxes.getSnapshot(deps.groupId, base.snapshotId))) throw error;
     const retired = await retireBaseSnapshot(deps.db, base.id);
     deps.log("the ready base snapshot is gone from Render", { buildId: base.id, snapshotId: base.snapshotId, retired, error: String(error) });
-    return null;
+    return { kind: "snapshot_gone" };
   }
 }
 
-/** Held on an open file descriptor, so the kernel frees it when the script exits, however it dies. */
 const holdLock = (lock: string) => [`exec 9>${q(lock)}`, "flock 9"];
 
 export type Prepared = { kind: "prepared"; path: string; baseSha: string; mode: WorkspaceSource["mode"] } | { kind: "blocked"; outcome: GitHubBlock };
