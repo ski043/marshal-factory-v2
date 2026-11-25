@@ -88,7 +88,7 @@ test("exec buffers both streams with the exit code, and execOrThrow throws ExecF
 
 test("a Render call that never answers fails as a timeout instead of hanging its caller", async () => {
   const api = new FakeSandboxApi();
-  const client = new SandboxClient(api, { pollMs: 0, callTimeoutMs: 50 });
+  const client = new SandboxClient(api, { pollMs: 0, callTimeoutMs: 50, transferTimeoutMs: 50 });
   const { id } = await client.create({ groupId, name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
   api.get = () => new Promise(() => {});
   api.download = () => new Promise(() => {});
