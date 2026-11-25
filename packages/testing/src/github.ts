@@ -8,6 +8,8 @@ type Signer = "web-flow" | null;
 type Commit = { tree: string; parents: string[]; message: string; author: Person; committer: Person; signer: Signer };
 type Pull = { repo: string; number: number; head: string; base: string; title: string; body: string; state: "open" | "closed" };
 type Token = { installation: number; repositories: string[]; permissions: Permissions };
+/** A rate-limit answer GitHub gives instead of serving the request. */
+export type Throttle = { status: 403 | 429; retryAfterSeconds?: number; resetAt?: number };
 export type FakeFile = string | { mode: "100644" | "100755" | "120000"; content: string };
 export const HUMAN: Person = { name: "A Reviewer", email: "1234+reviewer@users.noreply.github.com" };
 export const WEB_FLOW: Person = { name: "GitHub", email: "noreply@github.com" };
@@ -42,6 +44,8 @@ export class FakeGitHub {
   readonly refs = new Map<string, string>();
   readonly pulls: Pull[] = [];
   readonly manifestCodes = new Map<string, Record<string, unknown>>();
+  /** Each answers one installation-token request in place of GitHub serving it. */
+  readonly throttles: Throttle[] = [];
   private readonly tokens = new Map<string, Token>();
   private serial = 0;
   now = () => Date.now();
@@ -58,6 +62,13 @@ export class FakeGitHub {
     this.calls.push({ method, path: parsed.pathname + parsed.search });
     const body = typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     const authorization = new Headers(init.headers).get("authorization") ?? "";
+    const throttle = authorization.startsWith("token ") ? this.throttles.shift() : undefined;
+    if (throttle) {
+      const headers: Record<string, string> = {};
+      if (throttle.retryAfterSeconds !== undefined) headers["retry-after"] = String(throttle.retryAfterSeconds);
+      if (throttle.resetAt !== undefined) Object.assign(headers, { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(throttle.resetAt) });
+      return Response.json({ message: "You have exceeded a secondary rate limit. Please wait a few minutes before you try again." }, { status: throttle.status, headers });
+    }
     try {
       const [status, result] = this.route(method, parsed, body, authorization);
       return status === 204 ? new Response(null, { status }) : Response.json(result, { status });
@@ -240,8 +251,9 @@ export class FakeGitHub {
       const base = this.trees.get(String(body.base_tree));
       if (!base) throw new Refusal(422, "base_tree is not a tree");
       const tree = new Map(base);
-      for (const entry of body.tree as { path: string; mode: string; sha: string | null }[]) {
-        if (entry.sha === null) tree.delete(entry.path);
+      for (const entry of body.tree as ({ path: string; mode: string } & ({ sha: string | null } | { content: string }))[]) {
+        if ("content" in entry) tree.set(entry.path, this.storeFile({ mode: entry.mode as "100644", content: entry.content }));
+        else if (entry.sha === null) tree.delete(entry.path);
         else if (!this.blobs.has(entry.sha)) throw new Refusal(422, `blob ${entry.sha} does not exist`);
         else tree.set(entry.path, { mode: entry.mode, sha: entry.sha });
       }
@@ -260,6 +272,12 @@ export class FakeGitHub {
       };
       if (!this.trees.has(commit.tree) || commit.parents.some((parent) => !this.commits.has(parent))) throw new Refusal(422, "tree or parent missing");
       return [201, { sha: this.storeCommit(commit) }];
+    }
+    if (method === "GET" && rest.startsWith("trees/")) {
+      const sha = rest.slice("trees/".length);
+      const tree = this.trees.get(sha);
+      if (!tree) throw new Refusal(404, "Not Found");
+      return [200, { sha, tree: [...tree].map(([path, entry]) => ({ path, mode: entry.mode, type: "blob", sha: entry.sha })), truncated: false }];
     }
     if (method === "GET" && rest.startsWith("commits/")) {
       const sha = rest.slice("commits/".length);

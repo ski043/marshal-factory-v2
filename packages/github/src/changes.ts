@@ -1,3 +1,4 @@
+import { CHANGE_LIMITS } from "@factory/core";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { GitSha } from "./http";
@@ -18,15 +19,32 @@ const Deleted = z.strictObject({ path: RepoPath, deleted: z.literal(true) });
 export const ChangedFile = z.union([Written, Deleted]);
 export type ChangedFile = z.infer<typeof ChangedFile>;
 
+const sizeOf = (file: ChangedFile) => ("deleted" in file ? 0 : Buffer.byteLength(file.contentBase64, "base64"));
+
 /** A symlink (120000) carries its target as content. */
 export const ChangeSet = z
-  .strictObject({ baseSha: GitSha, files: z.array(ChangedFile).readonly(), truncated: z.boolean() })
-  .refine((set) => new Set(set.files.map((file) => file.path)).size === set.files.length, "a path appears twice");
+  .strictObject({ baseSha: GitSha, files: z.array(ChangedFile).max(CHANGE_LIMITS.maxFiles).readonly(), truncated: z.boolean() })
+  .refine((set) => new Set(set.files.map((file) => file.path)).size === set.files.length, "a path appears twice")
+  .refine((set) => set.files.every((file) => sizeOf(file) <= CHANGE_LIMITS.maxFileBytes), `a file is larger than ${CHANGE_LIMITS.maxFileBytes} bytes`)
+  .refine((set) => set.files.reduce((total, file) => total + sizeOf(file), 0) <= CHANGE_LIMITS.maxBytes, `the files add up to more than ${CHANGE_LIMITS.maxBytes} bytes`);
 export type ChangeSet = z.infer<typeof ChangeSet>;
 
-const WORKFLOWS = ".github/workflows";
+/**
+ * The repo's `.github` directory holds its workflows and the config GitHub acts on (CODEOWNERS, dependabot,
+ * actions), so the factory never writes there. The first segment is compared folded: case, compatibility
+ * forms, combining marks, invisible characters and the trailing dots and spaces some filesystems drop.
+ */
+const folded = (segment: string) =>
+  segment
+    .normalize("NFKD")
+    .replace(/[\p{M}\p{Default_Ignorable_Code_Point}]/gu, "")
+    .toLowerCase()
+    .replaceAll("ı", "i")
+    .replace(/[. ]+$/, "");
 
-export const workflowPaths = (set: ChangeSet) => set.files.map((file) => file.path).filter((path) => path === WORKFLOWS || path.startsWith(`${WORKFLOWS}/`));
+export const isGitHubPath = (path: string) => folded(path.split("/")[0] ?? "") === ".github";
+
+export const gitHubPaths = (set: ChangeSet) => set.files.map((file) => file.path).filter(isGitHubPath);
 
 export const blobSha = (content: Buffer) =>
   createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");

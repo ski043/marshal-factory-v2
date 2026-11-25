@@ -68,13 +68,7 @@ export const TurnInput = z.strictObject({
 export type TurnInput = z.infer<typeof TurnInput>;
 
 const controlId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/, "expected a file-name-safe control id");
-export interface ChangeLimits {
-  maxFiles: number;
-  maxBytes: number;
-  maxFileBytes: number;
-}
-
-export const CHANGE_LIMITS: ChangeLimits = { maxFiles: 2_000, maxBytes: 40 * 1024 * 1024, maxFileBytes: 20 * 1024 * 1024 };
+export { CHANGE_LIMITS, type ChangeLimits } from "@factory/core";
 
 export const ChangeSummary = z.strictObject({ files: z.number().int().nonnegative(), truncated: z.boolean() });
 

@@ -27,6 +27,8 @@ export const PR_FAILURE_TEXT: Record<PrFailure, string> = {
   scratch_workspace: "No PR: the turn ran in a scratch workspace with no GitHub base",
   truncated: "No PR: the change set passed its size limits",
   workflow_files: "No PR: the change edits GitHub Actions workflows, which the factory's GitHub App may not push",
+  github_files: "No PR: the change edits files under .github (workflows and the repo's GitHub config), which the factory never pushes",
+  secret_in_changes: "No PR: the change or its PR text contains a secret the factory holds",
   head_unknown: "No PR: the branch has commits the factory did not make",
   open_failed: "No PR: opening it failed on every try",
 };

@@ -1,5 +1,5 @@
 import { type AttemptNumber, attemptBranch, factoryEventId, type JobId, PR_BODY_MAX, PR_TITLE_MAX, RepoFullName, type SandboxId, type Stage, type TurnId } from "@factory/core";
-import { clip, type PrFailure, prFailed, prOpened, prRequested, sandboxAttached, TITLE_MAX, turnRequested, workspacePrepared } from "@factory/events";
+import { clip, type PrFailure, prFailed, prOpened, prPushing, prRequested, sandboxAttached, TITLE_MAX, turnRequested, workspacePrepared } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "./pool";
 import { readStream, streamHead } from "./read";
@@ -53,6 +53,9 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
         if (requested.turn_id === input.turn) n = requested.n;
         break;
       }
+      case prPushing.type:
+        ownedHeads.push(prPushing.payload.parse(fact.payload).head_sha);
+        break;
       case prOpened.type: {
         const opened = prOpened.payload.parse(fact.payload);
         ownedHeads.push(opened.head_sha);
@@ -74,13 +77,16 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
     sandboxId,
     mode: workspace.mode,
     text: {
-      title: clip(request?.title.trim() || job.title, PR_TITLE_MAX),
+      title: clip(oneLine(request?.title ?? "") || oneLine(job.title), PR_TITLE_MAX),
       body: clip(request?.body.trim() || `Opened by Marshal Factory for ${job.key}, turn ${n}.`, PR_BODY_MAX),
     },
     ownedHeads,
     settled,
   };
 }
+
+/** A title is one line: a newline in it would let the agent write the commit's trailers. */
+const oneLine = (text: string) => text.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim();
 
 async function requestAt(db: Db, turn: TurnId, seq: number) {
   const [row] = await db
@@ -92,6 +98,22 @@ async function requestAt(db: Db, turn: TurnId, seq: number) {
 }
 
 export type PrResult = { kind: "opened"; number: number; url: string; headSha: string } | { kind: "empty" } | { kind: "failed"; reason: PrFailure; detail: string };
+
+/** Write-ahead for a push: the attempt owns head_sha before any branch points at it. */
+export async function recordPrHead(db: Db, h: PrHandoff, headSha: string): Promise<void> {
+  const stream = attemptStream(h.job, h.attempt);
+  const fact: NewEvent = { type: prPushing, source: "workflows", payload: { turn_id: h.turn, head_sha: headSha }, idempotencyKey: `pr-pushing:${h.turn}:${headSha}` };
+  for (let tries = 1; ; tries++) {
+    try {
+      await db.transaction(async (tx) => {
+        await insertEvents(tx, stream, [fact], { expectedVersion: await streamHead(tx, stream) });
+      });
+      return;
+    } catch (error) {
+      if (!(error instanceof VersionConflict) || tries >= 3) throw error;
+    }
+  }
+}
 
 export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult): Promise<void> {
   const stream = attemptStream(h.job, h.attempt);

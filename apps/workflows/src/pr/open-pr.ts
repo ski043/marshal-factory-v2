@@ -1,5 +1,5 @@
 import { AttemptNumber, JobId, type TaskAttempt, TurnId } from "@factory/core";
-import { type Db, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrResult } from "@factory/db";
+import { type Db, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult } from "@factory/db";
 import { driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { GitHubError, type PrOutcome, type PullRequests } from "@factory/github";
 import type { SandboxClient } from "@factory/sandbox";
@@ -61,7 +61,8 @@ async function attemptPr(deps: PrDeps, handoff: PrHandoff): Promise<PrResult> {
   if (!pulls) return { kind: "failed", reason: "no_github_app", detail: "create the App from GitHub App setup" };
   let outcome: PrOutcome;
   try {
-    outcome = await pulls.openOrUpdate({ repo: handoff.repo, base: handoff.base, head: handoff.head, ...handoff.text }, changes, handoff.ownedHeads);
+    const heads = { owned: handoff.ownedHeads, record: (sha: string) => recordPrHead(deps.db, handoff, sha) };
+    outcome = await pulls.openOrUpdate({ repo: handoff.repo, base: handoff.base, head: handoff.head, ...handoff.text }, changes, heads);
   } catch (error) {
     if (error instanceof GitHubError && error.status === 404 && error.path.endsWith("/installation")) {
       return { kind: "failed", reason: "not_installed", detail: `install the App on ${handoff.repo}` };

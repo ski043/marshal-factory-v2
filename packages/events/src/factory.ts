@@ -91,7 +91,8 @@ export const prDispatched = defineEvent(
   z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId, generation: z.number().int().min(2).optional() }),
 );
 
-export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "workflow_files", "head_unknown", "open_failed"] as const;
+/** `workflow_files` is no longer written (`github_files` covers it) and stays so stored rows still parse. */
+export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "workflow_files", "github_files", "secret_in_changes", "head_unknown", "open_failed"] as const;
 export const PrFailure = z.enum(PR_FAILURES);
 export type PrFailure = z.infer<typeof PrFailure>;
 
@@ -101,5 +102,8 @@ export const prOpened = defineEvent(
   1,
   z.strictObject({ turn_id: TurnId, number: z.number().int().positive(), url: HttpsUrl, head_sha: sha }),
 );
+
+/** Written before the branch moves to head_sha, so a run that dies after the move still owns it. */
+export const prPushing = defineEvent("attempt", "pr.pushing", 1, z.strictObject({ turn_id: TurnId, head_sha: sha }));
 
 export const prFailed = defineEvent("attempt", "pr.failed", 1, z.strictObject({ turn_id: TurnId, reason: PrFailure, detail: z.string().max(TITLE_MAX) }));

@@ -230,6 +230,37 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
+    "a turn whose openPr died after its push leaves that head recorded, so the next turn's PR fast-forwards it instead of failing head_unknown",
+    async () => {
+      const { claimed, key, input, github, prDeps, nextTurn } = await openPrInputAfterTurn(["printf 'HELLO\\n' > README.md", "printf 'more\\n' > NOTES.md"]);
+      const failPulls: typeof github.fetch = async (url, init) =>
+        init.method === "POST" && url.endsWith("/pulls") ? Response.json({ message: "Server Error" }, { status: 500 }) : github.fetch(url, init);
+      await expect(openPr(prDeps(undefined, failPulls), input, attempt)).rejects.toThrow("500");
+      const pushed = github.refs.get(`${REPO}#factory/${key}`) ?? "";
+      expect((await facts(claimed.job, "pr.pushing")).map((e) => e.payload)).toEqual([{ turn_id: claimed.turn, head_sha: pushed }]);
+
+      const second = await nextTurn(2);
+      const result = await openPr(prDeps(), second, attempt);
+      expect(result).toMatchObject({ kind: "opened", number: 1 });
+      if (result.kind !== "opened") throw new Error("expected a PR");
+      expect(github.commits.get(result.headSha)?.parents).toEqual([pushed]);
+      expect(await facts(claimed.job, "pr.failed")).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a requested title with line breaks becomes one line, so it can't write the commit's trailers",
+    async () => {
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
+      const seq = await requestPr(claimed, "Say hello\n\nCo-authored-by: Someone <someone@example.com>", "body");
+      expect(await openPr(prDeps(), { ...input, request_seq: seq }, attempt)).toMatchObject({ kind: "opened" });
+      expect(github.pulls[0]?.title).toBe("Say hello Co-authored-by: Someone <someone@example.com>");
+    },
+    TIMEOUT,
+  );
+
+  test(
     "a done turn that changed nothing opens nothing and moves the job to waiting",
     async () => {
       const { claimed, input, github, prDeps } = await openPrInputAfterTurn("true");
@@ -287,13 +318,13 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
-    "a turn that edits a GitHub Actions workflow is refused before GitHub is called: pr.failed workflow_files names the path, the job waits",
+    "a turn that edits a file under .github is refused before GitHub is called: pr.failed github_files names the path, the job waits",
     async () => {
       const { claimed, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md; mkdir -p .github/workflows; printf 'on: push\\n' > .github/workflows/test.yml");
-      expect(await openPr(prDeps(), input, attempt)).toMatchObject({ kind: "failed", reason: "workflow_files" });
+      expect(await openPr(prDeps(), input, attempt)).toMatchObject({ kind: "failed", reason: "github_files" });
       expect(github.calls).toEqual([]);
       expect((await facts(claimed.job, "pr.failed")).map((e) => e.payload)).toEqual([
-        { turn_id: claimed.turn, reason: "workflow_files", detail: "Workflow files: .github/workflows/test.yml" },
+        { turn_id: claimed.turn, reason: "github_files", detail: "Files under .github: .github/workflows/test.yml" },
       ]);
       expect((await jobRow(claimed.job))?.stage).toBe("waiting");
     },
@@ -349,7 +380,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       const { claimed, key, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
       const seq = await requestPr(claimed, "   ", " \n\t ");
       expect(await openPr(prDeps(), { ...input, request_seq: seq }, attempt)).toMatchObject({ kind: "opened" });
-      expect(github.pulls).toEqual([expect.objectContaining({ title: "Say hello louder", body: `Opened by Marshal Factory for ${key}, turn 1.` })]);
+      expect(github.pulls).toEqual([expect.objectContaining({ title: "Say hello louder", body: expect.stringContaining(`\n\nOpened by Marshal Factory for ${key}, turn 1.\n\n`) })]);
     },
     TIMEOUT,
   );
