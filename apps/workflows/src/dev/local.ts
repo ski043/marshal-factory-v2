@@ -35,7 +35,7 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
       sandboxes: new SandboxClient(api as unknown as SandboxApi, { pollMs: 50 }),
       groupId: GROUP,
       provisionHash: hash,
-      tasks: renderTasks("local-dev", process.env.FACTORY_WORKFLOW_SLUG ?? "local"),
+      tasks: renderTasks("local-dev", process.env.FACTORY_WORKFLOW_SLUG ?? "local", { localDev: true }),
       networkPolicy: { type: "allow-all" },
       sandboxEnv: {
         FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `FAKE_ACP_DELAY_MS=${DELAY_MS} exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
