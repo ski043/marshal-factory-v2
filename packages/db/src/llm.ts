@@ -3,33 +3,37 @@ import { and, eq, isNull, sql } from "drizzle-orm";
 import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
 import type { Db } from "./pool";
 import { llmCalls, type LlmCallEnd, turns } from "./schema";
-import type { SealingKey } from "./sealed";
+import type { SealingKeys } from "./sealed";
 
 export type { LlmCallEnd } from "./schema";
 
 const VERSION = "sft1";
 
-const macKey = (key: SealingKey) => Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), "factory/llm-turn-token/v1", 32));
-const mac = (key: SealingKey, turn: string) => createHmac("sha256", macKey(key)).update(`${VERSION}\0${turn}`).digest();
+type KeyBytes = SealingKeys["current"]["bytes"];
+const macKey = (key: KeyBytes) => Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), "factory/llm-turn-token/v1", 32));
+const mac = (key: KeyBytes, turn: string) => createHmac("sha256", macKey(key)).update(`${VERSION}\0${turn}`).digest();
 
 /**
  * The turn's credential for the LLM proxy: the turn id and an HMAC of it under a key derived from the sealing key.
  * Derived, never stored, so a `start_turn` retry uploads the same input and the push scan can recompute it.
  * It grants nothing by itself: the proxy admits it only while the turn runs.
  */
-export function llmTurnToken(key: SealingKey, turn: TurnId): string {
-  return `${VERSION}.${Buffer.from(turn).toString("base64url")}.${mac(key, turn).toString("base64url")}`;
+export function llmTurnToken(keys: SealingKeys, turn: TurnId): string {
+  return `${VERSION}.${Buffer.from(turn).toString("base64url")}.${mac(keys.current.bytes, turn).toString("base64url")}`;
 }
 
-/** The turn a token was made for, or null for anything this key didn't make. Constant time in the MAC. */
-export function turnOfLlmToken(key: SealingKey, presented: string): TurnId | null {
+/** The turn a token was made for, or null for anything these keys didn't make. The previous key still admits a running turn's token during a rotation. Constant time in the MAC. */
+export function turnOfLlmToken(keys: SealingKeys, presented: string): TurnId | null {
   const [version, encodedTurn, encodedMac, ...rest] = presented.split(".");
   if (version !== VERSION || !encodedTurn || !encodedMac || rest.length) return null;
   const turn = TurnId.safeParse(Buffer.from(encodedTurn, "base64url").toString("utf8"));
   if (!turn.success) return null;
-  const expected = mac(key, turn.data);
   const given = Buffer.from(encodedMac, "base64url");
-  return given.length === expected.length && timingSafeEqual(given, expected) ? turn.data : null;
+  const madeBy = (key: KeyBytes) => {
+    const expected = mac(key, turn.data);
+    return given.length === expected.length && timingSafeEqual(given, expected);
+  };
+  return madeBy(keys.current.bytes) || (keys.previous !== null && madeBy(keys.previous.bytes)) ? turn.data : null;
 }
 
 export type LlmRefusal = "unknown_turn" | "not_running" | "expired" | "over_cap";

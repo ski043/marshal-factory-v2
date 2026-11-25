@@ -9,10 +9,10 @@ import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { rebuild } from "./projections";
 import { llmCalls } from "./schema";
-import { sealingKeyFrom } from "./sealed";
+import { sealingKeysFrom } from "./sealed";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
-const key = sealingKeyFrom(randomBytes(32).toString("base64"));
+const key = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
 const turnA = TurnId.parse("turn_aaaaaaaaaaaaaaaaaaaaaaaa");
 
 describe("the per-turn token", () => {
@@ -21,7 +21,7 @@ describe("the per-turn token", () => {
     expect(llmTurnToken(key, turnA)).toBe(token);
     expect(turnOfLlmToken(key, token)).toBe(turnA);
     expect(llmTurnToken(key, TurnId.parse("turn_bbbbbbbbbbbbbbbbbbbbbbbb"))).not.toBe(token);
-    expect(turnOfLlmToken(sealingKeyFrom(randomBytes(32).toString("base64")), token)).toBeNull();
+    expect(turnOfLlmToken(sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") }), token)).toBeNull();
   });
 
   test("a token for another turn with this turn's MAC, a truncated MAC, or junk names no turn", () => {
@@ -29,6 +29,16 @@ describe("the per-turn token", () => {
     expect(turnOfLlmToken(key, `${version}.${Buffer.from("turn_bbbbbbbbbbbbbbbbbbbbbbbb").toString("base64url")}.${tag}`)).toBeNull();
     expect(turnOfLlmToken(key, llmTurnToken(key, turnA).slice(0, -2))).toBeNull();
     for (const junk of ["", "sft1", "sft1..", "Bearer x", `sft2.${llmTurnToken(key, turnA).slice(5)}`]) expect(turnOfLlmToken(key, junk)).toBeNull();
+  });
+
+  test("during a key rotation, a token minted under the previous key still names its turn, and new tokens use the current key", () => {
+    const oldKey = randomBytes(32).toString("base64");
+    const minted = llmTurnToken(sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: oldKey }), turnA);
+    const newKey = randomBytes(32).toString("base64");
+    const rotating = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: newKey, FACTORY_ENCRYPTION_KEY_PREVIOUS: oldKey });
+    expect(turnOfLlmToken(rotating, minted)).toBe(turnA);
+    expect(llmTurnToken(rotating, turnA)).toBe(llmTurnToken(sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: newKey }), turnA));
+    expect(turnOfLlmToken(sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: newKey }), minted)).toBeNull();
   });
 });
 

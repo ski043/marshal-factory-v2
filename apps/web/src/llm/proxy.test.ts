@@ -1,5 +1,5 @@
 import { llmCostNanoUsd, NO_LLM_USAGE, RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, recordTurnFact, schema, sealingKeyFrom, type TurnFact, turnLlmCostUsd } from "@factory/db";
+import { claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, recordTurnFact, schema, sealingKeysFrom, type TurnFact, turnLlmCostUsd } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -7,7 +7,7 @@ import { eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
 import { handleLlm, LLM_LIMITS, type LlmProxyDeps } from "./proxy";
 
-const key = sealingKeyFrom(randomBytes(32).toString("base64"));
+const key = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
 const REAL_KEY = "sk-ant-real-key-for-tests";
 const BETAS = "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27";
 
@@ -179,7 +179,7 @@ describeDb("the LLM proxy", () => {
       const other = await runningTurn();
       const [version, , mac] = llmTurnToken(key, other).split(".");
       const forged = `${version}.${Buffer.from(turn).toString("base64url")}.${mac}`;
-      const foreign = llmTurnToken(sealingKeyFrom(randomBytes(32).toString("base64")), turn);
+      const foreign = llmTurnToken(sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") }), turn);
       const upstream = fakeAnthropic();
       for (const token of [forged, foreign, REAL_KEY, ""]) expect((await handleLlm(message(token), deps(upstream))).status).toBe(401);
       expect(upstream.seen).toEqual([]);

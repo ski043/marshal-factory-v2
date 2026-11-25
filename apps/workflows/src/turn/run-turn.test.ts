@@ -1,5 +1,5 @@
 import { RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, readyBaseSnapshot, lockBaseSnapshotBuilds, markBaseSnapshotReady, readStream, recordBuilderSandbox, revivePr, schema, sealingKeyFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
+import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, readyBaseSnapshot, lockBaseSnapshotBuilds, markBaseSnapshotReady, readStream, recordBuilderSandbox, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
@@ -19,7 +19,7 @@ const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
 const GROUP = SandboxGroupId.parse("sbg-local000000000000000");
 const TIMEOUT = 60_000;
-const LLM_KEY = sealingKeyFrom("k".repeat(32));
+const LLM_KEY = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "k".repeat(32) });
 
 const run = (runId: string, last = false): TaskAttempt => ({ runId, last });
 
@@ -187,7 +187,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         await settleLlmCall(pg.db, call.id, { usage: null, costNanoUsd: 2_500_000, end: "complete", upstreamStatus: 200, now: new Date() });
       };
       const s = await scenario({ crash });
-      expect((await runTurn(s.deps, s.claimed.turn, "trn-llm")).outcome).toBe("done");
+      expect((await runTurn(s.deps, s.claimed.turn, run("trn-llm"))).outcome).toBe("done");
       const input = TurnInput.parse(JSON.parse(readFileSync(turnPaths(`${api.root}/factory`, s.claimed.turn).input, "utf8")));
       expect(input.llm).toEqual({ base_url: "https://factory.test/api/llm", token: llmTurnToken(LLM_KEY, s.claimed.turn) });
       const ended = (await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt))).find((e) => e.type === "turn.ended");

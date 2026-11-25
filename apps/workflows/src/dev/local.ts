@@ -1,5 +1,5 @@
 import { SandboxGroupId, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { createDatabase, lockBaseSnapshotBuilds, markBaseSnapshotReady, readyBaseSnapshot, recordBuilderSandbox, reviveTurn, beginTaskAttempt, llmTurnToken, sealingKeyFrom } from "@factory/db";
+import { createDatabase, lockBaseSnapshotBuilds, markBaseSnapshotReady, readyBaseSnapshot, recordBuilderSandbox, reviveTurn, beginTaskAttempt, llmTurnToken, sealingKeysFrom } from "@factory/db";
 import { loadDriverBundle } from "@factory/driver/host";
 import { baseProvision, renderTasks, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { FAKE_ACP_AGENT, LocalSandboxApi } from "@factory/testing";
@@ -45,7 +45,7 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
         FACTORY_AGENT_USER: "",
         FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
       },
-      llm: { baseUrl: process.env.FACTORY_LLM_URL ?? "http://127.0.0.1:3000/api/llm", tokenFor: (turn) => llmTurnToken(sealingKeyFrom(DEV_ONLY_LLM_KEY), turn), openCallWaitMs: 0 },
+      llm: { baseUrl: process.env.FACTORY_LLM_URL ?? "http://127.0.0.1:3000/api/llm", tokenFor: (turn) => llmTurnToken(sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: DEV_ONLY_LLM_KEY }), turn), openCallWaitMs: 0 },
       driver: { bundle: loadDriverBundle(DRIVER_DIST), root: `${api.root}/factory` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "scratch" },

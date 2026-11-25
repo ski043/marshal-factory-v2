@@ -14,7 +14,7 @@ import {
   recordBuilderSandbox,
   revivePr,
   schema,
-  sealingKeyFrom,
+  sealingKeysFrom,
   turnHead,
   turnIdOf,
 } from "@factory/db";
@@ -43,7 +43,7 @@ const credentialFree = (cloneUrl: string) => {
 import { runTurn } from "../turn/run-turn";
 import { openPr, OpenPrInput, PR_CRASH_POINTS, type PrCrashPoint, type PrDeps } from "./open-pr";
 
-const LLM_KEY = sealingKeyFrom("k".repeat(32));
+const LLM_KEY = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "k".repeat(32) });
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;

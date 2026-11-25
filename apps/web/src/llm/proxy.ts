@@ -1,5 +1,5 @@
 import { type LlmModel, llmCostNanoUsd, llmModelOf, llmReserveNanoUsd, type LlmUsage, type TurnId } from "@factory/core";
-import { admitLlmCall, type Db, type LlmCallEnd, type LlmRefusal, type SealingKey, settleLlmCall, turnOfLlmToken } from "@factory/db";
+import { admitLlmCall, type Db, type LlmCallEnd, type LlmRefusal, type SealingKeys, settleLlmCall, turnOfLlmToken } from "@factory/db";
 import { StreamMeter, usageOfMessage } from "./meter";
 
 export const LLM_MOUNT = "/api/llm";
@@ -15,7 +15,7 @@ export const LLM_LIMITS: LlmLimits = { maxBodyBytes: 32 * 1024 * 1024, headersTi
 
 export interface LlmProxyDeps {
   db: Db;
-  key: SealingKey;
+  key: SealingKeys;
   anthropicKey: string;
   upstream: string;
   fetch: typeof fetch;
