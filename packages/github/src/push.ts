@@ -30,7 +30,6 @@ const Created = z.object({ sha: GitSha });
 const Tree = z.object({ tree: z.array(z.object({ type: z.string(), sha: GitSha })) });
 
 const BLOB_UPLOADS = 8;
-/** Text files up to this size travel inside the tree request, so they cost no request of their own. */
 const INLINE_MAX_BYTES = 128 * 1024;
 const TREE_BATCH_BYTES = 4 * 1024 * 1024;
 /** GitHub allows about 500 content-creating requests an hour; a push keeps well under it, retries included. */
@@ -110,7 +109,6 @@ function secretsIn(changes: ChangeSet, text: readonly string[], secrets: readonl
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
-/** The file as a string GitHub stores byte for byte, or null when it must go up as a blob. */
 function inlineText(file: Extract<ChangedFile, { contentBase64: string }>): string | null {
   if (file.mode === "120000") return null;
   const bytes = Buffer.from(file.contentBase64, "base64");
@@ -137,7 +135,7 @@ export async function pushChanges(fetchFn: Fetch, token: string, input: PushInpu
   const head = current ? await call("GET", `/commits/${current}`, Commit) : null;
   const ours = current === null || known.has(current);
   const unknown = { kind: "refused", reason: "head_unknown", detail: `refs/heads/${branch} points at ${current}, which this factory did not record` } as const;
-  if (head && !ours && !(await adoptable(head, changes, known, input.botLogin))) return unknown;
+  if (head && !ours && !(await appMadeForThisSet(head, changes, known, input.botLogin))) return unknown;
 
   const base = await call("GET", `/commits/${input.baseSha}`, Commit);
   const tree = await buildTree(call, changes, base.tree.sha, head?.tree.sha ?? base.tree.sha);
@@ -155,12 +153,7 @@ export async function pushChanges(fetchFn: Fetch, token: string, input: PushInpu
   return { kind: "pushed", headSha: commit.sha, commit: "created" };
 }
 
-/**
- * A head no fact names, such as one pushed before `pr.pushing` existed, is still the factory's when
- * GitHub says this App made it for this very change set on top of a head the attempt owns. The
- * caller also needs its tree to equal the one the set builds.
- */
-async function adoptable(head: Commit, changes: ChangeSet, known: ReadonlySet<string>, botLogin: () => Promise<string>): Promise<boolean> {
+async function appMadeForThisSet(head: Commit, changes: ChangeSet, known: ReadonlySet<string>, botLogin: () => Promise<string>): Promise<boolean> {
   const parent = head.parents.length === 1 ? head.parents[0]?.sha : undefined;
   return trailerOf(head.message) === changeSetDigest(changes) && parent !== undefined && known.has(parent) && madeByApp(head, await botLogin());
 }
@@ -178,11 +171,6 @@ async function readRef(call: Call, ref: string, branch: string) {
 
 type TreeEntry = { path: string; mode: string; type: "blob" } & ({ sha: string | null } | { content: string });
 
-/**
- * Text files ride inside the tree requests, in batches chained through base_tree. Other files go up
- * as blobs, except those whose blob the branch's tree already holds, so a retry re-sends only what
- * GitHub lacks. The tree is the same whatever the batching, so its sha decides "unchanged".
- */
 async function buildTree(call: Call, changes: ChangeSet, baseTree: string, knownTree: string): Promise<string> {
   const fixed: TreeEntry[] = [];
   const inline: (TreeEntry & { content: string })[] = [];

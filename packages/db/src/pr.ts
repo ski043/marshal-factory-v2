@@ -85,7 +85,6 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
   };
 }
 
-/** A title is one line: a newline in it would let the agent write the commit's trailers. */
 const oneLine = (text: string) => text.replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim();
 
 async function requestAt(db: Db, turn: TurnId, seq: number) {
@@ -99,7 +98,6 @@ async function requestAt(db: Db, turn: TurnId, seq: number) {
 
 export type PrResult = { kind: "opened"; number: number; url: string; headSha: string } | { kind: "empty" } | { kind: "failed"; reason: PrFailure; detail: string };
 
-/** Write-ahead for a push: the attempt owns head_sha before any branch points at it. */
 export async function recordPrHead(db: Db, h: PrHandoff, headSha: string): Promise<void> {
   const stream = attemptStream(h.job, h.attempt);
   const fact: NewEvent = { type: prPushing, source: "workflows", payload: { turn_id: h.turn, head_sha: headSha }, idempotencyKey: `pr-pushing:${h.turn}:${headSha}` };

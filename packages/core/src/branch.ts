@@ -10,5 +10,4 @@ export interface ChangeLimits {
   maxFileBytes: number;
 }
 
-/** What one PR may carry: the driver truncates past these, and the host refuses a set that exceeds them. */
 export const CHANGE_LIMITS: ChangeLimits = { maxFiles: 2_000, maxBytes: 40 * 1024 * 1024, maxFileBytes: 20 * 1024 * 1024 };

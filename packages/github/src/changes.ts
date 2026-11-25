@@ -29,11 +29,6 @@ export const ChangeSet = z
   .refine((set) => set.files.reduce((total, file) => total + sizeOf(file), 0) <= CHANGE_LIMITS.maxBytes, `the files add up to more than ${CHANGE_LIMITS.maxBytes} bytes`);
 export type ChangeSet = z.infer<typeof ChangeSet>;
 
-/**
- * The repo's `.github` directory holds its workflows and the config GitHub acts on (CODEOWNERS, dependabot,
- * actions), so the factory never writes there. The first segment is compared folded: case, compatibility
- * forms, combining marks, invisible characters and the trailing dots and spaces some filesystems drop.
- */
 const folded = (segment: string) =>
   segment
     .normalize("NFKD")

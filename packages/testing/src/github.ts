@@ -8,7 +8,6 @@ type Signer = "web-flow" | null;
 type Commit = { tree: string; parents: string[]; message: string; author: Person; committer: Person; signer: Signer };
 type Pull = { repo: string; number: number; head: string; base: string; title: string; body: string; state: "open" | "closed" };
 type Token = { installation: number; repositories: string[]; permissions: Permissions };
-/** A rate-limit answer GitHub gives instead of serving the request. */
 export type Throttle = { status: 403 | 429; retryAfterSeconds?: number; resetAt?: number };
 export type FakeFile = string | { mode: "100644" | "100755" | "120000"; content: string };
 export const HUMAN: Person = { name: "A Reviewer", email: "1234+reviewer@users.noreply.github.com" };
@@ -44,8 +43,7 @@ export class FakeGitHub {
   readonly refs = new Map<string, string>();
   readonly pulls: Pull[] = [];
   readonly manifestCodes = new Map<string, Record<string, unknown>>();
-  /** Each answers one installation-token request in place of GitHub serving it. */
-  readonly throttles: Throttle[] = [];
+  readonly tokenThrottles: Throttle[] = [];
   private readonly tokens = new Map<string, Token>();
   private serial = 0;
   now = () => Date.now();
@@ -62,7 +60,7 @@ export class FakeGitHub {
     this.calls.push({ method, path: parsed.pathname + parsed.search });
     const body = typeof init.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
     const authorization = new Headers(init.headers).get("authorization") ?? "";
-    const throttle = authorization.startsWith("token ") ? this.throttles.shift() : undefined;
+    const throttle = authorization.startsWith("token ") ? this.tokenThrottles.shift() : undefined;
     if (throttle) {
       const headers: Record<string, string> = {};
       if (throttle.retryAfterSeconds !== undefined) headers["retry-after"] = String(throttle.retryAfterSeconds);

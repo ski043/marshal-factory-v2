@@ -1,5 +1,5 @@
 import type { TurnOutcome, TurnState } from "@factory/core";
-import type { PrFailure } from "@factory/events";
+import type { StoredPrFailure } from "@factory/events";
 
 export const formatUsd = (usd: number) => (usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`);
 
@@ -21,7 +21,7 @@ export function outcomeText(outcome: TurnOutcome, repo: string | null): string {
   return OUTCOME_TEXT[outcome];
 }
 
-export const PR_FAILURE_TEXT: Record<PrFailure, string> = {
+export const PR_FAILURE_TEXT: Record<StoredPrFailure, string> = {
   no_github_app: "No PR: no GitHub App is set up",
   not_installed: "No PR: the GitHub App is not installed on this repo",
   scratch_workspace: "No PR: the turn ran in a scratch workspace with no GitHub base",

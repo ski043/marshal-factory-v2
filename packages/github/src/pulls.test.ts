@@ -395,7 +395,7 @@ test.each([
   const outcome = await prs.openOrUpdate(target, firstChange(), heads());
   expect(outcome).toMatchObject({ kind: "pr" });
   const calls = github.calls.length;
-  github.throttles.push(throttle, throttle);
+  github.tokenThrottles.push(throttle, throttle);
 
   const next = await prs.openOrUpdate(target, changes([...firstChange().files, { path: "NOTES.md", mode: "100644", contentBase64: b64("2\n") }]), heads(recorded));
   expect(next).toMatchObject({ kind: "pr", commit: "created", pr: "existing" });
@@ -404,7 +404,7 @@ test.each([
 });
 
 test("a rate limit that outlasts the retries fails the call with GitHub's error", async () => {
-  github.throttles.push(...Array.from({ length: 6 }, () => ({ status: 429 as const, retryAfterSeconds: 1 })));
+  github.tokenThrottles.push(...Array.from({ length: 6 }, () => ({ status: 429 as const, retryAfterSeconds: 1 })));
   await expect(prs.openOrUpdate(target, firstChange(), heads())).rejects.toThrow("returned 429");
   expect(waits).toEqual([1_000, 1_000, 1_000, 1_000, 1_000]);
 });
