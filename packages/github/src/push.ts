@@ -76,7 +76,6 @@ export type PushResult = { kind: "pushed"; headSha: string; commit: "created" | 
 
 const SECRET_MIN = 8;
 
-/** Decided from the change set and the PR text alone, before any GitHub call. */
 export function refusalOf(changes: ChangeSet, text: readonly string[], secrets: readonly Secret[]): Refused | null {
   if (changes.truncated) return { kind: "refused", reason: "truncated", detail: "the change set passed its limits, so pushing it would drop files" };
   if (changes.files.length === 0) return { kind: "refused", reason: "empty", detail: `nothing differs from ${changes.baseSha}` };
@@ -157,8 +156,8 @@ export async function pushChanges(fetchFn: Fetch, token: string, input: PushInpu
 }
 
 /**
- * A head no fact names is still the factory's when GitHub says this App made it for this very change
- * set on top of a head the attempt owns: a run that died between the ref write and its fact. The
+ * A head no fact names, such as one pushed before `pr.pushing` existed, is still the factory's when
+ * GitHub says this App made it for this very change set on top of a head the attempt owns. The
  * caller also needs its tree to equal the one the set builds.
  */
 async function adoptable(head: Commit, changes: ChangeSet, known: ReadonlySet<string>, botLogin: () => Promise<string>): Promise<boolean> {
@@ -214,14 +213,12 @@ async function buildTree(call: Call, changes: ChangeSet, baseTree: string, known
   const batches: TreeEntry[][] = [byPath(fixed)];
   let size = 0;
   for (const entry of byPath(inline)) {
-    const last = batches.at(-1) ?? [];
-    if (size + entry.content.length > TREE_BATCH_BYTES && last.length > 0) {
-      batches.push([entry]);
-      size = entry.content.length;
-    } else {
-      last.push(entry);
-      size += entry.content.length;
+    if (size + entry.content.length > TREE_BATCH_BYTES) {
+      batches.push([]);
+      size = 0;
     }
+    batches.at(-1)?.push(entry);
+    size += entry.content.length;
   }
   let tree = baseTree;
   for (const batch of batches.filter((b) => b.length > 0)) tree = (await call("POST", "/trees", Created, { base_tree: tree, tree: batch })).sha;
