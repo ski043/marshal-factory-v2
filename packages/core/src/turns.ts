@@ -97,7 +97,8 @@ export interface TurnProgress {
     finished: { stop: StopReason; stoppedBy: string | null } | null;
     sessionCostUsd: number | null;
     prRequestSeq: number | null;
-    prDispatched: boolean;
+    /** openPr was dispatched for this turn, or the PR failed before it could be. */
+    prSettled: boolean;
   };
 }
 
@@ -115,7 +116,7 @@ export function nextTurnStep(p: TurnProgress): TurnStep {
   const { turn, sandbox } = p;
   if (turn.life.phase === "ended") {
     const { outcome } = turn.life;
-    return outcome === "done" && !turn.prDispatched ? { kind: "dispatch_pr", requestSeq: turn.prRequestSeq } : { kind: "finished", outcome };
+    return outcome === "done" && !turn.prSettled ? { kind: "dispatch_pr", requestSeq: turn.prRequestSeq } : { kind: "finished", outcome };
   }
   if (turn.finished) return { kind: "end_turn", outcome: outcomeOf(turn.finished) };
   if (sandbox.state === "none") return { kind: "reserve_sandbox", name: sandbox.name };

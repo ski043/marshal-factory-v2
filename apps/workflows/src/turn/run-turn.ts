@@ -67,7 +67,7 @@ async function afterStepFailed(deps: TurnDeps, p: TurnProgress, step: ActiveStep
     case "fail_pr": {
       const handoff = await loadPrHandoff(deps.db, { job: p.job.id, attempt: p.attempt, turn: p.turn.id, requestSeq: p.turn.prRequestSeq });
       await recordPrResult(deps.db, handoff, { kind: "failed", reason: "open_failed", detail: `the openPr task could not be started: ${failure.detail}` });
-      throw error;
+      return;
     }
   }
 }

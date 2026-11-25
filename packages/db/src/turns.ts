@@ -17,6 +17,7 @@ import {
   agentUsage,
   driverFinished,
   prDispatched,
+  prFailed,
   prRequested,
   sandboxAttached,
   sandboxReserved,
@@ -68,7 +69,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
       let workspace: TurnProgress["workspace"] = null;
       let requested: { n: number; kind: TurnProgress["turn"]["kind"]; prompt: string; model: string | null } | null = null;
       let life: TurnLife = { phase: "pending" };
-      let dispatched = false;
+      let prSettled = false;
       for (const fact of await readStream(tx, attemptStream(job, attempt), 0, 10_000)) {
         attemptVersion = fact.streamVersion;
         switch (fact.type) {
@@ -101,7 +102,10 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
             break;
           }
           case prDispatched.type:
-            if (prDispatched.payload.parse(fact.payload).turn_id === turn) dispatched = true;
+            if (prDispatched.payload.parse(fact.payload).turn_id === turn) prSettled = true;
+            break;
+          case prFailed.type:
+            if (prFailed.payload.parse(fact.payload).turn_id === turn) prSettled = true;
             break;
         }
       }
@@ -137,7 +141,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
           finished,
           sessionCostUsd,
           prRequestSeq,
-          prDispatched: dispatched,
+          prSettled,
         },
       };
     },

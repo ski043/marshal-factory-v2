@@ -563,7 +563,7 @@ export type TurnProgress = {
     sessionCostUsd: number | null;              // last agent.usage of this turn
     outcome: TurnOutcome | null;
     prRequestSeq: number | null;                // last pr.requested of this turn (title and body for the PR; not a gate)
-    prDispatched: boolean;
+    prSettled: boolean;                         // a pr.dispatched or pr.failed of this turn
   };
 };
 
@@ -585,7 +585,7 @@ The rows are checked in order, and the first match wins:
 
 | Progress | Step |
 |---|---|
-| `turn.state` terminal, outcome `done`, not `prDispatched` | `dispatch_pr(prRequestSeq)` |
+| `turn.state` terminal, outcome `done`, not `prSettled` | `dispatch_pr(prRequestSeq)` |
 | `turn.state` terminal | `finished` |
 | `finished` set | `end_turn(outcomeOf(finished))` |
 | sandbox `none` | `reserve_sandbox` |
@@ -758,9 +758,9 @@ A step that throws is classified once, from what the Render and GitHub adapters 
 | `repeatable` | Render 4xx; GitHub 400, 401, 404; a step's own `Refused` (no `main` branch, the clone token left behind) | give up at once | record `pr.failed open_failed` and return |
 | `gone` | Render 404 or 410 | `failed_sandbox` for a step with a sandbox; otherwise as `transient` | as `repeatable` |
 
-Giving up, per step: `reserve_sandbox`, `attach_sandbox`, `prepare_workspace` and `start_turn` end the turn `failed_start`; `follow` ends it `failed_lost`; `dispatch_pr` records `pr.failed open_failed` and rethrows, but only when starting openPr threw. Once `tasks.start` returned, openPr is running, so a failure to record `pr.dispatched` always rethrows: Render retries the step, and the key `openPr:<turn>` returns the same run; `end_turn` rethrows, since recording the end is what failed. When a create fails with a repeatable error, a ready `base_snapshots` row whose snapshot Render no longer has (404) or reports `failed` is retired, and the create is tried from the next ready row for that group and provision hash, newest first. After three rows (`READY_SNAPSHOTS_TRIED`), or when none is left, the turn ends `failed_start` as with no snapshot. A snapshot Render reports `available` keeps its row and the create error is handled as any other. One Render still reports `creating` also keeps its row, and the step throws a transient error so Render retries the task; the last attempt ends the turn `failed_start`.
+Giving up, per step: `reserve_sandbox`, `attach_sandbox`, `prepare_workspace` and `start_turn` end the turn `failed_start`; `follow` ends it `failed_lost`; `dispatch_pr` records `pr.failed open_failed`, but only when starting openPr threw; that settles the step, so the turn finishes instead of Render rerunning it. Once `tasks.start` returned, openPr is running, so a failure to record `pr.dispatched` always rethrows: Render retries the step, and the key `openPr:<turn>` returns the same run; `end_turn` rethrows, since recording the end is what failed. When a create fails with a repeatable error, a ready `base_snapshots` row whose snapshot Render no longer has (404) or reports `failed` is retired, and the create is tried from the next ready row for that group and provision hash, newest first. After three rows (`READY_SNAPSHOTS_TRIED`), or when none is left, the turn ends `failed_start` as with no snapshot. A snapshot Render reports `available` keeps its row and the create error is handled as any other. One Render still reports `creating` also keeps its row, and the step throws a transient error so Render retries the task; the last attempt ends the turn `failed_start`.
 
-**The attempt number.** A plain Render task is not told which attempt it is (`InputResponse.attempt` is for workflows only). Each attempt counts itself in `task_attempts` (migration 0009) by `taskRunId` before its first step, and `RETRY` in `packages/core/src/dispatch.ts` is the one source of each task's policy: `index.ts` registers it, and attempt `n` is the last when `n > maxRetries`. A run without a Render id runs in-process, where nothing retries it, so each attempt is the last.
+**The attempt number.** A plain Render task is not told which attempt it is (`InputResponse.attempt` is for workflows only). Each attempt counts itself in `task_attempts` (migration 0009) by `taskRunId` before its first step, and `RETRY` in `packages/core/src/dispatch.ts` is the one source of each task's policy: `index.ts` registers it, and attempt `n` is the last when `n > maxRetries`. A run without a Render id runs in-process, where nothing retries it, so each attempt is the last. Each attempt also deletes the rows started longer ago than `TASK_ATTEMPT_RETENTION_MS`: the longest a run can live, every attempt and backoff included, plus a day.
 
 **Transport is not a result.** `host.start` returns only what the driver printed. A failed exec throws (and is `transient`), so a dropped reattach never becomes `not_started`, and never reaps a live driver.
 

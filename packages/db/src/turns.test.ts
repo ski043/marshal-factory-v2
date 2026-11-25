@@ -143,7 +143,7 @@ describeDb("turn storage on Postgres", () => {
       }
       const p = await loadTurnProgress(pg.db, c.turn);
       expect(p.turn.life).toEqual({ phase: "ended", outcome: "failed_lost" });
-      expect(p.turn.prDispatched).toBe(true);
+      expect(p.turn.prSettled).toBe(true);
       expect((await readStream(pg.db, jobStream(c.job))).map((e) => [e.type, (e.payload as { move_id?: string }).move_id])).toEqual([
         ["job.claimed", undefined],
         ["job.stage_changed", factoryEventId("turn_failed", c.turn)],

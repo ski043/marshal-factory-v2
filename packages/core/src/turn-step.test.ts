@@ -26,7 +26,7 @@ function progress(over: Over = {}): TurnProgress {
       finished: null,
       sessionCostUsd: null,
       prRequestSeq: null,
-      prDispatched: false,
+      prSettled: false,
       ...over.turn,
     },
   };
@@ -36,7 +36,7 @@ describe("nextTurnStep", () => {
   test.each<[string, Over, TurnStep]>([
     ["a done turn not yet dispatched dispatches openPr", { turn: { life: { phase: "ended", outcome: "done" }, prRequestSeq: 12 } }, { kind: "dispatch_pr", requestSeq: 12 }],
     ["a done turn without pr.requested still dispatches openPr", { turn: { life: { phase: "ended", outcome: "done" } } }, { kind: "dispatch_pr", requestSeq: null }],
-    ["a done and dispatched turn is finished", { turn: { life: { phase: "ended", outcome: "done" }, prDispatched: true } }, { kind: "finished", outcome: "done" }],
+    ["a done and dispatched turn is finished", { turn: { life: { phase: "ended", outcome: "done" }, prSettled: true } }, { kind: "finished", outcome: "done" }],
     ["a failed turn is finished without a PR", { turn: { life: { phase: "ended", outcome: "failed_lost" } } }, { kind: "finished", outcome: "failed_lost" }],
     ["an ingested driver.finished ends the turn", { turn: { finished: { stop: "end_turn", stoppedBy: null } } }, { kind: "end_turn", outcome: "done" }],
     ["a deadline stop ends the turn stopped_deadline", { turn: { finished: { stop: "stopped", stoppedBy: "deadline" } } }, { kind: "end_turn", outcome: "stopped_deadline" }],
