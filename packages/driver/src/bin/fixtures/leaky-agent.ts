@@ -1,17 +1,19 @@
 import { spawn } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
+import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const [mode, pidFile] = process.argv.slice(2);
-if ((mode !== "crash" && mode !== "exit_on_cancel" && mode !== "end_turn") || !pidFile) throw new Error("usage: leaky-agent.ts <crash|exit_on_cancel|end_turn> <pid-file>");
+const [mode, pidFile, log, seen] = process.argv.slice(2);
+if ((mode !== "crash" && mode !== "exit_on_cancel" && mode !== "end_turn") || !pidFile || !log || !seen) throw new Error("usage: leaky-agent.ts <crash|exit_on_cancel|end_turn> <pid-file> <log> <seen-file>");
+const witness = fileURLToPath(new URL("./log-witness.ts", import.meta.url));
 
 const send = (id: unknown, result: unknown) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, result })}\n`);
 
 async function startToolInOwnGroup(pidFile: string) {
   writeFileSync(pidFile, "");
   const record = `{\\"runner\\":$$,\\"tool\\":$!,\\"runnerGroup\\":$(ps -o pgid= -p $$ | tr -d ' '),\\"toolGroup\\":$(ps -o pgid= -p $! | tr -d ' ')}`;
-  spawn("bash", ["-c", `set -m; sleep 300 & echo "${record}" > '${pidFile}'; wait`], { stdio: "ignore" });
+  spawn("bash", ["-c", `set -m; '${process.execPath}' '${witness}' '${log}' '${seen}' & echo "${record}" > '${pidFile}'; wait`], { stdio: "ignore" });
   while (readFileSync(pidFile, "utf8") === "") await sleep(10);
 }
 

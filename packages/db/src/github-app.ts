@@ -1,7 +1,8 @@
+import { eq } from "drizzle-orm";
 import { z } from "zod";
 import type { Queryable } from "./pool";
 import { githubApp } from "./schema";
-import { type SealingKey, seal, unseal } from "./sealed";
+import { needsReseal, type SealingKeys, seal, unseal } from "./sealed";
 
 const PURPOSE = "github_app.secrets";
 
@@ -33,10 +34,10 @@ const info = (row: typeof githubApp.$inferSelect): GitHubAppInfo => ({
 
 export type SavedGitHubApp = { kind: "saved"; app: GitHubAppInfo } | { kind: "already_stored"; app: GitHubAppInfo };
 
-export async function saveGitHubApp(db: Queryable, key: SealingKey, app: Omit<GitHubAppInfo, "createdAt">, secrets: GitHubAppSecrets): Promise<SavedGitHubApp> {
+export async function saveGitHubApp(db: Queryable, keys: SealingKeys, app: Omit<GitHubAppInfo, "createdAt">, secrets: GitHubAppSecrets): Promise<SavedGitHubApp> {
   const [inserted] = await db
     .insert(githubApp)
-    .values({ ...app, secrets: seal(key, PURPOSE, JSON.stringify(secrets)) })
+    .values({ ...app, secrets: seal(keys, PURPOSE, JSON.stringify(secrets)) })
     .onConflictDoNothing()
     .returning();
   if (inserted) return { kind: "saved", app: info(inserted) };
@@ -50,9 +51,22 @@ export async function storedGitHubApp(db: Queryable): Promise<GitHubAppInfo | nu
   return row ? info(row) : null;
 }
 
-export async function gitHubAppCredentials(db: Queryable, key: SealingKey): Promise<{ appId: string; privateKey: string } | null> {
+export async function gitHubAppCredentials(db: Queryable, keys: SealingKeys): Promise<{ appId: string; privateKey: string } | null> {
   const [row] = await db.select({ appId: githubApp.appId, secrets: githubApp.secrets }).from(githubApp);
   if (!row) return null;
-  const { privateKey } = Secrets.parse(JSON.parse(unseal(key, PURPOSE, row.secrets)));
+  const { privateKey } = Secrets.parse(JSON.parse(unseal(keys, PURPOSE, row.secrets)));
   return { appId: String(row.appId), privateKey };
+}
+
+export async function resealGitHubApp(db: Queryable, keys: SealingKeys): Promise<"resealed" | "current" | "none"> {
+  const [row] = await db.select({ secrets: githubApp.secrets }).from(githubApp);
+  if (!row) return "none";
+  if (!needsReseal(keys, row.secrets)) return "current";
+  const updated = await db
+    .update(githubApp)
+    .set({ secrets: seal(keys, PURPOSE, unseal(keys, PURPOSE, row.secrets)) })
+    .where(eq(githubApp.secrets, row.secrets))
+    .returning({ secrets: githubApp.secrets });
+  if (updated.length !== 1) throw new Error("github_app.secrets changed while it was being re-sealed; run reseal again");
+  return "resealed";
 }

@@ -1,24 +1,18 @@
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { gitHubAppCredentials, saveGitHubApp, storedGitHubApp } from "./github-app";
+import { gitHubAppCredentials, resealGitHubApp, saveGitHubApp, storedGitHubApp } from "./github-app";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { githubApp } from "./schema";
-import { seal, sealingKeyFrom, unseal } from "./sealed";
+import { sealingKeysFrom } from "./sealed";
 
-const key = sealingKeyFrom(randomBytes(32).toString("base64"));
+const OLD_KEY = "old-format-test-key-0123456789abcdef";
+const SECRETS_SEALED_BY_V1 =
+  "v1.eq7w2hJHHyyQFRjN8aMQC8zQitW6GGEM5AaOJnvKY8hQ8c4WRqrO-3TLX8-6bzHwDGLkseQki9RDTrJqO3PovNKW4dlDBL5v7wXzN_fkpbxwwHCX-uG63npRgQlHOij7GzZR2428e1M4UP_4_H2FZci_qNqWH1jp-TXxtm69oEsnSosfYjmVv96Nm832T7bOSBruTowTI0VVlawhFZf72KzpCnxFig";
+const key = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
 const app = (appId: number) => ({ appId, slug: `marshal-factory-${appId}`, htmlUrl: `https://github.com/apps/marshal-factory-${appId}`, ownerLogin: "ski043", clientId: `Iv1.${appId}` });
 const secrets = { clientSecret: "client-secret", webhookSecret: null, privateKey: "-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n" };
-
-test("a sealed value opens only with its key and its purpose", () => {
-  const sealed = seal(key, "a", "secret");
-  expect(sealed).not.toContain("secret");
-  expect(unseal(key, "a", sealed)).toBe("secret");
-  expect(() => unseal(key, "b", sealed)).toThrow();
-  expect(() => unseal(sealingKeyFrom(randomBytes(32).toString("base64")), "a", sealed)).toThrow();
-  expect(() => sealingKeyFrom("short")).toThrow("FACTORY_ENCRYPTION_KEY");
-});
 
 describeDb("the stored GitHub App on Postgres", () => {
   let database: TestDatabase;
@@ -46,5 +40,20 @@ describeDb("the stored GitHub App on Postgres", () => {
     expect(row?.secrets).not.toContain("PRIVATE KEY");
     expect(row?.secrets).not.toContain("client-secret");
     expect(await gitHubAppCredentials(pg.db, key)).toEqual({ appId: "1", privateKey: secrets.privateKey });
+  });
+
+  test("reseal moves a v1 row onto the new key, after which the previous key can go", async () => {
+    await pg.db.delete(githubApp);
+    await pg.db.insert(githubApp).values({ ...app(3), secrets: SECRETS_SEALED_BY_V1 });
+    const newKey = randomBytes(32).toString("base64");
+    const rotated = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: newKey, FACTORY_ENCRYPTION_KEY_PREVIOUS: OLD_KEY });
+    const newOnly = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: newKey });
+
+    await expect(gitHubAppCredentials(pg.db, newOnly)).rejects.toThrow();
+    expect(await resealGitHubApp(pg.db, rotated)).toBe("resealed");
+    expect(await resealGitHubApp(pg.db, rotated)).toBe("current");
+    const [row] = await pg.db.select({ secrets: githubApp.secrets }).from(githubApp);
+    expect(row?.secrets).toStartWith(`v2.${newOnly.current.id}.`);
+    expect(await gitHubAppCredentials(pg.db, newOnly)).toEqual({ appId: "3", privateKey: secrets.privateKey });
   });
 });

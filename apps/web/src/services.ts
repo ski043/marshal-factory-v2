@@ -1,6 +1,6 @@
 import { RepoFullName, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, type SealingKey, sealingKeyFrom } from "@factory/db";
-import { renderTasks, workflowSlug } from "@factory/sandbox";
+import { createDatabase, type Database, type SealingKeys, sealingKeysFrom } from "@factory/db";
+import { localWorkflowsRequested, renderTasks, workflowSlug } from "@factory/sandbox";
 import { Redis } from "ioredis";
 import type pg from "pg";
 import { createHub, type JobHub } from "./live/hub";
@@ -34,7 +34,7 @@ let starter: Promise<TaskStarter> | undefined;
 
 export function tasks(): Promise<TaskStarter> {
   const apiKey = env("RENDER_API_KEY");
-  starter ??= workflowSlug(apiKey, process.env).then((slug) => renderTasks(apiKey, slug));
+  starter ??= workflowSlug(apiKey, process.env).then((slug) => renderTasks(apiKey, slug, { localDev: localWorkflowsRequested(process.env) }));
   starter.catch(() => {
     starter = undefined;
   });
@@ -43,7 +43,7 @@ export function tasks(): Promise<TaskStarter> {
 
 export const demoRepo = () => RepoFullName.parse(env("FACTORY_DEMO_REPO"));
 
-export const sealingKey = (): SealingKey => sealingKeyFrom(process.env.FACTORY_ENCRYPTION_KEY);
+export const sealingKey = (): SealingKeys => sealingKeysFrom(process.env);
 
 export function keyValue(): Redis {
   kv ??= createKeyValue(env("KV_URL"));

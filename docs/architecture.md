@@ -258,7 +258,15 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 
 **Upgrade path:** the Sandbox SDK's `credentials` API (Render Credential Brokering, early access) injects API keys into outbound requests at the network layer, so they never enter the sandbox. It's kept out of the starter template and planned as a setting once it's generally available.
 
-Encryption: AES-256-GCM with `FACTORY_ENCRYPTION_KEY`, which the Blueprint generates (`generateValue: true`) once in the `factory-shared` env group, so web and workflows hold the same key. Each sealed value is bound to its column as associated data (`seal()` in `packages/db/src/sealed.ts`). Key rotation is a script that re-encrypts every row.
+Encryption: AES-256-GCM with `FACTORY_ENCRYPTION_KEY`, which the Blueprint generates (`generateValue: true`) once in the `factory-shared` env group, so web and workflows hold the same key. Each sealed value is bound to its column as associated data (`seal()` in `packages/db/src/sealed.ts`). A sealed value reads `v2.<key id>.<nonce | tag | ciphertext>`. The key id is a hash of the key, so a value names the key that opens it. Values from before key ids (`v1.`, no id) still open with whichever configured key opens them.
+
+**Rotating the key:**
+
+1. Set `FACTORY_ENCRYPTION_KEY_PREVIOUS` in `factory-shared` to the current key, and `FACTORY_ENCRYPTION_KEY` to a new value of at least 32 characters. Both services now seal with the new key and still open values sealed with the old one.
+2. Run `bun run db:reseal` with both keys and `DATABASE_URL` set. It re-seals every value not yet under the current key. A second run reports each value as `current`.
+3. Remove `FACTORY_ENCRYPTION_KEY_PREVIOUS`.
+
+**Back up the key.** Render keeps the only copy of the generated key. If the env group is deleted or the value is overwritten, the sealed rows cannot be opened again, and the GitHub App must be created anew. Copy the value into a password manager after the first deploy.
 
 **GitHub App storage.** The manifest callback writes the one `github_app` row (migration `0008_github_app`). Its public fields (`app_id`, `slug`, `html_url`, `owner_login`, `client_id`) are plain columns; the client secret, webhook secret and private key are one JSON value sealed with `seal(key, "github_app.secrets", …)`, so a ciphertext copied into another column fails to open. Web unseals it to list installations on the setup page; workflows unseal it per task to mint tokens. The first App saved stays; a second callback finds it instead of overwriting it.
 
@@ -267,6 +275,11 @@ Encryption: AES-256-GCM with `FACTORY_ENCRYPTION_KEY`, which the Blueprint gener
 ## 9. Security model
 
 - **Trust boundary:** the sandbox is untrusted. It can read its own env and files, and nothing else of ours.
+- **Web is the internet-facing holder of the strongest secrets.** It holds `RENDER_API_KEY` and `FACTORY_ENCRYPTION_KEY`. A Render API key is scoped to the whole account, not to a workspace or a service, so code execution in web reaches every service the account can see. The code cannot narrow that scope. The mitigations are the response headers and dependency upgrades on web, and the operator requirements below.
+- **Operator requirements:**
+  - Run the factory in its own Render workspace, under an account that owns nothing else of value, so the API key reaches only the factory.
+  - Back up `FACTORY_ENCRYPTION_KEY` (see §8).
+  - Set a monthly spend limit on the Anthropic API key in the Anthropic Console, so a leaked key or a runaway job has a ceiling.
 - **What reaches the sandbox:**
   - the model credentials
   - the repo's check secrets
@@ -352,6 +365,10 @@ envVarGroups:
       - key: RENDER_API_KEY
         sync: false
 ```
+
+Migrations run in web's `preDeployCommand`, and again at the start of every workflow task, under the same advisory lock (`withTurnDeps` and `withPrDeps` in `apps/workflows/src/services.ts`). The two services deploy apart, so a task never runs on a schema older than its own code. Migrations stay additive, so code older than the schema still runs.
+
+Key Value has no reader yet. It stays in the Blueprint for the Phase 2 outbox.
 
 A Blueprint gives the Workflow service a slug with a random suffix (the first deploy got `factory-workflows-6r0b`), so task names are `<slug>/<task>` and the web service reads the slug from the Render API on its first task start (`workflowSlug` in `@factory/sandbox`), never from a hardcoded name.
 

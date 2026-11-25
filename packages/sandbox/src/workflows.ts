@@ -19,6 +19,9 @@ const RUN_STATUS: Readonly<Record<string, RunStatus>> = {
 const Workflows = z.array(z.object({ workflow: z.object({ name: z.string(), slug: z.string() }) }));
 
 /** A Blueprint gives the Workflow service a slug with a random suffix, so it is looked up by the service's name. */
+/** The dashboard reaches a local `render workflows dev` server only off Render, where Render's own `RENDER` variable is unset. */
+export const localWorkflowsRequested = (env: Env): boolean => !env.RENDER && env.RENDER_USE_LOCAL_DEV === "true";
+
 export async function workflowSlug(apiKey: string, env: Env, fetchFn: typeof fetch = fetch): Promise<string> {
   if (env.FACTORY_WORKFLOW_SLUG) return env.FACTORY_WORKFLOW_SLUG;
   const name = env.FACTORY_WORKFLOW_NAME ?? "factory-workflows";
@@ -29,8 +32,9 @@ export async function workflowSlug(apiKey: string, env: Env, fetchFn: typeof fet
   return found[0].workflow.slug;
 }
 
-export function renderTasks(apiKey: string, slug: string): TaskStarter {
-  const workflows = new Render({ token: apiKey }).workflows;
+/** An explicit `useLocalDev` keeps the SDK from reading RENDER_USE_LOCAL_DEV itself. */
+export function renderTasks(apiKey: string, slug: string, { localDev = false }: { localDev?: boolean } = {}): TaskStarter {
+  const workflows = new Render({ token: apiKey, useLocalDev: localDev }).workflows;
   return {
     async start(task: TaskName, args: unknown[], idempotencyKey: string) {
       const run = await workflows.startTask(`${slug}/${task}`, args, { idempotencyKey });
