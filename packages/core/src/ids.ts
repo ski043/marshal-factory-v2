@@ -25,3 +25,18 @@ export type RepoFullName = z.infer<typeof RepoFullName>;
 /** 1 for a job's first attempt, 2 for its first retry. */
 export const AttemptNumber = z.number().int().positive().brand<"AttemptNumber">();
 export type AttemptNumber = z.infer<typeof AttemptNumber>;
+
+export const SandboxId = z.string().regex(/^sbx-[a-z0-9]+$/, "expected sbx-…").brand<"SandboxId">();
+export type SandboxId = z.infer<typeof SandboxId>;
+
+export const SandboxGroupId = z.string().regex(/^sbg-[a-z0-9]+$/, "expected sbg-…").brand<"SandboxGroupId">();
+export type SandboxGroupId = z.infer<typeof SandboxGroupId>;
+
+export const SnapshotId = z.string().regex(/^snp-[a-z0-9]+$/, "expected snp-…").brand<"SnapshotId">();
+export type SnapshotId = z.infer<typeof SnapshotId>;
+
+export const ProvisionHash = z.string().regex(/^[0-9a-f]{64}$/, "expected a sha256 hex digest").brand<"ProvisionHash">();
+export type ProvisionHash = z.infer<typeof ProvisionHash>;
+
+export const BaseSnapshotBuildId = z.string().regex(/^base_[0-9a-f-]{36}$/, "expected base_<uuid>").brand<"BaseSnapshotBuildId">();
+export type BaseSnapshotBuildId = z.infer<typeof BaseSnapshotBuildId>;

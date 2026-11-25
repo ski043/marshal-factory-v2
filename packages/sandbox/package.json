@@ -1,0 +1,15 @@
+{
+  "name": "@factory/sandbox",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": {
+    "@factory/core": "workspace:*",
+    "@renderinc/sdk": "1.10.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@factory/db": "workspace:*",
+    "@factory/testing": "workspace:*"
+  }
+}

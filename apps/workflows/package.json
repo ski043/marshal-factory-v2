@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@factory/db": "workspace:*",
+    "@factory/sandbox": "workspace:*",
     "@renderinc/sdk": "1.10.0"
   }
 }
