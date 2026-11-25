@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { denied, isPublicPath } from "./proxy";
+import { contentSecurityPolicy } from "./security";
 
 test.each(["/sign-in", "/sign-in/error", "/api/auth/callback/github", "/api/health"])("lets %p through without a session", (path) => {
   expect(isPublicPath(path)).toBe(true);
@@ -19,4 +20,21 @@ test("a signed-out page request goes to sign-in, and a refused one to the refusa
 test("a signed-out API request, such as the live feed, gets a 401 instead of a redirect", () => {
   const response = denied(new URL("http://factory.test/api/jobs/dashboard:1/stream"), { kind: "signed_out" });
   expect([response.status, response.headers.get("location")]).toEqual([401, null]);
+});
+
+test("the page policy runs only nonced scripts, cannot be framed, and posts forms only to itself and GitHub", () => {
+  const directives = Object.fromEntries(
+    contentSecurityPolicy("abc123", false)
+      .split("; ")
+      .map((directive) => [directive.split(" ")[0], directive.split(" ").slice(1).join(" ")]),
+  );
+  expect(directives).toMatchObject({
+    "script-src": "'self' 'nonce-abc123' 'strict-dynamic'",
+    "frame-ancestors": "'none'",
+    "base-uri": "'self'",
+    "object-src": "'none'",
+    "form-action": "'self' https://github.com",
+    "connect-src": "'self'",
+  });
+  expect(contentSecurityPolicy("abc123", true)).toContain("'unsafe-eval'");
 });
