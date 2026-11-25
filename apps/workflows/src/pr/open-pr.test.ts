@@ -25,6 +25,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { eq } from "drizzle-orm";
+import { auditTurn } from "../ops/audit";
 import type { TurnDeps } from "../turn/deps";
 import { noCrash } from "../turn/crash";
 import { runTurn } from "../turn/run-turn";
@@ -163,6 +164,8 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       expect(github.filesAt(result.headSha)).toEqual({ "NOTES.md": { mode: "100644", content: "new\n" }, "README.md": { mode: "100644", content: "HELLO\n" } });
       expect(await facts(claimed.job, "pr.opened")).toHaveLength(1);
       expect((await jobRow(claimed.job))?.stage).toBe("pr");
+      const deps = prDeps();
+      expect(await auditTurn(deps, claimed.turn)).toMatchObject({ failures: [], jobStage: "pr", reports: [{ stage: "implementing" }, { stage: "verifying" }] });
 
       const writes = github.writes().length;
       expect(await openPr(prDeps(), input)).toEqual({ kind: "already", settled: { kind: "opened", number: 1, url: result.url, headSha: result.headSha } });
