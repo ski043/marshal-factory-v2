@@ -138,10 +138,10 @@ async function appCommit(files: Record<string, string>, parent: string, message:
 
 test.each([
   ["whose tree is not the one the change set builds", { files: { "README.md": "something else\n" }, onTop: "base" }],
-  ["on top of a head the attempt never recorded", { files: { "README.md": "HELLO\n" }, onTop: "stranger" }],
+  ["on top of a head the attempt never recorded, with the very tree the set builds", { files: { "README.md": "HELLO\n" }, onTop: "stranger" }],
 ] as const)("an App-signed head with the change set's trailer %s is refused as head_unknown", async (_case, { files, onTop }) => {
   const set = changes([{ path: "README.md", mode: "100644", contentBase64: b64("HELLO\n") }]);
-  const parent = onTop === "base" ? baseSha : github.pushAsHuman(repo, "factory/FAC-5", { "other.txt": "x\n" });
+  const parent = onTop === "base" ? baseSha : github.pushAsHuman(repo, "factory/FAC-5", {}, { message: "an empty commit, so the trees still match" });
   const head = await appCommit(files, parent, `Say hello louder\n\nFactory-Changes: ${changeSetDigest(set)}`);
 
   expect(await prs.openOrUpdate(target, set, heads())).toMatchObject({ kind: "refused", reason: "head_unknown" });
