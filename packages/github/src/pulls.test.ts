@@ -166,13 +166,13 @@ test("a PR title with a line break is refused, so it can never write the commit'
 });
 
 test("the PR body is framed as the agent's and its mentions and closing keywords are disabled; so is the title", async () => {
-  const body = "Thanks @octocat and &#64;ghost, mail me at me@example.com! Fixes #12, closes ski043/other#3, resolves: https://github.com/ski043/x/issues/9. We fix the bug.";
+  const body = "Thanks @octocat and &#64;ghost, mail me at me@example.com, not &#640;! Fixes #12, closes ski043/other#3, resolves: https://github.com/ski043/x/issues/9. We fix the bug.";
   await prs.openOrUpdate({ ...target, title: "Fixes #4 for @team", body }, firstChange(), heads());
 
   const [pull] = github.pulls;
   expect(pull?.body).toBe(
     "> [!NOTE]\n> Written by the Marshal Factory agent. Mentions and issue-closing keywords below are disabled.\n\n" +
-      "Thanks @\u200boctocat and @\u200bghost, mail me at me@example.com! F\u200bixes #12, c\u200bloses ski043/other#3, r\u200besolves: https://github.com/ski043/x/issues/9. We fix the bug." +
+      "Thanks @\u200boctocat and @\u200bghost, mail me at me@example.com, not &#640;! F\u200bixes #12, c\u200bloses ski043/other#3, r\u200besolves: https://github.com/ski043/x/issues/9. We fix the bug." +
       "\n\n---\n_End of the agent's text._",
   );
   expect(pull?.title).toBe("F\u200bixes #4 for @\u200bteam");
@@ -298,6 +298,9 @@ test("a change set carrying a secret's value in a path, a file or the PR text is
   const outcome = await guarded.openOrUpdate(target, leak, heads());
   expect(outcome).toEqual({ kind: "refused", reason: "secret_in_changes", detail: "ANTHROPIC_API_KEY appears in README.md, notes/<ANTHROPIC_API_KEY>.txt, bin.dat" });
   expect(JSON.stringify(outcome)).not.toContain(secret);
+  const underGitHub = await guarded.openOrUpdate(target, changes([{ path: `.github/${secret}.yml`, mode: "100644", contentBase64: b64("x") }]), heads());
+  expect(underGitHub).toMatchObject({ kind: "refused", reason: "secret_in_changes" });
+  expect(JSON.stringify(underGitHub)).not.toContain(secret);
   expect(await guarded.openOrUpdate({ ...target, body: `see ${secret}` }, firstChange(), heads())).toEqual({
     kind: "refused",
     reason: "secret_in_changes",
@@ -351,11 +354,20 @@ test("the host refuses a change set past the driver's limits even when it claims
   expect(github.calls).toEqual([]);
 });
 
-test(`more than ${MAX_BLOB_UPLOADS} files that need their own blob upload are refused before GitHub is called`, async () => {
-  const binary = (n: number) => ({ path: `img/${n}.bin`, mode: "100644" as const, contentBase64: Buffer.from([0, n % 256, n >> 8]).toString("base64") });
+const binary = (n: number) => ({ path: `img/${n}.bin`, mode: "100644" as const, contentBase64: Buffer.from([0, n % 256, n >> 8]).toString("base64") });
+
+test(`more than ${MAX_BLOB_UPLOADS} new blobs are refused before anything is written`, async () => {
   const outcome = await prs.openOrUpdate(target, changes(Array.from({ length: MAX_BLOB_UPLOADS + 1 }, (_, n) => binary(n))), heads());
   expect(outcome).toMatchObject({ kind: "refused", reason: "truncated", detail: expect.stringContaining(`at most ${MAX_BLOB_UPLOADS}`) });
-  expect(github.calls).toEqual([]);
+  expect(github.writes()).toEqual([]);
+});
+
+test(`blobs the branch already holds don't count toward the ${MAX_BLOB_UPLOADS} uploads`, async () => {
+  const first = await prs.openOrUpdate(target, changes(Array.from({ length: MAX_BLOB_UPLOADS }, (_, n) => binary(n))), heads());
+  if (first.kind !== "pr") throw new Error("expected a PR");
+  const next = await prs.openOrUpdate(target, changes(Array.from({ length: MAX_BLOB_UPLOADS + 1 }, (_, n) => binary(n))), heads([first.headSha]));
+  expect(next).toMatchObject({ kind: "pr", commit: "created" });
+  expect(posts("/git/blobs")).toBe(MAX_BLOB_UPLOADS + 1);
 });
 
 test("a thousand text files cost one tree request and no blob uploads", async () => {

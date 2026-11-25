@@ -1,7 +1,7 @@
 import { PR_BODY_MAX, PR_TITLE_MAX } from "@factory/core";
 
 const ZWSP = "\u200b";
-const AT_ENTITY = /&(?:#0*64|#x0*40|commat);?/gi;
+const AT_ENTITY = /&(?:#0*64(?![0-9])|#x0*40(?![0-9a-f])|commat(?![a-z0-9]));?/gi;
 const MENTION = /(?<![A-Za-z0-9_])@(?=[A-Za-z0-9])/g;
 const CLOSING = /\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b/gi;
 const REFERENCE = /^\s*:?\s*(?:#|GH-|[\w.-]+\/[\w.-]+#|https?:\/\/)/i;

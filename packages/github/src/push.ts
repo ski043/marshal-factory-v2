@@ -78,18 +78,10 @@ const SECRET_MIN = 8;
 export function refusalOf(changes: ChangeSet, text: readonly string[], secrets: readonly Secret[]): Refused | null {
   if (changes.truncated) return { kind: "refused", reason: "truncated", detail: "the change set passed its limits, so pushing it would drop files" };
   if (changes.files.length === 0) return { kind: "refused", reason: "empty", detail: `nothing differs from ${changes.baseSha}` };
-  const github = gitHubPaths(changes);
-  if (github.length > 0) return { kind: "refused", reason: "github_files", detail: `Files under .github: ${github.join(", ")}` };
   const leaks = secretsIn(changes, text, secrets);
   if (leaks.length > 0) return { kind: "refused", reason: "secret_in_changes", detail: leaks.join("; ") };
-  const uploads = changes.files.filter((file) => !("deleted" in file) && inlineText(file) === null).length;
-  if (uploads > MAX_BLOB_UPLOADS) {
-    return {
-      kind: "refused",
-      reason: "truncated",
-      detail: `${uploads} files are binary, symlinks or larger than ${INLINE_MAX_BYTES / 1024} KiB, and one push uploads at most ${MAX_BLOB_UPLOADS} of them`,
-    };
-  }
+  const github = gitHubPaths(changes);
+  if (github.length > 0) return { kind: "refused", reason: "github_files", detail: `Files under .github: ${github.join(", ")}` };
   return null;
 }
 
@@ -139,6 +131,7 @@ export async function pushChanges(fetchFn: Fetch, token: string, input: PushInpu
 
   const base = await call("GET", `/commits/${input.baseSha}`, Commit);
   const tree = await buildTree(call, changes, base.tree.sha, head?.tree.sha ?? base.tree.sha);
+  if (typeof tree !== "string") return tree;
   if (head && head.tree.sha === tree) return { kind: "pushed", headSha: head.sha, commit: "unchanged" };
   if (!ours) return unknown;
 
@@ -171,29 +164,38 @@ async function readRef(call: Call, ref: string, branch: string) {
 
 type TreeEntry = { path: string; mode: string; type: "blob" } & ({ sha: string | null } | { content: string });
 
-async function buildTree(call: Call, changes: ChangeSet, baseTree: string, knownTree: string): Promise<string> {
+async function buildTree(call: Call, changes: ChangeSet, baseTree: string, knownTree: string): Promise<string | Refused> {
   const fixed: TreeEntry[] = [];
   const inline: (TreeEntry & { content: string })[] = [];
-  const blobs: { path: string; mode: string; bytes: Buffer }[] = [];
+  const blobs = new Map<string, Buffer>();
   for (const file of changes.files) {
     if ("deleted" in file) fixed.push({ path: file.path, mode: "100644", type: "blob", sha: null });
     else {
       const content = inlineText(file);
-      if (content === null) blobs.push({ path: file.path, mode: file.mode, bytes: Buffer.from(file.contentBase64, "base64") });
-      else inline.push({ path: file.path, mode: file.mode, type: "blob", content });
+      if (content !== null) inline.push({ path: file.path, mode: file.mode, type: "blob", content });
+      else {
+        const bytes = Buffer.from(file.contentBase64, "base64");
+        const sha = blobSha(bytes);
+        blobs.set(sha, bytes);
+        fixed.push({ path: file.path, mode: file.mode, type: "blob", sha });
+      }
     }
   }
 
-  const present = blobs.length === 0 ? new Set<string>() : new Set((await call("GET", `/trees/${knownTree}?recursive=1`, Tree)).tree.filter((e) => e.type === "blob").map((e) => e.sha));
-  const pending = [...blobs];
+  const present = blobs.size === 0 ? new Set<string>() : new Set((await call("GET", `/trees/${knownTree}?recursive=1`, Tree)).tree.filter((e) => e.type === "blob").map((e) => e.sha));
+  const pending = [...blobs].filter(([sha]) => !present.has(sha));
+  if (pending.length > MAX_BLOB_UPLOADS) {
+    return {
+      kind: "refused",
+      reason: "truncated",
+      detail: `${pending.length} new blobs (binary files, symlinks or text over ${INLINE_MAX_BYTES / 1024} KiB) need uploading, and one push uploads at most ${MAX_BLOB_UPLOADS}`,
+    };
+  }
   const worker = async () => {
-    for (let blob = pending.shift(); blob; blob = pending.shift()) {
-      const expected = blobSha(blob.bytes);
-      if (!present.has(expected)) {
-        const { sha } = await call("POST", "/blobs", Created, { content: blob.bytes.toString("base64"), encoding: "base64" });
-        if (sha !== expected) throw new Error(`GitHub stored blob ${sha}, expected ${expected}`);
-      }
-      fixed.push({ path: blob.path, mode: blob.mode, type: "blob", sha: expected });
+    for (let next = pending.shift(); next; next = pending.shift()) {
+      const [expected, bytes] = next;
+      const { sha } = await call("POST", "/blobs", Created, { content: bytes.toString("base64"), encoding: "base64" });
+      if (sha !== expected) throw new Error(`GitHub stored blob ${sha}, expected ${expected}`);
     }
   };
   await Promise.all(Array.from({ length: BLOB_UPLOADS }, worker));
