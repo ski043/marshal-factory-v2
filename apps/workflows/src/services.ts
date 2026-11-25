@@ -10,13 +10,11 @@ import { type CloneCredential, type RepoAccess, TURN_TIMINGS, type TurnDeps, typ
 
 type Env = Record<string, string | undefined>;
 
-/** The model proxy's host replaces api.anthropic.com: the sandbox reaches the model only through the factory. Fixed at sandbox create. */
 export const jobEgress = (llmBaseUrl: string): NetworkPolicy => ({ type: "allow-list", hosts: [new URL(llmBaseUrl).hostname, "registry.npmjs.org", "github.com", "codeload.github.com"] });
 
-/** The web service's model proxy, as the sandbox reaches it. */
 export const llmBaseUrl = (publicUrl: string) => new URL("/api/llm", publicUrl).toString();
 
-export const LLM_SETTLE_MS = 15_000;
+const LLM_SETTLE_MS = 15_000;
 
 const required = (env: Env, ...names: string[]) => {
   const missing = names.filter((name) => !env[name]);
@@ -79,7 +77,7 @@ export async function withTurnDeps<T>({ crash, workspace = "clone", keepSandbox 
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
       networkPolicy: jobEgress(baseUrl),
       sandboxEnv: {},
-      llm: { baseUrl, tokenFor: (turn) => llmTurnToken(sealingKeys, turn), settleMs: LLM_SETTLE_MS },
+      llm: { baseUrl, tokenFor: (turn) => llmTurnToken(sealingKeys, turn), openCallWaitMs: LLM_SETTLE_MS },
       driver: {},
       workspace: { rootInSandbox: "/workspace", user: "runner" },
       source: workspace === "clone" ? cloneSource(database.db, env) : { mode: "scratch" },

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { foldLlmUsage, LLM_PRICES, LLM_TOKEN_PATTERN, llmCostNanoUsd, llmModelOf, llmReserveNanoUsd, NO_LLM_USAGE, nanoUsdToUsd } from "./llm";
+import { foldLlmUsage, ALLOWED_LLM_PRICES, LLM_TOKEN_PATTERN, llmCostNanoUsd, llmModelOf, llmReserveNanoUsd, NO_LLM_USAGE, nanoUsdToUsd } from "./llm";
 
 describe("the model allow-list", () => {
   test("a priced model and its dated snapshot are allowed; anything else is not", () => {
@@ -11,7 +11,7 @@ describe("the model allow-list", () => {
   });
 
   test("every price is a whole number of nano-dollars per token", () => {
-    for (const price of Object.values(LLM_PRICES)) {
+    for (const price of Object.values(ALLOWED_LLM_PRICES)) {
       const rates = [price.standard, ..."longPrompt" in price ? [price.longPrompt.rate] : []];
       for (const r of rates) for (const v of [r.input, r.output, r.cacheRead, r.input * 1.25]) expect(Number.isInteger(v)).toBe(true);
     }

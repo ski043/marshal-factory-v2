@@ -173,13 +173,12 @@ async function reapQuietly(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId
   }
 }
 
-/** The trusted cost is what the model proxy measured; the agent's own `agent.usage` stays advisory. */
 const ended = async (deps: TurnDeps, p: TurnProgress, outcome: TurnOutcome) =>
   ({
     kind: "turn_ended",
     outcome,
     lastSeq: p.turn.ingestedSeq,
-    costUsd: p.turn.life.phase === "pending" ? null : await turnLlmCostUsd(deps.db, p.turn.id, { settleMs: deps.llm.settleMs }),
+    costUsd: p.turn.life.phase === "pending" ? null : await turnLlmCostUsd(deps.db, p.turn.id, { settleMs: deps.llm.openCallWaitMs }),
   }) as const;
 
 async function endTurnUnlessDecided(deps: TurnDeps, turn: TurnId, outcome: TurnOutcome): Promise<void> {

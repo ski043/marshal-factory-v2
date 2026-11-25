@@ -16,8 +16,7 @@ const DELAY_MS = Number(process.env.FACTORY_LOCAL_AGENT_DELAY_MS ?? 400);
 const GROUP = SandboxGroupId.parse("sbg-local000000000000000");
 const DRIVER_DIST = process.env.FACTORY_LOCAL_DRIVER_DIST ?? `${REPO_ROOT}packages/driver/dist`;
 
-/** The fake agent never calls the model, so a local key is enough to mint well-formed tokens. */
-const LLM_KEY = process.env.FACTORY_ENCRYPTION_KEY ?? "local-dev-key-local-dev-key-local";
+const DEV_ONLY_LLM_KEY = process.env.FACTORY_ENCRYPTION_KEY ?? "local-dev-key-local-dev-key-local";
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("set DATABASE_URL to the local database");
 
@@ -46,7 +45,7 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
         FACTORY_AGENT_USER: "",
         FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
       },
-      llm: { baseUrl: process.env.FACTORY_LLM_URL ?? "http://127.0.0.1:3000/api/llm", tokenFor: (turn) => llmTurnToken(sealingKeyFrom(LLM_KEY), turn), settleMs: 0 },
+      llm: { baseUrl: process.env.FACTORY_LLM_URL ?? "http://127.0.0.1:3000/api/llm", tokenFor: (turn) => llmTurnToken(sealingKeyFrom(DEV_ONLY_LLM_KEY), turn), openCallWaitMs: 0 },
       driver: { bundle: loadDriverBundle(DRIVER_DIST), root: `${api.root}/factory` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "scratch" },

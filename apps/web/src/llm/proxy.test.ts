@@ -25,7 +25,6 @@ const STREAM = sse([
 ]);
 const STREAM_USAGE = { ...NO_LLM_USAGE, input: 1_000, cacheRead: 20_000, output: 500 };
 
-/** Splits text into chunks of `size` bytes, so frames and lines straddle chunk boundaries. */
 function chunked(text: string, size: number): ReadableStream<Uint8Array> {
   const bytes = new TextEncoder().encode(text);
   let at = 0;
@@ -45,7 +44,6 @@ interface Seen {
   signal: AbortSignal;
 }
 
-/** A scripted Anthropic: each call gets the next response, and every request it saw is kept. */
 function fakeAnthropic(...responses: (() => Response)[]) {
   const seen: Seen[] = [];
   const fetch = (async (url: string, init: RequestInit) => {

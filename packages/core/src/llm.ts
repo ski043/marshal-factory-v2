@@ -1,25 +1,20 @@
 import { z } from "zod";
 
-/** Nano-dollars per token. Every list price is a whole number of them, so sums of costs are exact. */
-interface Rate {
+interface NanoUsdPerToken {
   input: number;
   output: number;
   cacheRead: number;
 }
 
 interface ModelPrice {
-  standard: Rate;
-  /** Haiku 5.5 bills a prompt over this many tokens at a second rate card. */
-  longPrompt?: { aboveTokens: number; rate: Rate };
+  standard: NanoUsdPerToken;
+  longPrompt?: { aboveTokens: number; rate: NanoUsdPerToken };
 }
 
-const perMTok = (input: number, output: number, cacheRead = input / 10): Rate => ({ input: input * 1_000, output: output * 1_000, cacheRead: cacheRead * 1_000 });
+const perMTok = (input: number, output: number, cacheRead = input / 10): NanoUsdPerToken => ({ input: input * 1_000, output: output * 1_000, cacheRead: cacheRead * 1_000 });
 
-/**
- * The models the LLM proxy forwards, at Anthropic's list prices in USD per million tokens (checked 2026-11-03).
- * The keys are the model allow-list: a model the proxy can't price can't be held to a spend cap, so it is refused.
- */
-export const LLM_PRICES = {
+/** Anthropic's list prices in USD per million tokens, as of 2026-11-03 (claude-api skill). */
+export const ALLOWED_LLM_PRICES = {
   "claude-fable-5-2": { standard: perMTok(8, 40, 0.2) },
   "claude-fable-5-1": { standard: perMTok(10, 50, 0.25) },
   "claude-fable-5": { standard: perMTok(10, 50, 1) },
@@ -35,19 +30,18 @@ export const LLM_PRICES = {
   "claude-haiku-4-5": { standard: perMTok(1, 5) },
 } as const satisfies Record<string, ModelPrice>;
 
-export type LlmModel = keyof typeof LLM_PRICES;
+export type LlmModel = keyof typeof ALLOWED_LLM_PRICES;
 
 const WEB_SEARCH_NANO_USD = 10_000_000;
 const FAST_MULTIPLIER = 2;
 const CACHE_WRITE_5M = 1.25;
 const CACHE_WRITE_1H = 2;
-/** A conservative bytes-per-token ratio for the input a request may bill before its usage is known. */
-const BYTES_PER_TOKEN = 3;
+const RESERVE_BYTES_PER_TOKEN = 3;
 
 /** A dated snapshot id such as `claude-haiku-4-5-20251001` prices as its model. */
 export function llmModelOf(model: string): LlmModel | null {
   const bare = model.replace(/-\d{8}$/, "");
-  return Object.hasOwn(LLM_PRICES, bare) ? (bare as LlmModel) : null;
+  return Object.hasOwn(ALLOWED_LLM_PRICES, bare) ? (bare as LlmModel) : null;
 }
 
 /** What one Messages call bills. Each field is the last value Anthropic reported, never a sum. */
@@ -105,8 +99,8 @@ export function foldLlmUsage(seen: LlmUsage, raw: unknown): LlmUsage {
   };
 }
 
-const rateFor = (model: LlmModel, promptTokens: number): Rate => {
-  const price: ModelPrice = LLM_PRICES[model];
+const rateFor = (model: LlmModel, promptTokens: number): NanoUsdPerToken => {
+  const price: ModelPrice = ALLOWED_LLM_PRICES[model];
   return price.longPrompt && promptTokens > price.longPrompt.aboveTokens ? price.longPrompt.rate : price.standard;
 };
 
@@ -121,7 +115,7 @@ export function llmCostNanoUsd(model: LlmModel, usage: LlmUsage): number {
  * 1 h cache, plus `max_tokens` of output. The proxy holds this against the turn's cap while the call runs.
  */
 export function llmReserveNanoUsd(model: LlmModel, call: { bodyBytes: number; maxTokens: number; fast: boolean }): number {
-  const input = Math.ceil(call.bodyBytes / BYTES_PER_TOKEN);
+  const input = Math.ceil(call.bodyBytes / RESERVE_BYTES_PER_TOKEN);
   return llmCostNanoUsd(model, { ...NO_LLM_USAGE, cacheWrite1h: input, output: call.maxTokens, fast: call.fast });
 }
 

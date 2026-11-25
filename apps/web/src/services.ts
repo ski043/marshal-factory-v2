@@ -50,21 +50,24 @@ const PING: pg.QueryConfig & { query_timeout: number } = { text: "select 1", que
 
 export const pingDatabase = (pool: pg.Pool) => pool.query(PING);
 
-/** The per-turn spend cap when `FACTORY_TURN_SPEND_CAP_USD` is unset. */
 export const DEFAULT_TURN_SPEND_CAP_USD = 30;
 
 let llm: LlmProxyDeps | undefined;
 
-export function llmProxyDeps(): LlmProxyDeps {
+function turnSpendCapUsd(): number {
   const cap = Number(process.env.FACTORY_TURN_SPEND_CAP_USD ?? DEFAULT_TURN_SPEND_CAP_USD);
   if (!(cap > 0)) throw new Error("FACTORY_TURN_SPEND_CAP_USD must be a positive number of dollars");
+  return cap;
+}
+
+export function llmProxyDeps(): LlmProxyDeps {
   llm ??= {
     db: db().db,
     key: sealingKey(),
     anthropicKey: env("ANTHROPIC_API_KEY"),
     upstream: "https://api.anthropic.com",
     fetch,
-    capNanoUsd: usdToNanoUsd(cap),
+    capNanoUsd: usdToNanoUsd(turnSpendCapUsd()),
     limits: LLM_LIMITS,
     clock: () => new Date(),
     newId: randomUUID,

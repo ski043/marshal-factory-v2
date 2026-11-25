@@ -200,11 +200,6 @@ export const baseSnapshots = pgTable(
 export const LLM_CALL_ENDS = ["complete", "upstream_status", "client_gone", "upstream_error", "timeout"] as const;
 export type LlmCallEnd = (typeof LLM_CALL_ENDS)[number];
 
-/**
- * One row per call the LLM proxy forwards. Primary data owned by the web service, not a projection, so `db:rebuild`
- * leaves it alone, and `turn_id` has no foreign key because the rebuild truncates `turns`. While a call is open its
- * cost is the reserve held against the turn's cap; settling replaces it with the measured cost, once.
- */
 export const llmCalls = pgTable(
   "llm_calls",
   {

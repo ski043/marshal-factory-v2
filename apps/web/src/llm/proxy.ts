@@ -44,8 +44,7 @@ const BETAS: ReadonlySet<string> = new Set([
 
 const ANTHROPIC_VERSION = "2023-06-01";
 
-/** Forwarded as sent. Everything else, the client's credential included, stays behind. */
-const REQUEST_HEADERS = [
+const FORWARDED_REQUEST_HEADERS = [
   "accept",
   "anthropic-beta",
   "anthropic-version",
@@ -62,54 +61,47 @@ const REQUEST_HEADERS = [
   "x-stainless-runtime-version",
   "x-stainless-timeout",
 ];
-const RESPONSE_HEADERS = ["content-type", "request-id", "retry-after", "retry-after-ms", "x-should-retry"];
+const RETURNED_RESPONSE_HEADERS = ["content-type", "request-id", "retry-after", "retry-after-ms", "x-should-retry"];
 
-/** Body fields that would have Anthropic reach hosts or run code outside the sandbox's egress, on the factory's bill. */
-const REFUSED_FIELDS = ["mcp_servers", "container"];
+const FIELDS_REACHING_PAST_EGRESS = ["mcp_servers", "container"];
 
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;
 
 type ErrorType = "invalid_request_error" | "authentication_error" | "permission_error" | "billing_error" | "not_found_error" | "request_too_large" | "api_error" | "timeout_error";
 
-/** Anthropic's error shape, so the CLI parses it. */
-const failure = (status: number, type: ErrorType, message: string) => Response.json({ type: "error", error: { type, message } }, { status });
+const anthropicError = (status: number, type: ErrorType, message: string) => Response.json({ type: "error", error: { type, message } }, { status });
 
 /** Measured with the pinned CLI: it retries a 401 for minutes, but stops at once on a 402 or 403. */
 const REFUSALS: { readonly [R in LlmRefusal]: () => Response } = {
-  unknown_turn: () => failure(403, "permission_error", "this token's turn is unknown"),
-  not_running: () => failure(403, "permission_error", "this token's turn is not running"),
-  expired: () => failure(403, "permission_error", "this token's turn is past its deadline"),
-  over_cap: () => failure(402, "billing_error", "this turn has reached its spend cap"),
+  unknown_turn: () => anthropicError(403, "permission_error", "this token's turn is unknown"),
+  not_running: () => anthropicError(403, "permission_error", "this token's turn is not running"),
+  expired: () => anthropicError(403, "permission_error", "this token's turn is past its deadline"),
+  over_cap: () => anthropicError(402, "billing_error", "this turn has reached its spend cap"),
 };
 
-/**
- * The factory's Anthropic proxy. The agent in the sandbox sends its turn token as `Authorization: Bearer` (or
- * `x-api-key`); the proxy admits the call against the turn's state and cap, forwards it with the real key, meters
- * the usage Anthropic reports and settles the call's ledger row once, however the call ends.
- */
 export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<Response> {
   const url = new URL(request.url);
   const path = url.pathname.startsWith(`${LLM_MOUNT}/`) ? url.pathname.slice(LLM_MOUNT.length) : url.pathname;
   if (path === "/api/hello" && (request.method === "HEAD" || request.method === "GET")) return new Response(null, { status: 200 });
   const endpoint: Endpoint | undefined = request.method === "POST" ? ENDPOINTS[path as keyof typeof ENDPOINTS] : undefined;
-  if (!endpoint) return failure(404, "not_found_error", `the factory's model proxy does not serve ${request.method} ${path}`);
+  if (!endpoint) return anthropicError(404, "not_found_error", `the factory's model proxy does not serve ${request.method} ${path}`);
 
   const turn = turnOfLlmToken(deps.key, credentialOf(request.headers) ?? "");
-  if (!turn) return failure(401, "authentication_error", "a turn token is required");
+  if (!turn) return anthropicError(401, "authentication_error", "a turn token is required");
 
   const version = request.headers.get("anthropic-version");
-  if (version !== null && version !== ANTHROPIC_VERSION) return failure(400, "invalid_request_error", `anthropic-version ${version} is not allowed`);
+  if (version !== null && version !== ANTHROPIC_VERSION) return anthropicError(400, "invalid_request_error", `anthropic-version ${version} is not allowed`);
   const beta = betasOf(request.headers).find((b) => !BETAS.has(b));
-  if (beta) return failure(400, "invalid_request_error", `the beta ${beta} is not allowed`);
+  if (beta) return anthropicError(400, "invalid_request_error", `the beta ${beta} is not allowed`);
 
   const body = await readCapped(request.body, deps.limits.maxBodyBytes, request.headers.get("content-length"));
-  if (!body) return failure(413, "request_too_large", `request bodies are capped at ${deps.limits.maxBodyBytes} bytes`);
+  if (!body) return anthropicError(413, "request_too_large", `request bodies are capped at ${deps.limits.maxBodyBytes} bytes`);
   const fields = jsonObject(body);
-  if (!fields) return failure(400, "invalid_request_error", "the body is not a JSON object");
+  if (!fields) return anthropicError(400, "invalid_request_error", "the body is not a JSON object");
   const model = typeof fields.model === "string" ? llmModelOf(fields.model) : null;
-  if (!model) return failure(400, "invalid_request_error", `the model ${String(fields.model)} is not allowed`);
-  const refused = REFUSED_FIELDS.find((field) => field in fields);
-  if (refused) return failure(400, "invalid_request_error", `the field ${refused} is not allowed`);
+  if (!model) return anthropicError(400, "invalid_request_error", `the model ${String(fields.model)} is not allowed`);
+  const refused = FIELDS_REACHING_PAST_EGRESS.find((field) => field in fields);
+  if (refused) return anthropicError(400, "invalid_request_error", `the field ${refused} is not allowed`);
 
   const id = deps.newId();
   const reserveNanoUsd =
@@ -166,7 +158,7 @@ async function forward(request: Request, deps: LlmProxyDeps, call: Call): Promis
   } catch (error) {
     settle(ended ?? "upstream_error", null, null);
     deps.log("llm upstream failed", { call: call.id, turn: call.turn, end: ended ?? "upstream_error", error: String(error) });
-    return ended === "timeout" ? failure(504, "timeout_error", "Anthropic did not answer in time") : failure(502, "api_error", "Anthropic could not be reached");
+    return ended === "timeout" ? anthropicError(504, "timeout_error", "Anthropic did not answer in time") : anthropicError(502, "api_error", "Anthropic could not be reached");
   } finally {
     clearTimeout(headersTimer);
   }
@@ -181,16 +173,12 @@ async function forward(request: Request, deps: LlmProxyDeps, call: Call): Promis
     const bytes = await readCapped(upstream.body, deps.limits.maxBodyBytes).catch(() => null);
     const usage = bytes ? usageOfMessage(new TextDecoder().decode(bytes)) : null;
     settle(bytes ? "complete" : (ended ?? "upstream_error"), usage, upstream.status);
-    return bytes ? new Response(bytes, { status: upstream.status, headers }) : failure(502, "api_error", "the Anthropic response was cut off or too large");
+    return bytes ? new Response(bytes, { status: upstream.status, headers }) : anthropicError(502, "api_error", "the Anthropic response was cut off or too large");
   }
   const meter = new StreamMeter();
   return new Response(meteredBody(upstream.body, meter, abort.signal, deps.limits.idleTimeoutMs, stop, () => ended, (end) => settle(end, meter.usage, upstream.status)), { status: upstream.status, headers });
 }
 
-/**
- * The client's copy of the upstream event stream. Pull-based with no queue of its own (high-water mark 0), so a
- * slow client slows the read from Anthropic. Cancel, which is the client going away, aborts the upstream request.
- */
 function meteredBody(
   body: ReadableStream<Uint8Array> | null,
   meter: StreamMeter,
@@ -254,7 +242,7 @@ const betasOf = (headers: Headers) =>
 
 function upstreamHeaders(incoming: Headers, anthropicKey: string): Headers {
   const headers = new Headers();
-  for (const name of REQUEST_HEADERS) {
+  for (const name of FORWARDED_REQUEST_HEADERS) {
     const value = incoming.get(name);
     if (value !== null) headers.set(name, value);
   }
@@ -266,7 +254,7 @@ function upstreamHeaders(incoming: Headers, anthropicKey: string): Headers {
 
 function downstreamHeaders(upstream: Headers): Headers {
   const headers = new Headers();
-  for (const name of RESPONSE_HEADERS) {
+  for (const name of RETURNED_RESPONSE_HEADERS) {
     const value = upstream.get(name);
     if (value !== null) headers.set(name, value);
   }
@@ -282,7 +270,6 @@ function jsonObject(bytes: Uint8Array): Record<string, unknown> | null {
   }
 }
 
-/** The whole body, or null past `max` bytes (by its content-length or by counting). */
 async function readCapped(body: ReadableStream<Uint8Array> | null, max: number, declared?: string | null): Promise<Uint8Array<ArrayBuffer> | null> {
   if (declared && Number(declared) > max) return null;
   if (!body) return new Uint8Array();

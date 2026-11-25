@@ -35,8 +35,7 @@ export type WorkspaceSource =
 export interface LlmAccess {
   baseUrl: string;
   tokenFor: (turn: TurnId) => string;
-  /** How long `end_turn` waits for model calls still open before it freezes the turn's cost. */
-  settleMs: number;
+  openCallWaitMs: number;
 }
 
 export interface TurnDeps {
@@ -47,7 +46,6 @@ export interface TurnDeps {
   tasks: TaskStarter;
   networkPolicy: NetworkPolicy;
   sandboxEnv: Record<string, string>;
-  /** The factory's model proxy as the agent reaches it, and the turn's token for it. */
   llm: LlmAccess;
   driver: DriverHostOptions;
   workspace: { rootInSandbox: string; user: string | null };
