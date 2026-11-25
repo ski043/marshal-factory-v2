@@ -51,9 +51,11 @@ async function createFrom(deps: TurnDeps, base: ReadyBaseSnapshot, name: string)
     });
     return { kind: "created", sandbox };
   } catch (error) {
-    if (classify(error).kind === "transient" || (await deps.sandboxes.getSnapshot(deps.groupId, base.snapshotId))) throw error;
+    if (classify(error).kind === "transient") throw error;
+    const found = await deps.sandboxes.getSnapshot(deps.groupId, base.snapshotId);
+    if (found?.status === "available") throw error;
     const retired = await retireBaseSnapshot(deps.db, base.id);
-    deps.log("the ready base snapshot is gone from Render", { buildId: base.id, snapshotId: base.snapshotId, retired, error: String(error) });
+    deps.log("the ready base snapshot is unusable on Render", { buildId: base.id, snapshotId: base.snapshotId, renderStatus: found?.status ?? "not found", retired, error: String(error) });
     return { kind: "snapshot_gone" };
   }
 }

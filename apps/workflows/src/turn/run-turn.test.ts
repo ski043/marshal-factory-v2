@@ -554,6 +554,26 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   );
 
   test(
+    "a ready base snapshot Render reports failed ends the turn failed_start at once and retires the row",
+    async () => {
+      const group = SandboxGroupId.parse("sbg-failedsnap0000000000");
+      const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, group);
+      const { id } = await lock.reserve();
+      await lock.release();
+      await recordBuilderSandbox(pg.db, id, { id: SandboxId.parse("sbx-builder"), groupId: group });
+      await markBaseSnapshotReady(pg.db, id, SnapshotId.parse("snp-failed"));
+      const failed = refusing({
+        create: async () => Promise.reject(status(400)),
+        snapshots: { create: async () => ({}), get: async () => ({ id: "snp-failed", sandboxGroupId: group, status: "failed" }) },
+      });
+      const s = await scenario({ groupId: group }, { sandboxApi: failed });
+      expect(await runTurn(s.deps, s.claimed.turn, run("trn-failed"))).toEqual({ turnId: s.claimed.turn, outcome: "failed_start" });
+      expect(await readyBaseSnapshot(pg.db, baseProvision().hash, group), "retired, so the next build replaces it").toBeNull();
+    },
+    TIMEOUT,
+  );
+
+  test(
     "a deadline stop the sandbox won't take still ends the turn stopped_deadline at the hard deadline, and terminates the sandbox",
     async () => {
       let now = Date.now();
