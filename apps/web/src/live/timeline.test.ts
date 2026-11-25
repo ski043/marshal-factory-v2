@@ -1,6 +1,6 @@
 import { RepoFullName, TurnId } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
-import { parseLine, type StoredEvent } from "@factory/events";
+import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -10,7 +10,7 @@ const TURN = TurnId.parse("turn_a");
 const FIXTURE = fileURLToPath(new URL("../../../../packages/testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
 
 let seq = 0;
-const at = (event: StoredEvent, stream: FeedEvent["stream"] = "turn"): FeedEvent => {
+const at = (event: FeedEvent["event"], stream: FeedEvent["stream"] = "turn"): FeedEvent => {
   seq++;
   return { cursor: `100-${seq}`, at: new Date(1_700_000_000_000 + seq).toISOString(), stream, turn: stream === "job" ? null : TURN, streamVersion: seq, event };
 };
@@ -27,6 +27,16 @@ describe("foldTimeline", () => {
     const again = foldFeed(view, [events.at(-1)!]);
     expect(again).toBe(view);
     expect(view.items.filter((i) => i.kind === "message")).toEqual([expect.objectContaining({ messageId: "m1", text: "Hello, world." })]);
+  });
+
+  test("a row the server could not read is a warning notice in its place, and later events still fold", () => {
+    const view = foldFeed(EMPTY_VIEW, [
+      ...claimed(),
+      at({ type: "feed.unreadable", payload: { type: "job.renamed", stream: "job:d-abc", reason: "its type has no spec in this build" } }, "job"),
+      part("m1", 0, "after"),
+    ]);
+    expect(view.items.map((i) => i.kind)).toEqual(["queued", "turn", "notice", "message"]);
+    expect(view.items[2]).toMatchObject({ kind: "notice", level: "warn", text: expect.stringContaining("job.renamed") });
   });
 
   test("a tool's start and finish are one row, completed with its output and diffs", () => {

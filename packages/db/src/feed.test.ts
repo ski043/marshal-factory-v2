@@ -73,10 +73,20 @@ describeDb("the job feed on Postgres", () => {
     expect(all.length).toBeGreaterThan(20);
   });
 
-  test("a row whose type this build has no spec for fails loudly instead of vanishing from the timeline", async () => {
+  test("a row this build cannot parse reads as an unreadable notice in its place, and the feed reads on past it", async () => {
     const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo, claimedBy: "owner" });
-    await pg.db.execute(sql`insert into events (stream, stream_version, job, type, version, source, payload) values (${`job:${c.job}`}, 2, ${c.job}, 'job.renamed', 1, 'test', '{}')`);
-    expect(readJobFeed(pg.db, c.job)).rejects.toThrow("job.renamed");
+    const stream = `job:${c.job}`;
+    await pg.db.execute(sql`insert into events (stream, stream_version, job, type, version, source, payload) values (${stream}, 2, ${c.job}, 'job.renamed', 1, 'test', '{}')`);
+    await pg.db.execute(sql`insert into events (stream, stream_version, job, type, version, source, payload) values (${stream}, 3, ${c.job}, 'job.stage_changed', 1, 'test', '{"from":"queued"}')`);
+    await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "implementing", at: new Date(), eventId: `test:${randomUUID()}`, branch: attemptBranch(jobKeyOf(c.job), c.attempt) }));
+    const rows = await readJob(pg.db, c.job, undefined, 1_000);
+
+    const { events, cursor } = await readJobFeed(pg.db, c.job);
+
+    expect(events.map((e) => e.event.type)).toEqual(["job.claimed", "attempt.started", "turn.requested", "feed.unreadable", "feed.unreadable", "job.stage_changed"] as never);
+    expect(events[3]).toMatchObject({ stream: "job", streamVersion: 2, event: { payload: { type: "job.renamed", stream, reason: expect.stringContaining("no spec") } } });
+    expect(events[4]).toMatchObject({ stream: "job", streamVersion: 3, event: { payload: { type: "job.stage_changed", stream, reason: expect.stringContaining("to") } } });
+    expect(cursor).toEqual({ tx: rows.at(-1)!.tx, seq: rows.at(-1)!.seq });
   });
 
   test("listJobs: newest first, with the stage, the last event's time and the cost so far", async () => {

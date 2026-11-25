@@ -793,8 +793,10 @@ export function hub(): JobHub;
 
 ```ts
 // packages/db/src/feed.ts
-export type FeedEvent = { cursor: string; at: string; stream: "job" | "attempt" | "turn" | "delivery"; turn: TurnId | null; seq: number | null; event: StoredEvent };
-/** readJob + specFor(type).payload.parse. LogEvent never leaves packages/db. */
+export type FeedEvent = { cursor: string; at: string; stream: "job" | "attempt" | "turn" | "delivery"; turn: TurnId | null; seq: number | null; event: StoredEvent | UnreadableEvent };
+/** readJob + specFor(type).payload.safeParse. LogEvent never leaves packages/db. A row this build cannot parse (no spec for its
+ *  type, or a payload its schema refuses) becomes { type: "feed.unreadable", payload: { type, stream, reason } } in its place,
+ *  so the page and SSE keep working and the cursor moves past it. Ingest still refuses such a row: appendTurnLines throws. */
 export async function readJobFeed(db: Queryable, job: JobId, after?: JobCursor, limit?: number): Promise<{ events: FeedEvent[]; cursor: string }>;
 
 // apps/web/src/live/timeline.ts (pure; server render and client share it)
@@ -808,7 +810,7 @@ export type TimelineItem =
   | { kind: "pr"; url: string | null; title: string }
   | { kind: "turn"; turn: TurnId; state: TurnState; outcome: TurnOutcome | null; costUsd: number | null }
   | { kind: "notice"; level: string; text: string };
-/** Exhaustive switch over StoredEvent["type"], with explicit no-ops for internal facts (sandbox.*, turn.dispatched, …):
+/** Exhaustive switch over FeedEvent["event"]["type"] (feed.unreadable is a warn notice), with explicit no-ops for internal facts (sandbox.*, turn.dispatched, …):
  *  a new event type fails the build until the timeline decides. Message parts concatenate by message_id in part order. */
 export function foldTimeline(items: readonly TimelineItem[], event: FeedEvent): TimelineItem[];
 ```
@@ -913,6 +915,7 @@ A zombie only wastes compute until the turn ends.
 | Postgres is down during ingest | the transaction fails, and the task throws so Render retries. Backpressure aborts the exec past 5 000 pending lines. The driver is unaffected |
 | A line has a broken envelope | `failed_protocol`, visibly, never an endless retry |
 | A line has an unknown type or a bad payload | stored as `line.rejected`; the turn continues |
+| A stored row no longer parses in this build (a type removed, or a schema tightened) | the job feed shows it as a warning notice and reads on past it; ingest that would re-read it still throws |
 | A line holds NUL or an unpaired surrogate | stored with U+FFFD in its place; the turn continues |
 | Two followers commit consecutive reports out of transaction-start order | the reports apply in `seq` order |
 | The web LISTEN connection drops | the 5 s poll delivers. The reconnect wakes everyone |
