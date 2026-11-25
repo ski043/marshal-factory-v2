@@ -14,7 +14,6 @@ export const manifestState = (secret: string, sessionId: string, now: number, no
   return `${expires}.${nonce}.${stateMac(secret, sessionId, expires, nonce)}`;
 };
 
-/** The state's nonce when this session issued it, unaltered and unexpired; whether it is still unused is `consumeStateNonce`'s call. */
 export function manifestStateNonce(secret: string, sessionId: string, state: string | null, now: number): string | null {
   const [expiresText, nonce, mac, ...rest] = state?.split(".") ?? [];
   const expires = Number(expiresText);
@@ -32,7 +31,6 @@ export async function issueStateNonce(db: Db, now: number): Promise<string> {
   return nonce;
 }
 
-/** True once per nonce: the first callback that presents it deletes it. */
 export async function consumeStateNonce(db: Db, nonce: string, now: number): Promise<boolean> {
   const t = schema.verifications;
   const consumed = await db

@@ -9,7 +9,7 @@ describe("decideSignIn", () => {
   test.each([undefined, "", "   "])("refuses everyone, an empty login too, when the owner login is %p", (ownerLogin) => {
     for (const account of [OCTOCAT, { id: "", login: "" }]) {
       for (const binding of [null, BOUND]) {
-        expect(decideSignIn({ ownerId: undefined, account, ownerLogin, binding })).toEqual({
+        expect(decideSignIn({ pinnedOwnerId: undefined, account, ownerLogin, binding })).toEqual({
           kind: "refuse",
           refusal: { reason: "owner_not_configured", setting: "FACTORY_OWNER_GITHUB_LOGIN" },
         });
@@ -19,7 +19,7 @@ describe("decideSignIn", () => {
 
   test.each(["hubot", "octocat2", "octo"])("refuses %p as not invited, bound or not", (login) => {
     for (const binding of [null, BOUND]) {
-      expect(decideSignIn({ ownerId: undefined, account: { id: "1", login }, ownerLogin: "octocat", binding })).toEqual({
+      expect(decideSignIn({ pinnedOwnerId: undefined, account: { id: "1", login }, ownerLogin: "octocat", binding })).toEqual({
         kind: "refuse",
         refusal: { reason: "not_invited", githubLogin: login },
       });
@@ -27,12 +27,12 @@ describe("decideSignIn", () => {
   });
 
   test("binds the owner's id on their first sign-in", () => {
-    expect(decideSignIn({ ownerId: undefined, account: OCTOCAT, ownerLogin: "octocat", binding: null })).toEqual({ kind: "bind", role: "owner", binding: BOUND });
+    expect(decideSignIn({ pinnedOwnerId: undefined, account: OCTOCAT, ownerLogin: "octocat", binding: null })).toEqual({ kind: "bind", role: "owner", binding: BOUND });
   });
 
   test("refuses another account under a new owner login, so changing the login alone cannot hand over the factory", () => {
     const hubot = { id: "480938", login: "hubot" };
-    expect(decideSignIn({ ownerId: undefined, account: hubot, ownerLogin: "hubot", binding: BOUND })).toEqual({
+    expect(decideSignIn({ pinnedOwnerId: undefined, account: hubot, ownerLogin: "hubot", binding: BOUND })).toEqual({
       kind: "refuse",
       refusal: { reason: "owner_account_mismatch", githubLogin: "hubot", githubId: "480938", setting: "FACTORY_OWNER_GITHUB_LOGIN" },
     });
@@ -40,7 +40,7 @@ describe("decideSignIn", () => {
 
   test("rebinds to another account when the id pin names it", () => {
     const hubot = { id: "480938", login: "hubot" };
-    expect(decideSignIn({ ownerId: " 480938 ", account: hubot, ownerLogin: "hubot", binding: BOUND })).toEqual({
+    expect(decideSignIn({ pinnedOwnerId: " 480938 ", account: hubot, ownerLogin: "hubot", binding: BOUND })).toEqual({
       kind: "bind",
       role: "owner",
       binding: { githubId: "480938", githubLogin: "hubot" },
@@ -49,17 +49,17 @@ describe("decideSignIn", () => {
 
   test("with an id pin, refuses every other account under the owner login, bound or not", () => {
     for (const binding of [null, BOUND]) {
-      expect(decideSignIn({ ownerId: "480938", account: OCTOCAT, ownerLogin: "octocat", binding })).toMatchObject({
+      expect(decideSignIn({ pinnedOwnerId: "480938", account: OCTOCAT, ownerLogin: "octocat", binding })).toMatchObject({
         kind: "refuse",
         refusal: { reason: "owner_account_mismatch", githubId: OCTOCAT.id },
       });
     }
-    expect(decideSignIn({ ownerId: OCTOCAT.id, account: OCTOCAT, ownerLogin: "octocat", binding: BOUND })).toEqual(OWNER);
+    expect(decideSignIn({ pinnedOwnerId: OCTOCAT.id, account: OCTOCAT, ownerLogin: "octocat", binding: BOUND })).toEqual(OWNER);
   });
 
   test("moves the binding when the owner renamed on GitHub and the operator followed", () => {
     const renamed = { id: OCTOCAT.id, login: "octocat-new" };
-    expect(decideSignIn({ ownerId: undefined, account: renamed, ownerLogin: "octocat-new", binding: BOUND })).toEqual({
+    expect(decideSignIn({ pinnedOwnerId: undefined, account: renamed, ownerLogin: "octocat-new", binding: BOUND })).toEqual({
       kind: "bind",
       role: "owner",
       binding: { githubId: OCTOCAT.id, githubLogin: "octocat-new" },
@@ -67,7 +67,7 @@ describe("decideSignIn", () => {
   });
 
   test("allows the bound account", () => {
-    expect(decideSignIn({ ownerId: undefined, account: OCTOCAT, ownerLogin: "octocat", binding: BOUND })).toEqual(OWNER);
+    expect(decideSignIn({ pinnedOwnerId: undefined, account: OCTOCAT, ownerLogin: "octocat", binding: BOUND })).toEqual(OWNER);
   });
 
   test.each([
@@ -76,13 +76,13 @@ describe("decideSignIn", () => {
     ["octocat", "  octocat\n", "OCTOCAT"],
   ])("compares %p, the configured %p and the bound %p in any case", (login, ownerLogin, boundLogin) => {
     const account = { id: OCTOCAT.id, login };
-    expect(decideSignIn({ ownerId: undefined, account, ownerLogin, binding: null }).kind).toBe("bind");
-    expect(decideSignIn({ ownerId: undefined, account, ownerLogin, binding: { githubId: OCTOCAT.id, githubLogin: boundLogin } })).toEqual(OWNER);
+    expect(decideSignIn({ pinnedOwnerId: undefined, account, ownerLogin, binding: null }).kind).toBe("bind");
+    expect(decideSignIn({ pinnedOwnerId: undefined, account, ownerLogin, binding: { githubId: OCTOCAT.id, githubLogin: boundLogin } })).toEqual(OWNER);
   });
 
   test("refuses another GitHub account that now holds the bound login", () => {
     const squatter = { id: "999", login: "Octocat" };
-    expect(decideSignIn({ ownerId: undefined, account: squatter, ownerLogin: "octocat", binding: BOUND })).toEqual({
+    expect(decideSignIn({ pinnedOwnerId: undefined, account: squatter, ownerLogin: "octocat", binding: BOUND })).toEqual({
       kind: "refuse",
       refusal: { reason: "owner_account_mismatch", githubLogin: "Octocat", githubId: "999", setting: "FACTORY_OWNER_GITHUB_LOGIN" },
     });

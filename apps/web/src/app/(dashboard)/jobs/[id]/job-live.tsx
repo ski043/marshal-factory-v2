@@ -100,7 +100,7 @@ function ShowEarlier({ loadOlder }: { loadOlder: () => Promise<void> }) {
   );
 }
 
-const arrivedLive = (key: string, loadedThrough: string | null) => loadedThrough !== null && isAfter(parseCursor(key) ?? JOB_START, parseCursor(loadedThrough) ?? JOB_START);
+const arrivedLive = (key: string, lastInitialKey: string | null) => lastInitialKey !== null && isAfter(parseCursor(key) ?? JOB_START, parseCursor(lastInitialKey) ?? JOB_START);
 
 function useFollowBottom(newest: string) {
   const atBottom = useRef(true);
@@ -118,7 +118,7 @@ function useFollowBottom(newest: string) {
 }
 
 export function JobLive({ job, initial, resumable }: { job: string; initial: JobView; resumable: boolean }) {
-  const { view, status, loadedThrough, loadOlder } = useJobFeed(job, initial);
+  const { view, status, lastInitialKey, loadOlder } = useJobFeed(job, initial);
   const [offerResume, setOfferResume] = useState(resumable);
   const turn = latestTurn(view);
   const live = turn && !isTerminalTurn(turn.state) ? turn.id : null;
@@ -133,10 +133,10 @@ export function JobLive({ job, initial, resumable }: { job: string; initial: Job
   return (
     <div className="flex flex-col gap-8">
       <Header view={view} status={status} resume={offerResume && turn && live ? <Resume turn={turn} onResumed={() => setOfferResume(false)} /> : null} />
-      {view.older ? <ShowEarlier loadOlder={loadOlder} /> : null}
+      {view.hasOlder ? <ShowEarlier loadOlder={loadOlder} /> : null}
       <ol className="flex flex-col" aria-label="Timeline" data-events={view.events}>
         {view.items.map((item) => (
-          <li key={item.key} data-key={item.key} className={arrivedLive(item.key, loadedThrough) ? "timeline-enter" : undefined}>
+          <li key={item.key} data-key={item.key} className={arrivedLive(item.key, lastInitialKey) ? "timeline-enter" : undefined}>
             <TimelineRow item={item} />
           </li>
         ))}

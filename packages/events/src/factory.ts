@@ -7,7 +7,6 @@ import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
 const name = z.string().min(1).max(100);
 const id = z.string().min(1).max(ID_MAX);
 
-/** The dashboard renders these as links, so a `javascript:` or `data:` URL must never parse. */
 export const HttpsUrl = z.url({ protocol: /^https$/ }).max(500);
 
 /** A job enters the factory, at queued. Its stream is `job:<id>`. */

@@ -1,9 +1,6 @@
 export const NONCE_HEADER = "x-nonce";
 
-/**
- * Scripts run only with this request's nonce, which Next.js puts on its own script tags when it finds the policy on the
- * request. 'strict-dynamic' lets those scripts load the app's chunks. The GitHub App manifest form posts to github.com.
- */
+/** Next.js puts this request's nonce on its own script tags when it finds the policy on the request. */
 export function contentSecurityPolicy(nonce: string, dev: boolean): string {
   return [
     "default-src 'self'",

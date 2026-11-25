@@ -20,23 +20,20 @@ export type SignInDecision =
 export type SignInInput = {
   account: GitHubAccount;
   ownerLogin: string | undefined;
-  /** Pins the owner to one GitHub id. Only this pin can move an existing binding to a different id. */
-  ownerId: string | undefined;
+  pinnedOwnerId: string | undefined;
   binding: OwnerBinding | null;
 };
 
-/**
- * GitHub logins are case-insensitive, so `Octocat` and `octocat` are one login. Once bound, the owner is a GitHub id:
- * changing the configured login follows a rename of the same account, and handing the factory to another account
- * takes the id pin as well, so whoever controls the login setting alone cannot take it over.
- */
-export function decideSignIn({ account, ownerLogin, ownerId, binding }: SignInInput): SignInDecision {
+const isOwnerAccount = (githubId: string, binding: OwnerBinding | null, pin: string | undefined) =>
+  pin === undefined ? binding === null || binding.githubId === githubId : pin === githubId;
+
+/** GitHub logins are case-insensitive, so `Octocat` and `octocat` are one login. */
+export function decideSignIn({ account, ownerLogin, pinnedOwnerId, binding }: SignInInput): SignInDecision {
   const owner = ownerLogin?.trim().toLowerCase();
-  const pin = ownerId?.trim() || undefined;
+  const pin = pinnedOwnerId?.trim() || undefined;
   if (!owner) return { kind: "refuse", refusal: { reason: "owner_not_configured", setting: OWNER_LOGIN_SETTING } };
   if (account.login.toLowerCase() !== owner) return { kind: "refuse", refusal: { reason: "not_invited", githubLogin: account.login } };
-  const otherAccount = pin === undefined ? binding !== null && binding.githubId !== account.id : pin !== account.id;
-  if (otherAccount) return { kind: "refuse", refusal: { reason: "owner_account_mismatch", githubLogin: account.login, githubId: account.id, setting: OWNER_LOGIN_SETTING } };
+  if (!isOwnerAccount(account.id, binding, pin)) return { kind: "refuse", refusal: { reason: "owner_account_mismatch", githubLogin: account.login, githubId: account.id, setting: OWNER_LOGIN_SETTING } };
   if (binding?.githubId === account.id && binding.githubLogin.toLowerCase() === owner) return { kind: "allow", role: "owner" };
   return { kind: "bind", role: "owner", binding: { githubId: account.id, githubLogin: account.login } };
 }

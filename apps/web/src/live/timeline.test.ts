@@ -130,39 +130,39 @@ describe("the timeline window", () => {
   const server = (events: FeedEvent[], view: { items: { key: string }[]; cursor: string }): OlderRows => {
     const before = view.items[0]!.key;
     const through = Number(view.cursor.split("-")[1]);
-    const folded = foldFeed(EMPTY_VIEW, events.filter((e) => Number(e.cursor.split("-")[1]) <= through), { keep: 3, before });
-    return { before, through: view.cursor, items: folded.items, older: folded.older };
+    const folded = foldFeed(EMPTY_VIEW, events.filter((e) => Number(e.cursor.split("-")[1]) <= through), { keepNewest: 3, onlyBefore: before });
+    return { before, through: view.cursor, items: folded.items, hasOlder: folded.hasOlder };
   };
 
   test("keeps the newest rows exactly as the whole fold has them, and a late update to an older row adds no row", () => {
     const events = feed();
     const whole = foldFeed(EMPTY_VIEW, events);
-    const windowed = foldFeed(EMPTY_VIEW, events, { keep: 3 });
+    const windowed = foldFeed(EMPTY_VIEW, events, { keepNewest: 3 });
     expect(windowed.items).toEqual(whole.items.slice(-3));
-    expect(windowed.older).toBe(true);
+    expect(windowed.hasOlder).toBe(true);
     expect([windowed.stage, windowed.turns, windowed.events]).toEqual([whole.stage, whole.turns, whole.events]);
-    expect(whole.older).toBe(false);
+    expect(whole.hasOlder).toBe(false);
   });
 
   test("loading older rows page by page, while live updates reach rows not yet loaded, ends with the whole fold's rows", () => {
     const events = feed();
-    const initial = foldFeed(EMPTY_VIEW, events.slice(0, 9), { keep: 3 });
+    const initial = foldFeed(EMPTY_VIEW, events.slice(0, 9), { keepNewest: 3 });
     const page = server(events, initial);
     const live = foldFeed(initial, events.slice(9));
     expect(live.items.map((i) => i.key)).toEqual([...initial.items.map((i) => i.key), ...live.items.slice(3).map((i) => i.key)]);
-    expect(live.deferred.length).toBeGreaterThan(0);
+    expect(live.unloadedUpdates.length).toBeGreaterThan(0);
 
     let view = withOlder(live, page);
-    while (view.older) view = withOlder(view, server(events, view));
+    while (view.hasOlder) view = withOlder(view, server(events, view));
     const whole = foldFeed(EMPTY_VIEW, events);
     expect(view.items).toEqual(whole.items);
-    expect(view.deferred).toEqual([]);
+    expect(view.unloadedUpdates).toEqual([]);
     expect(view.items.find((i) => i.kind === "tool" && i.callId === "c1")).toMatchObject({ status: "completed", output: "c1 ok" });
   });
 
   test("a page for a window the view has since moved past is ignored", () => {
     const events = feed();
-    const view = foldFeed(EMPTY_VIEW, events, { keep: 3 });
+    const view = foldFeed(EMPTY_VIEW, events, { keepNewest: 3 });
     const page = server(events, view);
     const loaded = withOlder(view, page);
     expect(withOlder(loaded, page)).toBe(loaded);

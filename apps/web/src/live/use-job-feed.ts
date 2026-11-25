@@ -40,8 +40,7 @@ async function signedOut(url: string): Promise<boolean> {
 export interface JobFeed {
   view: JobView;
   status: FeedStatus;
-  /** The newest row the page loaded with; rows after it arrived live. */
-  loadedThrough: string | null;
+  lastInitialKey: string | null;
   loadOlder: () => Promise<void>;
 }
 
@@ -49,11 +48,11 @@ export function useJobFeed(job: string, initial: JobView): JobFeed {
   const [view, setView] = useState(initial);
   const [status, setStatus] = useState<FeedStatus>("connecting");
   const last = useRef(initial.cursor);
-  const [loadedThrough] = useState(initial.items.at(-1)?.key ?? null);
+  const [lastInitialKey] = useState(initial.items.at(-1)?.key ?? null);
 
   const loadOlder = useCallback(async () => {
     const before = view.items[0]?.key;
-    if (!view.older || !before) return;
+    if (!view.hasOlder || !before) return;
     const page = await olderRows(job, before, view.cursor);
     if (page) setView((current) => withOlder(current, page));
   }, [job, view]);
@@ -123,5 +122,5 @@ export function useJobFeed(job: string, initial: JobView): JobFeed {
     };
   }, [job]);
 
-  return { view, status, loadedThrough, loadOlder };
+  return { view, status, lastInitialKey, loadOlder };
 }

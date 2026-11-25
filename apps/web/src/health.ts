@@ -20,7 +20,6 @@ export async function checkHealth(checks: Checks, timeoutMs = CHECK_TIMEOUT_MS):
 
 export const HEALTH_CACHE_MS = 5_000;
 
-/** The endpoint is public, so callers within `ttlMs` of a probe's start share its answer instead of each reaching the database. */
 export function cachedHealth(check: () => Promise<HealthReport>, ttlMs = HEALTH_CACHE_MS, now = Date.now): () => Promise<HealthReport> {
   let last: { at: number; report: Promise<HealthReport> } | undefined;
   return () => {

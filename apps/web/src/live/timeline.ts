@@ -36,36 +36,29 @@ export interface JobView {
   stage: Stage;
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
-  /** The loaded window of the timeline, in cursor order. Rows before `items[0]` load on demand while `older` is true. */
   items: TimelineItem[];
-  older: boolean;
+  hasOlder: boolean;
   cursor: string;
   events: number;
-  /** Each updatable row's key, by slot. A slot whose row is outside the window still names it, so a late update is not mistaken for a new row. */
-  slots: Record<string, string>;
-  /** Updates that reached a row outside the window, replayed when that row loads. */
-  deferred: FeedEvent[];
+  rowKeyBySlot: Record<string, string>;
+  unloadedUpdates: FeedEvent[];
 }
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", turns: [], pr: null, items: [], older: false, cursor: "0-0", events: 0, slots: {}, deferred: [] };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", turns: [], pr: null, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
-/** Rows the job page renders on load; older ones load on demand. */
 export const TIMELINE_WINDOW = 200;
-/** A message stops growing here, so one runaway message cannot fill the page. */
 export const MESSAGE_TEXT_MAX = 64_000;
 
-/** `keep` trims the view to its newest rows; `before` folds only rows created before that key, for loading older rows. */
 export interface FoldWindow {
-  keep?: number;
-  before?: string;
+  keepNewest?: number;
+  onlyBefore?: string;
 }
 
 export interface OlderRows {
   before: string;
-  /** The cursor the server folded through, which the client had already folded. */
   through: string;
   items: TimelineItem[];
-  older: boolean;
+  hasOlder: boolean;
 }
 
 const cursorOf = (wire: string): JobCursor => parseCursor(wire) ?? JOB_START;
@@ -86,40 +79,38 @@ export function foldFeed(view: JobView, events: readonly FeedEvent[], window: Fo
     return true;
   });
   if (fresh.length === 0) return view;
-  const next: JobView = { ...view, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], slots: { ...view.slots }, deferred: [...view.deferred] };
-  const before = window.before === undefined ? undefined : cursorOf(window.before);
+  const next: JobView = { ...view, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
+  const before = window.onlyBefore === undefined ? undefined : cursorOf(window.onlyBefore);
   for (const event of fresh) {
-    if (apply(next, event, before) === "outside") next.deferred.push(event);
+    if (apply(next, event, before) === "outside") next.unloadedUpdates.push(event);
   }
-  if (window.keep !== undefined && next.items.length > window.keep) {
-    next.items = next.items.slice(-window.keep);
-    next.older = true;
+  if (window.keepNewest !== undefined && next.items.length > window.keepNewest) {
+    next.items = next.items.slice(-window.keepNewest);
+    next.hasOlder = true;
   }
   next.cursor = fresh.at(-1)!.cursor;
   next.events += fresh.length;
   return next;
 }
 
-/** Puts older rows in front of the window, then replays the updates they missed after the server folded them. */
 export function withOlder(view: JobView, page: OlderRows): JobView {
   if (view.items[0]?.key !== page.before) return view;
   const through = cursorOf(page.through);
-  const rows: JobView = { ...EMPTY_VIEW, items: [...page.items], slots: view.slots };
-  const deferred = view.deferred.filter((event) => isAfter(cursorOf(event.cursor), through) && apply(rows, event, undefined) === "outside");
-  return { ...view, items: [...rows.items, ...view.items], older: page.older, deferred };
+  const rows: JobView = { ...EMPTY_VIEW, items: [...page.items], rowKeyBySlot: view.rowKeyBySlot };
+  const unloadedUpdates = view.unloadedUpdates.filter((event) => isAfter(cursorOf(event.cursor), through) && apply(rows, event, undefined) === "outside");
+  return { ...view, items: [...rows.items, ...view.items], hasOlder: page.hasOlder, unloadedUpdates };
 }
 
 type Applied = "applied" | "outside";
 
-/** Folds one event into the window; "outside" when it updates a row that is not loaded. */
 function apply(view: JobView, feed: FeedEvent, before: JobCursor | undefined): Applied {
   let applied: Applied = "applied";
   const add: Add = (item, slot) => {
-    if (slot) view.slots[slot] = item.key;
+    if (slot) view.rowKeyBySlot[slot] = item.key;
     if (before === undefined || isAfter(before, cursorOf(item.key))) view.items.push(item);
   };
   const update: Update = (slot, change) => {
-    const rowKey = view.slots[slot];
+    const rowKey = view.rowKeyBySlot[slot];
     if (rowKey === undefined) return false;
     const index = view.items.findLastIndex((item) => item.key === rowKey);
     if (index < 0) applied = "outside";
@@ -131,7 +122,6 @@ function apply(view: JobView, feed: FeedEvent, before: JobCursor | undefined): A
 }
 
 type Add = (item: TimelineItem, slot?: string) => void;
-/** False when no row holds the slot yet, so the caller adds one. */
 type Update = (slot: string, change: (item: TimelineItem) => TimelineItem) => boolean;
 
 function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): void {

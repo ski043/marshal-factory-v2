@@ -7,7 +7,6 @@ export interface FeedTiming {
   keepaliveMs: number;
   retryMs: number;
   ownerCheckMs: number;
-  /** A stream closes after this long and EventSource reconnects from its last id, so no response is held open forever. */
   maxLifetimeMs: number;
 }
 

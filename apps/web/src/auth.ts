@@ -42,7 +42,7 @@ export async function authorizeOwner(database: Db, owner: OwnerSettings, account
     const [binding = null] = await database
       .select({ githubId: schema.ownerBinding.githubId, githubLogin: schema.ownerBinding.githubLogin })
       .from(schema.ownerBinding);
-    const decision = decideSignIn({ account, ownerLogin: owner.ownerLogin, ownerId: owner.ownerId, binding });
+    const decision = decideSignIn({ account, ownerLogin: owner.ownerLogin, pinnedOwnerId: owner.ownerId, binding });
     if (decision.kind === "refuse") {
       const loud = decision.refusal.reason === "owner_account_mismatch";
       const line = { level: loud ? "error" : "warn", msg: "owner refused", reason: decision.refusal.reason, githubId: account.id, githubLogin: account.login, boundGithubId: binding?.githubId };
@@ -58,7 +58,6 @@ export async function authorizeOwner(database: Db, owner: OwnerSettings, account
   }
 }
 
-/** After a bind, only the bound GitHub account may hold a session. */
 async function purgeOtherSessions(database: Db, githubId: string): Promise<void> {
   const owners = database
     .select({ userId: schema.accounts.userId })
@@ -93,10 +92,10 @@ export function deniedPath(check: Exclude<OwnerCheck, { kind: "owner" }>): strin
   return check.kind === "signed_out" ? "/sign-in" : `/sign-in/error?error=${check.refusal.reason}`;
 }
 
-/** The only Better Auth routes served over HTTP. Sign-in, the session and sign-out go through `auth.api` on the server. */
-export const AUTH_ROUTES: readonly string[] = ["/api/auth/callback/github"];
+export const HTTP_AUTH_ROUTES: readonly string[] = ["/api/auth/callback/github"];
 
 const WITHOUT_TOKENS = { accessToken: null, refreshToken: null, idToken: null, accessTokenExpiresAt: null, refreshTokenExpiresAt: null };
+const discardOAuthTokens = async <A extends object>(account: A) => ({ data: { ...account, ...WITHOUT_TOKENS } });
 
 export function createAuth(config: AuthConfig, database: Db) {
   const betterAuthInstance = betterAuth({
@@ -124,18 +123,17 @@ export function createAuth(config: AuthConfig, database: Db) {
         mapProfileToUser: (profile) => ({ githubLogin: profile.login }),
       },
     },
-    // The factory never calls GitHub as the user, so it keeps none of the user's OAuth tokens.
     databaseHooks: {
       account: {
-        create: { before: async (account) => ({ data: { ...account, ...WITHOUT_TOKENS } }) },
-        update: { before: async (account) => ({ data: { ...account, ...WITHOUT_TOKENS } }) },
+        create: { before: discardOAuthTokens },
+        update: { before: discardOAuthTokens },
       },
     },
     plugins: [nextCookies()],
   });
 
   const handler = (request: Request): Promise<Response> =>
-    AUTH_ROUTES.includes(new URL(request.url).pathname) ? betterAuthInstance.handler(request) : Promise.resolve(new Response("Not found.", { status: 404 }));
+    HTTP_AUTH_ROUTES.includes(new URL(request.url).pathname) ? betterAuthInstance.handler(request) : Promise.resolve(new Response("Not found.", { status: 404 }));
 
   async function enforceOwner(headers: Headers): Promise<OwnerCheck> {
     const session = await betterAuthInstance.api.getSession({ headers });

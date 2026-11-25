@@ -208,15 +208,15 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
     await append(c, 1, 450);
     const view = (await loadJobView(db.db, c.job))!;
     expect(view.items).toHaveLength(TIMELINE_WINDOW);
-    expect(view.older).toBe(true);
+    expect(view.hasOlder).toBe(true);
     expect(view.events).toBe(453);
 
     await append(c, 451, 460);
     const all = [view];
     let rows = view;
-    while (rows.older) {
+    while (rows.hasOlder) {
       const page = await loadOlderRows(db.db, c.job, parseCursor(rows.items[0]!.key)!, parseCursor(view.cursor)!);
-      rows = { ...rows, items: page.items, older: page.older };
+      rows = { ...rows, items: page.items, hasOlder: page.hasOlder };
       all.unshift(rows);
     }
     const keys = all.flatMap((v) => v.items.map((item) => item.key));

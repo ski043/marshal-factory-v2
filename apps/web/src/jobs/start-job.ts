@@ -34,7 +34,6 @@ export function maxRunningJobs(env: Record<string, string | undefined>): number 
 
 const LIVE_TURNS: TurnState[] = ["pending", "running"];
 
-/** Jobs with a turn still pending or running, other than `except`. A soft limit: two starts in the same instant can both pass. */
 export async function runningJobs(db: Db, except: JobId): Promise<number> {
   const [row] = await db
     .select({ jobs: countDistinct(schema.turns.job) })
