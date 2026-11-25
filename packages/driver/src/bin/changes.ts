@@ -1,5 +1,6 @@
 import { spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import type { ChangeLimits } from "../protocol";
 import type { AgentUser } from "./shell";
 
@@ -14,21 +15,53 @@ export interface ChangeSet {
 
 export type Git = (args: string[], opts?: { env?: Record<string, string>; input?: Buffer; maxBuffer?: number }) => Buffer;
 
-const SAFE = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "safe.directory=*"];
+const HARDENED = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null", "-c", "safe.directory=*"];
+const GIT_TIMEOUT_MS = 120_000;
 
+/** Git as the agent's user with an env that names no secret and reads no config but the caller's. */
 export function gitAsAgent(cwd: string, user: AgentUser | null): Git {
   return (args, { env = {}, input, maxBuffer = 16 * 1024 * 1024 } = {}) => {
-    const result = spawnSync("git", [...SAFE, ...args], {
+    const result = spawnSync("git", [...HARDENED, ...args], {
       cwd,
       input,
       maxBuffer,
-      env: { ...process.env, GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0", ...(user ? { HOME: user.home, USER: user.name } : {}), ...env },
+      timeout: GIT_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+      env: {
+        PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+        HOME: "/nonexistent",
+        LANG: "C.UTF-8",
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_ATTR_NOSYSTEM: "1",
+        GIT_NO_REPLACE_OBJECTS: "1",
+        GIT_OPTIONAL_LOCKS: "0",
+        GIT_TERMINAL_PROMPT: "0",
+        ...env,
+      },
       ...(user ? { uid: user.uid, gid: user.gid } : {}),
     });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(`git ${args[0]} exited ${result.status}: ${result.stderr.toString().slice(-2_000)}`);
     return result.stdout;
   };
+}
+
+/**
+ * A root-owned repository whose config, hooks and info/ the agent never wrote, over the agent's work tree and
+ * object store: the agent's .git/config, hooks and attribute drivers stay unread, so none of its commands run.
+ * Only the index directory belongs to the agent's user, because git writes the index as that user.
+ */
+function privateRepo(workspace: string, user: AgentUser | null) {
+  const dir = mkdtempSync(`${tmpdir()}/factory-changes-`);
+  mkdirSync(`${dir}/refs`);
+  mkdirSync(`${dir}/index.d`, { mode: 0o700 });
+  writeFileSync(`${dir}/HEAD`, "ref: refs/heads/factory\n", { mode: 0o644 });
+  writeFileSync(`${dir}/config`, "[core]\n\trepositoryformatversion = 0\n\tbare = false\n", { mode: 0o644 });
+  chmodSync(dir, 0o755);
+  if (user) chownSync(`${dir}/index.d`, user.uid, user.gid);
+  const env = { GIT_DIR: dir, GIT_WORK_TREE: workspace, GIT_OBJECT_DIRECTORY: `${workspace}/.git/objects`, GIT_INDEX_FILE: `${dir}/index.d/index` };
+  return { env, dispose: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 type Entry = { path: string; status: string; mode: string; sha: string };
@@ -58,19 +91,23 @@ function readBlobs(git: Git, shas: string[], maxBuffer: number): Buffer[] {
   return blobs;
 }
 
-export function collectChanges(git: Git, baseSha: string, limits: ChangeLimits): ChangeSet {
-  const gitDir = git(["rev-parse", "--absolute-git-dir"]).toString().trim();
-  const index = `${gitDir}/factory-changes-${process.pid}.index`;
-  const env = { GIT_INDEX_FILE: index };
-  let raw: Buffer;
+export function collectChanges(workspace: string, user: AgentUser | null, baseSha: string, limits: ChangeLimits): ChangeSet {
+  const repo = privateRepo(workspace, user);
+  const run = gitAsAgent(workspace, user);
+  const git: Git = (args, opts = {}) => run(args, { ...opts, env: { ...repo.env, ...opts.env } });
   try {
-    git(["read-tree", baseSha], { env });
-    git(["add", "-A"], { env });
-    raw = git(["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", baseSha], { env });
+    return collect(git, baseSha, limits);
   } finally {
-    rmSync(index, { force: true });
+    repo.dispose();
   }
-  const entries = parseRaw(raw).filter((entry) => entry.mode !== GITLINK_MODE);
+}
+
+function collect(git: Git, baseSha: string, limits: ChangeLimits): ChangeSet {
+  git(["read-tree", baseSha]);
+  git(["add", "-A"]);
+  const entries = parseRaw(git(["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", baseSha]));
+  const submodules = entries.filter((entry) => entry.mode === GITLINK_MODE).map((entry) => entry.path);
+  if (submodules.length > 0) throw new Error(`the change set holds submodule entries, which the factory can't push: ${submodules.slice(0, 20).join(", ")}`);
   const truncated: ChangeSet = { baseSha, files: [], truncated: true };
   if (entries.length > limits.maxFiles) return truncated;
 

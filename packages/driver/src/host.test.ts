@@ -3,7 +3,7 @@ import { parseLine } from "@factory/events";
 import { type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { FAKE_ACP_AGENT, LocalSandboxApi } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { BUILD_SCRIPT } from "../scripts/build";
 import { type DriverBundle, type DriverHost, driverHost, loadDriverBundle, type TurnInputFields } from "./host";
@@ -186,6 +186,75 @@ describe("DriverHost", () => {
       expect(await host.changes(turn, base, { ...limits, maxFileBytes: 1024 })).toEqual({ baseSha: base, files: [], truncated: true });
       expect(await host.changes(turn, base, { ...limits, maxBytes: 1024 * 1024 })).toEqual({ baseSha: base, files: [], truncated: true });
       expect((await host.changes(turn, base, limits)).files).toHaveLength(6);
+    });
+
+    test("no command the agent configured runs while the changes are collected", async () => {
+      const at = `${api.root}/workspace/hostile`;
+      const ran = `${api.root}/hostile-ran`;
+      const hooks = `${api.root}/hostile-hooks`;
+      mkdirSync(at, { recursive: true });
+      gitAt(at, "init", "-q", "-b", "main");
+      writeFileSync(`${at}/a.txt`, "a\n");
+      gitAt(at, "add", "-A");
+      gitAt(at, "commit", "-q", "-m", "base");
+      const sha = gitAt(at, "rev-parse", "HEAD");
+      const mark = (name: string) => `sh -c 'echo ${name} >> ${ran}; cat'`;
+      for (const [key, value] of [
+        ["filter.evil.clean", mark("clean")],
+        ["filter.evil.smudge", mark("smudge")],
+        ["filter.evil.process", mark("process")],
+        ["filter.evil.required", "true"],
+        ["diff.evil.textconv", mark("textconv")],
+        ["diff.external", mark("external")],
+        ["core.hooksPath", hooks],
+        ["core.fsmonitor", mark("fsmonitor")],
+        ["include.path", `${at}/.git/more-config`],
+      ])
+        gitAt(at, "config", key!, value!);
+      writeFileSync(`${at}/.git/more-config`, `[core]\n\tfsmonitor = ${mark("included")}\n`);
+      mkdirSync(hooks, { recursive: true });
+      mkdirSync(`${at}/.git/hooks`, { recursive: true });
+      for (const dir of [hooks, `${at}/.git/hooks`])
+        for (const hook of ["post-index-change", "pre-commit", "reference-transaction"]) {
+          writeFileSync(`${dir}/${hook}`, `#!/bin/sh\necho ${hook} >> ${ran}\n`);
+          chmodSync(`${dir}/${hook}`, 0o755);
+        }
+      writeFileSync(`${at}/.gitattributes`, "* filter=evil diff=evil\n");
+      writeFileSync(`${at}/a.txt`, "changed\n");
+      writeFileSync(`${at}/new.txt`, "new\n");
+      const hostile = newTurn();
+      await host.putInput(hostile, fields(hostile, { cwd: "/workspace/hostile" }));
+
+      const set = await host.changes(hostile, sha);
+
+      expect(existsSync(ran) ? readFileSync(ran, "utf8") : "", "no agent-configured command ran").toBe("");
+      expect(set).toEqual({
+        baseSha: sha,
+        truncated: false,
+        files: [
+          { path: ".gitattributes", mode: "100644", contentBase64: b64("* filter=evil diff=evil\n") },
+          { path: "a.txt", mode: "100644", contentBase64: b64("changed\n") },
+          { path: "new.txt", mode: "100644", contentBase64: b64("new\n") },
+        ],
+      });
+    });
+
+    test("a submodule entry refuses the change set instead of dropping out of it", async () => {
+      const at = `${api.root}/workspace/nested`;
+      mkdirSync(at, { recursive: true });
+      gitAt(at, "init", "-q", "-b", "main");
+      writeFileSync(`${at}/a.txt`, "a\n");
+      gitAt(at, "add", "-A");
+      gitAt(at, "commit", "-q", "-m", "base");
+      const sha = gitAt(at, "rev-parse", "HEAD");
+      mkdirSync(`${at}/vendor/lib`, { recursive: true });
+      gitAt(`${at}/vendor/lib`, "init", "-q", "-b", "main");
+      writeFileSync(`${at}/vendor/lib/x.txt`, "x\n");
+      gitAt(`${at}/vendor/lib`, "add", "-A");
+      gitAt(`${at}/vendor/lib`, "commit", "-q", "-m", "lib");
+      const nested = newTurn();
+      await host.putInput(nested, fields(nested, { cwd: "/workspace/nested" }));
+      await expect(host.changes(nested, sha)).rejects.toThrow(/submodule entries, which the factory can't push: vendor\/lib/);
     });
 
     test("a workspace still at its base has no changes", async () => {
