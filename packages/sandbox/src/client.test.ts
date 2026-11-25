@@ -31,6 +31,16 @@ test("create sends the allow-list as rules and the source snapshot, and parses t
   expect(api.sandboxes.get(source.id)?.snapshotId).toBeNull();
 });
 
+test("create leaves out an empty env, which Render has not been shown to accept", async () => {
+  const { api, client } = setup();
+  const sent: object[] = [];
+  const create = api.create.bind(api);
+  api.create = (input) => (sent.push(input), create(input));
+  await client.create({ groupId, name: "no-env", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" }, env: {} });
+  await client.create({ groupId, name: "env", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" }, env: { IS_SANDBOX: "1" } });
+  expect(sent.map((input) => "env" in input)).toEqual([false, true]);
+});
+
 test("a sandbox lands in the group create names, and a snapshot restores only inside its own group", async () => {
   const { api, client } = setup();
   const other = SandboxGroupId.parse(api.addGroup());

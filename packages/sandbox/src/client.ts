@@ -126,7 +126,7 @@ export class SandboxClient {
       name: spec.name,
       sandboxGroupId: spec.groupId,
       networkPolicy: toApiPolicy(spec.networkPolicy),
-      ...(spec.env ? { env: spec.env } : {}),
+      ...(spec.env && Object.keys(spec.env).length > 0 ? { env: spec.env } : {}),
       ...(spec.idleTimeoutSeconds === undefined ? {} : { idleTimeoutSeconds: spec.idleTimeoutSeconds }),
       ...(spec.timeoutSeconds === undefined ? {} : { timeoutSeconds: spec.timeoutSeconds }),
     };
