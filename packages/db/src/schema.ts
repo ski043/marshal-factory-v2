@@ -1,7 +1,7 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
 import type { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
 import { sql } from "drizzle-orm";
-import { bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core";
+import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core";
 
 /** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
@@ -194,6 +194,35 @@ export const baseSnapshots = pgTable(
     check("base_snapshots_retired_iff_gone", sql`(${t.status} = 'gone') = (${t.retiredAt} is not null)`),
     check("base_snapshots_failed_has_error", sql`${t.status} <> 'failed' or ${t.error} is not null`),
     index("base_snapshots_ready").on(t.provisionHash, t.sandboxGroupId, t.finishedAt.desc()).where(sql`${t.status} = 'ready'`),
+  ],
+);
+
+export const LLM_CALL_ENDS = ["complete", "upstream_status", "client_gone", "upstream_error", "timeout"] as const;
+export type LlmCallEnd = (typeof LLM_CALL_ENDS)[number];
+
+/**
+ * One row per call the LLM proxy forwards. Primary data owned by the web service, not a projection, so `db:rebuild`
+ * leaves it alone, and `turn_id` has no foreign key because the rebuild truncates `turns`. While a call is open its
+ * cost is the reserve held against the turn's cap; settling replaces it with the measured cost, once.
+ */
+export const llmCalls = pgTable(
+  "llm_calls",
+  {
+    id: text("id").primaryKey(),
+    turnId: text("turn_id").$type<TurnId>().notNull(),
+    endpoint: text("endpoint").$type<"messages" | "count_tokens">().notNull(),
+    model: text("model").notNull(),
+    costNanoUsd: bigint("cost_nano_usd", { mode: "number" }).notNull(),
+    usage: jsonb("usage"),
+    end: text("end_reason").$type<LlmCallEnd>(),
+    upstreamStatus: integer("upstream_status"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+  },
+  (t) => [
+    check("llm_calls_settled_iff_ended", sql`(${t.settledAt} is null) = (${t.end} is null)`),
+    check("llm_calls_cost_nonnegative", sql`${t.costNanoUsd} >= 0`),
+    index("llm_calls_turn").on(t.turnId),
   ],
 );
 

@@ -71,6 +71,13 @@
       "when": 1795619993175,
       "tag": "0009_task_attempts",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795626658937,
+      "tag": "0010_llm_calls",
+      "breakpoints": true
     }
   ]
 }
