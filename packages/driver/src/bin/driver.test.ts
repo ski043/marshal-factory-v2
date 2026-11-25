@@ -5,7 +5,7 @@ import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AgentPid, REPORT_SOCKET_ENV, type ReportReply, StartResult, TurnInput, type TurnPaths } from "../protocol";
-import { alive, CLAIMER, type DriverRoot, driverRoot, ENV_AGENT, HOSTILE_AGENT, LEAKY_AGENT, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
+import { alive, CLAIMER, type DriverRoot, driverRoot, ENV_AGENT, FIXTURE_LLM_TOKEN, HOSTILE_AGENT, LEAKY_AGENT, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
 import { TURN_LIMITS } from "./limits";
 import { LogWriter } from "./log";
 import { Secrets } from "./secrets";
@@ -191,6 +191,15 @@ describe("a hostile agent", () => {
     expect(events.find((e) => e.type === "tool.started")).toMatchObject({ payload: { title: "echo [redacted]", input: '{"command":"echo [redacted]"}' } });
     expect(events.find((e) => e.type === "agent.message")).toMatchObject({ payload: { text: expect.stringContaining("I found [redacted].") } });
     expect(events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn" } });
+  });
+
+  test("the turn's model token from input.json never reaches the log, though the driver's own env does not hold it", async () => {
+    const { paths, log } = await runHostile("leak", [FIXTURE_LLM_TOKEN]);
+    expect(TurnInput.parse(JSON.parse(readFileSync(paths.input, "utf8"))).llm.token).toBe(FIXTURE_LLM_TOKEN);
+    expect(log).not.toContain(FIXTURE_LLM_TOKEN);
+    const events = logLines(paths).flatMap((l) => (l.kind === "event" ? [l.event] : []));
+    expect(events.find((e) => e.type === "tool.finished")).toMatchObject({ payload: { output: "SECRET=[redacted]\n[redacted]" } });
+    expect(events.find((e) => e.type === "agent.message")).toMatchObject({ payload: { text: expect.stringContaining("I found [redacted].") } });
   });
 
   test("an agent that floods the log ends the turn at the line cap instead of filling the disk", async () => {

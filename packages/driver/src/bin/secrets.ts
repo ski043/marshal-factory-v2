@@ -9,13 +9,14 @@ export class Secrets {
   private values: string[] = [];
   readonly names: readonly string[];
 
-  constructor(env: NodeJS.ProcessEnv) {
+  /** `values` are secrets the env does not hold, such as the turn's model token from `input.json`. */
+  constructor(env: NodeJS.ProcessEnv, values: readonly string[] = []) {
     const names = Object.keys(env).filter((name) => SECRET_NAME.test(name) || SECRET_ENV.includes(name));
     this.names = [...new Set([...names, ...SECRET_ENV])];
-    for (const name of names) this.add(env[name] ?? "");
+    for (const value of [...names.map((name) => env[name] ?? ""), ...values]) this.add(value);
   }
 
-  add(value: string): void {
+  private add(value: string): void {
     if (value.length < MIN_SECRET_LENGTH || this.values.includes(value)) return;
     this.values = [...this.values, value].sort((a, b) => b.length - a.length);
   }
