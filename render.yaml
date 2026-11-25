@@ -28,11 +28,6 @@ services:
         fromDatabase:
           name: factory-db
           property: connectionString
-      - key: KV_URL
-        fromService:
-          type: keyvalue
-          name: factory-kv
-          property: connectionString
       - key: BETTER_AUTH_SECRET
         generateValue: true
       - key: GITHUB_CLIENT_ID

@@ -350,8 +350,6 @@ services:
     envVars:
       - key: DATABASE_URL
         fromDatabase: { name: factory-db, property: connectionString }
-      - key: KV_URL
-        fromService: { type: keyvalue, name: factory-kv, property: connectionString }
       - key: BETTER_AUTH_SECRET
         generateValue: true
       - key: GITHUB_CLIENT_ID      # the GitHub OAuth app used for sign-in only
@@ -402,7 +400,7 @@ envVarGroups:
 
 Migrations run in web's `preDeployCommand`, and again at the start of every workflow task, under the same advisory lock (`withTurnDeps` and `withPrDeps` in `apps/workflows/src/services.ts`). The two services deploy apart, so a task never runs on a schema older than its own code. Migrations stay additive, so code older than the schema still runs.
 
-Key Value has no reader yet. It stays in the Blueprint for the Phase 2 outbox.
+Key Value has no reader yet, so no service gets its URL. It stays in the Blueprint for the Phase 2 outbox.
 
 A Blueprint gives the Workflow service a slug with a random suffix (the first deploy got `factory-workflows-6r0b`), so task names are `<slug>/<task>` and the web service reads the slug from the Render API on its first task start (`workflowSlug` in `@factory/sandbox`), never from a hardcoded name.
 
