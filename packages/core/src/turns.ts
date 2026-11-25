@@ -97,7 +97,6 @@ export interface TurnProgress {
     finished: { stop: StopReason; stoppedBy: string | null } | null;
     sessionCostUsd: number | null;
     prRequestSeq: number | null;
-    /** openPr was dispatched for this turn, or the PR failed before it could be. */
     prSettled: boolean;
   };
 }

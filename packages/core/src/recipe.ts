@@ -185,10 +185,6 @@ export function parseCheckResults(text: string | null, recipe: Recipe) {
 const PEM_BLOCK = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g;
 const LLM_TOKENS = new RegExp(LLM_TOKEN_PATTERN.source, "g");
 
-/**
- * Removes what looks like a credential: a value assigned to a named env var, a bearer or basic
- * token, a URL's userinfo, a known token prefix, a turn's model token or a PEM block.
- */
 export function scrubCredentials(text: string, envNames: readonly string[] = []) {
   let out = text.replace(PEM_BLOCK, "[redacted]");
   for (const name of envNames) out = out.replace(new RegExp(`(${name}\\s*[=:]\\s*)("[^"]*"|'[^']*'|\\S+)`, "g"), "$1[redacted]");
@@ -199,8 +195,7 @@ export function scrubCredentials(text: string, envNames: readonly string[] = [])
     .replace(/\b(?:gh[pousr]_|github_pat_|sk-|xox[abp]-)[A-Za-z0-9_-]{10,}/g, "[redacted]");
 }
 
-/** Cuts a log down to an excerpt worth showing, without credentials or any long token-shaped string. */
-export function redact(text: string, envNames: readonly string[] = [], maxLines = 25) {
+export function logExcerpt(text: string, envNames: readonly string[] = [], maxLines = 25) {
   return scrubCredentials(text, envNames)
     .replace(/\b[A-Za-z0-9_+/=-]{40,}\b/g, "[redacted]")
     .trimEnd()

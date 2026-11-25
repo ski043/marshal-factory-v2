@@ -73,7 +73,6 @@ export const secretValuesOf = (input: TurnInput): string[] => [input.llm.token];
 const controlId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/, "expected a file-name-safe control id");
 export { CHANGE_LIMITS, type ChangeLimits } from "@factory/core";
 
-/** A change set the factory can never push, however often it asks, such as one holding a submodule. */
 export class ChangeSetRefused extends Error {
   override readonly name = "ChangeSetRefused";
 }

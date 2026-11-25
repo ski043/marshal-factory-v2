@@ -27,7 +27,6 @@ export class Secrets {
     return out;
   }
 
-  /** A replacement can be longer than what it replaced, so the scrubbed event is clipped back to its schema's caps. */
   event(event: AgentEvent): AgentEvent {
     return fitToSchema(this.scrubbed(deepMap(event, (text) => this.scrub(text))));
   }
@@ -58,8 +57,9 @@ function clipAt(value: unknown, path: readonly PropertyKey[], max: number): unkn
   if (path.length === 0) return typeof value === "string" ? clip(value, max) : value;
   const [key, ...rest] = path;
   if (Array.isArray(value)) return value.map((item, i) => (i === key ? clipAt(item, rest, max) : item));
-  if (value !== null && typeof value === "object") return { ...value, [key as string]: clipAt((value as Record<PropertyKey, unknown>)[key as string], rest, max) };
-  return value;
+  if (value === null || typeof value !== "object") return value;
+  const record = value as Record<PropertyKey, unknown>;
+  return { ...record, [key as PropertyKey]: clipAt(record[key as PropertyKey], rest, max) };
 }
 
 function deepMap<T>(value: T, map: (text: string) => string): T {

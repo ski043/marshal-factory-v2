@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { RepoFullName } from "./ids";
-import { CHECKS, redact, type Recipe } from "./recipe";
+import { CHECKS, logExcerpt, type Recipe } from "./recipe";
 import { scriptsOf } from "./trusted-checks";
 
 export const EVIDENCE_CHECKS = [...CHECKS, "custom"] as const;
@@ -120,13 +120,13 @@ export const SECRET_ENV = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTH
 
 /**
  * The end of a check's output worth keeping: credentials redacted by name and by shape
- * (./recipe `redact`), any known secret value replaced wherever it appears, cut to
+ * (./recipe `logExcerpt`), any known secret value replaced wherever it appears, cut to
  * OUTPUT_TAIL_LINES lines and OUTPUT_TAIL_CHARS characters.
  */
 export function outputTail(output: string, { envNames = [], secrets = [] }: { envNames?: readonly string[]; secrets?: readonly string[] } = {}) {
   let text = output.slice(-OUTPUT_KEEP_CHARS);
   for (const secret of secrets) if (secret.length >= 8) text = text.split(secret).join("[redacted]");
-  return redact(text, [...envNames, ...SECRET_ENV], OUTPUT_TAIL_LINES).slice(-OUTPUT_TAIL_CHARS);
+  return logExcerpt(text, [...envNames, ...SECRET_ENV], OUTPUT_TAIL_LINES).slice(-OUTPUT_TAIL_CHARS);
 }
 
 /**

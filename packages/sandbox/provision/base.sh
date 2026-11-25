@@ -10,7 +10,6 @@ NODE_MAJOR_MIN=22
 RUNNER=runner
 FACTORY_DIR=/opt/factory
 WORKSPACE_DIR=/workspace
-# The driver's TURN_LIMITS (packages/driver/src/bin/limits.ts); a test holds the two equal.
 AGENT_TASKS=4096
 AGENT_FILE_BYTES=1073741824
 AGENT_OPEN_FILES=8192
