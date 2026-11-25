@@ -17,10 +17,15 @@ const { values: args } = parseArgs({
   },
 });
 const renderKey = process.env.RENDER_API_KEY;
-const anthropicKey = process.env.ANTHROPIC_API_KEY;
-if (!renderKey || !anthropicKey || !args.snapshot || !args.group) {
-  throw new Error("usage: RENDER_API_KEY=… ANTHROPIC_API_KEY=… bun live-turn.ts --snapshot snp-… --group sbg-… [--record] [--model haiku]");
+const llmUrl = process.env.FACTORY_LLM_URL;
+const llmToken = process.env.FACTORY_LLM_TOKEN;
+if (!renderKey || !llmUrl || !llmToken || !args.snapshot || !args.group) {
+  throw new Error(
+    "usage: RENDER_API_KEY=… FACTORY_LLM_URL=https://…/api/llm FACTORY_LLM_TOKEN=sft1.… bun live-turn.ts --snapshot snp-… --group sbg-… [--record] [--model haiku]\n" +
+      "The sandbox reaches the model only through a factory proxy; the token must be one that proxy admits.",
+  );
 }
+const llm = { base_url: llmUrl, token: llmToken };
 
 const t0 = Date.now();
 const clock = () => `${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s`;
@@ -74,8 +79,7 @@ try {
     name: `fx-live-turn-${Date.now().toString(36)}`,
     groupId: SandboxGroupId.parse(args.group),
     source: { kind: "snapshot", snapshotId: SnapshotId.parse(args.snapshot) },
-    networkPolicy: { type: "allow-list", hosts: ["api.anthropic.com"] },
-    env: { ANTHROPIC_API_KEY: anthropicKey },
+    networkPolicy: { type: "allow-list", hosts: [new URL(llmUrl).hostname] },
     idleTimeoutSeconds: 300,
     timeoutSeconds: 3_600,
   });
@@ -105,7 +109,7 @@ try {
 
   const turn = TurnId.parse(`turn_live_${Date.now().toString(36)}`);
   const task = "Create a file hello.txt containing the single line hi. Report the stage implementing, then call request_pr with a short title and body.";
-  await host.putInput(turn, { turn_id: turn, input_id: turn, prompt: turnPrompt("start", task), resume: null, cwd: WORKSPACE, model: args.model ?? null });
+  await host.putInput(turn, { turn_id: turn, input_id: turn, prompt: turnPrompt("start", task), resume: null, cwd: WORKSPACE, model: args.model ?? null, llm });
   const startedAt = Date.now();
   const starts = await Promise.all([host.start(turn), host.start(turn)]);
   log("two concurrent starts", { starts, ms: Date.now() - startedAt });
@@ -161,7 +165,7 @@ try {
 
   const turn2 = TurnId.parse(`turn_kill_${Date.now().toString(36)}`);
   const longTask = "First run this shell command and wait for it to finish: for i in $(seq 1 60); do echo tick $i; sleep 2; done. Then write an essay of about 1500 words on the history of version control into essay.md.";
-  await host.putInput(turn2, { turn_id: turn2, input_id: turn2, prompt: turnPrompt("start", longTask), resume: null, cwd: WORKSPACE, model: args.model ?? null });
+  await host.putInput(turn2, { turn_id: turn2, input_id: turn2, prompt: turnPrompt("start", longTask), resume: null, cwd: WORKSPACE, model: args.model ?? null, llm });
   const start2 = await host.start(turn2);
   check(start2.kind === "started", "turn 2 started", start2);
   const pid2 = "pid" in start2 ? start2.pid : 0;

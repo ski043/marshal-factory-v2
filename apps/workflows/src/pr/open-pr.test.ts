@@ -13,6 +13,8 @@ import {
   recordBuilderSandbox,
   revivePr,
   schema,
+  sealingKeyFrom,
+  llmTurnToken,
   turnHead,
   turnIdOf,
 } from "@factory/db";
@@ -40,6 +42,8 @@ const credentialFree = (cloneUrl: string) => {
 };
 import { runTurn } from "../turn/run-turn";
 import { openPr, OpenPrInput, PR_CRASH_POINTS, type PrCrashPoint, type PrDeps } from "./open-pr";
+
+const LLM_KEY = sealingKeyFrom("k".repeat(32));
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
@@ -107,6 +111,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
         FACTORY_AGENT_USER: "",
         FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
       },
+      llm: { baseUrl: "https://factory.test/api/llm", tokenFor: (turn) => llmTurnToken(LLM_KEY, turn), settleMs: 0 },
       driver: { bundle, root: `${api.root}/factory` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "clone", access: async () => ({ kind: "granted" }), mint: async () => ({ cloneUrl: credentialFree(origin.cloneUrl), token: origin.token, revoke: async () => {} }) },
