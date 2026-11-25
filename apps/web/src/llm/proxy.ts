@@ -104,14 +104,14 @@ export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<R
   if (refused) return anthropicError(400, "invalid_request_error", `the field ${refused} is not allowed`);
 
   const id = deps.newId();
-  const reserveNanoUsd =
-    endpoint === "messages" ? llmReserveNanoUsd(model, { bodyBytes: body.byteLength, maxTokens: typeof fields.max_tokens === "number" ? fields.max_tokens : 0, fast: fields.speed === "fast" }) : 0;
+  const fast = fields.speed === "fast";
+  const reserveNanoUsd = endpoint === "messages" ? llmReserveNanoUsd(model, { bodyBytes: body.byteLength, maxTokens: typeof fields.max_tokens === "number" ? fields.max_tokens : 0, fast }) : 0;
   const admission = await admitLlmCall(deps.db, { id, turn, endpoint, model, reserveNanoUsd, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
   if (admission.kind === "refused") {
     deps.log("llm call refused", { turn, reason: admission.reason });
     return REFUSALS[admission.reason]();
   }
-  return forward(request, deps, { id, turn, model, endpoint, path, body });
+  return forward(request, deps, { id, turn, model, endpoint, path, body, fast });
 }
 
 interface Call {
@@ -121,6 +121,7 @@ interface Call {
   endpoint: Endpoint;
   path: string;
   body: Uint8Array<ArrayBuffer>;
+  fast: boolean;
 }
 
 async function forward(request: Request, deps: LlmProxyDeps, call: Call): Promise<Response> {
@@ -139,7 +140,7 @@ async function forward(request: Request, deps: LlmProxyDeps, call: Call): Promis
     settled = true;
     clearTimeout(total);
     request.signal.removeEventListener("abort", onClientGone);
-    const costNanoUsd = usage && call.endpoint === "messages" ? llmCostNanoUsd(call.model, usage) : 0;
+    const costNanoUsd = usage && call.endpoint === "messages" ? llmCostNanoUsd(call.model, { ...usage, fast: usage.fast || call.fast }) : 0;
     settleLlmCall(deps.db, call.id, { usage, costNanoUsd, end, upstreamStatus, now: deps.clock() }).catch((error: unknown) =>
       deps.log("llm call settle failed; the call stays at its reserve", { call: call.id, turn: call.turn, error: String(error) }),
     );

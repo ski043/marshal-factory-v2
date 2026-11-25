@@ -149,6 +149,13 @@ describeDb("the LLM proxy", () => {
     expect(await turnLlmCostUsd(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-haiku-4-5", { ...NO_LLM_USAGE, input: 10, output: 20 }) / 1e9);
   });
 
+  test("a fast-mode request bills at the fast rate even when the usage doesn't report its speed", async () => {
+    const turn = await runningTurn();
+    const body = { model: "claude-opus-5-5", max_tokens: 1_000, stream: true, speed: "fast", messages: [] };
+    await (await handleLlm(message(llmTurnToken(key, turn), body), deps(fakeAnthropic(streamed())))).text();
+    expect(await turnLlmCostUsd(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-opus-5-5", { ...STREAM_USAGE, fast: true }) / 1e9);
+  });
+
   describe("refuses a token whose turn can't spend, without calling Anthropic", () => {
     test("a turn that has ended: recording turn.ended revoked its token (403, which the CLI does not retry)", async () => {
       const turn = await runningTurn();
