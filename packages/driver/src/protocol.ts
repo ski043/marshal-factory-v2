@@ -73,7 +73,12 @@ export const secretValuesOf = (input: TurnInput): string[] => [input.llm.token];
 const controlId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/, "expected a file-name-safe control id");
 export { CHANGE_LIMITS, type ChangeLimits } from "@factory/core";
 
-export const ChangeSummary = z.strictObject({ files: z.number().int().nonnegative(), truncated: z.boolean() });
+/** A change set the factory can never push, however often it asks, such as one holding a submodule. */
+export class ChangeSetRefused extends Error {
+  override readonly name = "ChangeSetRefused";
+}
+
+export const ChangeSummary = z.union([z.strictObject({ files: z.number().int().nonnegative(), truncated: z.boolean() }), z.strictObject({ refused: z.string().max(2_000) })]);
 
 export const ControlMessage = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("stop"), control_id: controlId, reason: z.enum(["deadline", "job_stopped"]) }),

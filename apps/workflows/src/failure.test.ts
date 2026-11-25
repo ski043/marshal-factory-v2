@@ -1,3 +1,4 @@
+import { ChangeSetRefused } from "@factory/driver/host";
 import { GitHubError } from "@factory/github";
 import { expect, test } from "bun:test";
 import { classify, Refused } from "./failure";
@@ -17,6 +18,7 @@ test.each([
   [new GitHubError(404, "GET", "/repos/a/b/installation", ""), "repeatable"],
   [new GitHubError(401, "GET", "/app", ""), "repeatable"],
   [new Refused("no main branch"), "repeatable"],
+  [new ChangeSetRefused("the change set holds submodule entries"), "repeatable"],
   [Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }), "transient"],
   [new Error("exec timed out"), "transient"],
 ] as const)("%p is %s", (error, kind) => {
