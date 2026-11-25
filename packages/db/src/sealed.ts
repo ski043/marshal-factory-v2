@@ -10,7 +10,6 @@ interface SealingKey {
   readonly bytes: Buffer;
 }
 
-/** The key that seals, and the key it replaced, which still opens values not yet re-sealed. */
 export interface SealingKeys {
   readonly current: SealingKey;
   readonly previous: SealingKey | null;
@@ -39,7 +38,6 @@ export function seal(keys: SealingKeys, purpose: string, plaintext: string): str
   return `v2.${keys.current.id}.${Buffer.concat([iv, cipher.getAuthTag(), body]).toString("base64url")}`;
 }
 
-/** Opens a `v2` value with the key its id names, and a `v1` value (no key id) with whichever key opens it. */
 export function unseal(keys: SealingKeys, purpose: string, sealed: string): string {
   const parts = sealed.split(".");
   const candidates = [keys.current, keys.previous].filter((key) => key !== null);
@@ -62,7 +60,6 @@ export function unseal(keys: SealingKeys, purpose: string, sealed: string): stri
   throw new Error(`Unknown sealed value format ${parts[0]}`);
 }
 
-/** True when the value is not yet sealed with the current key in the current format. */
 export function needsReseal(keys: SealingKeys, sealed: string): boolean {
   return !sealed.startsWith(`v2.${keys.current.id}.`);
 }

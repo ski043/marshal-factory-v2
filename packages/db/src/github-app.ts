@@ -58,7 +58,6 @@ export async function gitHubAppCredentials(db: Queryable, keys: SealingKeys): Pr
   return { appId: String(row.appId), privateKey };
 }
 
-/** Re-seals the stored secrets with the current key. The write only lands if the row still holds what was read. */
 export async function resealGitHubApp(db: Queryable, keys: SealingKeys): Promise<"resealed" | "current" | "none"> {
   const [row] = await db.select({ secrets: githubApp.secrets }).from(githubApp);
   if (!row) return "none";
