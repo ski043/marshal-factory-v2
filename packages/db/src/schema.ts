@@ -221,6 +221,12 @@ export const llmCalls = pgTable(
   ],
 );
 
+/** A turn whose model access is closed: `end_turn` writes it before it sums the ledger, and admission refuses a turn that has one. Not a projection, so `db:rebuild` keeps it. */
+export const llmClosedTurns = pgTable("llm_closed_turns", {
+  turnId: text("turn_id").$type<TurnId>().primaryKey(),
+  closedAt: timestamp("closed_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const authTables = { user: users, session: sessions, account: accounts, verification: verifications };
 
 /** One row per Workflow task run: how many attempts of it have started, since a plain Render task is not told its attempt number. */

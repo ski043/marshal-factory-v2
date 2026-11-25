@@ -1,5 +1,5 @@
 import { nextTurnStep, OUTCOMES, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
-import { loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact, turnLlmCostUsd } from "@factory/db";
+import { closeLlmAccess, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
 import { driverHost, type TurnInputFields, turnInputIssue } from "@factory/driver/host";
 import { classify, type Failure } from "../failure";
 import type { OpenPrInput } from "../pr/open-pr";
@@ -178,7 +178,7 @@ const ended = async (deps: TurnDeps, p: TurnProgress, outcome: TurnOutcome) =>
     kind: "turn_ended",
     outcome,
     lastSeq: p.turn.ingestedSeq,
-    costUsd: p.turn.life.phase === "pending" ? null : await turnLlmCostUsd(deps.db, p.turn.id, { settleMs: deps.llm.openCallWaitMs }),
+    costUsd: p.turn.life.phase === "pending" ? null : await closeLlmAccess(deps.db, p.turn.id, { settleMs: deps.llm.openCallWaitMs }),
   }) as const;
 
 async function endTurnUnlessDecided(deps: TurnDeps, turn: TurnId, outcome: TurnOutcome): Promise<void> {

@@ -1,8 +1,8 @@
 import { HARD_DEADLINE_GRACE_MS, type LlmModel, type LlmUsage, nanoUsdToUsd, TurnId } from "@factory/core";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { createHmac, hkdfSync, timingSafeEqual } from "node:crypto";
-import type { Db } from "./pool";
-import { llmCalls, type LlmCallEnd, turns } from "./schema";
+import type { Db, Tx } from "./pool";
+import { llmCalls, type LlmCallEnd, llmClosedTurns, turns } from "./schema";
 import type { SealingKeys } from "./sealed";
 
 export type { LlmCallEnd } from "./schema";
@@ -49,17 +49,24 @@ export interface LlmCallRequest {
   now: Date;
 }
 
+/** Serializes a turn's admissions with each other and with closing its access, until the transaction ends. */
+const lockTurnLlm = (tx: Tx, turn: TurnId) => tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`llm:${turn}`}, 0))`);
+
 /**
- * Admits a call while its turn runs and the turn's spend plus this call's reserve stays within the cap, and opens the
- * call's row at its reserve. Admissions of one turn are serialized, so parallel calls can't jointly pass the cap.
- * Ending the turn (`turn.ended` moves `turns.state` in its own transaction) is the revocation.
+ * Admits a call while its turn runs, its model access is open, and the turn's spend plus this call's reserve stays
+ * within the cap, and opens the call's row at its reserve. Admissions of one turn are serialized, so parallel calls
+ * can't jointly pass the cap, and an admission either commits its row before `closeLlmAccess` closes the turn or sees it closed.
  */
 export async function admitLlmCall(db: Db, call: LlmCallRequest): Promise<LlmAdmission> {
   return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`llm:${call.turn}`}, 0))`);
-    const [turn] = await tx.select({ state: turns.state, deadline: turns.deadline }).from(turns).where(eq(turns.id, call.turn));
+    await lockTurnLlm(tx, call.turn);
+    const [turn] = await tx
+      .select({ state: turns.state, deadline: turns.deadline, closedAt: llmClosedTurns.closedAt })
+      .from(turns)
+      .leftJoin(llmClosedTurns, eq(llmClosedTurns.turnId, turns.id))
+      .where(eq(turns.id, call.turn));
     if (!turn) return refused("unknown_turn");
-    if (turn.state !== "running") return refused("not_running");
+    if (turn.state !== "running" || turn.closedAt) return refused("not_running");
     if (!turn.deadline || call.now.getTime() >= turn.deadline.getTime() + HARD_DEADLINE_GRACE_MS) return refused("expired");
     const [held] = await tx.select({ nano: sql<string>`coalesce(sum(${llmCalls.costNanoUsd}), 0)` }).from(llmCalls).where(eq(llmCalls.turnId, call.turn));
     const spent = Number(held?.nano ?? 0);
@@ -95,8 +102,15 @@ export interface TurnSpendOptions {
   pollMs?: number;
 }
 
-/** The turn's trusted cost: what the proxy measured, in USD. */
-export async function turnLlmCostUsd(db: Db, turn: TurnId, { settleMs, pollMs = 250 }: TurnSpendOptions): Promise<number> {
+/**
+ * Closes the turn's model access, then returns its trusted cost: what the proxy measured, in USD. Closing comes first
+ * and takes the admission lock, so every call admitted at all is in the ledger before the sum, and none after.
+ */
+export async function closeLlmAccess(db: Db, turn: TurnId, { settleMs, pollMs = 250 }: TurnSpendOptions): Promise<number> {
+  await db.transaction(async (tx) => {
+    await lockTurnLlm(tx, turn);
+    await tx.insert(llmClosedTurns).values({ turnId: turn }).onConflictDoNothing();
+  });
   const deadline = Date.now() + settleMs;
   for (;;) {
     const [row] = await db

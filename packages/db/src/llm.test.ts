@@ -4,11 +4,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { claimJob } from "./jobs";
-import { admitLlmCall, type LlmCallRequest, llmTurnToken, settleLlmCall, turnLlmCostUsd, turnOfLlmToken } from "./llm";
+import { admitLlmCall, closeLlmAccess, type LlmCallRequest, llmTurnToken, settleLlmCall, turnOfLlmToken } from "./llm";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { rebuild } from "./projections";
-import { llmCalls } from "./schema";
+import { llmCalls, llmClosedTurns } from "./schema";
 import { sealingKeysFrom } from "./sealed";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
@@ -115,8 +115,10 @@ describeDb("the LLM call ledger on Postgres", () => {
     expect(await settleLlmCall(pg.db, first.id, { usage, costNanoUsd: 1_200, end: "complete", upstreamStatus: 200, now })).toBe(true);
     expect(await settleLlmCall(pg.db, first.id, { usage, costNanoUsd: 9_999, end: "client_gone", upstreamStatus: 200, now }), "a second settle is a no-op").toBe(false);
     expect(await settleLlmCall(pg.db, second.id, { usage: null, costNanoUsd: 0, end: "upstream_status", upstreamStatus: 529, now })).toBe(true);
-    expect(await turnLlmCostUsd(pg.db, turn, { settleMs: 0 })).toBe(1.2e-6);
-    expect(await admitLlmCall(pg.db, call(turn, { reserveNanoUsd: 8_800 })), "settling frees the reserve").toEqual({ kind: "admitted" });
+    const third = call(turn, { reserveNanoUsd: 8_800 });
+    expect(await admitLlmCall(pg.db, third), "settling frees the reserve").toEqual({ kind: "admitted" });
+    await settleLlmCall(pg.db, third.id, { usage, costNanoUsd: 300, end: "complete", upstreamStatus: 200, now });
+    expect(await closeLlmAccess(pg.db, turn, { settleMs: 0 })).toBe(1.5e-6);
     const [row] = await pg.db.select().from(llmCalls).where(eq(llmCalls.id, first.id));
     expect(row).toMatchObject({ costNanoUsd: 1_200, end: "complete", usage });
   });
@@ -125,20 +127,43 @@ describeDb("the LLM call ledger on Postgres", () => {
     const turn = await runningTurn();
     const open = call(turn, { reserveNanoUsd: 3_000 });
     await admitLlmCall(pg.db, open);
-    const waited = turnLlmCostUsd(pg.db, turn, { settleMs: 5_000, pollMs: 20 });
+    const waited = closeLlmAccess(pg.db, turn, { settleMs: 5_000, pollMs: 20 });
     await Bun.sleep(100);
     await settleLlmCall(pg.db, open.id, { usage: NO_LLM_USAGE, costNanoUsd: 700, end: "client_gone", upstreamStatus: 200, now });
     expect(await waited).toBe(7e-7);
 
-    const stuck = call(turn, { reserveNanoUsd: 3_000 });
-    await admitLlmCall(pg.db, stuck);
-    expect(await turnLlmCostUsd(pg.db, turn, { settleMs: 50, pollMs: 10 })).toBe(3.7e-6);
+    const other = await runningTurn();
+    await admitLlmCall(pg.db, call(other, { reserveNanoUsd: 3_000 }));
+    expect(await closeLlmAccess(pg.db, other, { settleMs: 50, pollMs: 10 })).toBe(3e-6);
   });
 
-  test("db:rebuild keeps the ledger", async () => {
+  test("closing a turn's model access refuses its calls while turns.state still reads running, and closing again changes nothing", async () => {
     const turn = await runningTurn();
     await admitLlmCall(pg.db, call(turn));
+    expect(await closeLlmAccess(pg.db, turn, { settleMs: 0 })).toBe(1e-6);
+    expect(await admitLlmCall(pg.db, call(turn)), "turn.ended is not written yet").toEqual({ kind: "refused", reason: "not_running" });
+    expect(await closeLlmAccess(pg.db, turn, { settleMs: 0 }), "an end_turn retry").toBe(1e-6);
+    expect(await pg.db.select().from(llmClosedTurns).where(eq(llmClosedTurns.turnId, turn))).toHaveLength(1);
+  });
+
+  test("calls racing the close are either in the ledger before the sum or refused", async () => {
+    for (let round = 0; round < 5; round++) {
+      const turn = await runningTurn();
+      const calls = Array.from({ length: 12 }, () => call(turn, { reserveNanoUsd: 1, capNanoUsd: 1_000 }));
+      const admissions = calls.map((c) => admitLlmCall(pg.db, c));
+      const cost = await closeLlmAccess(pg.db, turn, { settleMs: 0 });
+      const admitted = (await Promise.all(admissions)).filter((a) => a.kind === "admitted").length;
+      expect(Math.round(cost * 1e9), `round ${round}: the sum holds every admitted call`).toBe(admitted);
+      expect(await admitLlmCall(pg.db, call(turn)), "none after the close").toEqual({ kind: "refused", reason: "not_running" });
+    }
+  });
+
+  test("db:rebuild keeps the ledger and the close", async () => {
+    const turn = await runningTurn();
+    await admitLlmCall(pg.db, call(turn));
+    await closeLlmAccess(pg.db, turn, { settleMs: 0 });
     await rebuild(pg.db);
-    expect(await turnLlmCostUsd(pg.db, turn, { settleMs: 0 })).toBe(1e-6);
+    expect(await closeLlmAccess(pg.db, turn, { settleMs: 0 })).toBe(1e-6);
+    expect(await admitLlmCall(pg.db, call(turn)), "the close survives the rebuild").toEqual({ kind: "refused", reason: "not_running" });
   });
 });

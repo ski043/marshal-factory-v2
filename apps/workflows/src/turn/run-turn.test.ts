@@ -198,6 +198,50 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     TIMEOUT,
   );
 
+  test(
+    "a call that arrives after turn.ended's cost is summed but before it commits is refused, so the cost holds every admitted call",
+    async () => {
+      const llmCall = (turn: TurnId) => ({ id: randomUUID(), turn, endpoint: "messages", model: "claude-opus-5-5", reserveNanoUsd: 10, capNanoUsd: 30e9, now: new Date() }) as const;
+      const blockedOnTurns = async () => {
+        for (;;) {
+          const { rows } = await pg.pool.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
+          if (rows[0]?.n) return;
+          await Bun.sleep(10);
+        }
+      };
+      let late: Promise<Awaited<ReturnType<typeof admitLlmCall>>> | undefined;
+      const crash: CrashHook = async (at) => {
+        if (at !== "after-finished-ingested" || late) return;
+        const early = llmCall(s.claimed.turn);
+        expect(await admitLlmCall(pg.db, early)).toEqual({ kind: "admitted" });
+        await settleLlmCall(pg.db, early.id, { usage: null, costNanoUsd: 2_500_000, end: "complete", upstreamStatus: 200, now: new Date() });
+        const holder = await pg.pool.connect();
+        await holder.query("begin");
+        await holder.query("lock table turns in share mode");
+        late = (async () => {
+          try {
+            await blockedOnTurns();
+            const call = llmCall(s.claimed.turn);
+            const admission = await admitLlmCall(pg.db, call);
+            if (admission.kind === "admitted") await settleLlmCall(pg.db, call.id, { usage: null, costNanoUsd: 1_000_000, end: "complete", upstreamStatus: 200, now: new Date() });
+            return admission;
+          } finally {
+            await holder.query("commit");
+            holder.release();
+          }
+        })();
+      };
+      const s = await scenario({ crash });
+      expect((await runTurn(s.deps, s.claimed.turn, run("trn-llm-late"))).outcome).toBe("done");
+      expect(await late, "a call after the cost was summed").toEqual({ kind: "refused", reason: "not_running" });
+      const ended = (await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt))).find((e) => e.type === "turn.ended");
+      const [ledger] = await pg.pool.query<{ nano: string }>(`select sum(cost_nano_usd)::text as nano from llm_calls where turn_id = $1`, [s.claimed.turn]).then((r) => r.rows);
+      expect(ended?.payload).toMatchObject({ cost_usd: 0.0025 });
+      expect(ledger?.nano, "turn.ended's cost is the whole ledger").toBe("2500000");
+    },
+    TIMEOUT,
+  );
+
   describe("the kill matrix: a run that dies at any point converges to the clean run's events", () => {
     test.each(CRASH_POINTS.flatMap((point) => [1, 2].map((k) => [point, k] as const)))(
       "%s, hit %d",

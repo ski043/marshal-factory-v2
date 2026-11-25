@@ -1,5 +1,5 @@
 import { llmCostNanoUsd, NO_LLM_USAGE, RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, recordTurnFact, schema, sealingKeysFrom, type TurnFact, turnLlmCostUsd } from "@factory/db";
+import { claimJob, closeLlmAccess, createDatabase, type Database, llmTurnToken, loadTurnProgress, recordTurnFact, schema, sealingKeysFrom, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -106,6 +106,13 @@ describeDb("the LLM proxy", () => {
       body: typeof body === "string" ? body : JSON.stringify(body),
     });
   const callsOf = (turn: TurnId) => pg.db.select().from(schema.llmCalls).where(eq(schema.llmCalls.turnId, turn));
+  async function settledCallsOf(turn: TurnId) {
+    for (;;) {
+      const calls = await callsOf(turn);
+      if (calls.every((c) => c.settledAt)) return calls;
+      await Bun.sleep(10);
+    }
+  }
 
   test("forwards a streamed call with the real key instead of the turn token, and records its usage exactly once", async () => {
     const turn = await runningTurn();
@@ -127,7 +134,7 @@ describeDb("the LLM proxy", () => {
     expect(forwarded?.body).toBe(sent);
     expect([...(forwarded?.headers.values() ?? [])].join(" ")).not.toContain(token);
 
-    expect(await turnLlmCostUsd(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-opus-5-5", STREAM_USAGE) / 1e9);
+    expect(await closeLlmAccess(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-opus-5-5", STREAM_USAGE) / 1e9);
     const calls = await callsOf(turn);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ end: "complete", upstreamStatus: 200, usage: STREAM_USAGE, costNanoUsd: llmCostNanoUsd("claude-opus-5-5", STREAM_USAGE) });
@@ -137,7 +144,7 @@ describeDb("the LLM proxy", () => {
     const turn = await runningTurn();
     const response = await handleLlm(message(llmTurnToken(key, turn)), deps(fakeAnthropic(streamed(STREAM, size))));
     await response.text();
-    expect(await turnLlmCostUsd(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-opus-5-5", STREAM_USAGE) / 1e9);
+    expect(await closeLlmAccess(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-opus-5-5", STREAM_USAGE) / 1e9);
   });
 
   test("meters a non-streaming call from its JSON body", async () => {
@@ -146,14 +153,14 @@ describeDb("the LLM proxy", () => {
     const upstream = fakeAnthropic(() => Response.json({ id: "msg_2", type: "message", model: "claude-haiku-4-5-20251001", content: [], usage }));
     const response = await handleLlm(message(llmTurnToken(key, turn), { model: "claude-haiku-4-5-20251001", max_tokens: 100, messages: [] }), deps(upstream));
     expect((await response.json()).id).toBe("msg_2");
-    expect(await turnLlmCostUsd(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-haiku-4-5", { ...NO_LLM_USAGE, input: 10, output: 20 }) / 1e9);
+    expect(await closeLlmAccess(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-haiku-4-5", { ...NO_LLM_USAGE, input: 10, output: 20 }) / 1e9);
   });
 
   test("a fast-mode request bills at the fast rate even when the usage doesn't report its speed", async () => {
     const turn = await runningTurn();
     const body = { model: "claude-opus-5-5", max_tokens: 1_000, stream: true, speed: "fast", messages: [] };
     await (await handleLlm(message(llmTurnToken(key, turn), body), deps(fakeAnthropic(streamed())))).text();
-    expect(await turnLlmCostUsd(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-opus-5-5", { ...STREAM_USAGE, fast: true }) / 1e9);
+    expect(await closeLlmAccess(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-opus-5-5", { ...STREAM_USAGE, fast: true }) / 1e9);
   });
 
   describe("refuses a token whose turn can't spend, without calling Anthropic", () => {
@@ -191,8 +198,7 @@ describeDb("the LLM proxy", () => {
       const upstream = fakeAnthropic(streamed());
       const capped = deps(upstream, { capNanoUsd: 3e9 });
       await (await handleLlm(message(token), capped)).text();
-      await turnLlmCostUsd(pg.db, turn, { settleMs: 2_000, pollMs: 10 });
-      const spent = (await callsOf(turn))[0]?.costNanoUsd ?? 0;
+      const spent = (await settledCallsOf(turn))[0]?.costNanoUsd ?? 0;
 
       const after = await handleLlm(message(token), deps(upstream, { capNanoUsd: spent }));
       expect([after.status, (await after.json()).error.type]).toEqual([402, "billing_error"]);
@@ -222,7 +228,7 @@ describeDb("the LLM proxy", () => {
     await reader.cancel();
 
     expect(upstream.seen[0]?.signal.aborted).toBe(true);
-    await turnLlmCostUsd(pg.db, turn, { settleMs: 2_000, pollMs: 10 });
+    await closeLlmAccess(pg.db, turn, { settleMs: 2_000, pollMs: 10 });
     const [call] = await callsOf(turn);
     expect(call).toMatchObject({ end: "client_gone", usage: { ...NO_LLM_USAGE, input: 1_000, cacheRead: 20_000, output: 1 } });
   });
@@ -242,7 +248,7 @@ describeDb("the LLM proxy", () => {
     const response = await handleLlm(message(llmTurnToken(key, turn)), deps(upstream, { limits: { ...LLM_LIMITS, idleTimeoutMs: 50 } }));
     await expect(response.text()).rejects.toThrow();
     expect(upstream.seen[0]?.signal.aborted).toBe(true);
-    await turnLlmCostUsd(pg.db, turn, { settleMs: 2_000, pollMs: 10 });
+    await closeLlmAccess(pg.db, turn, { settleMs: 2_000, pollMs: 10 });
     expect((await callsOf(turn))[0]).toMatchObject({ end: "timeout", usage: { input: 1_000 } });
   });
 
@@ -251,7 +257,7 @@ describeDb("the LLM proxy", () => {
     const upstream = fakeAnthropic(() => Response.json({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }, { status: 529, headers: { "x-should-retry": "true" } }));
     const response = await handleLlm(message(llmTurnToken(key, turn)), deps(upstream));
     expect([response.status, response.headers.get("x-should-retry"), (await response.json()).error.type]).toEqual([529, "true", "overloaded_error"]);
-    expect(await turnLlmCostUsd(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(0);
+    expect(await closeLlmAccess(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(0);
   });
 
   describe("passes only what was measured", () => {
@@ -317,7 +323,7 @@ describeDb("the LLM proxy", () => {
       await response.body!.getReader().read();
       client.abort();
       await Promise.race([upstreamAborted, Bun.sleep(5_000).then(() => Promise.reject(new Error("Anthropic's side never saw the abort")))]);
-      await turnLlmCostUsd(pg.db, turn, { settleMs: 5_000, pollMs: 10 });
+      await closeLlmAccess(pg.db, turn, { settleMs: 5_000, pollMs: 10 });
       expect((await callsOf(turn))[0]?.end).toBe("client_gone");
     } finally {
       proxy.stop(true);
