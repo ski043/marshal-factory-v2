@@ -92,7 +92,8 @@ describeDb("buildBaseSnapshot", () => {
     const { api, deps } = setup();
     api.stall("get");
 
-    void buildBaseSnapshot(deps);
+    // The stalled get times out a minute later, long after this test; its rejection must not land on whatever test runs then.
+    void buildBaseSnapshot(deps).catch(() => {});
     for (let i = 0; i < 200 && !api.calls.includes("get"); i++) await Bun.sleep(5);
 
     const sandbox = onlySandbox(api);
