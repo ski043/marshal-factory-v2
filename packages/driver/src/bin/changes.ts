@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { chmodSync, chownSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import type { ChangeLimits } from "../protocol";
+import { type ChangeLimits, ChangeSetRefused } from "../protocol";
 import type { AgentUser } from "./shell";
 
 type Mode = "100644" | "100755" | "120000";
@@ -101,7 +101,7 @@ function collect(git: Git, baseSha: string, limits: ChangeLimits): ChangeSet {
   git(["add", "-A"]);
   const entries = parseRaw(git(["diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", baseSha]));
   const submodules = entries.filter((entry) => entry.mode === GITLINK_MODE).map((entry) => entry.path);
-  if (submodules.length > 0) throw new Error(`the change set holds submodule entries, which the factory can't push: ${submodules.slice(0, 20).join(", ")}`);
+  if (submodules.length > 0) throw new ChangeSetRefused(`the change set holds submodule entries, which the factory can't push: ${submodules.slice(0, 20).join(", ")}`);
   const truncated: ChangeSet = { baseSha, files: [], truncated: true };
   if (entries.length > limits.maxFiles) return truncated;
 

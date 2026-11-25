@@ -6,7 +6,7 @@ import { AcpConnection } from "./acp";
 import type { HarnessProfile } from "./claude";
 import { type DriverFinished, type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, type ReportConnectionId } from "./core";
 import type { LogWriter } from "./log";
-import { TURN_LIMITS } from "./limits";
+import { type AgentLimits, agentLimits, prlimitArgs, TURN_LIMITS } from "./limits";
 import { agentTasks, killAgentProcesses, stopAgent } from "./processes";
 import { serveReports } from "./report-socket";
 
@@ -57,7 +57,8 @@ export async function runDriver(run: DriverRun): Promise<void> {
   chmodSync(paths.socket, user ? 0o660 : 0o600);
   if (user) chownSync(paths.socket, 0, user.gid);
 
-  const command = user ? withProcessLimits(profile.command) : profile.command;
+  const limits = user ? agentLimits(readFileSync("/proc/self/limits", "utf8")) : null;
+  const command = limits ? withProcessLimits(profile.command, limits) : profile.command;
   const agent = spawn(command[0] as string, command.slice(1), {
     cwd: input.cwd,
     env: agentEnv(profile, input, user),
@@ -145,9 +146,9 @@ export async function runDriver(run: DriverRun): Promise<void> {
 
   const ticker = setInterval(() => dispatch({ kind: "tick", now: Date.now() }), TICK_MS);
   const watchdog = setInterval(() => {
-    if (!user || !agentPid) return;
+    if (!limits || !agentPid) return;
     const tasks = agentTasks(agentPid);
-    if (tasks >= TURN_LIMITS.agentTasks * 0.9) dispatch({ kind: "limit", reason: `the agent ran ${tasks} tasks, near its limit of ${TURN_LIMITS.agentTasks}` });
+    if (tasks >= limits.nproc * 0.9) dispatch({ kind: "limit", reason: `the agent ran ${tasks} tasks, near its limit of ${limits.nproc}` });
   }, TASK_POLL_MS);
   const controls = new ControlInbox(paths.control);
   const poller = setInterval(() => {
@@ -174,14 +175,7 @@ const logOverLimit = (log: LogWriter) =>
       ? `the turn wrote ${log.bytes} log bytes, past its limit of ${TURN_LIMITS.logBytes}`
       : null;
 
-const withProcessLimits = (command: readonly string[]) => [
-  "prlimit",
-  `--nproc=${TURN_LIMITS.agentTasks}`,
-  `--fsize=${TURN_LIMITS.agentFileBytes}`,
-  `--nofile=${TURN_LIMITS.agentOpenFiles}`,
-  "--",
-  ...command,
-];
+const withProcessLimits = (command: readonly string[], limits: AgentLimits) => ["prlimit", ...prlimitArgs(limits), "--", ...command];
 
 function agentEnv(profile: HarnessProfile, input: TurnInput, user: AgentUser | null): Record<string, string> {
   const env: Record<string, string> = {

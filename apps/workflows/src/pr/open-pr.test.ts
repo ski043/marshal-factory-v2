@@ -429,6 +429,18 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
+    "a change set holding a submodule records pr.failed on the first attempt instead of burning Render's retries",
+    async () => {
+      const nested = "mkdir -p vendor/lib && cd vendor/lib && git init -q -b main && echo x > x.txt && git add -A && git -c user.email=a@b.c -c user.name=a commit -qm lib";
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn(nested);
+      expect(await openPr(prDeps(), input, attempt)).toMatchObject({ kind: "failed", reason: "open_failed", detail: expect.stringContaining("submodule entries, which the factory can't push: vendor/lib") });
+      expect(await facts(claimed.job, "pr.failed")).toHaveLength(1);
+      expect(commitsMade(github)).toBe(0);
+    },
+    TIMEOUT,
+  );
+
+  test(
     "an openPr that fails on its last attempt records pr.failed open_failed and moves the job to waiting; revivePr starts generation 2, which opens the PR",
     async () => {
       const { claimed, input, github, prDeps, tasks, starts } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");

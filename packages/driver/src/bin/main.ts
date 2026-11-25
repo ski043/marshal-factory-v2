@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   AgentPid,
+  ChangeSetRefused,
   DRIVER_PROTOCOL,
   FOLLOW_EXIT,
   type ReapResult,
@@ -117,11 +118,17 @@ function changes(paths: TurnPaths, baseSha: string | undefined) {
   if (!baseSha || !/^[0-9a-f]{40}$/.test(baseSha)) throw new Error("changes needs the base sha");
   const input = readInput(paths);
   if (input === "missing" || "invalid" in input) throw new Error(`input.json is ${input === "missing" ? "missing" : "invalid"}`);
-  const set = collectChanges(workspaceOf(input), agentUser(harnessProfile()), baseSha, {
-    maxFiles: flag("--max-files"),
-    maxBytes: flag("--max-bytes"),
-    maxFileBytes: flag("--max-file-bytes"),
-  });
+  let set: ReturnType<typeof collectChanges>;
+  try {
+    set = collectChanges(workspaceOf(input), agentUser(harnessProfile()), baseSha, {
+      maxFiles: flag("--max-files"),
+      maxBytes: flag("--max-bytes"),
+      maxFileBytes: flag("--max-file-bytes"),
+    });
+  } catch (error) {
+    if (error instanceof ChangeSetRefused) return { refused: error.message.slice(0, 2_000) };
+    throw error;
+  }
   const draft = `${paths.changes}.${process.pid}`;
   writeFileSync(draft, JSON.stringify(set), { mode: 0o600 });
   renameSync(draft, paths.changes);

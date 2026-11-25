@@ -10,6 +10,9 @@ NODE_MAJOR_MIN=22
 RUNNER=runner
 FACTORY_DIR=/opt/factory
 WORKSPACE_DIR=/workspace
+AGENT_TASKS=4096
+AGENT_FILE_BYTES=1073741824
+AGENT_OPEN_FILES=8192
 
 log() { printf 'base: %s\n' "$*" >&2; }
 fail() {
@@ -49,6 +52,9 @@ install() {
 	chown "$RUNNER:$RUNNER" "$WORKSPACE_DIR"
 	chown -R root:root "$FACTORY_DIR"
 	chmod -R a+rX,go-w "$FACTORY_DIR"
+	# Render's base image ships files under /usr/local (e.g. bin/doppler) that the runner can write; root runs from there.
+	chown -hR root:root /usr/local
+	chmod -R go-w /usr/local
 }
 
 runner_writable() { as_runner test -w "$1"; }
@@ -67,6 +73,23 @@ verify_containment() {
 		case "$group" in root | sudo | wheel | adm | docker | disk) fail "$RUNNER is in group $group" ;; esac
 	done
 	log "setuid binaries: $(find / -xdev -perm -4000 -type f 2>/dev/null | sort | tr '\n' ' ')"
+}
+
+# The driver's prlimit wrapper: each target cut to root's hard limit, since runner can't raise one.
+verify_limits() {
+	local -a args=()
+	local name target hard
+	for name in nproc:$AGENT_TASKS fsize:$AGENT_FILE_BYTES nofile:$AGENT_OPEN_FILES; do
+		target=${name#*:}
+		name=${name%%:*}
+		hard=$(prlimit --pid $$ --noheadings --raw --output HARD "--$name")
+		if [ "$hard" != unlimited ] && [ "$hard" -lt "$target" ]; then
+			log "the hard $name limit is $hard, below the turn's $target"
+			target=$hard
+		fi
+		args+=("--$name=$target:$target")
+	done
+	as_runner prlimit "${args[@]}" -- true || fail "$RUNNER cannot run under the turn's limits: prlimit ${args[*]}"
 }
 
 package_version() { node -p "require(process.argv[1]).version" "$1/package.json" 2>/dev/null; }
@@ -96,6 +119,7 @@ verify() {
 	as_runner node -e "require('$FACTORY_DIR/node_modules/@agentclientprotocol/sdk/package.json')" ||
 		fail "$RUNNER cannot read @agentclientprotocol/sdk"
 	verify_containment
+	verify_limits
 
 	node -e 'const [node, bun, git, claudeAgentAcp, acpSdk, runnerUid] = process.argv.slice(1);
 console.log(JSON.stringify({ node, bun, git, claudeAgentAcp, acpSdk, runnerUid: Number(runnerUid) }));' \

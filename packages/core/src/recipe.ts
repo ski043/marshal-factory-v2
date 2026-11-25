@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { matchesAny } from "./globs";
+import { LLM_TOKEN_PATTERN } from "./llm";
 
 export const RECIPE_PATH = ".factory/setup.json";
 
@@ -181,18 +182,24 @@ export function parseCheckResults(text: string | null, recipe: Recipe) {
     .map(([name, code]) => ({ name, command: recipe.checks[name] ?? "", ok: code.trim() === "0", ...(code.trim() !== "0" && { note: `exited ${code.trim()}` }) }));
 }
 
-/**
- * Cuts a log down to an excerpt worth showing, without anything that looks like a credential: a
- * value assigned to a named env var, a bearer or basic token, a URL's userinfo, or a long
- * token-shaped string.
- */
-export function redact(text: string, envNames: readonly string[] = [], maxLines = 25) {
-  let out = text;
+const PEM_BLOCK = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g;
+const LLM_TOKENS = new RegExp(LLM_TOKEN_PATTERN.source, "g");
+
+export function scrubCredentials(text: string, envNames: readonly string[] = []) {
+  let out = text.replace(PEM_BLOCK, "[redacted]");
   for (const name of envNames) out = out.replace(new RegExp(`(${name}\\s*[=:]\\s*)("[^"]*"|'[^']*'|\\S+)`, "g"), "$1[redacted]");
-  out = out
+  return out
     .replace(/((?:bearer|basic|token)\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[redacted]")
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[redacted]@")
-    .replace(/\b(?:gh[pousr]_|github_pat_|sk-|xox[abp]-)[A-Za-z0-9_-]{10,}/g, "[redacted]")
-    .replace(/\b[A-Za-z0-9_+/=-]{40,}\b/g, "[redacted]");
-  return out.trimEnd().split("\n").slice(-maxLines).join("\n");
+    .replace(LLM_TOKENS, "[redacted]")
+    .replace(/\b(?:gh[pousr]_|github_pat_|sk-|xox[abp]-)[A-Za-z0-9_-]{10,}/g, "[redacted]");
+}
+
+export function logExcerpt(text: string, envNames: readonly string[] = [], maxLines = 25) {
+  return scrubCredentials(text, envNames)
+    .replace(/\b[A-Za-z0-9_+/=-]{40,}\b/g, "[redacted]")
+    .trimEnd()
+    .split("\n")
+    .slice(-maxLines)
+    .join("\n");
 }

@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { BUILD_SCRIPT } from "../scripts/build";
-import { type DriverBundle, type DriverHost, driverHost, loadDriverBundle, type TurnInputFields } from "./host";
+import { ChangeSetRefused, type DriverBundle, type DriverHost, driverHost, loadDriverBundle, type TurnInputFields } from "./host";
 import { selfOwner } from "./bin/claim";
 import { DRIVER_PROTOCOL, turnPaths } from "./protocol";
 import { fileURLToPath } from "node:url";
@@ -254,7 +254,9 @@ describe("DriverHost", () => {
       gitAt(`${at}/vendor/lib`, "commit", "-q", "-m", "lib");
       const nested = newTurn();
       await host.putInput(nested, fields(nested, { cwd: "/workspace/nested" }));
-      await expect(host.changes(nested, sha)).rejects.toThrow(/submodule entries, which the factory can't push: vendor\/lib/);
+      const refused = host.changes(nested, sha);
+      await expect(refused).rejects.toBeInstanceOf(ChangeSetRefused);
+      await expect(refused).rejects.toThrow(/submodule entries, which the factory can't push: vendor\/lib/);
     });
 
     test("a workspace still at its base has no changes", async () => {

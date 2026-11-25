@@ -42,5 +42,15 @@ export interface TaskAttempt {
   last: boolean;
 }
 
+const runLifetimeMs = (task: TaskName) => {
+  const { maxRetries, waitDurationMs, backoffScaling } = RETRY[task];
+  const waits = Array.from({ length: maxRetries }, (_, i) => waitDurationMs * backoffScaling ** i);
+  return (1 + maxRetries) * TASK_TIMEOUT_SECONDS[task] * 1_000 + waits.reduce((sum, w) => sum + w, 0);
+};
+
+const RENDER_QUEUE_SLACK_MS = 24 * 3_600_000;
+
+export const TASK_ATTEMPT_RETENTION_MS = Math.max(...(Object.keys(RETRY) as TaskName[]).map(runLifetimeMs)) + RENDER_QUEUE_SLACK_MS;
+
 /** `n` counts from 1; Render runs a task 1 + maxRetries times. */
 export const taskAttempt = (task: TaskName, runId: string, n: number): TaskAttempt => ({ runId, last: n > RETRY[task].maxRetries });

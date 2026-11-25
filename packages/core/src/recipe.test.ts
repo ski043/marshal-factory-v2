@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { globToRegExp } from "./globs";
-import { buildScript, canonicalRecipe, missingEnv, parseCheckResults, parseRecipe, redact, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
+import { buildScript, canonicalRecipe, missingEnv, parseCheckResults, parseRecipe, logExcerpt, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
 
 const valid = { system: ["libvips-dev"], runtimes: { node: "22", bun: "1.4.4" }, setup: ["bun install --frozen-lockfile"], checks: { test: "bun test", lint: "bun run lint" } };
 const parsed = parseRecipe(JSON.stringify(valid));
@@ -72,9 +72,9 @@ describe("buildScript", () => {
   });
 });
 
-test("redact removes named env values, tokens and URL credentials", () => {
+test("logExcerpt removes named env values, tokens and URL credentials", () => {
   const leaky = "DATABASE_URL=postgres://u:hunter2@h/db\nAuthorization: Bearer abcdefghijklmnop\nghp_abcdefghijklmnopqrstuvwxyz0123\nok line";
-  const redacted = redact(leaky, ["DATABASE_URL"]);
+  const redacted = logExcerpt(leaky, ["DATABASE_URL"]);
   expect(redacted).not.toMatch(/hunter2|abcdefghijklmnop|ghp_/);
   expect(redacted).toContain("ok line");
 });

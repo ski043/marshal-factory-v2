@@ -735,13 +735,15 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     TIMEOUT,
   );
 
-  test(
-    "an openPr start Render refuses on the last attempt records pr.failed open_failed",
-    async () => {
+  test.each([true, false])(
+    "an openPr start Render refuses (last attempt: %p) records pr.failed open_failed once and settles the turn instead of rerunning it",
+    async (last) => {
       const s = await scenario();
-      s.deps.tasks.start = async () => Promise.reject(status(400));
-      await expect(runTurn(s.deps, s.claimed.turn, run("trn-refused", true))).rejects.toThrow("Render answered 400");
+      let starts = 0;
+      s.deps.tasks.start = async () => (starts++, Promise.reject(status(400)));
+      expect(await runTurn(s.deps, s.claimed.turn, run("trn-refused", last))).toEqual({ turnId: s.claimed.turn, outcome: "done" });
       expect((await attemptFacts(s, "pr.failed")).map((e) => e.payload)).toMatchObject([{ reason: "open_failed" }]);
+      expect(starts).toBe(1);
     },
     TIMEOUT,
   );

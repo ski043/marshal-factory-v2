@@ -8,6 +8,7 @@ import {
   type BundlePaths,
   CHANGE_LIMITS,
   type ChangeLimits,
+  ChangeSetRefused,
   ChangeSummary,
   type ControlMessage,
   driverCommand,
@@ -27,6 +28,7 @@ import {
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 
+export { ChangeSetRefused };
 export type { ChangeLimits, ControlMessage, ReapResult, StartResult };
 export { CHANGE_LIMITS, FACTORY_ROOT, secretValuesOf, TurnInput, turnPaths } from "./protocol";
 export type HostStart = StartResult | { kind: "gone" };
@@ -211,6 +213,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
     async changes(turn, baseSha, limits = CHANGE_LIMITS) {
       const flags = ["--max-files", limits.maxFiles, "--max-bytes", limits.maxBytes, "--max-file-bytes", limits.maxFileBytes];
       const summary = await lastJsonLine(await invoke("changes", turn, baseSha, ...flags), ChangeSummary);
+      if ("refused" in summary) throw new ChangeSetRefused(summary.refused);
       const set = ChangeSet.parse(JSON.parse(new TextDecoder().decode(await sandboxes.readFile(sandboxId, turnPaths(root, turn).changes))));
       if (set.baseSha !== baseSha || set.files.length !== summary.files) throw new Error(`changes.json for ${turn} does not match the command's summary`);
       return set;
