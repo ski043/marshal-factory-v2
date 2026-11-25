@@ -163,6 +163,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "turn", turn: turn_id, n: nOf(turn_id), mark: { phase: "ended", outcome, text: outcomeText(outcome, view.repo), costUsd: cost_usd } });
     }
     case "pr.dispatched":
+    case "pr.pushing":
       return;
     case "pr.opened": {
       const { turn_id, number, url } = event.payload;

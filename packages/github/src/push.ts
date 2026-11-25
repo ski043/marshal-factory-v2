@@ -1,8 +1,8 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/github/git-data.ts and app/changeset/index.ts@21ce196
 import type { RepoFullName } from "@factory/core";
 import { z } from "zod";
-import { blobSha, type ChangeSet, changeSetDigest, workflowPaths } from "./changes";
-import { type Fetch, GitHubError, GitSha, gitHubCall, repoPath } from "./http";
+import { blobSha, type ChangedFile, type ChangeSet, changeSetDigest, gitHubPaths } from "./changes";
+import { type Fetch, GitHubError, GitSha, gitHubCall, type RetryPolicy, repoPath } from "./http";
 
 export const FactoryBranch = z
   .string()
@@ -10,13 +10,14 @@ export const FactoryBranch = z
   .refine((branch) => !branch.includes("..") && !branch.endsWith(".") && !branch.endsWith(".lock"), "not a valid branch name");
 
 export const DIGEST_TRAILER = "Factory-Changes";
-const trailerOf = (message: string) => new RegExp(`^${DIGEST_TRAILER}: ([0-9a-f]{64})$`, "m").exec(message)?.[1];
+const trailerOf = (message: string) => new RegExp(`\n\n${DIGEST_TRAILER}: ([0-9a-f]{64})\n?$`).exec(message)?.[1];
 
 const Person = z.object({ name: z.string(), email: z.string() });
 type Person = z.infer<typeof Person>;
 const Commit = z.object({
   sha: GitSha,
   tree: z.object({ sha: GitSha }),
+  parents: z.array(z.object({ sha: GitSha })),
   message: z.string(),
   author: Person,
   committer: Person,
@@ -26,8 +27,13 @@ type Commit = z.infer<typeof Commit>;
 
 const Ref = z.object({ ref: z.string(), object: z.object({ sha: GitSha, type: z.string() }) });
 const Created = z.object({ sha: GitSha });
+const Tree = z.object({ tree: z.array(z.object({ type: z.string(), sha: GitSha })), truncated: z.boolean() });
 
 const BLOB_UPLOADS = 8;
+const INLINE_MAX_BYTES = 128 * 1024;
+const TREE_BATCH_BYTES = 4 * 1024 * 1024;
+/** GitHub allows about 500 content-creating requests an hour; a push keeps well under it, retries included. */
+export const MAX_BLOB_UPLOADS = 200;
 
 /**
  * GitHub signs a commit an App makes through the API with no custom author, committer or signature,
@@ -40,86 +46,201 @@ function madeByApp(commit: Commit, botLogin: string): boolean {
   return commit.verification.verified && commit.verification.reason === "valid" && isBot(commit.author) && (isGitHub(commit.committer) || isBot(commit.committer));
 }
 
+export interface BranchHeads {
+  /** The heads this attempt recorded: its `pr.pushing` and `pr.opened` shas. */
+  owned: readonly string[];
+  /** Records a new commit as the attempt's own before the branch moves to it. */
+  record: (sha: string) => Promise<void>;
+}
+
+export interface Secret {
+  name: string;
+  value: string;
+}
+
 export interface PushInput {
   repo: RepoFullName;
   baseSha: string;
   branch: string;
   title: string;
   changes: ChangeSet;
-  ownedHeads: readonly string[];
+  heads: BranchHeads;
   botLogin: () => Promise<string>;
+  retry?: RetryPolicy;
 }
 
-export type PushRefusal = "empty" | "truncated" | "workflow_files" | "head_unknown";
+export type PushRefusal = "empty" | "truncated" | "github_files" | "secret_in_changes" | "head_unknown";
 export type Refused = { kind: "refused"; reason: PushRefusal; detail: string };
 export type PushResult = { kind: "pushed"; headSha: string; commit: "created" | "unchanged" } | Refused;
 
-export function refusalOf(changes: ChangeSet): Refused | null {
+const SECRET_MIN = 8;
+
+export function refusalOf(changes: ChangeSet, text: readonly string[], secrets: readonly Secret[]): Refused | null {
   if (changes.truncated) return { kind: "refused", reason: "truncated", detail: "the change set passed its limits, so pushing it would drop files" };
   if (changes.files.length === 0) return { kind: "refused", reason: "empty", detail: `nothing differs from ${changes.baseSha}` };
-  const workflows = workflowPaths(changes);
-  if (workflows.length > 0) {
-    return { kind: "refused", reason: "workflow_files", detail: `Workflow files: ${workflows.join(", ")}` };
-  }
+  const leaks = secretsIn(changes, text, secrets);
+  if (leaks.length > 0) return { kind: "refused", reason: "secret_in_changes", detail: leaks.join("; ") };
+  const github = gitHubPaths(changes);
+  if (github.length > 0) return { kind: "refused", reason: "github_files", detail: `Files under .github: ${github.join(", ")}` };
   return null;
 }
 
-export async function pushChanges(fetchFn: Fetch, token: string, input: PushInput): Promise<PushResult> {
-  const { repo, branch, changes } = input;
-
-  const call = <S extends z.ZodType>(method: "GET" | "POST" | "PATCH", path: string, schema: S, body?: unknown) =>
-    gitHubCall(fetchFn, { method, path: `${repoPath(repo)}/git${path}`, authorization: `token ${token}`, body }, schema);
-  const heads = `heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
-
-  const digest = changeSetDigest(changes);
-  const current = await readRef(call, heads, branch);
-  const head = current ? await call("GET", `/commits/${current}`, Commit) : null;
-  if (head && trailerOf(head.message) === digest && madeByApp(head, await input.botLogin())) return { kind: "pushed", headSha: head.sha, commit: "unchanged" };
-  if (current && current !== input.baseSha && !input.ownedHeads.includes(current)) {
-    return { kind: "refused", reason: "head_unknown", detail: `refs/heads/${branch} points at ${current}, which this factory did not record` };
+function secretsIn(changes: ChangeSet, text: readonly string[], secrets: readonly Secret[]): string[] {
+  const leaks: string[] = [];
+  for (const { name, value } of secrets) {
+    if (value.length < SECRET_MIN) throw new Error(`secret ${name} is shorter than ${SECRET_MIN} characters, too short to scan for`);
+    const bytes = Buffer.from(value);
+    const where = [
+      ...(text.some((t) => t.includes(value)) ? ["the PR title or body"] : []),
+      ...changes.files.filter((file) => file.path.includes(value) || (!("deleted" in file) && Buffer.from(file.contentBase64, "base64").includes(bytes))).map((file) => file.path.replaceAll(value, `<${name}>`)),
+    ];
+    if (where.length > 0) leaks.push(`${name} appears in ${where.join(", ")}`);
   }
+  return leaks;
+}
+
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function inlineText(file: Extract<ChangedFile, { contentBase64: string }>): string | null {
+  if (file.mode === "120000") return null;
+  const bytes = Buffer.from(file.contentBase64, "base64");
+  if (bytes.length > INLINE_MAX_BYTES || bytes.includes(0)) return null;
+  try {
+    const text = utf8.decode(bytes);
+    return Buffer.from(text).equals(bytes) ? text : null;
+  } catch {
+    return null;
+  }
+}
+
+type Call = <S extends z.ZodType>(method: "GET" | "POST" | "PATCH", path: string, schema: S, body?: unknown) => Promise<z.output<S>>;
+
+export async function pushChanges(fetchFn: Fetch, token: string, input: PushInput): Promise<PushResult> {
+  const { repo, branch, changes, heads } = input;
+
+  const call: Call = (method, path, schema, body) =>
+    gitHubCall(fetchFn, { method, path: `${repoPath(repo)}/git${path}`, authorization: `token ${token}`, body }, schema, input.retry);
+  const ref = `heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
+
+  const known = new Set([input.baseSha, ...heads.owned]);
+  const current = await readRef(call, ref, branch);
+  const head = current ? await call("GET", `/commits/${current}`, Commit) : null;
+  const ours = current === null || known.has(current);
+  const unknown = { kind: "refused", reason: "head_unknown", detail: `refs/heads/${branch} points at ${current}, which this factory did not record` } as const;
+  if (head && !ours && !(await appMadeForThisSet(head, changes, known, input.botLogin))) return unknown;
 
   const base = await call("GET", `/commits/${input.baseSha}`, Commit);
-  const entries = await uploadBlobs(changes, async (content) => {
-    const { sha } = await call("POST", "/blobs", Created, { content: content.toString("base64"), encoding: "base64" });
-    if (sha !== blobSha(content)) throw new Error(`GitHub stored blob ${sha}, expected ${blobSha(content)}`);
-    return sha;
-  });
-  const tree = await call("POST", "/trees", Created, { base_tree: base.tree.sha, tree: entries });
-  if (head && head.tree.sha === tree.sha) return { kind: "pushed", headSha: head.sha, commit: "unchanged" };
+  const tree = await buildTree(call, changes, base.tree.sha, head?.tree.sha ?? base.tree.sha);
+  if (typeof tree !== "string") return tree;
+  if (head && head.tree.sha === tree) return { kind: "pushed", headSha: head.sha, commit: "unchanged" };
+  if (!ours) return unknown;
 
   const commit = await call("POST", "/commits", Created, {
-    message: `${input.title}\n\n${DIGEST_TRAILER}: ${digest}`,
-    tree: tree.sha,
+    message: `${input.title}\n\n${DIGEST_TRAILER}: ${changeSetDigest(changes)}`,
+    tree,
     parents: [current ?? input.baseSha],
   });
-  if (current) await call("PATCH", `/refs/${heads}`, Ref, { sha: commit.sha, force: false });
+  await heads.record(commit.sha);
+  if (current) await call("PATCH", `/refs/${ref}`, Ref, { sha: commit.sha, force: false });
   else await call("POST", "/refs", Ref, { ref: `refs/heads/${branch}`, sha: commit.sha });
   return { kind: "pushed", headSha: commit.sha, commit: "created" };
 }
 
-async function readRef(call: <S extends z.ZodType>(method: "GET", path: string, schema: S) => Promise<z.output<S>>, heads: string, branch: string) {
+async function appMadeForThisSet(head: Commit, changes: ChangeSet, known: ReadonlySet<string>, botLogin: () => Promise<string>): Promise<boolean> {
+  const parent = head.parents.length === 1 ? head.parents[0]?.sha : undefined;
+  return trailerOf(head.message) === changeSetDigest(changes) && parent !== undefined && known.has(parent) && madeByApp(head, await botLogin());
+}
+
+async function readRef(call: Call, ref: string, branch: string) {
   try {
-    const ref = await call("GET", `/ref/${heads}`, Ref);
-    if (ref.ref !== `refs/heads/${branch}` || ref.object.type !== "commit") throw new Error(`GitHub returned ${ref.ref} (${ref.object.type}) for refs/heads/${branch}`);
-    return ref.object.sha;
+    const found = await call("GET", `/ref/${ref}`, Ref);
+    if (found.ref !== `refs/heads/${branch}` || found.object.type !== "commit") throw new Error(`GitHub returned ${found.ref} (${found.object.type}) for refs/heads/${branch}`);
+    return found.object.sha;
   } catch (error) {
     if (error instanceof GitHubError && error.status === 404) return null;
     throw error;
   }
 }
 
-type TreeEntry = { path: string; mode: string; type: "blob"; sha: string | null };
+type TreeEntry = { path: string; mode: string; type: "blob" } & ({ sha: string | null } | { content: string });
 
-async function uploadBlobs(changes: ChangeSet, upload: (content: Buffer) => Promise<string>): Promise<TreeEntry[]> {
-  const pending = [...changes.files];
-  const entries: TreeEntry[] = [];
+async function buildTree(call: Call, changes: ChangeSet, baseTree: string, knownTree: string): Promise<string | Refused> {
+  const fixed: TreeEntry[] = [];
+  const inline: (TreeEntry & { content: string })[] = [];
+  const blobs = new Map<string, Buffer>();
+  for (const file of changes.files) {
+    if ("deleted" in file) fixed.push({ path: file.path, mode: "100644", type: "blob", sha: null });
+    else {
+      const content = inlineText(file);
+      if (content !== null) inline.push({ path: file.path, mode: file.mode, type: "blob", content });
+      else {
+        const bytes = Buffer.from(file.contentBase64, "base64");
+        const sha = blobSha(bytes);
+        blobs.set(sha, bytes);
+        fixed.push({ path: file.path, mode: file.mode, type: "blob", sha });
+      }
+    }
+  }
+
+  const pending = blobs.size === 0 ? [] : await missingBlobs(call, knownTree, [...blobs]);
+  if (pending.length > MAX_BLOB_UPLOADS) {
+    return {
+      kind: "refused",
+      reason: "truncated",
+      detail: `at least ${pending.length} new blobs (binary files, symlinks or text over ${INLINE_MAX_BYTES / 1024} KiB) need uploading, and one push uploads at most ${MAX_BLOB_UPLOADS}`,
+    };
+  }
   const worker = async () => {
-    for (let file = pending.shift(); file; file = pending.shift()) {
-      if ("deleted" in file) entries.push({ path: file.path, mode: "100644", type: "blob", sha: null });
-      else entries.push({ path: file.path, mode: file.mode, type: "blob", sha: await upload(Buffer.from(file.contentBase64, "base64")) });
+    for (let next = pending.shift(); next; next = pending.shift()) {
+      const [expected, bytes] = next;
+      const { sha } = await call("POST", "/blobs", Created, { content: bytes.toString("base64"), encoding: "base64" });
+      if (sha !== expected) throw new Error(`GitHub stored blob ${sha}, expected ${expected}`);
     }
   };
   await Promise.all(Array.from({ length: BLOB_UPLOADS }, worker));
-  return entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  const batches: TreeEntry[][] = [byPath(fixed)];
+  let size = 0;
+  for (const entry of byPath(inline)) {
+    if (size + entry.content.length > TREE_BATCH_BYTES) {
+      batches.push([]);
+      size = 0;
+    }
+    batches.at(-1)?.push(entry);
+    size += entry.content.length;
+  }
+  let tree = baseTree;
+  for (const batch of batches.filter((b) => b.length > 0)) tree = (await call("POST", "/trees", Created, { base_tree: tree, tree: batch })).sha;
+  return tree;
 }
+
+/**
+ * The blobs to upload: those `tree` lacks. GitHub cuts a recursive listing short on a large repo, so then
+ * each blob the listing misses is looked up by sha, stopping once more are missing than one push uploads.
+ */
+async function missingBlobs(call: Call, tree: string, blobs: [string, Buffer][]): Promise<[string, Buffer][]> {
+  const listing = await call("GET", `/trees/${tree}?recursive=1`, Tree);
+  const listed = new Set(listing.tree.filter((e) => e.type === "blob").map((e) => e.sha));
+  const unlisted = blobs.filter(([sha]) => !listed.has(sha));
+  if (!listing.truncated) return unlisted;
+  const missing: [string, Buffer][] = [];
+  const worker = async () => {
+    for (let next = unlisted.shift(); next && missing.length <= MAX_BLOB_UPLOADS; next = unlisted.shift()) {
+      if (!(await blobExists(call, next[0]))) missing.push(next);
+    }
+  };
+  await Promise.all(Array.from({ length: BLOB_UPLOADS }, worker));
+  return missing;
+}
+
+async function blobExists(call: Call, sha: string): Promise<boolean> {
+  try {
+    await call("GET", `/blobs/${sha}`, Created);
+    return true;
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) return false;
+    throw error;
+  }
+}
+
+const byPath = <T extends { path: string }>(entries: T[]) => entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

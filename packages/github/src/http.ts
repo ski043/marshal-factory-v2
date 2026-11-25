@@ -38,24 +38,65 @@ export interface GitHubRequest {
   body?: unknown;
 }
 
-export async function gitHubCall<S extends z.ZodType>(fetchFn: Fetch, request: GitHubRequest, schema: S): Promise<z.output<S>> {
-  const response = await fetchFn(`${GITHUB_API}${request.path}`, {
-    method: request.method,
-    headers: {
-      accept: "application/vnd.github+json",
-      "x-github-api-version": "2022-11-28",
-      "user-agent": "marshal-factory",
-      ...(request.authorization ? { authorization: request.authorization } : {}),
-      ...(request.body === undefined ? {} : { "content-type": "application/json" }),
-    },
-    ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
-  });
-  const text = await response.text();
-  if (!response.ok) throw new GitHubError(response.status, request.method, request.path, errorDetail(text));
-  const parsed = schema.safeParse(safeJson(text));
-  if (!parsed.success) throw new Error(`GitHub ${request.method} ${request.path} returned an unexpected body: ${z.prettifyError(parsed.error)}`);
-  return parsed.data;
+export interface RetryPolicy {
+  attempts: number;
+  maxWaitMs: number;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+}
+
+export const RATE_LIMIT_RETRY: RetryPolicy = {
+  attempts: 6,
+  maxWaitMs: 5 * 60_000,
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  now: () => Date.now(),
+};
+
+const SECONDARY_WAIT_MS = 60_000;
+
+/**
+ * How long GitHub asks us to wait, or null when the response is not a rate limit. A 403 is one only
+ * with a rate-limit sign, so a permission error still fails at once. Without retry-after or a reset,
+ * GitHub asks for at least a minute, doubling on each repeat.
+ * https://docs.github.com/en/rest/using-the-rest-api/best-practices-for-using-the-rest-api#handle-rate-limit-errors-appropriately
+ */
+function rateLimitWaitMs(response: Response, text: string, attempt: number, now: number): number | null {
+  const retryAfter = Number(response.headers.get("retry-after") ?? Number.NaN);
+  const exhausted = response.headers.get("x-ratelimit-remaining") === "0";
+  const said = /rate limit/i.test(ErrorBody.safeParse(safeJson(text)).data?.message ?? "");
+  if (response.status !== 429 && !(response.status === 403 && (Number.isFinite(retryAfter) || exhausted || said))) return null;
+  if (Number.isFinite(retryAfter)) return Math.max(0, retryAfter) * 1000;
+  const reset = Number(response.headers.get("x-ratelimit-reset") ?? Number.NaN);
+  if (exhausted && Number.isFinite(reset)) return Math.max(0, reset * 1000 - now) + 1000;
+  return SECONDARY_WAIT_MS * 2 ** (attempt - 1);
+}
+
+export async function gitHubCall<S extends z.ZodType>(fetchFn: Fetch, request: GitHubRequest, schema: S, retry: RetryPolicy = RATE_LIMIT_RETRY): Promise<z.output<S>> {
+  for (let attempt = 1; ; attempt++) {
+    const response = await fetchFn(`${GITHUB_API}${request.path}`, {
+      method: request.method,
+      headers: {
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+        "user-agent": "marshal-factory",
+        ...(request.authorization ? { authorization: request.authorization } : {}),
+        ...(request.body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+    });
+    const text = await response.text();
+    if (response.ok) return parsed(request, schema, text);
+    const wait = rateLimitWaitMs(response, text, attempt, retry.now());
+    if (wait === null || attempt >= retry.attempts || wait > retry.maxWaitMs) throw new GitHubError(response.status, request.method, request.path, errorDetail(text));
+    await retry.sleep(wait);
+  }
+}
+
+function parsed<S extends z.ZodType>(request: GitHubRequest, schema: S, text: string): z.output<S> {
+  const result = schema.safeParse(safeJson(text));
+  if (!result.success) throw new Error(`GitHub ${request.method} ${request.path} returned an unexpected body: ${z.prettifyError(result.error)}`);
+  return result.data;
 }
 
 function safeJson(text: string): unknown {

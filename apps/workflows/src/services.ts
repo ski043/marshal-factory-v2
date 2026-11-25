@@ -96,7 +96,8 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
       driver: {},
       async pullRequests() {
         const credentials = await gitHubAppCredentials(database.db, sealingKeysFrom(env));
-        return credentials ? pullRequests(gitHubApp(credentials)) : null;
+        const secrets = env.ANTHROPIC_API_KEY ? [{ name: "ANTHROPIC_API_KEY", value: env.ANTHROPIC_API_KEY }] : [];
+        return credentials ? pullRequests(gitHubApp(credentials), fetch, { secrets }) : null;
       },
       crash: () => {},
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "pr", msg, ...fields })),
