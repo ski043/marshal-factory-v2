@@ -1,5 +1,5 @@
-import { redact, SECRET_ENV } from "@factory/core";
-import type { AgentEvent } from "@factory/events";
+import { SECRET_ENV, scrubCredentials } from "@factory/core";
+import { type AgentEvent, clip, lineSpecFor } from "@factory/events";
 
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|AUTH|DATABASE_URL/i;
 const MIN_SECRET_LENGTH = 8;
@@ -27,21 +27,39 @@ export class Secrets {
     return out;
   }
 
+  /** A replacement can be longer than what it replaced, so the scrubbed event is clipped back to its schema's caps. */
   event(event: AgentEvent): AgentEvent {
-    const scrubbed = deepMap(event, (text) => this.scrub(text));
-    switch (scrubbed.type) {
-      case "tool.started":
-        return { ...scrubbed, payload: { ...scrubbed.payload, input: this.redact(scrubbed.payload.input) } };
-      case "tool.finished":
-        return { ...scrubbed, payload: { ...scrubbed.payload, output: this.redact(scrubbed.payload.output) } };
-      default:
-        return scrubbed;
-    }
+    return fitToSchema(this.scrubbed(deepMap(event, (text) => this.scrub(text))));
   }
 
-  private redact(text: string): string {
-    return redact(text, this.names, Number.POSITIVE_INFINITY);
+  private scrubbed(event: AgentEvent): AgentEvent {
+    switch (event.type) {
+      case "tool.started":
+        return { ...event, payload: { ...event.payload, input: scrubCredentials(event.payload.input, this.names) } };
+      case "tool.finished":
+        return { ...event, payload: { ...event.payload, output: scrubCredentials(event.payload.output, this.names) } };
+      default:
+        return event;
+    }
   }
+}
+
+function fitToSchema(event: AgentEvent): AgentEvent {
+  const parsed = lineSpecFor(event.type)?.payload.safeParse(event.payload);
+  if (!parsed || parsed.success) return event;
+  let payload: unknown = event.payload;
+  for (const issue of parsed.error.issues) {
+    if (issue.code === "too_big" && issue.origin === "string") payload = clipAt(payload, issue.path, Number(issue.maximum));
+  }
+  return { ...event, payload } as AgentEvent;
+}
+
+function clipAt(value: unknown, path: readonly PropertyKey[], max: number): unknown {
+  if (path.length === 0) return typeof value === "string" ? clip(value, max) : value;
+  const [key, ...rest] = path;
+  if (Array.isArray(value)) return value.map((item, i) => (i === key ? clipAt(item, rest, max) : item));
+  if (value !== null && typeof value === "object") return { ...value, [key as string]: clipAt((value as Record<PropertyKey, unknown>)[key as string], rest, max) };
+  return value;
 }
 
 function deepMap<T>(value: T, map: (text: string) => string): T {
