@@ -1,11 +1,11 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), tests/db-postgres.test.ts@21ce196
 import { AttemptNumber, JobId, jobId } from "@factory/core";
+import { attemptStarted, defineEvent, deliveryRecorded, jobClaimed } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import journal from "../drizzle/meta/_journal.json";
-import { attemptStarted, defineEvent, deliveryRecorded, jobClaimed } from "./catalog";
 import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
 import { JOB_START, readJob, readStream } from "./read";
@@ -13,7 +13,7 @@ import { events } from "./schema";
 import { append, MAX_PAYLOAD_BYTES, VersionConflict, type NewEvent } from "./store";
 import { attemptStream, DeliveryId, deliveryStream, InvalidStream, jobStream } from "./streams";
 
-const noted = defineEvent("test.noted", 1, z.strictObject({ text: z.string() }));
+const noted = defineEvent("delivery", "test.noted", 1, z.strictObject({ text: z.string() }));
 const delivery = (verdict: string, over: Partial<NewEvent> = {}): NewEvent => ({ type: deliveryRecorded, source: "test", payload: { event: "issues.labeled", verdict }, ...over });
 const newDeliveryStream = () => deliveryStream("github", DeliveryId.parse(randomUUID()));
 const newJob = () => jobId("linear", `FAC-${randomUUID().slice(0, 8)}`);

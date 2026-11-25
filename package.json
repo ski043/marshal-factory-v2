@@ -10,6 +10,7 @@
     "test": "bun test",
     "build:web": "bun run --cwd apps/web build",
     "start:web": "bun run --cwd apps/web start",
+    "build:driver": "bun packages/driver/scripts/build.ts",
     "db:generate": "cd packages/db && drizzle-kit generate",
     "db:migrate": "bun packages/db/src/cli.ts migrate",
     "db:rebuild": "bun packages/db/src/cli.ts rebuild"

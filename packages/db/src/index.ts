@@ -1,5 +1,4 @@
 export * from "./base-snapshots";
-export * from "./catalog";
 export { migrationCount } from "./migrations";
 export { createDatabase, type Database, type Db, type Queryable, type Tx } from "./pool";
 export { type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projections";

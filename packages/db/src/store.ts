@@ -1,8 +1,8 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/store.ts@21ce196
 import type { JobId } from "@factory/core";
+import type { EventSpec } from "@factory/events";
 import { eq, sql } from "drizzle-orm";
 import type { z } from "zod";
-import type { EventSpec } from "./catalog";
 import type { Tx } from "./pool";
 import { project } from "./projections";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
@@ -12,7 +12,7 @@ import { jobOfStream, parseStream } from "./streams";
 export const MAX_PAYLOAD_BYTES = 256 * 1024;
 
 export interface NewEvent<S extends z.ZodType = z.ZodType> {
-  type: EventSpec<S>;
+  type: EventSpec<string, S>;
   /** Who wrote it, such as `workflows` or `web`. */
   source: string;
   payload: z.input<NoInfer<S>>;

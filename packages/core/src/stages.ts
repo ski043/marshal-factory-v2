@@ -5,7 +5,7 @@ export const STAGES = ["queued", "triage", "investigating", "implementing", "ver
 export const Stage = z.enum(STAGES);
 export type Stage = z.infer<typeof Stage>;
 
-export const FACTORY_CAUSES = ["resume", "conflict", "merged", "watchdog", "stop", "closed", "reclaim", "inferred", "changes", "ci_failed"] as const;
+export const FACTORY_CAUSES = ["resume", "conflict", "merged", "watchdog", "stop", "closed", "reclaim", "inferred", "changes", "ci_failed", "turn_failed"] as const;
 export type FactoryCause = (typeof FACTORY_CAUSES)[number];
 export const CAUSES = ["report", ...FACTORY_CAUSES] as const;
 export const Cause = z.enum(CAUSES);
@@ -19,8 +19,8 @@ export function causeOf(eventId: string): Cause {
   return (FACTORY_CAUSES as readonly string[]).includes(prefix) ? (prefix as FactoryCause) : "report";
 }
 
-const REPORTED = ["triage", "investigating", "implementing", "verifying", "pr", "waiting", "failed"] as const;
-const FROM_WORKING = { report: REPORTED, watchdog: ["failed"], stop: ["failed"], merged: ["merged"], inferred: ["pr", "waiting"] } as const;
+export const REPORTED_STAGES = ["triage", "investigating", "implementing", "verifying", "pr", "waiting", "failed"] as const;
+const FROM_WORKING = { report: REPORTED_STAGES, watchdog: ["failed"], turn_failed: ["failed"], stop: ["failed"], merged: ["merged"], inferred: ["pr", "waiting"] } as const;
 
 export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cause]?: readonly Stage[] } } = {
   queued: FROM_WORKING,
@@ -29,14 +29,14 @@ export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cau
   implementing: FROM_WORKING,
   verifying: FROM_WORKING,
   pr: {
-    report: REPORTED,
+    report: REPORTED_STAGES,
     conflict: ["implementing", "failed"],
     changes: ["implementing"],
     ci_failed: ["implementing"],
     stop: ["failed"],
     merged: ["merged"],
   },
-  waiting: { report: REPORTED, resume: ["queued"], closed: ["failed"], stop: ["failed"], merged: ["merged"] },
+  waiting: { report: REPORTED_STAGES, resume: ["queued"], closed: ["failed"], stop: ["failed"], merged: ["merged"] },
   merged: {},
   failed: { reclaim: ["queued"], merged: ["merged"] },
 };

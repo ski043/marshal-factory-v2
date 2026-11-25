@@ -1,7 +1,7 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
 import { JobId, sourceOf } from "@factory/core";
+import { attemptStarted, jobClaimed, jobStageChanged } from "@factory/events";
 import { eq, gt, asc, sql } from "drizzle-orm";
-import { attemptStarted, jobClaimed, jobStageChanged } from "./catalog";
 import type { Db, Tx } from "./pool";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
 import { events, jobs } from "./schema";

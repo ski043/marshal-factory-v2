@@ -1,9 +1,9 @@
 import { AttemptNumber, decideStage, factoryEventId, type JobId, jobId, type StageMove } from "@factory/core";
+import { attemptStarted, jobClaimed, jobStageChanged } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
-import { attemptStarted, jobClaimed, jobStageChanged } from "./catalog";
 import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
 import { ProjectionError, rebuild } from "./projections";

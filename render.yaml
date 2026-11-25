@@ -46,7 +46,7 @@ services:
     name: factory-workflows
     runtime: node
     region: oregon
-    buildCommand: bun install --frozen-lockfile
+    buildCommand: bun install --frozen-lockfile && bun run build:driver
     startCommand: bun apps/workflows/src/index.ts
     envVars:
       - key: BUN_VERSION

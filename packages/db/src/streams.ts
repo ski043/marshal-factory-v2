@@ -1,12 +1,8 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/threads/index.ts@21ce196
-import { AttemptNumber, JobId, Source } from "@factory/core";
+import { AttemptNumber, JobId, Source, TurnId } from "@factory/core";
 import { z } from "zod";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
-
-/** A turn's own id, such as `turn_01HX…`. */
-export const TurnId = z.string().regex(ID, "expected a turn id").brand<"TurnId">();
-export type TurnId = z.infer<typeof TurnId>;
 
 /** A source's id for one webhook delivery or event, such as GitHub's X-GitHub-Delivery. */
 export const DeliveryId = z.string().regex(ID, "expected a delivery id").brand<"DeliveryId">();

@@ -40,3 +40,9 @@ export type ProvisionHash = z.infer<typeof ProvisionHash>;
 
 export const BaseSnapshotBuildId = z.string().regex(/^base_[0-9a-f-]{36}$/, "expected base_<uuid>").brand<"BaseSnapshotBuildId">();
 export type BaseSnapshotBuildId = z.infer<typeof BaseSnapshotBuildId>;
+
+export const TurnId = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/, "expected a turn id")
+  .brand<"TurnId">();
+export type TurnId = z.infer<typeof TurnId>;

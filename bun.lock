@@ -48,6 +48,7 @@
       "name": "@factory/db",
       "dependencies": {
         "@factory/core": "workspace:*",
+        "@factory/events": "workspace:*",
         "drizzle-orm": "0.45.4",
         "pg": "8.23.1",
         "zod": "4.6.7",
@@ -56,6 +57,25 @@
         "@factory/testing": "workspace:*",
         "@types/pg": "8.23.1",
         "drizzle-kit": "0.31.11",
+      },
+    },
+    "packages/driver": {
+      "name": "@factory/driver",
+      "dependencies": {
+        "@factory/core": "workspace:*",
+        "@factory/events": "workspace:*",
+        "@factory/sandbox": "workspace:*",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@factory/testing": "workspace:*",
+      },
+    },
+    "packages/events": {
+      "name": "@factory/events",
+      "dependencies": {
+        "@factory/core": "workspace:*",
+        "zod": "4.6.7",
       },
     },
     "packages/sandbox": {
@@ -180,6 +200,10 @@
     "@factory/core": ["@factory/core@workspace:packages/core"],
 
     "@factory/db": ["@factory/db@workspace:packages/db"],
+
+    "@factory/driver": ["@factory/driver@workspace:packages/driver"],
+
+    "@factory/events": ["@factory/events@workspace:packages/events"],
 
     "@factory/sandbox": ["@factory/sandbox@workspace:packages/sandbox"],
 
