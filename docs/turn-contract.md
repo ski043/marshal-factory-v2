@@ -131,7 +131,7 @@ report_stage({ stage: "implementing", summary: "Adding the price formatter" })
 packages/core/src/
   ids.ts            + TurnId (moved from db/streams.ts; db imports it from core)
   stages.ts         export REPORTED_STAGES (today's private REPORTED); + cause "turn_failed" (working stages → failed)
-  turns.ts          + StopReason, TurnOutcome, OUTCOMES, outcomeOf(), turnCost(), TurnProgress, TurnStep, nextTurnStep()
+  turns.ts          + StopReason, TurnOutcome, OUTCOMES, outcomeOf(), TurnProgress, TurnStep, nextTurnStep()
   dispatch.ts       NEW  TaskStarter port, RunStatus, decideRevive()
   prompts.ts        NEW  turnPrompt(kind, task): the factory preamble (report_stage, request_pr)
 packages/events/    NEW. Pure: zod + @factory/core only (same lint boundary as core). Imported by driver, db, workflows, web.
@@ -244,7 +244,7 @@ export const toolFinished   = defineEvent("turn", "tool.finished", 1, z.strictOb
 export const permissionDecided = defineEvent("turn", "permission.decided", 1, z.strictObject({ call_id: id, title: z.string().max(TITLE_MAX), decision: z.enum(["allow", "deny"]), reason: z.string().max(TITLE_MAX) }));
 export const stageReported  = defineEvent("turn", "stage.reported", 1, StageReport);
 export const prRequested    = defineEvent("turn", "pr.requested", 1, PrRequest);
-/** The session's cumulative cost after a usage_update that carried one, written only when it changed. Raw fact; turnCost() derives the turn's number. */
+/** The session's cumulative cost after a usage_update that carried one, written only when it changed. Raw fact, advisory: the turn's trusted cost is the model proxy's ledger (`turn.ended.cost_usd`). */
 export const agentUsage     = defineEvent("turn", "agent.usage", 1, z.strictObject({ session_cost_usd: z.number().nonnegative(), context_used: count, context_size: count }));
 export const controlReceived = defineEvent("turn", "control.received", 1, z.strictObject({ control_id: id, control: z.enum(["stop", "cancel", "steer"]) }));
 export const driverNotice   = defineEvent("turn", "driver.notice", 1, z.strictObject({ level: z.enum(["info", "warn", "error"]), code: id, message: z.string().max(SUMMARY_MAX) }));
@@ -320,8 +320,6 @@ export const OUTCOMES = {
 } as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJobWith: "turn_failed" | "stop" | null } };
 /** end_turn → done; cancelled → cancelled; stopped → stopped_by "deadline" ? stopped_deadline : cancelled; the rest → failed_agent. */
 export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null }): TurnOutcome;
-/** Null when no cost was ever reported. A session cost that went down counts as the whole final value. */
-export function turnCost(prior: number | null, final: number | null): number | null;
 ```
 
 ### 2. The log line format and the follow protocol
@@ -563,7 +561,6 @@ export type TurnProgress = {
     ingestedSeq: number;                        // turnHead(turn)
     finished: { stop: StopReason; stoppedBy: string | null } | null;   // the ingested driver.finished
     sessionCostUsd: number | null;              // last agent.usage of this turn
-    priorSessionCostUsd: number | null;         // last ended turn on the same session (null in Phase 1)
     outcome: TurnOutcome | null;
     prRequestSeq: number | null;                // last pr.requested of this turn (title and body for the PR; not a gate)
     prDispatched: boolean;
@@ -1054,7 +1051,7 @@ Each unit is one PR. Each ends in a check against the real platform, not a proxy
 
 **Files.**
 
-- `packages/core`: `ids.ts` (`TurnId` moved), `turns.ts` (`StopReason`, `TurnOutcome`, `OUTCOMES`, `outcomeOf`, `turnCost`), `stages.ts` (`REPORTED_STAGES` exported, `turn_failed` added), and `prompts.ts`.
+- `packages/core`: `ids.ts` (`TurnId` moved), `turns.ts` (`StopReason`, `TurnOutcome`, `OUTCOMES`, `outcomeOf`), `stages.ts` (`REPORTED_STAGES` exported, `turn_failed` added), and `prompts.ts`.
 - `packages/events/*`, all new: `define`, `limits`, `agent`, `factory` (the four moved specs only), `registry`, `line`, `index`, plus tests.
 - `packages/db`: delete `catalog.ts`; migrate `store.ts`, `projections.ts` and their tests to `@factory/events`; `streams.ts` imports `TurnId` from core.
 - `packages/driver/*`, all new: `protocol.ts`, `host.ts`, `bin/{main,claim,follow,log,core,shell,acp,claude,report-socket}.ts`, `report-mcp/main.ts`, `scripts/{build,live-turn}.ts`, plus tests.
@@ -1179,7 +1176,6 @@ Each test names the defect it catches. Postgres tests use `packages/testing`'s d
 | `events/registry` | every exported spec is in `EVENT_SPECS`; types are unique; `LINE_SPECS` excludes `line.rejected` and every non-turn spec | a new event missing from storage; a forged `job.stage_changed` in a line |
 | | the largest legal payload of each spec encodes under `MAX_LINE_BYTES` | the store rejecting a legal line |
 | `core/turns` | `outcomeOf` is total over `StopReason`, and every `OUTCOMES[o].state` is reachable from `running` through `canTurnTransition` | an outcome the projection would refuse |
-| | `turnCost(null, 0.0012) = 0.0012`, `(0.000918, 0.001216) = 0.000298`, `(0.002, 0.001) = 0.001` | the cumulative cost counted as the turn's cost |
 | `driver/follow` (real processes, temp dir) | A writer appends 540 lines. `follow(after = s)` for s ∈ {0, 1, 59, 539}, cut at a random byte and resumed from the last printed seq, concatenates to seq 1..540, each once | an off-by-one seek; duplicates at the cut |
 | | The writer writes 10 lines and half of an 11th, then gets `SIGKILL`: the follower prints exactly 10 and exits `lost` | printing a torn tail; hanging on a dead writer |
 | | The writer dies after line 5 with no terminal line: `lost` within 3 polls | the S1 `pgrep` hang |

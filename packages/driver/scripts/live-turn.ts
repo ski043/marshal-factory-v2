@@ -1,4 +1,4 @@
-import { SandboxGroupId, type SandboxId, SnapshotId, TurnId, turnCost, turnPrompt } from "@factory/core";
+import { SandboxGroupId, type SandboxId, SnapshotId, TurnId, turnPrompt } from "@factory/core";
 import { type AgentEvent, parseLine } from "@factory/events";
 import { renderSandboxApi, resolveWorkspaceId, SandboxClient } from "@factory/sandbox";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -140,7 +140,7 @@ try {
   check(last?.type === "driver.finished" && last.payload.stop === "end_turn", "the last line is driver.finished end_turn", last);
   const costs = lines.flatMap((l) => (l.event.type === "agent.usage" ? [l.event.payload.session_cost_usd] : []));
   check(costs.length > 0 && (costs.at(-1) ?? 0) > 0, "agent.usage reports a cost above 0", costs);
-  log("turn 1 cost", { sessionCumulative: costs.at(-1), turnDelta: turnCost(null, costs.at(-1) ?? null) });
+  log("turn 1 cost (agent-reported, advisory)", { sessionCumulative: costs.at(-1) });
   log("turn 1 timings", { firstLineMs, turnMs: finishedAt - startedAt });
 
   const third = await host.start(turn);

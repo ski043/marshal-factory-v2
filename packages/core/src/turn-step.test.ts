@@ -25,7 +25,6 @@ function progress(over: Over = {}): TurnProgress {
       ingestedSeq: 7,
       finished: null,
       sessionCostUsd: null,
-      priorSessionCostUsd: null,
       prRequestSeq: null,
       prDispatched: false,
       ...over.turn,

@@ -136,7 +136,6 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
           ingestedSeq: await turnHead(tx, turn),
           finished,
           sessionCostUsd,
-          priorSessionCostUsd: null,
           prRequestSeq,
           prDispatched: dispatched,
         },
