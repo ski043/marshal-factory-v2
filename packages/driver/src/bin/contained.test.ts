@@ -61,13 +61,13 @@ afterAll(() => {
 });
 
 let n = 0;
-async function runHostile(mode: string, env: string[] = []) {
+async function runHostile(mode: string, env: string[] = [], launcher: string[] = []) {
   const turn = TurnId.parse(`turn_contained_${n++}`);
   const paths = turnPaths(ROOT, turn);
   const input: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null, llm: { base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` } };
   inContainer(`install -d -m 0755 ${paths.dir} ${paths.control} && cat > ${paths.input}`, JSON.stringify(input));
   const command = JSON.stringify(["node", `${FIXTURES}/hostile-agent.mjs`, mode]);
-  const started = docker(["exec", "-e", `FACTORY_AGENT_COMMAND=${command}`, ...env.flatMap((e) => ["-e", e]), container, "node", `${BUNDLE}/driver.mjs`, "start", turn]);
+  const started = docker(["exec", "-e", `FACTORY_AGENT_COMMAND=${command}`, ...env.flatMap((e) => ["-e", e]), container, ...launcher, "node", `${BUNDLE}/driver.mjs`, "start", turn]);
   expect(JSON.parse(started)).toMatchObject({ kind: "started" });
   return { paths, events: () => readEvents(paths.log) };
 }
@@ -99,21 +99,33 @@ const runnerProcesses = () =>
     ).trim(),
   );
 
+async function idleAgentLimits(launcher: string[] = []) {
+  const { paths, events } = await runHostile("idle", ["FACTORY_CANCEL_GRACE_MS=200"], launcher);
+  const end = Date.now() + 10_000;
+  while (inContainer(`test -s ${paths.agentPid} && echo y || true`).trim() !== "y") {
+    if (Date.now() > end) throw new Error("no agent.pid");
+    await sleep(100);
+  }
+  const { pgid } = JSON.parse(inContainer(`cat ${paths.agentPid}`)) as { pgid: number };
+  const limits = inContainer(`cat /proc/${pgid}/limits`);
+  inContainer(`cat > ${paths.control}/0001.json`, JSON.stringify({ type: "stop", control_id: "c1", reason: "job_stopped" }));
+  return { limits, all: await finished(events, 30_000) };
+}
+
 describe("the agent contained by Linux rlimits as its own user, with the driver as root in a Debian container", () => {
   test("the agent runs under the turn's process, file size and open file limits", async () => {
-    const { paths, events } = await runHostile("idle", ["FACTORY_CANCEL_GRACE_MS=200"]);
-    const end = Date.now() + 10_000;
-    while (inContainer(`test -s ${paths.agentPid} && echo y || true`).trim() !== "y") {
-      if (Date.now() > end) throw new Error("no agent.pid");
-      await sleep(100);
-    }
-    const { pgid } = JSON.parse(inContainer(`cat ${paths.agentPid}`)) as { pgid: number };
-    const limits = inContainer(`cat /proc/${pgid}/limits`);
-    inContainer(`cat > ${paths.control}/0001.json`, JSON.stringify({ type: "stop", control_id: "c1", reason: "job_stopped" }));
-    await finished(events, 30_000);
+    const { limits } = await idleAgentLimits();
     expect(limits).toMatch(new RegExp(`Max processes\\s+${TURN_LIMITS.agentTasks}\\s+${TURN_LIMITS.agentTasks}\\s`));
     expect(limits).toMatch(new RegExp(`Max file size\\s+${TURN_LIMITS.agentFileBytes}\\s+${TURN_LIMITS.agentFileBytes}\\s`));
     expect(limits).toMatch(new RegExp(`Max open files\\s+${TURN_LIMITS.agentOpenFiles}\\s+${TURN_LIMITS.agentOpenFiles}\\s`));
+  }, 60_000);
+
+  test("a hard open file limit below the turn's target lowers the agent's limit instead of failing its start", async () => {
+    const hard = TURN_LIMITS.agentOpenFiles / 4;
+    const { limits, all } = await idleAgentLimits(["prlimit", `--nofile=1024:${hard}`, "--"]);
+    expect(limits).toMatch(new RegExp(`Max open files\\s+${hard}\\s+${hard}\\s`));
+    expect(limits).toMatch(new RegExp(`Max processes\\s+${TURN_LIMITS.agentTasks}\\s+${TURN_LIMITS.agentTasks}\\s`));
+    expect(all.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: "c1" } });
   }, 60_000);
 
   test("a report flood ends the turn at the report cap", async () => {
