@@ -2,7 +2,7 @@ import { type GitHubAppInfo, gitHubAppCredentials, storedGitHubApp } from "@fact
 import { appManifest, gitHubApp, type Installations, installUrl, MANIFEST_FORM_URL } from "@factory/github";
 import { randomBytes } from "node:crypto";
 import { authConfig } from "../../../auth";
-import { manifestState } from "../../../github-app";
+import { issueStateNonce, manifestState } from "../../../github-app";
 import { requireOwner } from "../../../owner";
 import { db, sealingKey } from "../../../services";
 
@@ -11,9 +11,10 @@ export const dynamic = "force-dynamic";
 const RESULTS: Record<string, string> = {
   saved: "The GitHub App was created and saved.",
   already_stored: "This factory already has a GitHub App, shown below.",
-  bad_state: "The callback did not come from this session's Create button, so nothing was saved. Start again from this page.",
+  bad_state: "The callback did not come from this session's Create button, or that button was already used, so nothing was saved. Start again from this page.",
   missing_code: "GitHub sent no code back, so nothing was saved. Start again from this page.",
   code_rejected: "GitHub rejected the code. It is single-use and expires after an hour. Start again from this page.",
+  wrong_owner: "The App GitHub created belongs to another account than the signed-in owner, so nothing was saved. Delete that App on GitHub and start again from this page.",
 };
 
 export default async function GitHubAppSetup({ searchParams }: { searchParams: Promise<{ result?: string | string[] }> }) {
@@ -25,15 +26,18 @@ export default async function GitHubAppSetup({ searchParams }: { searchParams: P
     <main>
       <h1>GitHub App</h1>
       {notice && <p role="status">{notice}</p>}
-      {app ? <StoredApp app={app} installations={await installationsOf()} /> : <CreateApp sessionId={owner.sessionId} />}
+      {app ? <StoredApp app={app} installations={await installationsOf()} /> : <CreateApp state={await newManifestState(owner.sessionId)} />}
     </main>
   );
 }
 
-function CreateApp({ sessionId }: { sessionId: string }) {
-  const config = authConfig(process.env);
-  const manifest = appManifest(config.baseURL, randomBytes(3).toString("hex"));
-  const state = manifestState(config.secret, sessionId, Date.now());
+async function newManifestState(sessionId: string): Promise<string> {
+  const now = Date.now();
+  return manifestState(authConfig(process.env).secret, sessionId, now, await issueStateNonce(db().db, now));
+}
+
+function CreateApp({ state }: { state: string }) {
+  const manifest = appManifest(authConfig(process.env).baseURL, randomBytes(3).toString("hex"));
   return (
     <form method="post" action={`${MANIFEST_FORM_URL}?state=${encodeURIComponent(state)}`}>
       <p>

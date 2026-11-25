@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { auth, deniedPath, type OwnerCheck } from "./auth";
+import { contentSecurityPolicy, NONCE_HEADER } from "./security";
 
 const PUBLIC_PATHS = [/^\/sign-in(\/|$)/, /^\/api\/auth\//, /^\/api\/health$/];
 
@@ -11,10 +12,22 @@ export function denied(url: URL, check: Exclude<OwnerCheck, { kind: "owner" }>):
 }
 
 export async function proxy(request: NextRequest) {
-  if (isPublicPath(request.nextUrl.pathname)) return NextResponse.next();
+  const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
+  const policy = contentSecurityPolicy(nonce, process.env.NODE_ENV === "development");
+  const pass = () => {
+    const headers = new Headers(request.headers);
+    headers.set(NONCE_HEADER, nonce);
+    headers.set("content-security-policy", policy);
+    return NextResponse.next({ request: { headers } });
+  };
+  const response = isPublicPath(request.nextUrl.pathname) ? pass() : await gate(request, pass);
+  response.headers.set("content-security-policy", policy);
+  return response;
+}
+
+async function gate(request: NextRequest, pass: () => NextResponse): Promise<Response> {
   const check = await auth().enforceOwner(request.headers);
-  if (check.kind === "owner") return NextResponse.next();
-  return denied(request.nextUrl, check);
+  return check.kind === "owner" ? pass() : denied(request.nextUrl, check);
 }
 
 export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };

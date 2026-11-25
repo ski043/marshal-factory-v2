@@ -22,6 +22,15 @@ test("a stream that ends on a failed read stops checking the owner", async () =>
   expect(checks, "no owner checks after the stream closed").toBe(atClose);
 });
 
+test("a stream closes after its maximum lifetime, for EventSource to reconnect from its last id", async () => {
+  const source = { read: async () => ({ events: [], cursor: JOB_START }), subscribe: () => () => {}, allowed: async () => true };
+  const reader = jobFeedStream(source, JOB_START, new AbortController().signal, { ...FEED_TIMING, maxLifetimeMs: 50 }).getReader();
+  const started = Date.now();
+  while (!(await reader.read()).done) {}
+  expect(Date.now() - started).toBeGreaterThanOrEqual(45);
+  expect(Date.now() - started).toBeLessThan(500);
+});
+
 test("a stream closes once the owner check says no", async () => {
   let allowed = true;
   const source = {

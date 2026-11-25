@@ -1,8 +1,8 @@
 "use client";
 
-import { isTerminalTurn } from "@factory/core";
-import { GitPullRequestIcon, RotateCcwIcon } from "lucide-react";
-import { useActionState, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { isAfter, isTerminalTurn, JOB_START, parseCursor } from "@factory/core";
+import { ChevronUpIcon, GitPullRequestIcon, RotateCcwIcon } from "lucide-react";
+import { useActionState, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
 import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -90,7 +90,19 @@ function Header({ view, status, resume }: { view: JobView; status: FeedStatus; r
   );
 }
 
-function useFollowBottom(count: number) {
+function ShowEarlier({ loadOlder }: { loadOlder: () => Promise<void> }) {
+  const [pending, startTransition] = useTransition();
+  return (
+    <Button type="button" variant="ghost" size="sm" disabled={pending} className="press self-center" onClick={() => startTransition(loadOlder)}>
+      {pending ? <Spinner data-icon="inline-start" /> : <ChevronUpIcon data-icon="inline-start" />}
+      Show earlier
+    </Button>
+  );
+}
+
+const arrivedLive = (key: string, lastInitialKey: string | null) => lastInitialKey !== null && isAfter(parseCursor(key) ?? JOB_START, parseCursor(lastInitialKey) ?? JOB_START);
+
+function useFollowBottom(newest: string) {
   const atBottom = useRef(true);
   useEffect(() => {
     const onScroll = () => {
@@ -102,15 +114,15 @@ function useFollowBottom(count: number) {
   }, []);
   useLayoutEffect(() => {
     if (atBottom.current) window.scrollTo({ top: document.documentElement.scrollHeight });
-  }, [count]);
+  }, [newest]);
 }
 
 export function JobLive({ job, initial, resumable }: { job: string; initial: JobView; resumable: boolean }) {
-  const { view, status, arrived } = useJobFeed(job, initial);
+  const { view, status, lastInitialKey, loadOlder } = useJobFeed(job, initial);
   const [offerResume, setOfferResume] = useState(resumable);
   const turn = latestTurn(view);
   const live = turn && !isTerminalTurn(turn.state) ? turn.id : null;
-  useFollowBottom(view.items.length);
+  useFollowBottom(view.items.at(-1)?.key ?? "");
 
   useEffect(() => {
     if (!live) return setOfferResume(false);
@@ -121,9 +133,10 @@ export function JobLive({ job, initial, resumable }: { job: string; initial: Job
   return (
     <div className="flex flex-col gap-8">
       <Header view={view} status={status} resume={offerResume && turn && live ? <Resume turn={turn} onResumed={() => setOfferResume(false)} /> : null} />
+      {view.hasOlder ? <ShowEarlier loadOlder={loadOlder} /> : null}
       <ol className="flex flex-col" aria-label="Timeline" data-events={view.events}>
-        {view.items.map((item, index) => (
-          <li key={item.key} data-key={item.key} className={index >= arrived ? "timeline-enter" : undefined}>
+        {view.items.map((item) => (
+          <li key={item.key} data-key={item.key} className={arrivedLive(item.key, lastInitialKey) ? "timeline-enter" : undefined}>
             <TimelineRow item={item} />
           </li>
         ))}

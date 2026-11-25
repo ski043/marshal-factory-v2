@@ -5,8 +5,8 @@ import { TASK_MAX } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { and, eq } from "drizzle-orm";
-import { NewJobForm, startJob } from "./start-job";
+import { and, eq, inArray } from "drizzle-orm";
+import { capacityError, DEFAULT_MAX_RUNNING, maxRunningJobs, NewJobForm, startJob as start, type StartJobDeps } from "./start-job";
 
 function renderLike(): TaskStarter & { starts: string[]; runs: Map<string, string> } {
   const runs = new Map<string, string>();
@@ -23,6 +23,12 @@ function renderLike(): TaskStarter & { starts: string[]; runs: Map<string, strin
     status: async (): Promise<RunStatus> => "running",
   };
 }
+
+const startJob = async (deps: StartJobDeps, owner: { githubLogin: string }, form: NewJobForm) => {
+  const started = await start(deps, owner, form);
+  if (started.kind !== "claimed") throw new Error(capacityError(started));
+  return started.claimed;
+};
 
 describeDb("starting a job from the New job form", () => {
   let database: TestDatabase;
@@ -46,7 +52,7 @@ describeDb("starting a job from the New job form", () => {
   ])("a double submit with the same submissionId, %s, claims one job and starts one run", async (_, twice) => {
     const tasks = renderLike();
     const form = NewJobForm.parse({ submissionId: randomUUID(), task: "  Create hello.txt  " });
-    const deps = { db: pg.db, tasks: async () => tasks, repo: RepoFullName.parse("ski043/marshal-factory-demo") };
+    const deps = { db: pg.db, tasks: async () => tasks, repo: RepoFullName.parse("ski043/marshal-factory-demo"), maxRunning: 1_000 };
     let claimed: Awaited<ReturnType<typeof startJob>> | undefined;
     await twice(async () => {
       claimed = await startJob(deps, owner, form);
@@ -61,7 +67,7 @@ describeDb("starting a job from the New job form", () => {
 
   test("Back to a spent form with a new task starts a second job, and a resubmit of that task still claims it once", async () => {
     const tasks = renderLike();
-    const deps = { db: pg.db, tasks: async () => tasks, repo: RepoFullName.parse("ski043/marshal-factory-demo") };
+    const deps = { db: pg.db, tasks: async () => tasks, repo: RepoFullName.parse("ski043/marshal-factory-demo"), maxRunning: 1_000 };
     const submissionId = randomUUID();
     const first = await startJob(deps, owner, NewJobForm.parse({ submissionId, task: "Add a health check" }));
     const second = NewJobForm.parse({ submissionId, task: "Update the README" });
@@ -80,7 +86,7 @@ describeDb("starting a job from the New job form", () => {
     const form = NewJobForm.parse({ submissionId: randomUUID(), task: "t" });
     const errors: string[] = [];
     const claimed = await startJob(
-      { db: pg.db, tasks: async () => Promise.reject(new Error("Render API 503")), repo: RepoFullName.parse("ski043/marshal-factory-demo"), log: (msg) => errors.push(msg) },
+      { db: pg.db, tasks: async () => Promise.reject(new Error("Render API 503")), repo: RepoFullName.parse("ski043/marshal-factory-demo"), maxRunning: 1_000, log: (msg) => errors.push(msg) },
       owner,
       form,
     );
@@ -88,6 +94,33 @@ describeDb("starting a job from the New job form", () => {
     expect(await dispatches(claimed.job)).toHaveLength(0);
     const [turn] = await pg.db.select().from(schema.turns).where(eq(schema.turns.id, claimed.turn));
     expect(turn?.state).toBe("pending");
+  });
+
+  test("refuses a new job once the running jobs reach the limit, still claims a resubmit of a job it already has, and starts again once one ends", async () => {
+    const tasks = renderLike();
+    const base = { db: pg.db, tasks: async () => tasks, repo: RepoFullName.parse("ski043/marshal-factory-demo") };
+    const live = async () => (await pg.db.select({ job: schema.turns.job }).from(schema.turns).where(inArray(schema.turns.state, ["pending", "running"]))).length;
+    const deps = { ...base, maxRunning: (await live()) + 2 };
+    const first = NewJobForm.parse({ submissionId: randomUUID(), task: "one" });
+    const a = await start(deps, owner, first);
+    expect((await start(deps, owner, NewJobForm.parse({ submissionId: randomUUID(), task: "two" }))).kind).toBe("claimed");
+
+    const refused = await start(deps, owner, NewJobForm.parse({ submissionId: randomUUID(), task: "three" }));
+    expect(refused).toEqual({ kind: "at_capacity", running: deps.maxRunning, max: deps.maxRunning });
+    expect(capacityError(refused as Extract<typeof refused, { kind: "at_capacity" }>)).toContain("FACTORY_MAX_RUNNING_JOBS");
+    expect(await pg.db.select().from(schema.jobs).where(eq(schema.jobs.title, "three"))).toEqual([]);
+    expect(await start(deps, owner, first)).toEqual(a);
+
+    if (a.kind !== "claimed") throw new Error("the first job was refused");
+    await pg.db.update(schema.turns).set({ state: "done" }).where(eq(schema.turns.id, a.claimed.turn));
+    expect((await start(deps, owner, NewJobForm.parse({ submissionId: randomUUID(), task: "three" }))).kind).toBe("claimed");
+  });
+
+  test("the running-jobs limit defaults to 3 and takes a positive integer from FACTORY_MAX_RUNNING_JOBS", () => {
+    expect(DEFAULT_MAX_RUNNING).toBe(3);
+    expect(maxRunningJobs({})).toBe(3);
+    expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: "8" })).toBe(8);
+    for (const bad of ["0", "-1", "2.5", "lots", ""]) expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: bad })).toBe(3);
   });
 
   test("the form refuses an empty task, a task claimJob would refuse, and a missing submission id", () => {

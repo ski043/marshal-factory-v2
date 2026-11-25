@@ -7,9 +7,10 @@ export interface FeedTiming {
   keepaliveMs: number;
   retryMs: number;
   ownerCheckMs: number;
+  maxLifetimeMs: number;
 }
 
-export const FEED_TIMING: FeedTiming = { pollMs: 5_000, rereadAfterWakeMs: [250, 500, 1_000], keepaliveMs: 15_000, retryMs: 2_000, ownerCheckMs: 15_000 };
+export const FEED_TIMING: FeedTiming = { pollMs: 5_000, rereadAfterWakeMs: [250, 500, 1_000], keepaliveMs: 15_000, retryMs: 2_000, ownerCheckMs: 15_000, maxLifetimeMs: 30 * 60_000 };
 export const FEED_PAGE = 500;
 
 export interface FeedSource {
@@ -47,6 +48,7 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
   const gaps = timing.rereadAfterWakeMs.map((at, i) => at - (timing.rereadAfterWakeMs[i - 1] ?? 0));
   let keepalive: ReturnType<typeof setInterval> | undefined;
   let ownerCheck: ReturnType<typeof setInterval> | undefined;
+  let lifetime: ReturnType<typeof setTimeout> | undefined;
 
   return new ReadableStream<Uint8Array>({
     start(controller) {
@@ -57,6 +59,7 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
         stop.abort();
         clearInterval(keepalive);
         clearInterval(ownerCheck);
+        clearTimeout(lifetime);
         unsubscribe();
         signal.removeEventListener("abort", abort);
         try {
@@ -65,6 +68,7 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
       };
       send(`retry: ${timing.retryMs}\n\n`);
       keepalive = setInterval(() => send(": keepalive\n\n"), timing.keepaliveMs);
+      lifetime = setTimeout(abort, timing.maxLifetimeMs);
       ownerCheck = setInterval(() => {
         source.allowed().then(
           (allowed) => allowed || stop.abort(),

@@ -1,6 +1,6 @@
 import { type Cause, isAfter, JOB_START, type JobCursor, OUTCOMES, parseCursor, type Stage, type TurnId, type TurnOutcome, type TurnState } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
-import type { PrRequest, StageReport } from "@factory/events";
+import { clip, type PrRequest, type StageReport } from "@factory/events";
 import { outcomeText, PR_FAILURE_TEXT } from "./format";
 
 export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started" } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; costUsd: number | null };
@@ -12,7 +12,7 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "stage"; from: Stage; to: Stage; cause: Cause }
   | { kind: "stage_refused"; from: Stage; to: Stage; reason: string }
   | { kind: "turn"; turn: TurnId; n: number; mark: TurnMark }
-  | { kind: "message"; turn: TurnId; messageId: string; role: "assistant" | "thought"; text: string }
+  | { kind: "message"; turn: TurnId; messageId: string; role: "assistant" | "thought"; text: string; clipped: boolean }
   | { kind: "tool"; turn: TurnId; callId: string; title: string; toolKind: string; status: "running" | "completed" | "failed"; input: string; output: string | null; diffs: Diff[] }
   | { kind: "plan"; turn: TurnId; entries: { content: string; status: string }[] }
   | { kind: "report"; turn: TurnId; report: StageReport }
@@ -37,12 +37,29 @@ export interface JobView {
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
   items: TimelineItem[];
+  hasOlder: boolean;
   cursor: string;
   events: number;
-  slots: Record<string, number>;
+  rowKeyBySlot: Record<string, string>;
+  unloadedUpdates: FeedEvent[];
 }
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", turns: [], pr: null, items: [], cursor: "0-0", events: 0, slots: {} };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", turns: [], pr: null, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+
+export const TIMELINE_WINDOW = 200;
+export const MESSAGE_TEXT_MAX = 64_000;
+
+export interface FoldWindow {
+  keepNewest?: number;
+  onlyBefore?: string;
+}
+
+export interface OlderRows {
+  before: string;
+  through: string;
+  items: TimelineItem[];
+  hasOlder: boolean;
+}
 
 const cursorOf = (wire: string): JobCursor => parseCursor(wire) ?? JOB_START;
 
@@ -53,7 +70,7 @@ export function jobCost(view: JobView): number | null {
   return known.length === 0 ? null : Math.round(known.reduce((a, b) => a + b, 0) * 1e6) / 1e6;
 }
 
-export function foldFeed(view: JobView, events: readonly FeedEvent[]): JobView {
+export function foldFeed(view: JobView, events: readonly FeedEvent[], window: FoldWindow = {}): JobView {
   let last = cursorOf(view.cursor);
   const fresh = events.filter((event) => {
     const at = cursorOf(event.cursor);
@@ -62,26 +79,56 @@ export function foldFeed(view: JobView, events: readonly FeedEvent[]): JobView {
     return true;
   });
   if (fresh.length === 0) return view;
-  const next: JobView = { ...view, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], slots: { ...view.slots } };
-  for (const event of fresh) apply(next, event);
+  const next: JobView = { ...view, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
+  const before = window.onlyBefore === undefined ? undefined : cursorOf(window.onlyBefore);
+  // A windowed fold runs on the server, and every older page it hands out is folded through its cursor or a later one.
+  const serverFold = window.keepNewest !== undefined;
+  for (const event of fresh) {
+    if (apply(next, event, before) === "outside" && !serverFold) next.unloadedUpdates.push(event);
+  }
+  if (window.keepNewest !== undefined && next.items.length > window.keepNewest) {
+    next.items = next.items.slice(-window.keepNewest);
+    next.hasOlder = true;
+  }
   next.cursor = fresh.at(-1)!.cursor;
   next.events += fresh.length;
   return next;
 }
 
-function apply(view: JobView, feed: FeedEvent): void {
-  const { event, cursor: key, at } = feed;
-  const turn = feed.turn;
-  const add = (item: TimelineItem, slot?: string) => {
-    if (slot) view.slots[slot] = view.items.length;
-    view.items.push(item);
+export function withOlder(view: JobView, page: OlderRows): JobView {
+  if (view.items[0]?.key !== page.before) return view;
+  const through = cursorOf(page.through);
+  const rows: JobView = { ...EMPTY_VIEW, items: [...page.items], rowKeyBySlot: view.rowKeyBySlot };
+  const unloadedUpdates = view.unloadedUpdates.filter((event) => isAfter(cursorOf(event.cursor), through) && apply(rows, event, undefined) === "outside");
+  return { ...view, items: [...rows.items, ...view.items], hasOlder: page.hasOlder, unloadedUpdates };
+}
+
+type Applied = "applied" | "outside";
+
+function apply(view: JobView, feed: FeedEvent, before: JobCursor | undefined): Applied {
+  let applied: Applied = "applied";
+  const add: Add = (item, slot) => {
+    if (slot) view.rowKeyBySlot[slot] = item.key;
+    if (before === undefined || isAfter(before, cursorOf(item.key))) view.items.push(item);
   };
-  const update = (slot: string, change: (item: TimelineItem) => TimelineItem): boolean => {
-    const index = view.slots[slot];
-    if (index === undefined) return false;
-    view.items[index] = change(view.items[index]!);
+  const update: Update = (slot, change) => {
+    const rowKey = view.rowKeyBySlot[slot];
+    if (rowKey === undefined) return false;
+    const index = view.items.findLastIndex((item) => item.key === rowKey);
+    if (index < 0) applied = "outside";
+    else view.items[index] = change(view.items[index]!);
     return true;
   };
+  applyEvent(view, feed, add, update);
+  return applied;
+}
+
+type Add = (item: TimelineItem, slot?: string) => void;
+type Update = (slot: string, change: (item: TimelineItem) => TimelineItem) => boolean;
+
+function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): void {
+  const { event, cursor: key, at } = feed;
+  const turn = feed.turn;
   const summary = (id: TurnId | null) => (id ? view.turns.find((t) => t.id === id) : undefined);
   const nOf = (id: TurnId) => summary(id)?.n ?? 0;
   const notice = (level: "info" | "warn" | "error", text: string) => add({ key, at, kind: "notice", turn, level, text });
@@ -128,8 +175,8 @@ function apply(view: JobView, feed: FeedEvent): void {
       if (!turn) return;
       const { message_id, role, text } = event.payload;
       const slot = `message:${turn}:${message_id}`;
-      if (update(slot, (item) => (item.kind === "message" ? { ...item, text: item.text + text } : item))) return;
-      return add({ key, at, kind: "message", turn, messageId: message_id, role, text }, slot);
+      if (update(slot, (item) => (item.kind === "message" ? grow(item, text) : item))) return;
+      return add(grow({ key, at, kind: "message" as const, turn, messageId: message_id, role, text: "", clipped: false }, text), slot);
     }
     case "agent.plan":
       if (!turn) return;
@@ -182,4 +229,10 @@ function apply(view: JobView, feed: FeedEvent): void {
       throw new Error(`the timeline has no row for ${(unhandled as { type: string }).type}`);
     }
   }
+}
+
+function grow<M extends { text: string; clipped: boolean }>(message: M, text: string): M {
+  if (message.clipped) return message;
+  const whole = message.text + text;
+  return whole.length <= MESSAGE_TEXT_MAX ? { ...message, text: whole } : { ...message, text: clip(whole, MESSAGE_TEXT_MAX), clipped: true };
 }

@@ -1,19 +1,21 @@
-import { formatCursor, JOB_START, jobId, RepoFullName } from "@factory/core";
+import { formatCursor, isAfter, JOB_START, jobId, parseCursor, RepoFullName } from "@factory/core";
 import { appendTurnLines, type Claimed, claimJob, createDatabase, type Database, type FeedEvent, readJobFeed, schema } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import pg from "pg";
 import { createAuth } from "../auth";
 import { OCTOCAT, signIn } from "../test-sign-in";
-import { FEED_TIMING, type FeedTiming } from "./feed-stream";
+import { FEED_PAGE, FEED_TIMING, type FeedTiming } from "./feed-stream";
 import { createHub, type JobHub } from "./hub";
-import { loadJobView } from "./job-view";
+import { loadJobView, loadOlderRows } from "./job-view";
+import { EMPTY_VIEW, foldFeed, TIMELINE_WINDOW, withOlder } from "./timeline";
 import { type StreamDeps, streamJob } from "./stream-route";
 
-const AUTH = { secret: "test-secret-at-least-thirty-two-characters", baseURL: "http://factory.test", github: { clientId: "id", clientSecret: "secret" }, ownerLogin: "octocat" };
+const AUTH = { secret: "test-secret-at-least-thirty-two-characters", baseURL: "http://factory.test", github: { clientId: "id", clientSecret: "secret" }, ownerLogin: "octocat", ownerId: undefined };
 const notice = (seq: number): ParsedLine => ({ kind: "event", seq, event: { type: "driver.notice", payload: { level: "info", code: `n${seq}`, message: "" } } });
 
 type Frame = { id?: string; data?: string; retry?: number; comment?: string };
@@ -84,6 +86,7 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
 
   const deps = (over: Partial<StreamDeps> = {}): StreamDeps => ({
     isOwner: async (headers) => (await auth().enforceOwner(headers)).kind === "owner",
+    exists: async (job) => (await db.db.select({ id: schema.jobs.id }).from(schema.jobs).where(eq(schema.jobs.id, job))).length > 0,
     read: (job, after) => readJobFeed(db.db, job, after),
     hub,
     ...over,
@@ -200,6 +203,60 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
     expect(await loadJobView(db.db, jobId("dashboard", randomUUID()))).toBeNull();
   });
 
+  test("a long job's page loads only the newest rows, and older ones load page by page through the cursor the page has", async () => {
+    const c = await claim();
+    await append(c, 1, 450);
+    const view = (await loadJobView(db.db, c.job))!;
+    expect(view.items).toHaveLength(TIMELINE_WINDOW);
+    expect(view.hasOlder).toBe(true);
+    expect(view.events).toBe(453);
+
+    await append(c, 451, 460);
+    const all = [view];
+    let rows = view;
+    while (rows.hasOlder) {
+      const page = await loadOlderRows(db.db, c.job, parseCursor(rows.items[0]!.key)!, parseCursor(view.cursor)!);
+      rows = { ...rows, items: page.items, hasOlder: page.hasOlder };
+      all.unshift(rows);
+    }
+    const keys = all.flatMap((v) => v.items.map((item) => item.key));
+    const whole = await readJobFeed(db.db, c.job, JOB_START, 10_000);
+    const rowEvents = whole.events.filter((e) => e.event.type !== "attempt.started" && !isAfter(parseCursor(e.cursor)!, parseCursor(view.cursor)!));
+    expect(keys).toEqual(rowEvents.map((e) => e.cursor));
+  });
+
+  test("a job of several feed pages, whose tools finish after their rows leave the window, sends no deferred updates, and older pages still show every finish", async () => {
+    const c = await claim();
+    const started = (seq: number, n: number): ParsedLine => ({ kind: "event", seq, event: { type: "tool.started", payload: { call_id: `t${n}`, title: `Run t${n}`, kind: "execute", input: "" } } });
+    const finished = (seq: number, n: number): ParsedLine => ({ kind: "event", seq, event: { type: "tool.finished", payload: { call_id: `t${n}`, status: "completed", output: `t${n} ok`, diffs: [] } } });
+    const inFlight = 200;
+    const lines = [
+      ...Array.from({ length: 300 }, (_, i) => started(i + 1, i + 1)),
+      ...Array.from({ length: 150 }, (_, i) => notice(301 + i)),
+      ...Array.from({ length: 300 }, (_, i) => i + 1)
+        .filter((n) => n !== inFlight)
+        .map((n, i) => finished(451 + i, n)),
+    ];
+    await db.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, lines));
+
+    let view = (await loadJobView(db.db, c.job))!;
+    expect(view.events).toBeGreaterThan(FEED_PAGE);
+    expect(view.items).toHaveLength(TIMELINE_WINDOW);
+    expect(view.unloadedUpdates, "every Show earlier folds through this cursor or a later one, so updates at or before it are dead weight").toEqual([]);
+
+    const firstPage = await loadOlderRows(db.db, c.job, parseCursor(view.items[0]!.key)!, parseCursor(view.cursor)!);
+    expect(firstPage.items.some((item) => item.kind === "tool" && item.callId === `t${inFlight}`)).toBe(true);
+    await db.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, [finished(750, inFlight)]));
+    view = foldFeed(view, (await readJobFeed(db.db, c.job, parseCursor(view.cursor)!)).events);
+    view = withOlder(view, firstPage);
+    while (view.hasOlder) view = withOlder(view, await loadOlderRows(db.db, c.job, parseCursor(view.items[0]!.key)!, parseCursor(view.cursor)!));
+
+    const whole = foldFeed(EMPTY_VIEW, (await readJobFeed(db.db, c.job, JOB_START, 10_000)).events);
+    expect(view.items).toEqual(whole.items);
+    expect(view.items.filter((item) => item.kind === "tool" && item.status === "completed")).toHaveLength(300);
+    expect(view.unloadedUpdates).toEqual([]);
+  });
+
   test("the hub reconnects after its LISTEN connection dies and wakes every reader, which is their catch-up", async () => {
     const c = await claim();
     const own = createHub(database.url, { reconnectMs: 100 });
@@ -297,6 +354,12 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
       expect((await open(c, { after: "1-2-3" }).response).status).toBe(400);
       const job = await streamJob(new Request("http://factory.test/api/jobs/nope/stream", { headers: { cookie } }), "nope", deps());
       expect(job.status).toBe(404);
+    });
+
+    test("a well-formed id of a job that does not exist gets a 404, not a stream that polls forever", async () => {
+      const id = jobId("dashboard", randomUUID());
+      const response = await streamJob(new Request(`http://factory.test/api/jobs/${id}/stream`, { headers: { cookie } }), encodeURIComponent(id), deps());
+      expect(response.status).toBe(404);
     });
   });
 });

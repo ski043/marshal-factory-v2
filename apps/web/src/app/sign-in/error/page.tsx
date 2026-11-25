@@ -1,4 +1,4 @@
-import { describeRefusal, OWNER_LOGIN_SETTING, type SignInRefusal } from "@factory/core";
+import { describeRefusal, OWNER_ID_SETTING, OWNER_LOGIN_SETTING, type SignInRefusal } from "@factory/core";
 import Link from "next/link";
 
 const REFUSALS: Record<SignInRefusal["reason"], { title: string; body: string }> = {
@@ -7,8 +7,8 @@ const REFUSALS: Record<SignInRefusal["reason"], { title: string; body: string }>
     body: "This GitHub account is not invited to this factory. Ask the owner for an invite. To use a different account, sign out of GitHub first.",
   },
   owner_account_mismatch: {
-    title: "Owner account changed",
-    body: `The configured owner login now belongs to a different GitHub account than the one bound as owner. If the owner renamed their GitHub account, set ${OWNER_LOGIN_SETTING} to their new login.`,
+    title: "Not the owner account",
+    body: `This GitHub account is not the account bound as owner. If the owner renamed their GitHub account, set ${OWNER_LOGIN_SETTING} to their new login. To hand the factory to another account, also set ${OWNER_ID_SETTING} to that account's GitHub id.`,
   },
   owner_not_configured: {
     title: "No owner configured",

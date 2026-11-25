@@ -177,6 +177,7 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
       return (
         <Row icon={item.role === "thought" ? BrainIcon : MessageSquareIcon} at={item.at}>
           <p className={cn("leading-relaxed whitespace-pre-wrap", item.role === "thought" && "text-muted-foreground italic")}>{item.text}</p>
+          {item.clipped ? <p className="text-xs text-muted-foreground">The rest of this message is not shown.</p> : null}
         </Row>
       );
     case "tool":
