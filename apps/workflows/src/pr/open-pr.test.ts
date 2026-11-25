@@ -41,6 +41,7 @@ const credentialFree = (cloneUrl: string) => {
   return url.toString();
 };
 import { runTurn } from "../turn/run-turn";
+import { prSecrets } from "../services";
 import { openPr, OpenPrInput, PR_CRASH_POINTS, type PrCrashPoint, type PrDeps } from "./open-pr";
 
 const LLM_KEY = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "k".repeat(32) });
@@ -318,6 +319,32 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       expect(github.pulls).toEqual([]);
       expect((await facts(claimed.job, "pr.failed")).map((e) => (e.payload as { reason: string }).reason)).toEqual(["head_unknown"]);
       expect((await jobRow(claimed.job))?.stage).toBe("waiting");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a turn that writes its model token into the change set or the PR text is refused before GitHub is called, without the token in the detail",
+    async () => {
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn(`printf 'HELLO\\n' > README.md; printf 'token=%s\\n' "$ANTHROPIC_AUTH_TOKEN" > leak.txt`);
+      const token = llmTurnToken(LLM_KEY, claimed.turn);
+      const scanned: PrDeps = { ...prDeps(), pullRequests: async (turn) => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch, { secrets: prSecrets(LLM_KEY, turn) }) };
+      const outcome = await openPr(scanned, input, attempt);
+      expect(outcome).toEqual({ kind: "failed", reason: "secret_in_changes", detail: "ANTHROPIC_AUTH_TOKEN appears in leak.txt; a turn's model token appears in leak.txt" });
+      expect(JSON.stringify(await facts(claimed.job, "pr.failed"))).not.toContain(token);
+      expect(github.calls).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a PR body carrying the turn's model token is refused",
+    async () => {
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
+      const seq = await requestPr(claimed, "Say hello louder", `debug: ${llmTurnToken(LLM_KEY, claimed.turn)}`);
+      const scanned: PrDeps = { ...prDeps(), pullRequests: async (turn) => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch, { secrets: prSecrets(LLM_KEY, turn) }) };
+      expect(await openPr(scanned, { ...input, request_seq: seq }, attempt)).toMatchObject({ kind: "failed", reason: "secret_in_changes", detail: expect.stringContaining("ANTHROPIC_AUTH_TOKEN appears in the PR title or body") });
+      expect(github.calls).toEqual([]);
     },
     TIMEOUT,
   );

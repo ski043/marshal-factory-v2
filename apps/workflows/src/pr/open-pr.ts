@@ -21,7 +21,7 @@ export interface PrDeps {
   db: Db;
   sandboxes: SandboxClient;
   driver: DriverHostOptions;
-  pullRequests: () => Promise<PullRequests | null>;
+  pullRequests: (turn: TurnId) => Promise<PullRequests | null>;
   crash: (point: PrCrashPoint) => void | Promise<void>;
   log: (msg: string, fields?: Record<string, unknown>) => void;
 }
@@ -57,7 +57,7 @@ async function attemptPr(deps: PrDeps, handoff: PrHandoff): Promise<PrResult> {
   await deps.crash("after-changes");
   if (changes.files.length === 0 && !changes.truncated) return { kind: "empty" };
 
-  const pulls = await deps.pullRequests();
+  const pulls = await deps.pullRequests(handoff.turn);
   if (!pulls) return { kind: "failed", reason: "no_github_app", detail: "create the App from GitHub App setup" };
   let outcome: PrOutcome;
   try {

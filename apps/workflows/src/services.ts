@@ -1,7 +1,7 @@
-import type { RepoFullName } from "@factory/core";
-import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnToken, sealingKeysFrom } from "@factory/db";
+import { LLM_TOKEN_PATTERN, type RepoFullName, type TurnId } from "@factory/core";
+import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnToken, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { cloneAccess, gitHubApp, GitHubError, pullRequests } from "@factory/github";
+import { cloneAccess, gitHubApp, GitHubError, pullRequests, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { PrDeps } from "./pr/open-pr";
 import type { CrashHook } from "./turn/crash";
@@ -13,6 +13,12 @@ type Env = Record<string, string | undefined>;
 export const jobEgress = (llmBaseUrl: string): NetworkPolicy => ({ type: "allow-list", hosts: [new URL(llmBaseUrl).hostname, "registry.npmjs.org", "github.com", "codeload.github.com"] });
 
 export const llmBaseUrl = (publicUrl: string) => new URL("/api/llm", publicUrl).toString();
+
+/** What openPr refuses to push for a turn: its own model token, and anything shaped like one from an earlier turn of the attempt. */
+export const prSecrets = (keys: SealingKeys, turn: TurnId): Secret[] => [
+  { name: "ANTHROPIC_AUTH_TOKEN", value: llmTurnToken(keys, turn) },
+  { name: "a turn's model token", pattern: LLM_TOKEN_PATTERN },
+];
 
 const LLM_SETTLE_MS = 15_000;
 
@@ -101,10 +107,10 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
       db: database.db,
       sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
       driver: {},
-      async pullRequests() {
-        const credentials = await gitHubAppCredentials(database.db, sealingKeysFrom(env));
-        const secrets = env.ANTHROPIC_API_KEY ? [{ name: "ANTHROPIC_API_KEY", value: env.ANTHROPIC_API_KEY }] : [];
-        return credentials ? pullRequests(gitHubApp(credentials), fetch, { secrets }) : null;
+      async pullRequests(turn) {
+        const keys = sealingKeysFrom(env);
+        const credentials = await gitHubAppCredentials(database.db, keys);
+        return credentials ? pullRequests(gitHubApp(credentials), fetch, { secrets: prSecrets(keys, turn) }) : null;
       },
       crash: () => {},
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "pr", msg, ...fields })),
