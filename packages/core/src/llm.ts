@@ -7,27 +7,30 @@ interface NanoUsdPerToken {
 }
 
 interface ModelPrice {
+  contextTokens: number;
   standard: NanoUsdPerToken;
   longPrompt?: { aboveTokens: number; rate: NanoUsdPerToken };
 }
 
 const perMTok = (input: number, output: number, cacheRead = input / 10): NanoUsdPerToken => ({ input: input * 1_000, output: output * 1_000, cacheRead: cacheRead * 1_000 });
 
-/** Anthropic's list prices in USD per million tokens, as of 2026-11-03 (claude-api skill). */
+const MILLION = 1_000_000;
+
+/** Anthropic's list prices in USD per million tokens and context windows, as of 2026-11-03 (claude-api skill). */
 export const ALLOWED_LLM_PRICES = {
-  "claude-fable-5-2": { standard: perMTok(8, 40, 0.2) },
-  "claude-fable-5-1": { standard: perMTok(10, 50, 0.25) },
-  "claude-fable-5": { standard: perMTok(10, 50, 1) },
-  "claude-opus-5-5": { standard: perMTok(4, 20, 0.2) },
-  "claude-opus-5": { standard: perMTok(5, 25) },
-  "claude-opus-4-8": { standard: perMTok(5, 25) },
-  "claude-opus-4-7": { standard: perMTok(5, 25) },
-  "claude-opus-4-6": { standard: perMTok(5, 25) },
-  "claude-sonnet-5-5": { standard: perMTok(2, 10, 0.1) },
-  "claude-sonnet-5": { standard: perMTok(2, 10) },
-  "claude-sonnet-4-6": { standard: perMTok(3, 15) },
-  "claude-haiku-5-5": { standard: perMTok(0.1, 0.5), longPrompt: { aboveTokens: 100_000, rate: perMTok(0.5, 2.5) } },
-  "claude-haiku-4-5": { standard: perMTok(1, 5) },
+  "claude-fable-5-2": { contextTokens: MILLION, standard: perMTok(8, 40, 0.2) },
+  "claude-fable-5-1": { contextTokens: MILLION, standard: perMTok(10, 50, 0.25) },
+  "claude-fable-5": { contextTokens: MILLION, standard: perMTok(10, 50, 1) },
+  "claude-opus-5-5": { contextTokens: MILLION, standard: perMTok(4, 20, 0.2) },
+  "claude-opus-5": { contextTokens: MILLION, standard: perMTok(5, 25) },
+  "claude-opus-4-8": { contextTokens: MILLION, standard: perMTok(5, 25) },
+  "claude-opus-4-7": { contextTokens: MILLION, standard: perMTok(5, 25) },
+  "claude-opus-4-6": { contextTokens: MILLION, standard: perMTok(5, 25) },
+  "claude-sonnet-5-5": { contextTokens: MILLION, standard: perMTok(2, 10, 0.1) },
+  "claude-sonnet-5": { contextTokens: MILLION, standard: perMTok(2, 10) },
+  "claude-sonnet-4-6": { contextTokens: MILLION, standard: perMTok(3, 15) },
+  "claude-haiku-5-5": { contextTokens: MILLION, standard: perMTok(0.1, 0.5), longPrompt: { aboveTokens: 100_000, rate: perMTok(0.5, 2.5) } },
+  "claude-haiku-4-5": { contextTokens: 200_000, standard: perMTok(1, 5) },
 } as const satisfies Record<string, ModelPrice>;
 
 export type LlmModel = keyof typeof ALLOWED_LLM_PRICES;
@@ -37,6 +40,8 @@ const FAST_MULTIPLIER = 2;
 const CACHE_WRITE_5M = 1.25;
 const CACHE_WRITE_1H = 2;
 const RESERVE_BYTES_PER_TOKEN = 3;
+/** The most an image costs after Anthropic's resize: 3.75 MP at 750 px per token, above the 4784 documented for the high-res models. */
+const IMAGE_TOKENS = 5_000;
 
 /** A dated snapshot id such as `claude-haiku-4-5-20251001` prices as its model. */
 export function llmModelOf(model: string): LlmModel | null {
@@ -113,13 +118,24 @@ export function llmCostNanoUsd(model: LlmModel, usage: LlmUsage): number {
   return tokensNanoUsd(rateFor(model, usage.input + usage.cacheWrite5m + usage.cacheWrite1h + usage.cacheRead), usage) + usage.webSearches * WEB_SEARCH_NANO_USD;
 }
 
+export interface LlmCallShape {
+  bodyBytes: number;
+  maxTokens: number;
+  fast: boolean;
+  images: number;
+  documents: number;
+}
+
 /**
- * What the proxy holds against the turn's cap while a call runs. It is not a bound for every body: an image or a PDF
- * can hold more tokens than bytes.
+ * What the proxy holds against the turn's cap while a call runs: the prompt as input written to the 1 h cache plus
+ * `max_tokens` of output, at the model's dearest rate. Text counts 3 bytes per token, an image its post-resize maximum,
+ * and a document the whole context window (up to 600 pages of at least an image each), all capped at the context window.
+ * Only the text estimate can fall short, for text denser than 3 bytes per token.
  */
-export function llmReserveNanoUsd(model: LlmModel, call: { bodyBytes: number; maxTokens: number; fast: boolean }): number {
-  const usage = { ...NO_LLM_USAGE, cacheWrite1h: Math.ceil(call.bodyBytes / RESERVE_BYTES_PER_TOKEN), output: call.maxTokens, fast: call.fast };
+export function llmReserveNanoUsd(model: LlmModel, call: LlmCallShape): number {
   const price: ModelPrice = ALLOWED_LLM_PRICES[model];
+  const prompt = Math.ceil(call.bodyBytes / RESERVE_BYTES_PER_TOKEN) + call.images * IMAGE_TOKENS + call.documents * price.contextTokens;
+  const usage = { ...NO_LLM_USAGE, cacheWrite1h: Math.min(prompt, price.contextTokens), output: call.maxTokens, fast: call.fast };
   return Math.max(...[price.standard, ...(price.longPrompt ? [price.longPrompt.rate] : [])].map((rate) => tokensNanoUsd(rate, usage)));
 }
 

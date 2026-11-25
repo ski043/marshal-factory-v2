@@ -56,16 +56,33 @@ describe("cost", () => {
     expect(nanoUsdToUsd(llmCostNanoUsd("claude-haiku-5-5", { ...NO_LLM_USAGE, input: 100_001, output: 1_000_000 }))).toBeCloseTo(0.0500005 + 2.5, 9);
   });
 
+  const TEXT_ONLY = { bodyBytes: 0, maxTokens: 0, fast: false, images: 0, documents: 0 };
+  const writtenToCache = (model: "claude-opus-5-5" | "claude-haiku-4-5", tokens: number, output = 1) => llmCostNanoUsd(model, { ...NO_LLM_USAGE, cacheWrite1h: tokens, output });
+
   test("the reserve covers the call it reserves for", () => {
-    const reserve = llmReserveNanoUsd("claude-opus-5-5", { bodyBytes: 48_000, maxTokens: 128_000, fast: false });
+    const reserve = llmReserveNanoUsd("claude-opus-5-5", { ...TEXT_ONLY, bodyBytes: 48_000, maxTokens: 128_000 });
     const billed = llmCostNanoUsd("claude-opus-5-5", { ...NO_LLM_USAGE, input: 16_000, output: 128_000 });
     expect(reserve).toBeGreaterThan(billed);
   });
 
   test("the reserve covers a prompt that crosses the long-prompt threshold although the body estimate stays under it", () => {
-    const reserve = llmReserveNanoUsd("claude-haiku-5-5", { bodyBytes: 290_000, maxTokens: 1_000, fast: false });
+    const reserve = llmReserveNanoUsd("claude-haiku-5-5", { ...TEXT_ONLY, bodyBytes: 290_000, maxTokens: 1_000 });
     const billed = llmCostNanoUsd("claude-haiku-5-5", { ...NO_LLM_USAGE, input: 110_000, output: 1_000 });
     expect(reserve).toBeGreaterThanOrEqual(billed);
+  });
+
+  test("a base64 image reserves the most an image costs after the resize, however few bytes it is", () => {
+    const reserve = llmReserveNanoUsd("claude-opus-5-5", { ...TEXT_ONLY, bodyBytes: 200, maxTokens: 1, images: 2 });
+    expect(reserve).toBeGreaterThanOrEqual(writtenToCache("claude-opus-5-5", 2 * 4_784));
+  });
+
+  test("a base64 document reserves the whole context window, as a few hundred bytes can hold hundreds of pages", () => {
+    expect(llmReserveNanoUsd("claude-opus-5-5", { ...TEXT_ONLY, bodyBytes: 300, maxTokens: 1, documents: 1 })).toBe(writtenToCache("claude-opus-5-5", 1_000_000));
+    expect(llmReserveNanoUsd("claude-haiku-4-5", { ...TEXT_ONLY, bodyBytes: 300, maxTokens: 1, documents: 3 })).toBe(writtenToCache("claude-haiku-4-5", 200_000));
+  });
+
+  test("the prompt side of the reserve stops at the model's context window, which no call's input can pass", () => {
+    expect(llmReserveNanoUsd("claude-opus-5-5", { ...TEXT_ONLY, bodyBytes: 32 * 1024 * 1024, maxTokens: 1, images: 100 })).toBe(writtenToCache("claude-opus-5-5", 1_000_000));
   });
 });
 

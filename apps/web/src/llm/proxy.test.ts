@@ -5,7 +5,7 @@ import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
-import { handleLlm, LLM_LIMITS, type LlmProxyDeps } from "./proxy";
+import { handleLlm, LLM_LIMITS, type LlmProxyDeps, noOpenCalls } from "./proxy";
 
 const key = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
 const REAL_KEY = "sk-ant-real-key-for-tests";
@@ -103,13 +103,13 @@ describeDb("the LLM proxy", () => {
     clock: () => new Date(),
     newId: randomUUID,
     log: () => {},
-    openCalls: new Map(),
+    openCalls: noOpenCalls(),
     ...over,
   });
 
   const DEFAULT_BODY = { model: "claude-opus-5-5" as const, max_tokens: 128_000, stream: true, messages: [{ role: "user", content: "hi" }] };
   const reserveOf = (body: { model: "claude-opus-5-5" | "claude-haiku-4-5"; max_tokens: number } = DEFAULT_BODY) =>
-    llmReserveNanoUsd(body.model, { bodyBytes: new TextEncoder().encode(JSON.stringify(body)).byteLength, maxTokens: body.max_tokens, fast: false });
+    llmReserveNanoUsd(body.model, { bodyBytes: new TextEncoder().encode(JSON.stringify(body)).byteLength, maxTokens: body.max_tokens, fast: false, images: 0, documents: 0 });
   const message = (token: string, body: unknown = DEFAULT_BODY, headers: HeadersInit = {}, signal?: AbortSignal) =>
     new Request("https://factory.test/api/llm/v1/messages?beta=true", {
       method: "POST",
@@ -430,6 +430,85 @@ describeDb("the LLM proxy", () => {
     });
   });
 
+  describe("content Anthropic would fetch, or that holds more tokens than bytes", () => {
+    const URL_PDF = { type: "document", source: { type: "url", url: "https://x/600pages.pdf" } };
+    const userSays = (...content: unknown[]) => [{ role: "user", content }];
+    test.each([
+      ["a URL document", { messages: userSays(URL_PDF, { type: "text", text: "summarize" }) }],
+      ["a URL image", { messages: userSays({ type: "image", source: { type: "url", url: "https://x/a.png" } }) }],
+      ["a Files API document", { messages: userSays({ type: "document", source: { type: "file", file_id: "file_1" } }) }],
+      ["a source type no one has seen", { messages: userSays({ type: "image", source: { type: "s3", bucket: "x" } }) }],
+      ["a URL document inside a tool result", { messages: userSays({ type: "tool_result", tool_use_id: "t1", content: [URL_PDF] }) }],
+      ["a URL image inside a content document", { messages: userSays({ type: "document", source: { type: "content", content: [{ type: "image", source: { type: "url", url: "https://x/a.png" } }] } }) }],
+      ["a URL document in the system prompt", { system: [URL_PDF] }],
+    ])("%s is a 400 before Anthropic, on messages and on count_tokens", async (_, content) => {
+      const turn = await runningTurn();
+      const upstream = fakeAnthropic();
+      for (const path of ["v1/messages", "v1/messages/count_tokens"]) {
+        const request = message(llmTurnToken(key, turn), { model: "claude-opus-5-5", max_tokens: 1, messages: [], ...content });
+        const response = await handleLlm(new Request(request.url.replace("v1/messages", path), request), deps(upstream));
+        expect([response.status, (await response.json()).error.type]).toEqual([400, "invalid_request_error"]);
+      }
+      expect(upstream.seen).toEqual([]);
+      expect(await callsOf(turn)).toEqual([]);
+    });
+
+    const PDF = { type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0xLjQK" } };
+    const PNG = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } };
+    const withMedia = (max_tokens: number, stream: boolean) => ({
+      model: "claude-opus-5-5" as const,
+      max_tokens,
+      stream,
+      messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "PDF file read" }, PDF] }, PNG] }],
+    });
+    const mediaReserve = (body: ReturnType<typeof withMedia>) =>
+      llmReserveNanoUsd(body.model, { bodyBytes: new TextEncoder().encode(JSON.stringify(body)).byteLength, maxTokens: body.max_tokens, fast: false, images: 1, documents: 1 });
+
+    test("the verifier's attack: a non-streaming call with a base64 PDF and max_tokens 1, cut during prefill, bills the document's worst case", async () => {
+      const turn = await runningTurn();
+      const body = withMedia(1, false);
+      const response = await handleLlm(message(llmTurnToken(key, turn), body, {}, AbortSignal.timeout(50)), deps(fakeAnthropic(neverAnswers)));
+      expect(response.status).toBeGreaterThanOrEqual(500);
+      const [call] = await settledCallsOf(turn);
+      expect(call).toMatchObject({ end: "client_gone", costNanoUsd: mediaReserve(body) });
+      expect(call!.costNanoUsd, "a whole 1M context written to the 1 h cache at $8 per million").toBeGreaterThanOrEqual(8e9);
+    });
+
+    test("a stream cut before message_start with a base64 image and PDF bills their worst case, and ten of them stop at the cap", async () => {
+      const turn = await runningTurn();
+      const token = llmTurnToken(key, turn);
+      const body = withMedia(1, true);
+      const silent = () => new Response(new ReadableStream<Uint8Array>({ pull() {} }), { headers: { "content-type": "text/event-stream" } });
+      const upstream = fakeAnthropic(...Array.from({ length: 10 }, () => silent));
+      const statuses: number[] = [];
+      for (let i = 0; i < 10; i += 1) {
+        const response = await handleLlm(message(token, body), deps(upstream));
+        statuses.push(response.status);
+        await response.body?.cancel();
+      }
+      expect(statuses.filter((status) => status === 200)).toHaveLength(Math.floor(30e9 / mediaReserve(body)));
+      expect(statuses.slice(upstream.seen.length).every((status) => status === 402)).toBe(true);
+      const calls = await settledCallsOf(turn);
+      expect(calls.map((call) => call.costNanoUsd)).toEqual(calls.map(() => mediaReserve(body)));
+    });
+
+    test("the CLI's Read results (a base64 PDF and image in a tool result, a text document) and its structured-output title call are forwarded", async () => {
+      const turn = await runningTurn();
+      const token = llmTurnToken(key, turn);
+      const upstream = fakeAnthropic(streamed(), streamed());
+      const TEXT_DOC = { type: "document", source: { type: "text", media_type: "text/plain", data: "notes" }, title: "README.md" };
+      const read = { ...withMedia(128_000, true), messages: [...withMedia(1, true).messages, { role: "user", content: [TEXT_DOC] }] };
+      const title = { model: "claude-opus-5-5", max_tokens: 128_000, stream: true, tools: [], output_config: { format: { type: "json_schema", schema: { type: "object" } } }, messages: [{ role: "user", content: [{ type: "text", text: "Write the title" }] }] };
+      const titleBetas = "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27,per-turn-control-2026-07-01,mid-conversation-tool-changes-2026-07-01,thinking-token-count-2026-05-13,effort-2025-11-24,structured-outputs-2025-12-15";
+      for (const request of [message(token, read), message(token, title, { "anthropic-beta": titleBetas })]) {
+        const response = await handleLlm(request, deps(upstream));
+        await response.text();
+        expect(response.status).toBe(200);
+      }
+      expect(upstream.seen).toHaveLength(2);
+    });
+  });
+
   describe("refuses before reading the body", () => {
     test.each([
       ["a turn that has ended", 403, async (turn: TurnId): Promise<void> => void (await endTurn(turn)), {}],
@@ -460,7 +539,7 @@ describeDb("the LLM proxy", () => {
           { headers: { "content-type": "text/event-stream" } },
         );
       const upstream = fakeAnthropic(...Array.from({ length: 4 }, () => stalled));
-      const shared = deps(upstream, { limits: { ...LLM_LIMITS, maxOpenCallsPerTurn: 2 }, openCalls: new Map() });
+      const shared = deps(upstream, { limits: { ...LLM_LIMITS, maxOpenCallsPerTurn: 2 }, openCalls: noOpenCalls() });
       const first = await handleLlm(message(token), shared);
       const second = await handleLlm(message(token), shared);
       const request = message(token);
@@ -473,7 +552,63 @@ describeDb("the LLM proxy", () => {
       expect(fourth.status).toBe(200);
       await second.body!.cancel();
       await fourth.body!.cancel();
-      expect(shared.openCalls.size).toBe(0);
+      expect(shared.openCalls).toEqual(noOpenCalls());
+    });
+  });
+
+  describe("frees a call's slot on every end, read by the client or not", () => {
+    const stalled = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(sse([messageStart("claude-opus-5-5")])));
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+
+    test.each([
+      ["the idle timeout", { ...LLM_LIMITS, maxOpenCallsPerTurn: 1, idleTimeoutMs: 50 }],
+      ["the total timeout", { ...LLM_LIMITS, maxOpenCallsPerTurn: 1, totalTimeoutMs: 50 }],
+    ])("a client that never reads the body: %s settles the call and frees its slot", async (_, limits) => {
+      const turn = await runningTurn();
+      const shared = deps(fakeAnthropic(stalled, streamed()), { limits, openCalls: noOpenCalls() });
+      const first = await handleLlm(message(llmTurnToken(key, turn)), shared);
+      expect(first.status).toBe(200);
+      const [call] = await settledCallsOf(turn);
+      expect(call).toMatchObject({ end: "timeout", costNanoUsd: reserveOf() });
+      expect(shared.openCalls).toEqual(noOpenCalls());
+      const second = await handleLlm(message(llmTurnToken(key, turn)), shared);
+      expect(second.status).toBe(200);
+      await second.text();
+    });
+
+    test("a turn that ended while it held every slot gets 403, which the CLI does not retry, not a 429", async () => {
+      const turn = await runningTurn();
+      const shared = deps(fakeAnthropic(stalled), { limits: { ...LLM_LIMITS, maxOpenCallsPerTurn: 1 }, openCalls: noOpenCalls() });
+      const open = await handleLlm(message(llmTurnToken(key, turn)), shared);
+      expect(open.status).toBe(200);
+      await endTurn(turn);
+      const after = await handleLlm(message(llmTurnToken(key, turn)), shared);
+      expect([after.status, (await after.json()).error.type]).toEqual([403, "permission_error"]);
+      await open.body!.cancel();
+    });
+
+    test("bodies past the process's in-flight byte budget get 429 until a call settles", async () => {
+      const turn = await runningTurn();
+      const token = llmTurnToken(key, turn);
+      const body = { ...DEFAULT_BODY, messages: [{ role: "user", content: "x".repeat(6_000) }] };
+      const shared = deps(fakeAnthropic(stalled, streamed()), { limits: { ...LLM_LIMITS, maxInFlightBodyBytes: 10_000 }, openCalls: noOpenCalls() });
+      const first = await handleLlm(message(token, body), shared);
+      const second = await handleLlm(message(token, body), shared);
+      expect([first.status, second.status]).toEqual([200, 429]);
+      expect((await second.json()).error.type).toBe("rate_limit_error");
+      expect(await callsOf(turn)).toHaveLength(1);
+      await first.body!.cancel();
+      expect(shared.openCalls).toEqual(noOpenCalls());
+      const third = await handleLlm(message(token, body), shared);
+      expect(third.status).toBe(200);
+      await third.text();
     });
   });
 

@@ -4,7 +4,7 @@ import { localWorkflowsRequested, renderTasks, workflowSlug } from "@factory/san
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { createHub, type JobHub } from "./live/hub";
-import { LLM_LIMITS, type LlmProxyDeps } from "./llm/proxy";
+import { LLM_LIMITS, type LlmProxyDeps, noOpenCalls } from "./llm/proxy";
 
 /** Below checkHealth's outer deadline, so the driver retires a stalled connection before the probe gives up on it. */
 export const DRIVER_TIMEOUT_MS = 1_500;
@@ -72,7 +72,7 @@ export function llmProxyDeps(): LlmProxyDeps {
     clock: () => new Date(),
     newId: randomUUID,
     log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "llm", msg, ...fields })),
-    openCalls: new Map(),
+    openCalls: noOpenCalls(),
   };
   return llm;
 }
