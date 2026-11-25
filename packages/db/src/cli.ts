@@ -1,6 +1,8 @@
+import { resealGitHubApp } from "./github-app";
 import { migrate } from "./migrate";
 import { createDatabase } from "./pool";
 import { rebuild } from "./projections";
+import { sealingKeysFrom } from "./sealed";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL is not set");
@@ -20,6 +22,16 @@ switch (command) {
     }
     break;
   }
+  case "reseal": {
+    const keys = sealingKeysFrom(process.env);
+    const database = createDatabase(url, 1);
+    try {
+      console.log(`github_app.secrets: ${await resealGitHubApp(database.db, keys)}`);
+    } finally {
+      await database.end();
+    }
+    break;
+  }
   default:
-    throw new Error(`unknown command ${command ?? "(none)"}; expected migrate or rebuild`);
+    throw new Error(`unknown command ${command ?? "(none)"}; expected migrate, rebuild or reseal`);
 }

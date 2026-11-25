@@ -1,5 +1,5 @@
 import { RepoFullName, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, type SealingKey, sealingKeyFrom } from "@factory/db";
+import { createDatabase, type Database, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { renderTasks, workflowSlug } from "@factory/sandbox";
 import { Redis } from "ioredis";
 import type pg from "pg";
@@ -43,7 +43,7 @@ export function tasks(): Promise<TaskStarter> {
 
 export const demoRepo = () => RepoFullName.parse(env("FACTORY_DEMO_REPO"));
 
-export const sealingKey = (): SealingKey => sealingKeyFrom(process.env.FACTORY_ENCRYPTION_KEY);
+export const sealingKey = (): SealingKeys => sealingKeysFrom(process.env);
 
 export function keyValue(): Redis {
   kv ??= createKeyValue(env("KV_URL"));

@@ -30,7 +30,7 @@ export async function workflowSlug(apiKey: string, env: Env, fetchFn: typeof fet
 }
 
 export function renderTasks(apiKey: string, slug: string): TaskStarter {
-  const workflows = new Render({ token: apiKey }).workflows;
+  const workflows = new Render({ token: apiKey, useLocalDev: false }).workflows;
   return {
     async start(task: TaskName, args: unknown[], idempotencyKey: string) {
       const run = await workflows.startTask(`${slug}/${task}`, args, { idempotencyKey });

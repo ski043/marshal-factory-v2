@@ -1,5 +1,5 @@
 import type { RepoFullName } from "@factory/core";
-import { createDatabase, type Database, type Db, gitHubAppCredentials, sealingKeyFrom } from "@factory/db";
+import { createDatabase, type Database, type Db, gitHubAppCredentials, sealingKeysFrom } from "@factory/db";
 import { cloneAccess, gitHubApp, GitHubError, pullRequests } from "@factory/github";
 import { baseProvision, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { PrDeps } from "./pr/open-pr";
@@ -18,7 +18,7 @@ const required = (env: Env, ...names: string[]) => {
 const log = (msg: string, fields: Record<string, unknown> = {}) => console.error(JSON.stringify({ level: "info", component: "turn", msg, ...fields }));
 
 export async function repoAccess(db: Db, env: Env, repo: RepoFullName): Promise<RepoAccess> {
-  const credentials = await gitHubAppCredentials(db, sealingKeyFrom(env.FACTORY_ENCRYPTION_KEY));
+  const credentials = await gitHubAppCredentials(db, sealingKeysFrom(env));
   if (!credentials) return { kind: "blocked", outcome: "failed_no_github_app" };
   try {
     const { cloneUrl, token } = await cloneAccess(gitHubApp(credentials), repo);
@@ -71,7 +71,7 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
       sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
       driver: {},
       async pullRequests() {
-        const credentials = await gitHubAppCredentials(database.db, sealingKeyFrom(env.FACTORY_ENCRYPTION_KEY));
+        const credentials = await gitHubAppCredentials(database.db, sealingKeysFrom(env));
         return credentials ? pullRequests(gitHubApp(credentials)) : null;
       },
       crash: () => {},
