@@ -115,10 +115,11 @@ describe("foldTimeline", () => {
     const chunk = "x".repeat(10_000);
     const events = [...claimed(), ...Array.from({ length: 8 }, (_, n) => part("m3", n, chunk))];
     const view = foldFeed(EMPTY_VIEW, events);
-    const message = view.items.find((i) => i.kind === "message");
-    expect(message).toMatchObject({ kind: "message", clipped: true });
-    expect(message?.kind === "message" && message.text.length).toBe(MESSAGE_TEXT_MAX);
-    expect(foldFeed(view, [part("m3", 9, "more")]).items.find((i) => i.kind === "message")).toEqual(message);
+    const messageOf = (v: typeof view) => v.items.find((i) => i.kind === "message");
+    expect(messageOf(view)).toMatchObject({ kind: "message", clipped: true });
+    const shown = messageOf(view);
+    expect(shown?.kind === "message" ? shown.text.length : 0).toBe(MESSAGE_TEXT_MAX);
+    expect(messageOf(foldFeed(view, [part("m3", 9, "more")]))).toEqual(messageOf(view)!);
   });
 });
 
