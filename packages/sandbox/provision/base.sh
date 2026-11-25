@@ -52,6 +52,9 @@ install() {
 	chown "$RUNNER:$RUNNER" "$WORKSPACE_DIR"
 	chown -R root:root "$FACTORY_DIR"
 	chmod -R a+rX,go-w "$FACTORY_DIR"
+	# Render's base image ships files under /usr/local (e.g. bin/doppler) that the runner can write; root runs from there.
+	chown -hR root:root /usr/local
+	chmod -R go-w /usr/local
 }
 
 runner_writable() { as_runner test -w "$1"; }
