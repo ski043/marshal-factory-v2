@@ -67,3 +67,17 @@ test("past the connection cap a new connection is refused at once while the open
   expect(JSON.parse(held[0]?.received() ?? "")).toEqual({ ok: true, seq: 1 });
   await server.close();
 });
+
+test("close returns promptly while refused connections are held open by a client that never reads", async () => {
+  const { path, server } = await serve({ readMs: 60_000, maxBytes: 1_024, maxConnections: 1 });
+  const held = await connect(path);
+  const refused = await Promise.all(Array.from({ length: 20 }, () => connect(path)));
+  for (const r of refused) r.socket.pause();
+  const start = Date.now();
+  await server.close();
+  expect(Date.now() - start).toBeLessThan(500);
+  expect(await held.closed).toBeLessThan(1_000);
+  for (const r of refused) r.socket.resume();
+  for (const r of refused) expect(await r.closed).toBeLessThan(1_000);
+  expect(refused.map((r) => r.received())).toEqual(refused.map(() => `${JSON.stringify({ ok: false, error: "more than 1 reports are open at once" })}\n`));
+});
