@@ -574,6 +574,33 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   );
 
   test(
+    "a turn whose newest ready base snapshot Render no longer has retires it and attaches from the next ready one",
+    async () => {
+      const group = SandboxGroupId.parse("sbg-fallthrough000000000");
+      const ready = async (snapshotId: string) => {
+        const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, group);
+        const { id } = await lock.reserve();
+        await lock.release();
+        await recordBuilderSandbox(pg.db, id, { id: SandboxId.parse("sbx-builder"), groupId: group });
+        return markBaseSnapshotReady(pg.db, id, SnapshotId.parse(snapshotId));
+      };
+      const older = await ready("snp-local");
+      const newest = await ready("snp-gonenewest");
+      const gone = refusing({
+        create: async (input: Parameters<SandboxApi["create"]>[0]) => (input.snapshotId === newest.snapshotId ? Promise.reject(status(400)) : api.create(input)),
+        snapshots: { create: async () => ({}), get: async () => Promise.reject(status(404)) },
+      });
+      const s = await scenario({ groupId: group, crash: throwOnNthHit("after-attach", 1).hook }, { sandboxApi: gone });
+      await expect(runTurn(s.deps, s.claimed.turn, run("trn-fallthrough"))).rejects.toBeInstanceOf(Crash);
+      const attached = (await readStream(pg.db, `attempt:${s.claimed.job}#1`)).filter((e) => e.type === "sandbox.attached");
+      expect(attached.map((e) => e.payload)).toMatchObject([{ snapshot_id: older.snapshotId }]);
+      expect(await readyBaseSnapshot(pg.db, baseProvision().hash, group), "the newest is retired").toMatchObject({ id: older.id });
+      expect(await liveSandboxes(s)).toHaveLength(1);
+    },
+    TIMEOUT,
+  );
+
+  test(
     "a ready base snapshot Render still reports creating stays ready, and the create error goes back to Render to retry",
     async () => {
       const group = SandboxGroupId.parse("sbg-creatingsnap00000000");

@@ -11,17 +11,23 @@ const ALIVE: SandboxStatus[] = ["creating", "running", "suspending", "suspended"
 const IDLE_TIMEOUT_SECONDS = 900;
 /** Render's default workspace maximum (30 days). A snapshot-born sandbox would otherwise inherit the builder's short timeout, and later turns of the attempt reuse it after long waits. */
 export const JOB_SANDBOX_TIMEOUT_SECONDS = 30 * 24 * 3600;
+/** How many ready rows one attach tries, newest first, retiring each Render no longer has, before it ends with no snapshot. */
+const READY_SNAPSHOTS_TRIED = 3;
 
 export type Attach = { kind: "attached"; sandboxId: SandboxId } | { kind: "no_snapshot" };
 
 export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: string): Promise<Attach> {
-  const base = await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId);
+  let base = await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId);
   if (!base) return { kind: "no_snapshot" };
   let [sandbox] = await deps.sandboxes.listFirstPage({ name, status: ALIVE });
   let created = false;
   if (!sandbox) {
-    const made = await createFrom(deps, base, name);
-    if (made.kind === "snapshot_gone") return { kind: "no_snapshot" };
+    let made = await createFrom(deps, base, name);
+    for (let tried = 1; made.kind === "snapshot_gone"; tried++) {
+      base = tried < READY_SNAPSHOTS_TRIED ? await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId) : null;
+      if (!base) return { kind: "no_snapshot" };
+      made = await createFrom(deps, base, name);
+    }
     sandbox = made.sandbox;
     created = true;
     deps.log("sandbox created", { name, sandboxId: sandbox.id });
