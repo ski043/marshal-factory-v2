@@ -43,7 +43,8 @@ describe("turn outcomes", () => {
 
   test("a stop by the deadline control fails the job; any other stop only cancels the turn", () => {
     expect(outcomeOf({ stop: "stopped", stoppedBy: "deadline" })).toBe("stopped_deadline");
-    expect(OUTCOMES.stopped_deadline.failsJob).toBe(true);
+    expect(OUTCOMES.stopped_deadline.ends).toBe("turn_failed");
+    expect(OUTCOMES.cancelled.ends).toBe("stop");
     expect(outcomeOf({ stop: "stopped", stoppedBy: "job_stopped" })).toBe("cancelled");
     expect(outcomeOf({ stop: "end_turn", stoppedBy: null })).toBe("done");
     expect(outcomeOf({ stop: "agent_exited", stoppedBy: null })).toBe("failed_agent");

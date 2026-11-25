@@ -151,6 +151,15 @@ describeDb("turn storage on Postgres", () => {
       expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage).toBe("failed");
     });
 
+    test("a cancelled end moves the job to failed with cause stop, so a stopped job never shows a working stage", async () => {
+      const c = await claim();
+      for (const fact of [...facts.slice(0, 4), { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null } as const]) {
+        expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact), fact.kind).toBe("recorded");
+      }
+      expect((await readStream(pg.db, jobStream(c.job))).map((e) => (e.payload as { move_id?: string }).move_id)).toEqual([undefined, factoryEventId("stop", c.turn)]);
+      expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage).toBe("failed");
+    });
+
     test("a stale attempt version is a conflict and writes nothing", async () => {
       const c = await claim();
       const stale = await loadTurnProgress(pg.db, c.turn);

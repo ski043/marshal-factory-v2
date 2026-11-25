@@ -177,9 +177,8 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
     return await db.transaction(async (tx) => {
       const [row] = await insertEvents(tx, stream, [factEvent(p, fact)], { expectedVersion: p.attemptVersion });
       if (!row?.inserted) return "already";
-      if (fact.kind === "turn_ended" && OUTCOMES[fact.outcome].failsJob) {
-        await moveStage(tx, p.job.id, { stage: "failed", at: row.createdAt, eventId: factoryEventId("turn_failed", p.turn.id), branch: attemptBranch(p.job.key, p.attempt) });
-      }
+      const ends = fact.kind === "turn_ended" ? OUTCOMES[fact.outcome].ends : null;
+      if (ends) await moveStage(tx, p.job.id, { stage: "failed", at: row.createdAt, eventId: factoryEventId(ends, p.turn.id), branch: attemptBranch(p.job.key, p.attempt) });
       return "recorded";
     });
   } catch (error) {

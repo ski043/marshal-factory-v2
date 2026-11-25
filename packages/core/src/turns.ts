@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
+import type { FactoryCause } from "./stages";
 
 export const TURN_KINDS = ["start", "answer", "steer", "ci_fix", "conflict", "changes", "nudge", "handback"] as const;
 export const TurnKind = z.enum(TURN_KINDS);
@@ -38,18 +39,19 @@ export const TurnOutcome = z.enum([
 ]);
 export type TurnOutcome = z.infer<typeof TurnOutcome>;
 
+/** `ends` is the cause recordTurnFact moves the job to failed with; null leaves the stage to what comes next (a PR for done). */
 export const OUTCOMES = {
-  done: { state: "done", failsJob: false },
-  cancelled: { state: "cancelled", failsJob: false },
-  failed_agent: { state: "failed", failsJob: true },
-  failed_lost: { state: "failed", failsJob: true },
-  failed_start: { state: "failed", failsJob: true },
-  failed_protocol: { state: "failed", failsJob: true },
-  failed_sandbox: { state: "failed", failsJob: true },
-  stopped_deadline: { state: "failed", failsJob: true },
-  failed_no_github_app: { state: "failed", failsJob: true },
-  failed_github_not_installed: { state: "failed", failsJob: true },
-} as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJob: boolean } };
+  done: { state: "done", ends: null },
+  cancelled: { state: "cancelled", ends: "stop" },
+  failed_agent: { state: "failed", ends: "turn_failed" },
+  failed_lost: { state: "failed", ends: "turn_failed" },
+  failed_start: { state: "failed", ends: "turn_failed" },
+  failed_protocol: { state: "failed", ends: "turn_failed" },
+  failed_sandbox: { state: "failed", ends: "turn_failed" },
+  stopped_deadline: { state: "failed", ends: "turn_failed" },
+  failed_no_github_app: { state: "failed", ends: "turn_failed" },
+  failed_github_not_installed: { state: "failed", ends: "turn_failed" },
+} as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; ends: Extract<FactoryCause, "turn_failed" | "stop"> | null } };
 
 export const DEADLINE_CONTROL_ID = "deadline";
 
