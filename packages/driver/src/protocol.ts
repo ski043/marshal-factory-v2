@@ -1,4 +1,4 @@
-import { TurnId } from "@factory/core";
+import { LLM_TOKEN_PATTERN, TurnId } from "@factory/core";
 import { ID_MAX, MODEL_MAX, PrRequest, StageReport, TEXT_MAX } from "@factory/events";
 import { dirname } from "node:path";
 import { z } from "zod";
@@ -64,8 +64,13 @@ export const TurnInput = z.strictObject({
   resume: z.strictObject({ session_id: z.string().min(1).max(ID_MAX) }).nullable(),
   cwd: z.string().regex(/^\/workspace\/[\w.-]+$/, "expected /workspace/<name>"),
   model: z.string().min(1).max(MODEL_MAX).nullable(),
+  /** Where the agent reaches the model: the factory's proxy and this turn's token for it. The real key never comes here. */
+  llm: z.strictObject({ base_url: z.url({ protocol: /^https?$/ }), token: z.string().regex(new RegExp(`^${LLM_TOKEN_PATTERN.source}$`), "expected a turn token") }),
 });
 export type TurnInput = z.infer<typeof TurnInput>;
+
+/** Every secret value a turn input carries, for redaction (D2) and leak scans. */
+export const secretValuesOf = (input: TurnInput): string[] => [input.llm.token];
 
 const controlId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/, "expected a file-name-safe control id");
 export { CHANGE_LIMITS, type ChangeLimits } from "@factory/core";

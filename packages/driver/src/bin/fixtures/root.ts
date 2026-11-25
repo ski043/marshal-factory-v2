@@ -10,6 +10,7 @@ export const CLAIMER = fileURLToPath(new URL("./claimer.ts", import.meta.url));
 export const STUBBORN_AGENT = fileURLToPath(new URL("./stubborn-agent.ts", import.meta.url));
 export const LEAKY_AGENT = fileURLToPath(new URL("./leaky-agent.ts", import.meta.url));
 export const HOSTILE_AGENT = fileURLToPath(new URL("./hostile-agent.mjs", import.meta.url));
+export const ENV_AGENT = fileURLToPath(new URL("./env-agent.ts", import.meta.url));
 
 export function alive(pid: number): boolean {
   const stat = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)], { stdout: "pipe" }).stdout.toString().trim();
@@ -34,7 +35,7 @@ export async function driverRoot() {
       const paths = turnPaths(root, turn);
       mkdirSync(paths.control, { recursive: true });
       if (input) {
-        const fields: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null };
+        const fields: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null, llm: { base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` } };
         writeFileSync(paths.input, JSON.stringify(fields));
       }
       return { turn, paths };

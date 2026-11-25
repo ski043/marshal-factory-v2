@@ -4,8 +4,8 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { AgentPid, REPORT_SOCKET_ENV, type ReportReply, StartResult, type TurnPaths } from "../protocol";
-import { alive, CLAIMER, type DriverRoot, driverRoot, HOSTILE_AGENT, LEAKY_AGENT, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
+import { AgentPid, REPORT_SOCKET_ENV, type ReportReply, StartResult, TurnInput, type TurnPaths } from "../protocol";
+import { alive, CLAIMER, type DriverRoot, driverRoot, ENV_AGENT, HOSTILE_AGENT, LEAKY_AGENT, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
 import { TURN_LIMITS } from "./limits";
 import { LogWriter } from "./log";
 import { Secrets } from "./secrets";
@@ -296,5 +296,25 @@ describe("the report socket and report-mcp", () => {
       { id: 2, method: "tools/call", params: { name: "report_stage", arguments: { stage: "implementing", summary: "x" } } },
     ]);
     expect(call?.result).toEqual({ content: [{ type: "text", text: "The factory is not listening. End your turn." }], isError: true });
+  });
+});
+
+describe("the agent's model access", () => {
+  test("the agent gets the turn's proxy URL and token, and never the sandbox's ANTHROPIC_API_KEY", async () => {
+    const { turn, paths } = root.turn(true);
+    const input = TurnInput.parse(JSON.parse(readFileSync(paths.input, "utf8")));
+    const envFile = `${paths.dir}/agent.env`;
+    const env = {
+      FACTORY_AGENT_COMMAND: JSON.stringify(["bun", ENV_AGENT, envFile]),
+      FACTORY_AGENT_USER: "",
+      FACTORY_WORKSPACE_ROOT: root.workspace,
+      ANTHROPIC_API_KEY: "sk-ant-in-the-sandbox-env",
+    };
+    expect(StartResult.parse(JSON.parse((await runDriverCommand(root, ["start", turn], env)).stdout)).kind).toBe("started");
+    await waitFor(() => existsSync(envFile) && Bun.file(envFile).size > 0);
+    const seen = JSON.parse(readFileSync(envFile, "utf8")) as Record<string, string>;
+    expect(seen.ANTHROPIC_API_KEY).toBeUndefined();
+    expect(Object.values(seen)).not.toContain("sk-ant-in-the-sandbox-env");
+    expect({ base: seen.ANTHROPIC_BASE_URL, token: seen.ANTHROPIC_AUTH_TOKEN }).toEqual({ base: input.llm.base_url, token: input.llm.token });
   });
 });
