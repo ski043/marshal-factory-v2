@@ -37,6 +37,16 @@ export function encodeLine(seq: number, at: Date, event: AgentEvent): string {
   return line;
 }
 
+const NOT_JSONB = /\0|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
+
+/** Postgres jsonb refuses NUL and unpaired surrogates, so one such string would wedge the stream at its line. */
+function storable(value: unknown): unknown {
+  if (typeof value === "string") return value.replace(NOT_JSONB, "\ufffd");
+  if (Array.isArray(value)) return value.map(storable);
+  if (typeof value === "object" && value !== null) return Object.fromEntries(Object.entries(value).map(([k, v]) => [storable(k), storable(v)]));
+  return value;
+}
+
 const Envelope = z.strictObject({
   v: z.number().int(),
   seq: z.number().int().positive(),
@@ -56,7 +66,7 @@ export function parseLine(raw: string): ParsedLine {
   } catch (error) {
     throw new LineProtocolError("bad_json", (error as Error).message);
   }
-  const envelope = Envelope.safeParse(json);
+  const envelope = Envelope.safeParse(storable(json));
   if (!envelope.success) throw new LineProtocolError("bad_envelope", z.prettifyError(envelope.error));
   const { v, seq, type, p } = envelope.data;
   if (v !== LINE_VERSION) throw new LineProtocolError("version", `v ${v}, this build reads ${LINE_VERSION}`);

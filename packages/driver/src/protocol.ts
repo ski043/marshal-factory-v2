@@ -1,5 +1,5 @@
 import { TurnId } from "@factory/core";
-import { ID_MAX, PrRequest, StageReport, TEXT_MAX } from "@factory/events";
+import { ID_MAX, MODEL_MAX, PrRequest, StageReport, TEXT_MAX } from "@factory/events";
 import { dirname } from "node:path";
 import { z } from "zod";
 
@@ -61,7 +61,7 @@ export const TurnInput = z.strictObject({
   prompt: z.string().min(1).max(TEXT_MAX),
   resume: z.strictObject({ session_id: z.string().min(1).max(ID_MAX) }).nullable(),
   cwd: z.string().regex(/^\/workspace\/[\w.-]+$/, "expected /workspace/<name>"),
-  model: z.string().min(1).max(100).nullable(),
+  model: z.string().min(1).max(MODEL_MAX).nullable(),
 });
 export type TurnInput = z.infer<typeof TurnInput>;
 

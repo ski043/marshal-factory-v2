@@ -1,0 +1,464 @@
+import { RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskStarter, type TurnId } from "@factory/core";
+import { append, type Claimed, claimJob, createDatabase, type Database, loadTurnProgress, markBaseSnapshotReady, readStream, recordBuilderSandbox, reserveBaseSnapshotBuild, schema, turnHead, turnIdOf } from "@factory/db";
+import { migrate } from "@factory/db/migrate";
+import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
+import { turnRequested } from "@factory/events";
+import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox";
+import { describeDb, FAKE_ACP_AGENT, freshDatabase, LocalSandboxApi, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { asc, eq } from "drizzle-orm";
+import { auditTurn } from "../ops/audit";
+import { CRASH_POINTS, type CrashHook, type CrashPoint, noCrash } from "./crash";
+import type { TurnDeps } from "./deps";
+import { runTurn, type TurnResult } from "./run-turn";
+
+const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
+const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
+const GROUP = SandboxGroupId.parse("sbg-local000000000000000");
+const TIMEOUT = 60_000;
+
+class Crash extends Error {
+  override readonly name = "Crash";
+}
+
+function throwOnNthHit(point: CrashPoint, k: number) {
+  let hits = 0;
+  const hook: CrashHook = (at) => {
+    if (at === point && ++hits === k) throw new Crash(`${point} #${k}`);
+  };
+  return { hook, fired: () => hits >= k };
+}
+
+function fakeTasks(): TaskStarter & { starts: { task: string; key: string }[] } {
+  const runs = new Map<string, string>();
+  const starts: { task: string; key: string }[] = [];
+  return {
+    starts,
+    async start(task, _args, key) {
+      starts.push({ task, key });
+      if (!runs.has(key)) runs.set(key, `trn-${runs.size + 1}`);
+      return { runId: runs.get(key)! };
+    },
+    status: async (): Promise<RunStatus> => "running",
+  };
+}
+
+describeDb("runTurn against Postgres, a local sandbox and the real driver", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  let api: LocalSandboxApi;
+  let bundle: DriverBundle;
+  let n = 0;
+  let cleanRun: Promise<{ s: Scenario; created: number; result: TurnResult }> | undefined;
+
+  beforeAll(async () => {
+    const dist = `${process.env.TMPDIR ?? "/tmp"}/run-turn-dist-${process.pid}`;
+    const build = Bun.spawnSync(["bun", `${REPO_ROOT}packages/driver/scripts/build.ts`, dist], { stderr: "pipe" });
+    if (build.exitCode !== 0) throw new Error(build.stderr.toString());
+    bundle = loadDriverBundle(dist);
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 8);
+    api = new LocalSandboxApi();
+    mkdirSync(`${api.root}/workspace`, { recursive: true });
+    const build1 = await reserveBaseSnapshotBuild(pg.db, baseProvision().hash);
+    await recordBuilderSandbox(pg.db, build1, { id: SandboxId.parse("sbx-builder"), groupId: GROUP });
+    await markBaseSnapshotReady(pg.db, build1, SnapshotId.parse("snp-local"));
+  });
+  afterAll(async () => {
+    api?.dispose();
+    await pg?.end();
+    await database?.drop();
+  });
+
+  interface Scenario {
+    claimed: Claimed;
+    deps: TurnDeps & { tasks: ReturnType<typeof fakeTasks> };
+    marker: string;
+  }
+
+  function scenario(over: Partial<TurnDeps> = {}, { agentDelayMs = 0, sandboxApi }: { agentDelayMs?: number; sandboxApi?: SandboxApi } = {}): Promise<Scenario> {
+    const marker = `${api.root}/spawned-${n++}`;
+    const deps = {
+      db: pg.db,
+      sandboxes: new SandboxClient(sandboxApi ?? (api as unknown as SandboxApi), { pollMs: 10 }),
+      groupId: GROUP,
+      provisionHash: baseProvision().hash,
+      tasks: fakeTasks(),
+      networkPolicy: { type: "allow-all" },
+      sandboxEnv: {
+        FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `echo $$ >> '${marker}'; FAKE_ACP_DELAY_MS=${agentDelayMs} exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
+        FACTORY_AGENT_USER: "",
+        FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
+      },
+      driver: { bundle, root: `${api.root}/factory` },
+      workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
+      crash: noCrash,
+      clock: () => new Date(),
+      timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 4, batchMs: 20 },
+      log: () => {},
+      ...over,
+    } satisfies TurnDeps;
+    return claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "test" }).then((claimed) => ({
+      claimed,
+      deps: deps as Scenario["deps"],
+      marker,
+    }));
+  }
+
+  async function untilReturns(deps: TurnDeps, turn: TurnId): Promise<{ result: TurnResult; runs: number }> {
+    for (let run = 1; run <= 20; run++) {
+      try {
+        return { result: await runTurn(deps, turn, `trn-run-${run}`), runs: run };
+      } catch (error) {
+        if (!(error instanceof Crash)) throw error;
+      }
+    }
+    throw new Error(`turn ${turn} did not finish in 20 runs`);
+  }
+
+  async function eventsWithoutMessageParts(c: Claimed): Promise<string[]> {
+    const rows = await pg.db
+      .select({ stream: schema.events.stream, version: schema.events.streamVersion, type: schema.events.type })
+      .from(schema.events)
+      .where(eq(schema.events.job, c.job))
+      .orderBy(asc(schema.events.stream), asc(schema.events.streamVersion));
+    const kind = (stream: string) => stream.slice(0, stream.indexOf(":"));
+    return [
+      ...rows.filter((r) => kind(r.stream) !== "turn").map((r) => `${kind(r.stream)} ${r.version} ${r.type}`),
+      ...rows.filter((r) => kind(r.stream) === "turn" && r.type !== "agent.message").map((r) => `turn ${r.type}`),
+    ];
+  }
+
+  const audit = (s: Scenario) => auditTurn({ db: pg.db, sandboxes: s.deps.sandboxes, driver: s.deps.driver }, s.claimed.turn);
+  const spawns = (s: Scenario) => (existsSync(s.marker) ? readFileSync(s.marker, "utf8").trim().split("\n").length : 0);
+  const liveSandboxes = async (s: Scenario) => s.deps.sandboxes.listFirstPage({ name: (await loadTurnProgress(pg.db, s.claimed.turn)).sandbox.name });
+
+  const clean = () =>
+    (cleanRun ??= scenario().then(async (s) => {
+      const before = api.created.length;
+      const result = await runTurn(s.deps, s.claimed.turn, "trn-clean");
+      return { s, created: api.created.length - before, result };
+    })).then(async (run) => ({ ...run, shape: await eventsWithoutMessageParts(run.s.claimed) }));
+
+  test(
+    "a clean run stores every line once, moves the stage per report, and dispatches openPr",
+    async () => {
+      const { s, created, result, shape: events } = await clean();
+      expect(result).toEqual({ turnId: s.claimed.turn, outcome: "done" });
+      const report = await audit(s);
+      expect(report.failures).toEqual([]);
+      expect(report.reports.map((r) => r.stage)).toEqual(["implementing", "verifying"]);
+      expect(report.jobStage).toBe("verifying");
+      expect(created).toBe(1);
+      expect(spawns(s)).toBe(1);
+      expect(s.deps.tasks.starts).toEqual([{ task: "openPr", key: `openPr:${s.claimed.turn}` }]);
+      expect(events.filter((line) => line.startsWith("attempt"))).toEqual([
+        "attempt 1 attempt.started",
+        "attempt 2 turn.requested",
+        "attempt 3 sandbox.reserved",
+        "attempt 4 sandbox.attached",
+        "attempt 5 workspace.prepared",
+        "attempt 6 turn.started",
+        "attempt 7 turn.ended",
+        "attempt 8 pr.dispatched",
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  describe("the kill matrix: a run that dies at any point converges to the clean run's events", () => {
+    test.each(CRASH_POINTS.flatMap((point) => [1, 2].map((k) => [point, k] as const)))(
+      "%s, hit %d",
+      async (point, k) => {
+        const reference = await clean();
+        const crash = throwOnNthHit(point, k);
+        const s = await scenario({ crash: crash.hook });
+        const created = api.created.length;
+        const { result } = await untilReturns(s.deps, s.claimed.turn);
+        if (k === 1) expect(crash.fired(), `${point} was reached`).toBe(true);
+        expect(result.outcome).toBe("done");
+        expect(await eventsWithoutMessageParts(s.claimed)).toEqual(reference.shape);
+        expect((await audit(s)).failures).toEqual([]);
+        expect(api.created.length - created, "one sandbox created").toBe(1);
+        expect(spawns(s), "one agent spawned").toBe(1);
+        expect(new Set(s.deps.tasks.starts.map((start) => start.key)), "one openPr key").toEqual(new Set([`openPr:${s.claimed.turn}`]));
+      },
+      TIMEOUT,
+    );
+  });
+
+  test(
+    "a zombie and its retry running at once both return done, with the clean run's events",
+    async () => {
+      const s = await scenario();
+      const [a, b] = await Promise.all([runTurn(s.deps, s.claimed.turn, "trn-zombie"), runTurn(s.deps, s.claimed.turn, "trn-retry")]);
+      expect([a.outcome, b.outcome]).toEqual(["done", "done"]);
+      expect(await eventsWithoutMessageParts(s.claimed)).toEqual((await clean()).shape);
+      expect((await audit(s)).failures).toEqual([]);
+      expect(await liveSandboxes(s)).toHaveLength(1);
+      expect(spawns(s)).toBe(1);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "two runs that both create a sandbox attach one and terminate the other",
+    async () => {
+      let listed = 0;
+      const { promise: bothListed, resolve } = Promise.withResolvers<void>();
+      const racing = Object.create(api) as LocalSandboxApi;
+      racing.list = async (input) => {
+        const seen = await api.list(input);
+        if (++listed <= 2) {
+          if (listed === 2) resolve();
+          await bothListed;
+        }
+        return seen;
+      };
+      const s = await scenario({}, { sandboxApi: racing as unknown as SandboxApi });
+      const created = api.created.length;
+      await Promise.all([runTurn(s.deps, s.claimed.turn, "trn-a"), runTurn(s.deps, s.claimed.turn, "trn-b")]);
+      expect(api.created.length - created, "both runs created one").toBe(2);
+      const facts = await readStream(pg.db, `attempt:${s.claimed.job}#1`);
+      expect(facts.filter((f) => f.type === "sandbox.attached")).toHaveLength(1);
+      expect(await liveSandboxes(s), "the loser terminated its own").toHaveLength(1);
+      expect((await audit(s)).failures).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a driver killed mid-turn ends the turn failed_lost, fails the job with turn_failed, and reaps",
+    async () => {
+      let killed = false;
+      const s = await scenario(
+        {
+          crash: (point) => {
+            if (point !== "ingest-after-commit" || killed) return;
+            killed = true;
+            const owner = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/owner.json`, "utf8")) as { pid: number };
+            process.kill(owner.pid, "SIGKILL");
+          },
+        },
+        { agentDelayMs: 50 },
+      );
+      expect(await runTurn(s.deps, s.claimed.turn, "trn-lost")).toEqual({ turnId: s.claimed.turn, outcome: "failed_lost" });
+      expect(killed).toBe(true);
+      const [job] = await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, s.claimed.job));
+      expect(job).toMatchObject({ stage: "failed", stageEventId: `turn_failed:${s.claimed.turn}` });
+      expect(api.execs.filter((command) => command.includes(` 'reap' '${s.claimed.turn}'`)), "the agent group was reaped").toHaveLength(1);
+      const report = await audit(s);
+      expect(report.failures).toEqual([]);
+      expect(report.types["driver.finished"]).toBeUndefined();
+      expect(s.deps.tasks.starts, "a failed turn opens no PR").toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a retry past the stored deadline stops the turn stopped_deadline; it never gets a fresh deadline",
+    async () => {
+      let now = Date.now();
+      const crash = throwOnNthHit("after-driver-start", 1);
+      const s = await scenario(
+        {
+          clock: () => new Date(now),
+          crash: crash.hook,
+        },
+        { agentDelayMs: 100 },
+      );
+      const first = runTurn(s.deps, s.claimed.turn, "trn-first");
+      await expect(first).rejects.toBeInstanceOf(Crash);
+      now += 3 * 3_600_000 + 1_000;
+      expect((await untilReturns(s.deps, s.claimed.turn)).result.outcome).toBe("stopped_deadline");
+      const lines = await readStream(pg.db, `turn:${s.claimed.turn}`);
+      expect(lines.filter((l) => l.type === "control.received").map((l) => l.payload)).toEqual([{ control_id: "deadline", control: "stop" }]);
+      expect(lines.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: "deadline" } });
+      const [job] = await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, s.claimed.job));
+      expect(job?.stage).toBe("failed");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a follow exec dropped after every chunk reattaches from the head, and the stream equals the log",
+    async () => {
+      const dropping = Object.create(api) as LocalSandboxApi;
+      let drops = 0;
+      dropping.exec = async (id, command, owner, signal) => {
+        const events = await api.exec(id, command, owner, signal);
+        if (!command.includes(" 'follow' ")) return events;
+        return (async function* () {
+          for await (const event of events) {
+            yield event;
+            if (event.type === "output" && event.stream === "stdout") {
+              drops++;
+              throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+            }
+          }
+        })();
+      };
+      const s = await scenario({}, { sandboxApi: dropping as unknown as SandboxApi, agentDelayMs: 30 });
+      expect((await runTurn(s.deps, s.claimed.turn, "trn-drops")).outcome).toBe("done");
+      expect(drops).toBeGreaterThan(3);
+      expect((await audit(s)).failures).toEqual([]);
+      expect(await eventsWithoutMessageParts(s.claimed)).toEqual((await clean()).shape);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a driver start whose exec drops is retried, not taken for a turn that never started",
+    async () => {
+      const flaky = Object.create(api) as LocalSandboxApi;
+      let dropped = 0;
+      flaky.exec = async (id, command, owner, signal) => {
+        if (command.includes(" 'start' ") && dropped < 2) {
+          dropped++;
+          throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
+        }
+        return api.exec(id, command, owner, signal);
+      };
+      const s = await scenario({}, { sandboxApi: flaky as unknown as SandboxApi });
+      expect((await runTurn(s.deps, s.claimed.turn, "trn-flaky")).outcome).toBe("done");
+      expect(dropped).toBe(2);
+      expect((await audit(s)).failures).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "without a ready base snapshot the turn ends failed_start and creates nothing",
+    async () => {
+      const s = await scenario({ provisionHash: baseProvision().hash.replace(/^./, (c) => (c === "0" ? "1" : "0")) as TurnDeps["provisionHash"] });
+      const created = api.created.length;
+      expect((await runTurn(s.deps, s.claimed.turn, "trn-none")).outcome).toBe("failed_start");
+      expect(api.created.length).toBe(created);
+      const [turn] = await pg.db.select().from(schema.turns).where(eq(schema.turns.id, s.claimed.turn));
+      expect(turn).toMatchObject({ state: "failed", outcome: "failed_start" });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a revived turn whose sandbox is gone ends failed_sandbox on the first run, after one exec",
+    async () => {
+      const counting = Object.create(api) as LocalSandboxApi;
+      let execs = 0;
+      counting.exec = async (id, command, owner, signal) => {
+        execs++;
+        return api.exec(id, command, owner, signal);
+      };
+      const s = await scenario({ crash: throwOnNthHit("after-turn-started", 1).hook }, { sandboxApi: counting as unknown as SandboxApi });
+      await expect(runTurn(s.deps, s.claimed.turn, "trn-first")).rejects.toBeInstanceOf(Crash);
+      const p = await loadTurnProgress(pg.db, s.claimed.turn);
+      if (p.sandbox.state !== "attached") throw new Error("no sandbox attached");
+      await api.terminate(p.sandbox.sandboxId);
+      execs = 0;
+      expect(await runTurn(s.deps, s.claimed.turn, "trn-revived")).toEqual({ turnId: s.claimed.turn, outcome: "failed_sandbox" });
+      expect(execs, "no retry against a gone sandbox").toBe(1);
+      const [job] = await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, s.claimed.job));
+      expect(job?.stage).toBe("failed");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a sandbox that vanishes before the reap of a lost driver ends the turn failed_sandbox instead of failing every retry",
+    async () => {
+      const vanishing = Object.create(api) as LocalSandboxApi;
+      vanishing.exec = async (id, command, owner, signal) => {
+        if (command.includes(" 'reap' ")) await api.terminate(id);
+        return api.exec(id, command, owner, signal);
+      };
+      let killed = false;
+      const s = await scenario(
+        {
+          crash: (point) => {
+            if (point !== "ingest-after-commit" || killed) return;
+            killed = true;
+            const owner = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/owner.json`, "utf8")) as { pid: number };
+            process.kill(owner.pid, "SIGKILL");
+          },
+        },
+        { agentDelayMs: 50, sandboxApi: vanishing as unknown as SandboxApi },
+      );
+      const result = await runTurn(s.deps, s.claimed.turn, "trn-vanished");
+      const { pgid } = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/agent.pid`, "utf8")) as { pgid: number };
+      process.kill(-pgid, "SIGKILL");
+      expect(result).toEqual({ turnId: s.claimed.turn, outcome: "failed_sandbox" });
+    },
+    TIMEOUT,
+  );
+
+  const logOf = (s: Scenario) => `${api.root}/factory/turns/${s.claimed.turn}/events.jsonl`;
+  async function untilDriverFinished(s: Scenario) {
+    for (let i = 0; i < 400; i++) {
+      if (existsSync(logOf(s)) && readFileSync(logOf(s), "utf8").includes('"type":"driver.finished"')) return;
+      await Bun.sleep(25);
+    }
+    throw new Error("the driver did not finish");
+  }
+
+  test(
+    "a run revived past the hard deadline after its driver finished ingests the whole log and ends with the driver's outcome",
+    async () => {
+      let now = Date.now();
+      const s = await scenario({ clock: () => new Date(now), crash: throwOnNthHit("after-driver-start", 1).hook });
+      await expect(runTurn(s.deps, s.claimed.turn, "trn-first")).rejects.toBeInstanceOf(Crash);
+      await untilDriverFinished(s);
+      now += 4 * 3_600_000;
+      expect((await untilReturns(s.deps, s.claimed.turn)).result.outcome).toBe("done");
+      expect((await audit(s)).failures).toEqual([]);
+      expect(await eventsWithoutMessageParts(s.claimed)).toEqual((await clean()).shape);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a run revived past the hard deadline while its driver still runs ingests what it wrote and ends stopped_deadline with the driver gone",
+    async () => {
+      let now = Date.now();
+      const s = await scenario({ clock: () => new Date(now), crash: throwOnNthHit("after-driver-start", 1).hook }, { agentDelayMs: 2_000 });
+      await expect(runTurn(s.deps, s.claimed.turn, "trn-first")).rejects.toBeInstanceOf(Crash);
+      now += 4 * 3_600_000;
+      expect((await untilReturns(s.deps, s.claimed.turn)).result.outcome).toBe("stopped_deadline");
+      expect(await turnHead(pg.db, s.claimed.turn), "the lines written so far were ingested").toBeGreaterThan(0);
+      const { pid } = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/owner.json`, "utf8")) as { pid: number };
+      expect(() => process.kill(pid, 0), "the driver is gone").toThrow();
+      expect((await audit(s)).failures).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a run on a newer driver build installs its bundle before it starts and follows a turn an older build started",
+    async () => {
+      const s = await scenario({ crash: throwOnNthHit("after-driver-start", 1).hook }, { agentDelayMs: 20 });
+      await expect(runTurn(s.deps, s.claimed.turn, "trn-old-build")).rejects.toBeInstanceOf(Crash);
+      const newer = { ...s.deps, crash: noCrash, driver: { ...s.deps.driver, bundle: { ...bundle, sha12: "feedfacecafe" } } };
+      expect((await runTurn(newer, s.claimed.turn, "trn-new-build")).outcome).toBe("done");
+      expect(existsSync(`${api.root}/factory/driver/feedfacecafe/driver.mjs`)).toBe(true);
+      expect((await audit(s)).failures).toEqual([]);
+      expect(spawns(s), "one agent spawned").toBe(1);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a stored task too long to start ends the turn failed_start instead of leaving it pending",
+    async () => {
+      const s = await scenario();
+      const job = s.claimed.job;
+      const turn = turnIdOf(job, s.claimed.attempt, 2);
+      await pg.db.transaction((tx) =>
+        append(tx, `attempt:${job}#1`, [{ type: turnRequested, source: "test", payload: { turn_id: turn, n: 2, kind: "start", prompt: "x".repeat(16_000), model: null }, idempotencyKey: `turn-requested:${turn}` }]),
+      );
+      expect(await runTurn(s.deps, turn, "trn-long")).toEqual({ turnId: turn, outcome: "failed_start" });
+    },
+    TIMEOUT,
+  );
+});

@@ -16,7 +16,21 @@ import {
   toolStarted,
 } from "./agent";
 import type { EventSpec } from "./define";
-import { attemptStarted, deliveryRecorded, jobClaimed, jobStageChanged } from "./factory";
+import {
+  attemptStarted,
+  deliveryRecorded,
+  jobClaimed,
+  jobStageChanged,
+  jobStageRefused,
+  prDispatched,
+  sandboxAttached,
+  sandboxReserved,
+  turnDispatched,
+  turnEnded,
+  turnRequested,
+  turnStarted,
+  workspacePrepared,
+} from "./factory";
 
 export const LINE_SPECS = [
   sessionReady,
@@ -36,7 +50,21 @@ export const LINE_SPECS = [
 
 export const TURN_SPECS = [...LINE_SPECS, lineRejected] as const;
 
-export const FACTORY_SPECS = [jobClaimed, jobStageChanged, attemptStarted, deliveryRecorded] as const;
+export const FACTORY_SPECS = [
+  jobClaimed,
+  jobStageChanged,
+  jobStageRefused,
+  attemptStarted,
+  deliveryRecorded,
+  turnRequested,
+  turnDispatched,
+  sandboxReserved,
+  sandboxAttached,
+  workspacePrepared,
+  turnStarted,
+  turnEnded,
+  prDispatched,
+] as const;
 
 export const EVENT_SPECS = [...TURN_SPECS, ...FACTORY_SPECS] as const;
 

@@ -43,6 +43,20 @@ export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cau
 
 export const canTransition = (from: Stage, to: Stage, cause: Cause) => STAGE_TRANSITIONS[from][cause]?.includes(to) ?? false;
 
+export const reportMoveId = (turn: string, seq: number) => `report:${turn}:${seq}`;
+
+function reportPlace(eventId: string | null): { turn: string; seq: number } | null {
+  const match = eventId === null ? null : /^report:(.+):(\d+)$/.exec(eventId);
+  return match ? { turn: match[1]!, seq: Number(match[2]) } : null;
+}
+
+function isStale(row: StageRow, move: StageMove): boolean {
+  const last = reportPlace(row.stageEventId);
+  const next = reportPlace(move.eventId);
+  if (last && next && last.turn === next.turn) return next.seq < last.seq;
+  return row.stageAt !== null && move.at < row.stageAt;
+}
+
 export type StageRow = { key: string; stage: Stage; stageAt: Date | null; attempt: number; stageEventId: string | null };
 export type StageMove = { stage: Stage; at: Date; eventId: string; branch?: string };
 
@@ -58,7 +72,7 @@ export type StageVerdict =
 export function decideStage(row: StageRow, move: StageMove): StageVerdict {
   const cause = causeOf(move.eventId);
   if (row.stageEventId === move.eventId) return { outcome: "skip", cause, reason: "already applied" };
-  if (row.stageAt && move.at < row.stageAt) return { outcome: "skip", cause, reason: "stale" };
+  if (isStale(row, move)) return { outcome: "skip", cause, reason: "stale" };
   if (move.branch && move.branch !== attemptBranch(row.key, row.attempt)) return { outcome: "skip", cause, reason: "earlier attempt" };
   if (!canTransition(row.stage, move.stage, cause)) {
     return { outcome: "refuse", cause, reason: `${row.stage} -> ${move.stage} (${cause}) is not in STAGE_TRANSITIONS` };

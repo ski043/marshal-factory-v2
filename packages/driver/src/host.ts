@@ -7,6 +7,7 @@ import {
   type BundlePaths,
   type ControlMessage,
   driverCommand,
+  DRIVER_PROTOCOL,
   FACTORY_ROOT,
   FOLLOW_EXIT,
   FOLLOW_SEGMENT_MS,
@@ -20,10 +21,17 @@ import {
   turnsDir,
 } from "./protocol";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 
 export type { ControlMessage, ReapResult, StartResult };
+export type HostStart = StartResult | { kind: "gone" };
 export { DRIVER_PROTOCOL, FOLLOW_SEGMENT_MS } from "./protocol";
 export type TurnInputFields = Omit<TurnInput, "protocol">;
+
+export function turnInputIssue(fields: TurnInputFields): string | null {
+  const parsed = TurnInput.safeParse({ protocol: DRIVER_PROTOCOL, ...fields });
+  return parsed.success ? null : z.prettifyError(parsed.error);
+}
 
 export interface DriverBundle {
   sha12: string;
@@ -63,11 +71,13 @@ export interface DriverHost {
   install(): Promise<void>;
   putInput(turn: TurnId, input: TurnInputFields): Promise<void>;
   /** Idempotent: one driver per turn, ever. */
-  start(turn: TurnId): Promise<StartResult>;
+  start(turn: TurnId): Promise<HostStart>;
   /** Calls `onLine` for each complete line after seq `after`, in order. */
   follow(turn: TurnId, after: number, onLine: (line: string) => void, opts?: FollowOptions): Promise<FollowEnd>;
   control(turn: TurnId, message: ControlMessage): Promise<void>;
   reap(turn: TurnId): Promise<ReapResult>;
+  /** The whole log, through the file API: buffered exec keeps only 256 KiB. */
+  readLog(turn: TurnId): Promise<string>;
   changes(): Promise<never>;
 }
 
@@ -81,6 +91,11 @@ const EXIT_TO_END = new Map<number, PlainEnd | "protocol_mismatch">([
 ]);
 
 const nonce = () => randomBytes(6).toString("hex");
+
+export const isGone = (error: unknown) => {
+  const status = statusOf(error);
+  return status === 404 || status === 410;
+};
 
 export interface DriverHostOptions {
   bundle?: DriverBundle;
@@ -102,21 +117,33 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
     return draft;
   }
 
+  async function install() {
+    const b = paths();
+    const present = await sandboxes.exec(sandboxId, `test -s ${q(b.driver)} && test -s ${q(b.reportMcp)}`);
+    if (present.exitCode === 0) return;
+    await sh(`install -d -m 0755 ${q(b.dir)} ${q(turnsDir(root))}`);
+    const driver = await upload(b.driver, bundle().driver);
+    const reportMcp = await upload(b.reportMcp, bundle().reportMcp);
+    await sh(`chmod 0644 ${q(driver)} ${q(reportMcp)} && mv -f ${q(reportMcp)} ${q(b.reportMcp)} && mv -f ${q(driver)} ${q(b.driver)}`);
+  }
+
+  let installed: Promise<void> | undefined;
+  async function invoke(...args: (string | number)[]) {
+    installed ??= install().catch((error: unknown) => {
+      installed = undefined;
+      throw error;
+    });
+    await installed;
+    return driverCommand(paths(), ...args);
+  }
+
   async function lastJsonLine<T>(command: string, schema: { parse(v: unknown): T }): Promise<T> {
     const out = await sh(command);
     return schema.parse(JSON.parse(out.trim().split("\n").at(-1) ?? ""));
   }
 
   return {
-    async install() {
-      const b = paths();
-      const present = await sandboxes.exec(sandboxId, `test -s ${q(b.driver)} && test -s ${q(b.reportMcp)}`);
-      if (present.exitCode === 0) return;
-      await sh(`install -d -m 0755 ${q(b.dir)} ${q(turnsDir(root))}`);
-      const driver = await upload(b.driver, bundle().driver);
-      const reportMcp = await upload(b.reportMcp, bundle().reportMcp);
-      await sh(`chmod 0644 ${q(driver)} ${q(reportMcp)} && mv -f ${q(reportMcp)} ${q(b.reportMcp)} && mv -f ${q(driver)} ${q(b.driver)}`);
-    },
+    install,
 
     async putInput(turn, fields) {
       const t = turnPaths(root, turn);
@@ -128,8 +155,9 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
 
     async start(turn) {
       try {
-        return await lastJsonLine(`${opts.record ? "FACTORY_ACP_RECORD=1 " : ""}${driverCommand(paths(), "start", turn)}`, StartResultSchema);
+        return await lastJsonLine(`${opts.record ? "FACTORY_ACP_RECORD=1 " : ""}${await invoke("start", turn)}`, StartResultSchema);
       } catch (error) {
+        if (isGone(error)) return { kind: "gone" };
         return { kind: "start_failed", detail: String((error as Error).message).slice(0, 4_000) };
       }
     },
@@ -138,7 +166,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
       let partial = "";
       let stderr = "";
       try {
-        const code = await sandboxes.execStream(sandboxId, driverCommand(paths(), "follow", turn, "--after", after, "--max-ms", maxMs), {
+        const code = await sandboxes.execStream(sandboxId, await invoke("follow", turn, "--after", after, "--max-ms", maxMs), {
           timeoutMs: maxMs + 60_000,
           ...(signal ? { signal } : {}),
           onData(stream, data) {
@@ -156,8 +184,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
         if (end) return end;
         return { kind: "dropped", error: new Error(`follow exited ${code}: ${stderr}`) };
       } catch (error) {
-        const status = statusOf(error);
-        return status === 404 || status === 410 ? { kind: "gone" } : { kind: "dropped", error };
+        return isGone(error) ? { kind: "gone" } : { kind: "dropped", error };
       }
     },
 
@@ -169,7 +196,11 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
     },
 
     async reap(turn) {
-      return lastJsonLine(driverCommand(paths(), "reap", turn), ReapResultSchema);
+      return lastJsonLine(await invoke("reap", turn), ReapResultSchema);
+    },
+
+    async readLog(turn) {
+      return new TextDecoder().decode(await sandboxes.readFile(sandboxId, turnPaths(root, turn).log));
     },
 
     async changes() {

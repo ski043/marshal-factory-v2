@@ -1,8 +1,8 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { Cause, JobId, RepoFullName, Stage } from "@factory/core";
+import { Cause, JobId, RepoFullName, SandboxId, SnapshotId, Stage, TURN_KINDS, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
-import { ID_MAX } from "./limits";
+import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
 
 const name = z.string().min(1).max(100);
 const id = z.string().min(1).max(ID_MAX);
@@ -23,6 +23,13 @@ export const jobStageChanged = defineEvent(
   z.strictObject({ from: Stage, to: Stage, cause: Cause, move_id: id, at: z.iso.datetime({ offset: true }) }),
 );
 
+export const jobStageRefused = defineEvent(
+  "job",
+  "job.stage_refused",
+  1,
+  z.strictObject({ from: Stage, to: Stage, cause: Cause, move_id: id, reason: z.string().max(TITLE_MAX) }),
+);
+
 /** An attempt at a job starts. Its stream, `attempt:<job>#<n>`, names the attempt. */
 export const attemptStarted = defineEvent("attempt", "attempt.started", 1, z.strictObject({}));
 
@@ -32,4 +39,52 @@ export const deliveryRecorded = defineEvent(
   "delivery.recorded",
   1,
   z.strictObject({ event: name, verdict: z.string().min(1).max(200), job: JobId.optional() }),
+);
+
+const sha = z.string().regex(/^[0-9a-f]{40}$/, "expected a 40-character commit sha");
+const sandboxName = z.string().min(1).max(64);
+const runId = id;
+const count = z.number().int().nonnegative();
+
+export const TASK_MAX = TEXT_MAX - Math.max(...TURN_KINDS.map((kind) => turnPrompt(kind, "").length));
+
+export const turnRequested = defineEvent(
+  "attempt",
+  "turn.requested",
+  1,
+  z.strictObject({ turn_id: TurnId, n: z.number().int().positive(), kind: TurnKind, prompt: z.string().min(1).max(TEXT_MAX), model: id.nullable() }),
+);
+
+export const turnDispatched = defineEvent("attempt", "turn.dispatched", 1, z.strictObject({ turn_id: TurnId, generation: z.number().int().positive(), run_id: runId }));
+
+export const sandboxReserved = defineEvent("attempt", "sandbox.reserved", 1, z.strictObject({ name: sandboxName }));
+
+export const sandboxAttached = defineEvent("attempt", "sandbox.attached", 1, z.strictObject({ name: sandboxName, sandbox_id: SandboxId, snapshot_id: SnapshotId }));
+
+export const workspacePrepared = defineEvent(
+  "attempt",
+  "workspace.prepared",
+  1,
+  z.strictObject({ path: z.string().min(1).max(300), base_sha: sha, mode: z.enum(["scratch", "clone"]) }),
+);
+
+export const turnStarted = defineEvent(
+  "attempt",
+  "turn.started",
+  1,
+  z.strictObject({ turn_id: TurnId, run_id: runId, sandbox_id: SandboxId, deadline: z.iso.datetime({ offset: true }) }),
+);
+
+export const turnEnded = defineEvent(
+  "attempt",
+  "turn.ended",
+  1,
+  z.strictObject({ turn_id: TurnId, outcome: TurnOutcome, last_seq: count, cost_usd: z.number().nonnegative().nullable() }),
+);
+
+export const prDispatched = defineEvent(
+  "attempt",
+  "pr.dispatched",
+  1,
+  z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId }),
 );

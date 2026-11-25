@@ -71,3 +71,8 @@ export async function readJob(db: Queryable, job: JobId, after: JobCursor = JOB_
     .orderBy(asc(events.tx), asc(events.seq))
     .limit(limit);
 }
+
+export async function streamHead(db: Queryable, stream: string): Promise<number> {
+  const [row] = await db.select({ head: sql<number>`coalesce(max(${events.streamVersion}), 0)::int` }).from(events).where(eq(events.stream, stream));
+  return row?.head ?? 0;
+}

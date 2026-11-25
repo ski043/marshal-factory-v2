@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canTransition, CAUSES, causeOf, decideStage, FACTORY_CAUSES, factoryEventId, type Cause, type Stage, STAGES } from "./stages";
+import { canTransition, CAUSES, causeOf, decideStage, FACTORY_CAUSES, factoryEventId, reportMoveId, type Cause, type Stage, STAGES } from "./stages";
 
 const WORKING: Stage[] = ["queued", "triage", "investigating", "implementing", "verifying"];
 
@@ -106,6 +106,13 @@ describe("decideStage", () => {
     expect(move({ eventId: "e-1" })).toEqual({ outcome: "skip", cause: "report", reason: "already applied" });
     expect(move({ at: new Date(500) })).toEqual({ outcome: "skip", cause: "report", reason: "stale" });
     expect(move({ branch: "factory/FAC-7" })).toEqual({ outcome: "skip", cause: "report", reason: "earlier attempt" });
+  });
+
+  test("reports of one turn are ordered by their line's seq, not by the time their transaction started", () => {
+    const after20 = { ...row, stageEventId: reportMoveId("turn_a", 20), stageAt: new Date(2_000) };
+    expect(decideStage(after20, { stage: "verifying", at: new Date(1_000), eventId: reportMoveId("turn_a", 21) })).toEqual({ outcome: "apply", cause: "report" });
+    expect(decideStage(after20, { stage: "verifying", at: new Date(3_000), eventId: reportMoveId("turn_a", 19) })).toEqual({ outcome: "skip", cause: "report", reason: "stale" });
+    expect(decideStage(after20, { stage: "verifying", at: new Date(1_000), eventId: reportMoveId("turn_b", 1) })).toEqual({ outcome: "skip", cause: "report", reason: "stale" });
   });
 
   test("only the factory marks a job merged", () => {

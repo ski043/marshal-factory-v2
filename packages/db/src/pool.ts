@@ -14,8 +14,10 @@ export interface Database {
   end(): Promise<void>;
 }
 
+const XMIN_GATE_HOLD_MAX_MS = 30_000;
+
 export function createDatabase(connectionString: string, max = 5): Database {
-  const pool = new pg.Pool({ connectionString, max, connectionTimeoutMillis: 10_000 });
+  const pool = new pg.Pool({ connectionString, max, connectionTimeoutMillis: 10_000, idle_in_transaction_session_timeout: XMIN_GATE_HOLD_MAX_MS });
   pool.on("error", (error) => console.error(JSON.stringify({ level: "warn", msg: "idle database connection failed", error: error.message })));
   return { db: drizzle({ client: pool, schema }), pool, end: () => pool.end() };
 }
