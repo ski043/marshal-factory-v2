@@ -3,6 +3,7 @@ import { createDatabase, type Database, schema } from "@factory/db";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { type Auth, authConfig, type AuthConfig, authorizeOwner, createAuth, deniedPath } from "./auth";
+import { HUBOT, OCTOCAT, signIn } from "./test-sign-in";
 
 const BASE = "http://factory.test";
 const CONFIG: AuthConfig = {
@@ -11,51 +12,6 @@ const CONFIG: AuthConfig = {
   github: { clientId: "dummy-client-id", clientSecret: "dummy-client-secret" },
   ownerLogin: "Octocat",
 };
-
-type GitHubProfile = { id: number; login: string; name: string; email: string; avatar_url: string };
-const OCTOCAT: GitHubProfile = { id: 583231, login: "octocat", name: "The Octocat", email: "octocat@example.com", avatar_url: "https://avatars.example/octocat" };
-const HUBOT: GitHubProfile = { id: 480938, login: "hubot", name: "Hubot", email: "hubot@example.com", avatar_url: "https://avatars.example/hubot" };
-
-function fakeGitHub(profile: GitHubProfile) {
-  const realFetch = globalThis.fetch;
-  const routes: Record<string, () => unknown> = {
-    "https://github.com/login/oauth/access_token": () => ({ access_token: `token-${profile.id}`, token_type: "bearer", scope: "read:user,user:email" }),
-    "https://api.github.com/user": () => profile,
-    "https://api.github.com/user/emails": () => [{ email: profile.email, primary: true, verified: true }],
-  };
-  globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = input instanceof Request ? input.url : input.toString();
-    const route = routes[url.split("?")[0] ?? ""];
-    if (!route) return realFetch(input, init);
-    return Response.json(route());
-  }, realFetch);
-  return () => {
-    globalThis.fetch = realFetch;
-  };
-}
-
-const cookiesOf = (response: Response) => response.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
-
-async function signIn(auth: Auth, profile: GitHubProfile, base = BASE) {
-  const restore = fakeGitHub(profile);
-  try {
-    const start = await auth.handler(
-      new Request(`${base}/api/auth/sign-in/social`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: base },
-        body: JSON.stringify({ provider: "github", callbackURL: "/" }),
-      }),
-    );
-    const { url } = (await start.json()) as { url: string };
-    const state = new URL(url).searchParams.get("state") ?? "";
-    const callback = await auth.handler(
-      new Request(`${base}/api/auth/callback/github?code=code-${profile.id}&state=${encodeURIComponent(state)}`, { headers: { cookie: cookiesOf(start) } }),
-    );
-    return { authorizeUrl: new URL(url), callback, cookie: cookiesOf(callback) };
-  } finally {
-    restore();
-  }
-}
 
 const CUSTOM_URL = "https://factory.example";
 const RENDER_URL = "https://factory-web.onrender.com";

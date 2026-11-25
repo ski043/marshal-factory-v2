@@ -1,15 +1,20 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { auth, deniedPath } from "./auth";
+import { auth, deniedPath, type OwnerCheck } from "./auth";
 
 const PUBLIC_PATHS = [/^\/sign-in(\/|$)/, /^\/api\/auth\//, /^\/api\/health$/];
 
 export const isPublicPath = (pathname: string) => PUBLIC_PATHS.some((path) => path.test(pathname));
 
+export function denied(url: URL, check: Exclude<OwnerCheck, { kind: "owner" }>): Response {
+  if (url.pathname.startsWith("/api/")) return new NextResponse("Sign in as the owner.", { status: 401 });
+  return NextResponse.redirect(new URL(deniedPath(check), url));
+}
+
 export async function proxy(request: NextRequest) {
   if (isPublicPath(request.nextUrl.pathname)) return NextResponse.next();
   const check = await auth().enforceOwner(request.headers);
   if (check.kind === "owner") return NextResponse.next();
-  return NextResponse.redirect(new URL(deniedPath(check), request.url));
+  return denied(request.nextUrl, check);
 }
 
 export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };

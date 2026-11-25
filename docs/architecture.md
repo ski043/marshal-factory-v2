@@ -228,7 +228,8 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 
 - A notify only wakes readers. Each reader reads from its own cursor, and readers also poll every 5 s, so a missed notify costs latency, never an event.
 - Phase 1 has no live delta channel (operator decision, 2026-11-24): the driver coalesces message text into stored parts of about 1 s, so every line is durable. A `live` channel can be added later as an extra, unstored line kind.
-- On connect, SSE resumes from `Last-Event-ID`.
+- On connect, SSE resumes from `Last-Event-ID`, or from `?after=` when the browser opens a fresh stream. A wake whose read comes back empty reads again at 250, 500 and 1 000 ms, because `readJob` withholds rows while an older transaction is open.
+- The stream is behind the owner gate. A signed-out API request gets a 401, not a redirect, because `EventSource` cannot follow one to the sign-in page.
 - **Key Value** keeps the jobs that need shared, expiring state: takeover leases, per-job locks and rate limits.
 
 ## 8. Credentials
@@ -351,7 +352,7 @@ envVarGroups:
         sync: false
 ```
 
-A Blueprint gives the Workflow service a slug with a random suffix (the first deploy got `factory-workflows-6r0b`), so task names are `<slug>/<task>` and the web service reads the slug from the Render API at boot, never from a hardcoded name.
+A Blueprint gives the Workflow service a slug with a random suffix (the first deploy got `factory-workflows-6r0b`), so task names are `<slug>/<task>` and the web service reads the slug from the Render API on its first task start (`workflowSlug` in `@factory/sandbox`), never from a hardcoded name.
 
 The Blueprint sets no public URL either. Sign-in takes its base URL from `BETTER_AUTH_URL` when it is set (local dev, a custom domain) and otherwise from `RENDER_EXTERNAL_URL`, which Render sets on every web service. GitHub sends the OAuth callback to `<base URL>/api/auth/callback/github`, so each deploy's GitHub OAuth app names its own URL.
 

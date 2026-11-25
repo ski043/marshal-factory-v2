@@ -2,3 +2,4 @@ export { SANDBOX_STATUSES, type SandboxApi, type SandboxStatus, statusOf } from 
 export * from "./client";
 export * from "./render";
 export * from "./base-snapshot";
+export * from "./workflows";

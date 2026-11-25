@@ -1,0 +1,96 @@
+import { attemptBranch, RepoFullName } from "@factory/core";
+import { EVENT_SPECS, parseLine } from "@factory/events";
+import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { sql } from "drizzle-orm";
+import { readJobFeed } from "./feed";
+import { listJobs } from "./job-list";
+import { claimJob, jobKeyOf } from "./jobs";
+import { migrate } from "./migrate";
+import { createDatabase, type Database } from "./pool";
+import { readJob } from "./read";
+import { moveStage } from "./stage";
+import { appendTurnLines } from "./turn-log";
+import { loadTurnProgress, recordTurnFact } from "./turns";
+
+const FIXTURE = fileURLToPath(new URL("../../testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
+const TURN_LINES = readFileSync(FIXTURE, "utf8").trim().split("\n").map(parseLine);
+const repo = RepoFullName.parse("acme/web");
+
+describeDb("the job feed on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 4);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  async function recordedTurn() {
+    const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_reserved", name: "fx-test" });
+    await pg.db.transaction(async (tx) => {
+      await appendTurnLines(tx, { job: c.job, turn: c.turn }, TURN_LINES);
+      await moveStage(tx, c.job, { stage: "implementing", at: new Date(Date.now() + 1_000), eventId: `report:${c.turn}:9`, branch: attemptBranch(jobKeyOf(c.job), c.attempt) });
+    });
+    return c;
+  }
+
+  test("every stored row comes back once, in order, parsed against its spec, internal facts included", async () => {
+    const c = await recordedTurn();
+    const rows = await readJob(pg.db, c.job, undefined, 1_000);
+    const { events, cursor } = await readJobFeed(pg.db, c.job);
+    expect(events.map((e) => e.event.type)).toEqual(rows.map((r) => r.type) as never);
+    expect(events.map((e) => e.event.type)).toContain("sandbox.reserved");
+    expect(cursor).toEqual({ tx: rows.at(-1)!.tx, seq: rows.at(-1)!.seq });
+    for (const e of events) {
+      const spec = EVENT_SPECS.find((s) => s.type === e.event.type)!;
+      expect(spec.payload.parse(e.event.payload), e.event.type).toEqual(e.event.payload as never);
+    }
+    const turnRows = events.filter((e) => e.stream === "turn");
+    expect(turnRows.map((e) => e.streamVersion)).toEqual(TURN_LINES.map((l) => l.seq));
+    const jobOrAttemptLevel = new Set(["job.claimed", "attempt.started", "sandbox.reserved", "job.stage_changed"]);
+    for (const e of events) expect(e.turn, e.event.type).toBe(jobOrAttemptLevel.has(e.event.type) ? null : c.turn);
+  });
+
+  test("pages resume after their cursor with nothing twice and nothing skipped", async () => {
+    const c = await recordedTurn();
+    const all = (await readJobFeed(pg.db, c.job)).events.map((e) => e.cursor);
+    const seen: string[] = [];
+    let page = await readJobFeed(pg.db, c.job, undefined, 7);
+    while (page.events.length > 0) {
+      seen.push(...page.events.map((e) => e.cursor));
+      page = await readJobFeed(pg.db, c.job, page.cursor, 7);
+    }
+    expect(seen).toEqual(all);
+    expect(all.length).toBeGreaterThan(20);
+  });
+
+  test("a row whose type this build has no spec for fails loudly instead of vanishing from the timeline", async () => {
+    const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo, claimedBy: "owner" });
+    await pg.db.execute(sql`insert into events (stream, stream_version, job, type, version, source, payload) values (${`job:${c.job}`}, 2, ${c.job}, 'job.renamed', 1, 'test', '{}')`);
+    expect(readJobFeed(pg.db, c.job)).rejects.toThrow("job.renamed");
+  });
+
+  test("listJobs: newest first, with the stage, the last event's time and the cost so far", async () => {
+    const older = await recordedTurn();
+    const newer = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Second job\nwith detail", repo, claimedBy: "owner" });
+    const listed = await listJobs(pg.db);
+    const ids = listed.map((j) => j.id);
+    expect(ids.indexOf(newer.job)).toBeLessThan(ids.indexOf(older.job));
+    const [o, n] = [listed.find((j) => j.id === older.job)!, listed.find((j) => j.id === newer.job)!];
+    expect(n).toMatchObject({ title: "Second job", stage: "queued", costUsd: null });
+    expect(o.stage).toBe("implementing");
+    expect(o.costUsd).toBeGreaterThan(0);
+    const olderRows = await readJob(pg.db, older.job, undefined, 1_000);
+    expect(o.lastActivityAt).toEqual(olderRows.at(-1)!.createdAt);
+    expect(o.claimedAt).toEqual(olderRows[0]!.createdAt);
+  });
+});

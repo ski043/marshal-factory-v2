@@ -1,6 +1,9 @@
+import { RepoFullName, type TaskStarter } from "@factory/core";
 import { createDatabase, type Database } from "@factory/db";
+import { renderTasks, workflowSlug } from "@factory/sandbox";
 import { Redis } from "ioredis";
 import type pg from "pg";
+import { createHub, type JobHub } from "./live/hub";
 
 /** Below checkHealth's outer deadline, so the driver retires a stalled connection before the probe gives up on it. */
 export const DRIVER_TIMEOUT_MS = 1_500;
@@ -8,7 +11,7 @@ export const DRIVER_TIMEOUT_MS = 1_500;
 let database: Database | undefined;
 let kv: Redis | undefined;
 
-function env(name: "DATABASE_URL" | "KV_URL"): string {
+function env(name: "DATABASE_URL" | "KV_URL" | "RENDER_API_KEY" | "FACTORY_DEMO_REPO"): string {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is not set`);
   return value;
@@ -18,6 +21,27 @@ export function db(): Database {
   database ??= createDatabase(env("DATABASE_URL"));
   return database;
 }
+
+// Next can load this module more than once per process; the LISTEN connection must stay one per process.
+const shared = globalThis as typeof globalThis & { factoryHub?: JobHub };
+
+export function hub(): JobHub {
+  shared.factoryHub ??= createHub(env("DATABASE_URL"));
+  return shared.factoryHub;
+}
+
+let starter: Promise<TaskStarter> | undefined;
+
+export function tasks(): Promise<TaskStarter> {
+  const apiKey = env("RENDER_API_KEY");
+  starter ??= workflowSlug(apiKey, process.env).then((slug) => renderTasks(apiKey, slug));
+  starter.catch(() => {
+    starter = undefined;
+  });
+  return starter;
+}
+
+export const demoRepo = () => RepoFullName.parse(env("FACTORY_DEMO_REPO"));
 
 export function keyValue(): Redis {
   kv ??= createKeyValue(env("KV_URL"));

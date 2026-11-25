@@ -1303,7 +1303,47 @@ Guard breaks for the review round of 2026-11-24 (each reverted at once):
 - With `loadTurnProgress` outside the repeatable-read transaction, the concurrent-follower test sees head 3 with `finished` null.
 - With `JobDraft` bounded by `TEXT_MAX`, the claim test claims a task too long to start. Without `turnInputIssue` in `start_turn`, the stored-long-task test throws a `ZodError`.
 
-Deviations from `docs/architecture.md` to reconcile there in the unit that builds them. Step 4 reconciled §3 (packages), §5.2 (the driver half of step 4 and the paragraph after it), §6.1, §6.2 and §7 (no live channel). Step 5 reconciled §1, §4 (`turns` has no log offset), §5.1 (`claimJob`, `attachSandbox` and `prepareWorkspace` are functions; `reviveTurn` and the ops tasks are added) and §5.2 (the step loop). The list as it stood:
+### Step 6 (dashboard form and live timeline)
+
+Acceptance source for every row: the step 6 owner, checked by the unit's tests (`packages/core/src/cursor.test.ts`, `packages/db/src/feed.test.ts`, `apps/web/src/live/{stream,timeline}.test.ts`, `apps/web/src/jobs/start-job.test.ts`, `apps/web/src/proxy.test.ts`, `tests/lint-boundary.test.ts`) and the live checks of 2026-11-24 below. Each row keeps §5: a notify carries only the job id, every reader reads from its own cursor, and every rendered row folds from stored events.
+
+| Contract | Built | Why |
+|---|---|---|
+| `app/jobs/new/page.tsx` and `app/jobs/actions.ts` | The form is on `/` (`app/(dashboard)/page.tsx`, `new-job-form.tsx`). The actions live in `src/jobs/actions.ts`, and `startJob` in `src/jobs/start-job.ts` | The operator's brief puts the form on the job list. The `(dashboard)` route group shares the header and the owner gate, and it owns the `/jobs` segment, so the actions sit outside `app/` |
+| `createJob` calls `dispatchTurn` | `startJob` calls `claimJob`, then `reviveTurn`, which starts a run only when none is alive. A failed start is logged, and the page offers Resume | A second submit of the same form then starts nothing. Render's 24 h dedupe would cover it, but the local Workflows dev server does not dedupe, and a form resubmitted after 24 h would start a second generation-1 run |
+| The task is bounded by `TEXT_MAX` | `NewJobForm` caps the trimmed task at `TASK_MAX`, which `claimJob` enforces since the step 5 review | An over-long task gets a form message, not a `ZodError` 500 |
+| `FeedEvent.seq: number \| null`; `readJobFeed` returns `cursor: string` | `FeedEvent.streamVersion` on every event; `FeedPage.cursor` is a `JobCursor`. `JobCursor`, `JOB_START`, `formatCursor`, `parseCursor` and `isAfter` move from `db/read.ts` to `core/cursor.ts` | The browser compares cursors as integers and cannot import `packages/db` |
+| `foldTimeline(items, event)` | `foldFeed(view: JobView, events)`. `JobView` carries the header (title, repo, prompt, stage, turns with state, outcome and cost) and the items; the fold drops an event at or before `view.cursor` | The header is live too, the browser folds one batch per animation frame, and the dedupe is tested where it lives |
+| `TimelineItem` | Adds `queued` (from `job.claimed`); `turn` has a `mark` (`requested`, `started`, `resumed` for generation > 1, `ended`); `pr` carries the request. `job.stage_changed` with cause `report` moves the header but adds no row, because the report card is that row. `permission.decided` adds a row only on deny | Each row maps to one stored event; the duplicate stage row read as noise in the live check |
+| SSE auth: no session → redirect to sign-in | The proxy and the route answer an API path with 401; pages still redirect | `EventSource` can't follow a redirect to an HTML page. A 401 ends the stream cleanly |
+| Re-reads "at 250, 500 and 1 000 ms" | Absolute times after the wake: gaps of 250, 250 and 500 ms | As written |
+| `JobHub` | Adds `close()` | Tests and shutdown |
+| The Render adapter lives in each app's `services.ts` | `workflowSlug` and `renderTasks` live in `@factory/sandbox` (`src/workflows.ts`); the web resolves the slug on its first task start, not at boot | One status map for both apps |
+| Resume shown at render | Also re-checked every 15 s by the `canResume` action while the turn is open | A run that dies while the page is open shows Resume without a reload |
+| Dev-only console line for `receive − createdAt` | Every build keeps `window.__factoryFeedLag` (hand-to-React time minus `created_at`, per event); dev builds also log it | The operator can read the numbers on production |
+| `eslint.config.js`: web may not import `append` | It may not import `append`, `appendTurnLines`, `recordTurnFact` or `moveStage`. A local rule, `factory/actions-require-owner`, makes the first statement of every exported function in a `"use server"` module `await requireOwner()` (the sign-in action is exempt) | The action gate is enforced by the build. A request-level test would need module mocks that leak across bun's single test process |
+| Stop | Not built | Phase 1 has no path from the web to a sandbox control; `host.control` is Workflow-side only |
+| — | `revivalDecision(db, tasks, turn)` in `db/dispatch.ts` returns the decision `reviveTurn` acts on | The page needs the decision without the dispatch |
+| — | `apps/workflows/src/dev/local.ts`: `render workflows dev -- bun apps/workflows/src/dev/local.ts` runs the real `runTurn` on a local database, with `LocalSandboxApi` and the recorded ACP fixture | The live check drives the dashboard end to end on a laptop; the web reaches it through the Render SDK with `RENDER_USE_LOCAL_DEV=true` |
+
+Guard breaks run once for this unit (each reverted at once):
+
+- Ignoring `Last-Event-ID` fails the reconnect test (40 cursors expected, duplicates received) and the malformed-cursor test.
+- Without the re-reads after an empty wake, the xmin test times out: the event waits for the 5 s poll.
+- Without the owner check in the route, the signed-out and refused-session tests get 200.
+- Without the cursor check in `foldFeed`, a replayed message part doubles the text.
+- Removing one `case` from the fold's switch fails `tsc` (`not assignable to type 'never'`).
+- Claiming from a fresh id instead of `submissionId` fails both double-submit tests.
+- Dropping `await requireOwner()` from `canResume` fails `bun run lint`.
+
+**Live checks, 2026-11-24.**
+
+- Production (`factory-web` and `factory-workflows` deployed from this branch): signed out, `/` and `/jobs/<id>` redirect 307 to `/sign-in`, the stream gets 401 with or without `?after=` and with a forged session cookie, and a server-action POST redirects 307. `workflowSlug` resolves `factory-workflows-6r0b` from the Render API. The signed-in flow on production is the operator's check.
+- Local, end to end (Chrome through Playwright, `next start`, local Postgres 17, `render workflows dev` with the local service, fixture delay 700 ms): submit, land on the job page in 285 ms, first tool row 9.6 s after submit, two reloads mid-turn, a 4 s network cut under the open stream (Reconnecting shown, Live again 79 ms after the network returned). The final page held 14 rows from 42 events; the database held 42 events for the job; every row key is a stored cursor and none repeats; the 27 events received after the last reload had no duplicate cursor.
+- Feed latency (hand-to-React time minus `created_at`), 25 live events after the last reload: p50 23 ms, p95 33 ms. It counts the commit, the NOTIFY, one `readJob` round trip, the SSE write and up to one animation frame of batching (16.7 ms), which is the largest part. It does not count the ingester's batching (up to 250 ms or 50 lines) before the transaction opens, because `created_at` is the transaction's start. The two events committed during the cut arrived 2.1 and 2.7 s late, which is the cut.
+- Submit to first agent event, locally: the claim and dispatch took 184 ms and `turn.started` came at 445 ms; `session.ready` at 6.0 s and the first `tool.started` at 9.4 s are the fixture's replay delay (700 ms per recorded frame), not the factory. On production, sandbox create from the snapshot and Claude Code's boot bound it; unmeasured here.
+
+Deviations from `docs/architecture.md` to reconcile there in the unit that builds them. Step 4 reconciled §3 (packages), §5.2 (the driver half of step 4 and the paragraph after it), §6.1, §6.2 and §7 (no live channel). Step 5 reconciled §1, §4 (`turns` has no log offset), §5.1 (`claimJob`, `attachSandbox` and `prepareWorkspace` are functions; `reviveTurn` and the ops tasks are added) and §5.2 (the step loop). Step 6 reconciled §7 (the hub, the re-reads and the 401) and §10 (the web resolves the slug on its first task start). The list as it stood:
 
 - §1 and §5.2: the driver is detached, and the held exec is a pure viewer in 10-minute segments (`start` and `follow` replace `turn --from`).
 - §4: there is no `turns.log_offset`. The cursor is the turn stream head.

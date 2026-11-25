@@ -1,4 +1,4 @@
-import { decideRevive, type TaskStarter, turnStateOf, type TurnId } from "@factory/core";
+import { decideRevive, type Revive, type TaskStarter, turnStateOf, type TurnId } from "@factory/core";
 import { turnDispatched } from "@factory/events";
 import type { Db } from "./pool";
 import { readStream } from "./read";
@@ -21,7 +21,7 @@ export async function dispatchTurn(db: Db, tasks: TaskStarter, turn: TurnId, { g
   }
 }
 
-export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Promise<"done" | "alive" | { dispatched: number; runId: string }> {
+export async function revivalDecision(db: Db, tasks: TaskStarter, turn: TurnId): Promise<Revive> {
   const progress = await loadTurnProgress(db, turn);
   let lastDispatch: { generation: number; runId: string } | null = null;
   for (const fact of await readStream(db, attemptStream(progress.job.id, progress.attempt), 0, 10_000)) {
@@ -29,7 +29,11 @@ export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Prom
     const { turn_id, generation, run_id } = turnDispatched.payload.parse(fact.payload);
     if (turn_id === turn && generation > (lastDispatch?.generation ?? 0)) lastDispatch = { generation, runId: run_id };
   }
-  const decision = decideRevive({ state: turnStateOf(progress.turn.life), lastDispatch }, lastDispatch ? await tasks.status(lastDispatch.runId) : null);
+  return decideRevive({ state: turnStateOf(progress.turn.life), lastDispatch }, lastDispatch ? await tasks.status(lastDispatch.runId) : null);
+}
+
+export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Promise<"done" | "alive" | { dispatched: number; runId: string }> {
+  const decision = await revivalDecision(db, tasks, turn);
   if (decision.kind !== "dispatch") return decision.kind;
   const { runId } = await dispatchTurn(db, tasks, turn, { generation: decision.generation });
   return { dispatched: decision.generation, runId };
