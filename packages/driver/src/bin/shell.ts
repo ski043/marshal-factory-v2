@@ -57,7 +57,7 @@ export async function runDriver(run: DriverRun): Promise<void> {
   chmodSync(paths.socket, user ? 0o660 : 0o600);
   if (user) chownSync(paths.socket, 0, user.gid);
 
-  const command = user ? contained(profile.command) : profile.command;
+  const command = user ? withProcessLimits(profile.command) : profile.command;
   const agent = spawn(command[0] as string, command.slice(1), {
     cwd: input.cwd,
     env: agentEnv(profile, input, user),
@@ -174,8 +174,7 @@ const logOverLimit = (log: LogWriter) =>
       ? `the turn wrote ${log.bytes} log bytes, past its limit of ${TURN_LIMITS.logBytes}`
       : null;
 
-/** RLIMIT_NPROC counts every task of the agent's user, so a fork bomb stops at the limit and root keeps room to end it. */
-const contained = (command: readonly string[]) => [
+const withProcessLimits = (command: readonly string[]) => [
   "prlimit",
   `--nproc=${TURN_LIMITS.agentTasks}`,
   `--fsize=${TURN_LIMITS.agentFileBytes}`,

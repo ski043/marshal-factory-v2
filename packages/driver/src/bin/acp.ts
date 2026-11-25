@@ -64,7 +64,6 @@ export class AcpConnection {
   }
 }
 
-/** Like readline, but a line past `maxBytes` is dropped as it streams instead of held in memory. */
 export function readLines(input: Readable, maxBytes: number, onLine: (line: string) => void): void {
   let parts: Buffer[] = [];
   let size = 0;

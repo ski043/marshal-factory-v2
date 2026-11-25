@@ -1,4 +1,3 @@
-// Plain JavaScript, so node runs it inside the containment test's container.
 import { spawn } from "node:child_process";
 import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";

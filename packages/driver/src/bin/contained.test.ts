@@ -11,7 +11,6 @@ import { DRIVER_PROTOCOL, type TurnInput, turnPaths } from "../protocol";
 import { HOSTILE_AGENT } from "./fixtures/root";
 import { TURN_LIMITS } from "./limits";
 
-/** The agent's limits are Linux rlimits on a separate user, so these tests run the driver as root in a Debian container. */
 const IMAGE = "node:24-bookworm-slim";
 const ROOT = "/srv/factory";
 const BUNDLE = `${ROOT}/driver/test`;
@@ -100,7 +99,7 @@ const runnerProcesses = () =>
     ).trim(),
   );
 
-describe("the agent contained by rlimits, as its own user", () => {
+describe("the agent contained by Linux rlimits as its own user, with the driver as root in a Debian container", () => {
   test("the agent runs under the turn's process, file size and open file limits", async () => {
     const { paths, events } = await runHostile("idle", ["FACTORY_CANCEL_GRACE_MS=200"]);
     const end = Date.now() + 10_000;

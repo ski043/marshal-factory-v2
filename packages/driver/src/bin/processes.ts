@@ -74,11 +74,9 @@ export async function stopAgent(agent: AgentPid, graceMs: number, kill: Kill = s
   return { group, strays: killAgentProcesses(agent, kill, strays) };
 }
 
-/** The tasks RLIMIT_NPROC counts: every thread of the agent's processes. */
 export const agentTasks = (agent: AgentPid) => agentProcesses(agent, listProcesses(true)).reduce((sum, p) => sum + p.threads, 0);
 
-/** A zombie holds its RLIMIT_NPROC slot until it is reaped, but it can't be signalled. */
-function listProcesses(zombies = false): Proc[] {
+function listProcesses(withZombies = false): Proc[] {
   if (process.platform !== "linux") return psProcesses();
   return readdirSync("/proc").flatMap((name) => {
     if (!/^\d+$/.test(name)) return [];
@@ -92,7 +90,7 @@ function listProcesses(zombies = false): Proc[] {
     }
     const [state, ppid, pgid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     const uid = /^Uid:\s+(\d+)/m.exec(status)?.[1];
-    if ((state === "Z" && !zombies) || state === "X" || uid === undefined) return [];
+    if ((state === "Z" && !withZombies) || state === "X" || uid === undefined) return [];
     const threads = Number(/^Threads:\s+(\d+)/m.exec(status)?.[1] ?? 1);
     return [{ pid: Number(name), ppid: Number(ppid), pgid: Number(pgid), uid: Number(uid), threads }];
   });

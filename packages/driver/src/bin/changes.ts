@@ -13,13 +13,12 @@ export interface ChangeSet {
   truncated: boolean;
 }
 
-export type Git = (args: string[], opts?: { env?: Record<string, string>; input?: Buffer; maxBuffer?: number }) => Buffer;
+type Git = (args: string[], opts?: { env?: Record<string, string>; input?: Buffer; maxBuffer?: number }) => Buffer;
 
 const HARDENED = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "core.hooksPath=/dev/null", "-c", "safe.directory=*"];
 const GIT_TIMEOUT_MS = 120_000;
 
-/** Git as the agent's user with an env that names no secret and reads no config but the caller's. */
-export function gitAsAgent(cwd: string, user: AgentUser | null): Git {
+function gitAsAgent(cwd: string, user: AgentUser | null): Git {
   return (args, { env = {}, input, maxBuffer = 16 * 1024 * 1024 } = {}) => {
     const result = spawnSync("git", [...HARDENED, ...args], {
       cwd,
@@ -47,12 +46,7 @@ export function gitAsAgent(cwd: string, user: AgentUser | null): Git {
   };
 }
 
-/**
- * A root-owned repository whose config, hooks and info/ the agent never wrote, over the agent's work tree and
- * object store: the agent's .git/config, hooks and attribute drivers stay unread, so none of its commands run.
- * Only the index directory belongs to the agent's user, because git writes the index as that user.
- */
-function privateRepo(workspace: string, user: AgentUser | null) {
+function rootOwnedRepo(workspace: string, user: AgentUser | null) {
   const dir = mkdtempSync(`${tmpdir()}/factory-changes-`);
   mkdirSync(`${dir}/refs`);
   mkdirSync(`${dir}/index.d`, { mode: 0o700 });
@@ -92,7 +86,7 @@ function readBlobs(git: Git, shas: string[], maxBuffer: number): Buffer[] {
 }
 
 export function collectChanges(workspace: string, user: AgentUser | null, baseSha: string, limits: ChangeLimits): ChangeSet {
-  const repo = privateRepo(workspace, user);
+  const repo = rootOwnedRepo(workspace, user);
   const run = gitAsAgent(workspace, user);
   const git: Git = (args, opts = {}) => run(args, { ...opts, env: { ...repo.env, ...opts.env } });
   try {

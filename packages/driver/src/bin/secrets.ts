@@ -2,11 +2,9 @@ import { redact, SECRET_ENV } from "@factory/core";
 import type { AgentEvent } from "@factory/events";
 
 const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|AUTH|DATABASE_URL/i;
-/** Shorter values match ordinary text too often to replace. */
 const MIN_SECRET_LENGTH = 8;
 const REDACTED = "[redacted]";
 
-/** Every secret value the driver knows, scrubbed from each event before it reaches the log. */
 export class Secrets {
   private values: string[] = [];
   readonly names: readonly string[];
@@ -17,7 +15,6 @@ export class Secrets {
     for (const name of names) this.add(env[name] ?? "");
   }
 
-  /** For values the driver learns during the turn, such as a per-turn LLM proxy token. */
   add(value: string): void {
     if (value.length < MIN_SECRET_LENGTH || this.values.includes(value)) return;
     this.values = [...this.values, value].sort((a, b) => b.length - a.length);
@@ -25,11 +22,10 @@ export class Secrets {
 
   scrub(text: string): string {
     let out = text;
-    for (const value of this.values) if (out.includes(value)) out = out.split(value).join(REDACTED);
+    for (const value of this.values) out = out.split(value).join(REDACTED);
     return out;
   }
 
-  /** Tool input and output also lose anything credential-shaped; streamed message parts don't, as a cut there would split a word. */
   event(event: AgentEvent): AgentEvent {
     const scrubbed = deepMap(event, (text) => this.scrub(text));
     switch (scrubbed.type) {
