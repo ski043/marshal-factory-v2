@@ -25,4 +25,6 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
       - run: bun run lint
+      - name: Pre-pull the images the test harness starts
+        run: printf '%s\n' postgres:17 redis:7.4-alpine node:24-bookworm-slim | xargs -P 3 -n 1 docker pull --quiet
       - run: bun test
