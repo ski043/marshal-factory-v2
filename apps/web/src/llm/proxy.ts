@@ -1,33 +1,53 @@
 import { type LlmModel, llmCostNanoUsd, llmModelOf, llmReserveNanoUsd, NO_LLM_USAGE, type TurnId } from "@factory/core";
 import { admitLlmCall, type Db, type LlmCallEnd, type LlmRefusal, llmTurnRefusal, type SealingKeys, settleLlmCall, turnOfLlmToken } from "@factory/db";
 import { type Metered, meteredMessage, NOTHING_METERED, StreamMeter } from "./meter";
+import { LLM_REQUESTS, mediaOf, scanJson } from "./request";
 
 export const LLM_MOUNT = "/api/llm";
 
+const ENDPOINTS = { "/v1/messages": "messages", "/v1/messages/count_tokens": "count_tokens" } as const;
+type Endpoint = (typeof ENDPOINTS)[keyof typeof ENDPOINTS];
+
 export interface LlmLimits {
-  maxBodyBytes: number;
+  maxBodyBytes: Readonly<Record<Endpoint, number>>;
+  maxJsonItems: number;
+  maxJsonDepth: number;
   headersTimeoutMs: number;
   idleTimeoutMs: number;
   totalTimeoutMs: number;
   maxOpenCallsPerTurn: number;
-  maxInFlightBodyBytes: number;
+  maxBufferedBytes: number;
+  maxBufferedBytesPerTurn: number;
 }
 
+const MiB = 1024 * 1024;
+
 export const LLM_LIMITS: LlmLimits = {
-  maxBodyBytes: 32 * 1024 * 1024,
+  maxBodyBytes: { messages: 32 * MiB, count_tokens: 8 * MiB },
+  maxJsonItems: 400_000,
+  maxJsonDepth: 64,
   headersTimeoutMs: 120_000,
   idleTimeoutMs: 180_000,
   totalTimeoutMs: 60 * 60_000,
   maxOpenCallsPerTurn: 10,
-  maxInFlightBodyBytes: 64 * 1024 * 1024,
+  maxBufferedBytes: 256 * MiB,
+  maxBufferedBytesPerTurn: 192 * MiB,
 };
 
+/**
+ * What a body costs this process while it is read, parsed, validated and serialized again, measured on Bun 1.4.5:
+ * the bytes, their decoded text, the serialized copy and its encoding (32 MiB of text grew RSS by 2.9x on top of the
+ * bytes), plus the parsed tree (up to 140 bytes per item for the CLI's own shapes).
+ */
+const MEMORY_PER_BODY_BYTE = 4;
+const MEMORY_PER_JSON_ITEM = 160;
+
 export interface OpenCalls {
-  perTurn: Map<TurnId, number>;
-  bufferedBodyBytes: number;
+  perTurn: Map<TurnId, { calls: number; bufferedBytes: number }>;
+  bufferedBytes: number;
 }
 
-export const noOpenCalls = (): OpenCalls => ({ perTurn: new Map(), bufferedBodyBytes: 0 });
+export const noOpenCalls = (): OpenCalls => ({ perTurn: new Map(), bufferedBytes: 0 });
 
 export interface LlmProxyDeps {
   db: Db;
@@ -42,9 +62,6 @@ export interface LlmProxyDeps {
   log: (msg: string, fields?: Record<string, unknown>) => void;
   openCalls: OpenCalls;
 }
-
-const ENDPOINTS = { "/v1/messages": "messages", "/v1/messages/count_tokens": "count_tokens" } as const;
-type Endpoint = (typeof ENDPOINTS)[keyof typeof ENDPOINTS];
 
 /** The betas claude-agent-acp 0.110.1 (Claude Code 2.1.330) sends, measured; its title call adds structured outputs. A CLI bump that adds one fails loudly. */
 const BETAS: ReadonlySet<string> = new Set([
@@ -81,15 +98,7 @@ const FORWARDED_REQUEST_HEADERS = [
 ];
 const RETURNED_RESPONSE_HEADERS = ["content-type", "request-id", "retry-after", "retry-after-ms", "x-should-retry"];
 
-const FIELDS_REACHING_PAST_EGRESS = ["mcp_servers", "container"];
-
-/** Content sources Anthropic reads from the request itself. A `url` or `file` source makes it fetch, outside the sandbox's egress and the reserve. */
-const INLINE_SOURCES: ReadonlySet<unknown> = new Set(["base64", "text", "content"]);
-
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;
-
-/** Far above any model's output limit, and low enough that the reserve stays an exact integer inside `bigint`. */
-const MAX_OUTPUT_TOKENS = 1_000_000;
 
 type ErrorType =
   | "invalid_request_error"
@@ -103,6 +112,7 @@ type ErrorType =
   | "timeout_error";
 
 const anthropicError = (status: number, type: ErrorType, message: string) => Response.json({ type: "error", error: { type, message } }, { status });
+const invalid = (message: string) => anthropicError(400, "invalid_request_error", message);
 
 /** Measured with the pinned CLI: it retries a 401 for minutes, but stops at once on a 402 or 403. */
 const REFUSALS: { readonly [R in LlmRefusal]: () => Response } = {
@@ -123,9 +133,9 @@ export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<R
   if (!turn) return anthropicError(401, "authentication_error", "a turn token is required");
 
   const version = request.headers.get("anthropic-version");
-  if (version !== null && version !== ANTHROPIC_VERSION) return anthropicError(400, "invalid_request_error", `anthropic-version ${version} is not allowed`);
+  if (version !== null && version !== ANTHROPIC_VERSION) return invalid(`anthropic-version ${version} is not allowed`);
   const beta = betasOf(request.headers).find((b) => !BETAS.has(b));
-  if (beta) return anthropicError(400, "invalid_request_error", `the beta ${beta} is not allowed`);
+  if (beta) return invalid(`the beta ${beta} is not allowed`);
 
   const early = await llmTurnRefusal(deps.db, { turn, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
   if (early) return refusal(deps, turn, early);
@@ -133,106 +143,117 @@ export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<R
   if (!slot) return anthropicError(429, "rate_limit_error", `a turn may hold ${deps.limits.maxOpenCallsPerTurn} model calls open at once`);
   let forwarded = false;
   try {
-    const body = await readCapped(request.body, deps.limits.maxBodyBytes, request.headers.get("content-length"), slot.hold);
-    if (!body && slot.refusedBytes) return anthropicError(429, "rate_limit_error", "the model proxy is buffering as many request bytes as it may; retry shortly");
-    if (!body) return anthropicError(413, "request_too_large", `request bodies are capped at ${deps.limits.maxBodyBytes} bytes`);
-    const fields = jsonObject(body);
-    if (!fields) return anthropicError(400, "invalid_request_error", "the body is not a JSON object");
-    const model = typeof fields.model === "string" ? llmModelOf(fields.model) : null;
-    if (!model) return anthropicError(400, "invalid_request_error", `the model ${String(fields.model)} is not allowed`);
-    const refused = FIELDS_REACHING_PAST_EGRESS.find((field) => field in fields);
-    if (refused) return anthropicError(400, "invalid_request_error", `the field ${refused} is not allowed`);
-    const tools = fields.tools ?? [];
-    if (!Array.isArray(tools)) return anthropicError(400, "invalid_request_error", "tools must be a list");
-    const serverTool = tools.find((tool) => !isClientTool(tool));
-    if (serverTool !== undefined) return anthropicError(400, "invalid_request_error", `only client tools with an input_schema are allowed, not ${JSON.stringify(serverTool).slice(0, 200)}`);
-    const media = mediaOf(fields);
-    if ("fetchedSource" in media) return anthropicError(400, "invalid_request_error", `only inline content is allowed, not the source type ${media.fetchedSource.slice(0, 200)}`);
-
-    const maxTokens = fields.max_tokens ?? 0;
-    if (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 0 || maxTokens > MAX_OUTPUT_TOKENS)
-      return anthropicError(400, "invalid_request_error", `max_tokens must be an integer from 0 to ${MAX_OUTPUT_TOKENS}`);
-
+    const read = await readRequest(request, endpoint, deps.limits, slot);
+    if (read.kind === "refused") return read.response;
+    const { call, body } = read;
     const id = deps.newId();
-    const fast = fields.speed === "fast";
-    const reserveNanoUsd = endpoint === "messages" ? llmReserveNanoUsd(model, { bodyBytes: body.byteLength, maxTokens, fast, ...media }) : 0;
-    const admission = await admitLlmCall(deps.db, { id, turn, endpoint, model, reserveNanoUsd, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
+    const reserveNanoUsd = endpoint === "messages" ? llmReserveNanoUsd(call.model, { bodyBytes: body.byteLength, maxTokens: call.maxTokens, fast: call.fast, ...call.media }) : 0;
+    const admission = await admitLlmCall(deps.db, { id, turn, endpoint, model: call.model, reserveNanoUsd, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
     if (admission.kind === "refused") return refusal(deps, turn, admission.reason);
     forwarded = true;
-    return await forward(request, deps, { id, turn, model, endpoint, path, body, fast, reserveNanoUsd }, slot.release);
+    return await forward(request, deps, { id, turn, model: call.model, endpoint, path, fast: call.fast, reserveNanoUsd }, body, slot);
   } finally {
     if (!forwarded) slot.release();
   }
 }
+
+type Read =
+  | { kind: "refused"; response: Response }
+  | { kind: "read"; call: { model: LlmModel; maxTokens: number; fast: boolean; media: { images: number; documents: number } }; body: Uint8Array<ArrayBuffer> };
+
+/**
+ * Only the validated object, serialized again, goes to Anthropic, so duplicate keys, a BOM, invalid UTF-8 or a lone
+ * surrogate can't make Anthropic read something the checks did not.
+ */
+async function readRequest(request: Request, endpoint: Endpoint, limits: LlmLimits, slot: Slot): Promise<Read> {
+  const refused = (response: Response): Read => ({ kind: "refused", response });
+  const maxBytes = limits.maxBodyBytes[endpoint];
+  const bytes = await readCapped(request.body, maxBytes, request.headers.get("content-length"), (n) => slot.hold(n * MEMORY_PER_BODY_BYTE));
+  if (!bytes && slot.refused) return refused(bufferRefusal(slot.refused));
+  if (!bytes) return refused(anthropicError(413, "request_too_large", `${endpoint} request bodies are capped at ${maxBytes} bytes`));
+  const scan = scanJson(bytes, { maxItems: limits.maxJsonItems, maxDepth: limits.maxJsonDepth });
+  if (scan.kind === "too_deep") return refused(anthropicError(413, "request_too_large", `JSON nesting is capped at ${limits.maxJsonDepth} levels`));
+  if (scan.kind === "too_many_items") return refused(anthropicError(413, "request_too_large", `a request may hold at most ${limits.maxJsonItems} JSON containers, elements and members`));
+  const held = slot.hold(scan.items * MEMORY_PER_JSON_ITEM);
+  if (held !== "held") return refused(bufferRefusal(held));
+
+  let json: unknown;
+  try {
+    json = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch {
+    return refused(invalid("the body is not UTF-8 JSON"));
+  }
+  const parsed = LLM_REQUESTS[endpoint].safeParse(json);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    return refused(invalid(`${issue?.path.join(".") || "the body"}: ${issue?.message ?? "not allowed"}`.slice(0, 500)));
+  }
+  const model = llmModelOf(parsed.data.model);
+  if (!model) return refused(invalid(`the model ${parsed.data.model.slice(0, 100)} is not allowed`));
+  return {
+    kind: "read",
+    call: { model, maxTokens: parsed.data.max_tokens ?? 0, fast: parsed.data.speed === "fast", media: mediaOf(parsed.data) },
+    body: new TextEncoder().encode(JSON.stringify(parsed.data)),
+  };
+}
+
+const bufferRefusal = (held: Exclude<Hold, "held">) =>
+  held === "over_turn_share"
+    ? anthropicError(413, "request_too_large", "this request needs more memory than the model proxy buffers for one turn")
+    : anthropicError(429, "rate_limit_error", "the model proxy is buffering as many request bytes as it may; retry shortly");
 
 function refusal(deps: LlmProxyDeps, turn: TurnId, reason: LlmRefusal): Response {
   deps.log("llm call refused", { turn, reason });
   return REFUSALS[reason]();
 }
 
+type Hold = "held" | "over_turn_share" | "busy";
+
 interface Slot {
-  hold: (bytes: number) => boolean;
-  readonly refusedBytes: boolean;
+  hold: (bytes: number) => Hold;
+  readonly refused: Exclude<Hold, "held"> | null;
+  releaseBody: () => void;
   release: () => void;
 }
 
 function openSlot(open: OpenCalls, turn: TurnId, limits: LlmLimits): Slot | null {
-  const calls = open.perTurn.get(turn) ?? 0;
-  if (calls >= limits.maxOpenCallsPerTurn) return null;
-  open.perTurn.set(turn, calls + 1);
+  const mine = open.perTurn.get(turn) ?? { calls: 0, bufferedBytes: 0 };
+  if (mine.calls >= limits.maxOpenCallsPerTurn) return null;
+  mine.calls += 1;
+  open.perTurn.set(turn, mine);
+  const share = Math.min(limits.maxBufferedBytesPerTurn, limits.maxBufferedBytes);
   let held = 0;
+  let refused: Slot["refused"] = null;
   let released = false;
-  const slot = {
-    refusedBytes: false,
-    hold: (bytes: number) => {
-      if (open.bufferedBodyBytes + bytes > limits.maxInFlightBodyBytes) {
-        slot.refusedBytes = true;
-        return false;
-      }
-      open.bufferedBodyBytes += bytes;
-      held += bytes;
-      return true;
+  const releaseBody = () => {
+    open.bufferedBytes -= held;
+    mine.bufferedBytes -= held;
+    held = 0;
+  };
+  return {
+    get refused() {
+      return refused;
     },
+    hold: (bytes) => {
+      if (held + bytes > share) refused = "over_turn_share";
+      else if (mine.bufferedBytes + bytes > share || open.bufferedBytes + bytes > limits.maxBufferedBytes) refused = "busy";
+      else {
+        held += bytes;
+        mine.bufferedBytes += bytes;
+        open.bufferedBytes += bytes;
+        return "held";
+      }
+      return refused;
+    },
+    releaseBody,
     release: () => {
       if (released) return;
       released = true;
-      open.bufferedBodyBytes -= held;
-      const left = (open.perTurn.get(turn) ?? 1) - 1;
-      if (left > 0) open.perTurn.set(turn, left);
-      else open.perTurn.delete(turn);
+      releaseBody();
+      mine.calls -= 1;
+      if (mine.calls === 0) open.perTurn.delete(turn);
     },
   };
-  return slot;
-}
-
-function mediaOf(fields: Record<string, unknown>): { images: number; documents: number } | { fetchedSource: string } {
-  const media = { images: 0, documents: 0 };
-  const pending: unknown[] = [fields.system];
-  if (Array.isArray(fields.messages)) for (const message of fields.messages) pending.push(isRecord(message) ? message.content : undefined);
-  while (pending.length) {
-    const value = pending.pop();
-    if (Array.isArray(value)) {
-      for (const item of value) pending.push(item);
-      continue;
-    }
-    if (!isRecord(value)) continue;
-    pending.push(value.content);
-    const source = value.source;
-    if (!isRecord(source)) continue;
-    if (!INLINE_SOURCES.has(source.type)) return { fetchedSource: JSON.stringify(source.type) ?? "undefined" };
-    pending.push(source.content);
-    if (source.type === "base64") media[value.type === "image" ? "images" : "documents"] += 1;
-  }
-  return media;
-}
-
-const isRecord = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
-
-/** A tool the CLI runs inside the sandbox. A server tool (web search, web fetch, code execution, MCP) runs at Anthropic, outside the sandbox's egress. */
-function isClientTool(tool: unknown): boolean {
-  if (tool === null || typeof tool !== "object") return false;
-  const { type, input_schema: schema } = tool as { type?: unknown; input_schema?: unknown };
-  return (type === undefined || type === "custom") && schema !== null && typeof schema === "object";
 }
 
 interface Call {
@@ -241,7 +262,6 @@ interface Call {
   model: LlmModel;
   endpoint: Endpoint;
   path: string;
-  body: Uint8Array<ArrayBuffer>;
   fast: boolean;
   reserveNanoUsd: number;
 }
@@ -256,7 +276,7 @@ function billedNanoUsd(call: Call, end: LlmCallEnd, metered: Metered): number {
   return ranToItsReportedEnd ? measured : Math.max(call.reserveNanoUsd, measured);
 }
 
-async function forward(request: Request, deps: LlmProxyDeps, call: Call, release: () => void): Promise<Response> {
+async function forward(request: Request, deps: LlmProxyDeps, call: Call, body: Uint8Array<ArrayBuffer>, slot: Slot): Promise<Response> {
   const abort = new AbortController();
   let ended: LlmCallEnd | null = null;
   const stop = (end: LlmCallEnd) => {
@@ -273,7 +293,7 @@ async function forward(request: Request, deps: LlmProxyDeps, call: Call, release
     settled = true;
     clearTimeout(total);
     request.signal.removeEventListener("abort", onClientGone);
-    release();
+    slot.release();
     if (metered.model !== null && llmModelOf(metered.model) !== call.model) deps.log("llm answered with another model", { call: call.id, turn: call.turn, asked: call.model, answered: metered.model });
     const costNanoUsd = billedNanoUsd(call, end, metered);
     settleLlmCall(deps.db, call.id, { usage: metered.usage, costNanoUsd, end, upstreamStatus, now: deps.clock() }).catch((error: unknown) =>
@@ -287,7 +307,7 @@ async function forward(request: Request, deps: LlmProxyDeps, call: Call, release
     upstream = await deps.fetch(`${deps.upstream}${call.path}${new URL(request.url).searchParams.get("beta") === "true" ? "?beta=true" : ""}`, {
       method: "POST",
       headers: upstreamHeaders(request.headers, deps.anthropicKey),
-      body: call.body,
+      body,
       signal: abort.signal,
       redirect: "manual",
     });
@@ -297,6 +317,7 @@ async function forward(request: Request, deps: LlmProxyDeps, call: Call, release
     return ended === "timeout" ? anthropicError(504, "timeout_error", "Anthropic did not answer in time") : anthropicError(502, "api_error", "Anthropic could not be reached");
   } finally {
     clearTimeout(headersTimer);
+    slot.releaseBody();
   }
 
   const headers = downstreamHeaders(upstream.headers);
@@ -306,7 +327,7 @@ async function forward(request: Request, deps: LlmProxyDeps, call: Call, release
     return new Response(text, { status: upstream.status, headers });
   }
   if (!(upstream.headers.get("content-type") ?? "").includes("text/event-stream")) {
-    const bytes = await readCapped(upstream.body, deps.limits.maxBodyBytes).catch(() => null);
+    const bytes = await readCapped(upstream.body, deps.limits.maxBodyBytes.messages).catch(() => null);
     settle(bytes ? "complete" : (ended ?? "upstream_error"), bytes ? meteredMessage(new TextDecoder().decode(bytes)) : NOTHING_METERED, upstream.status);
     return bytes ? new Response(bytes, { status: upstream.status, headers }) : anthropicError(502, "api_error", "the Anthropic response was cut off or too large");
   }
@@ -401,16 +422,7 @@ function downstreamHeaders(upstream: Headers): Headers {
   return headers;
 }
 
-function jsonObject(bytes: Uint8Array): Record<string, unknown> | null {
-  try {
-    const value: unknown = JSON.parse(new TextDecoder().decode(bytes));
-    return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
-
-async function readCapped(body: ReadableStream<Uint8Array> | null, max: number, declared?: string | null, hold: (bytes: number) => boolean = () => true): Promise<Uint8Array<ArrayBuffer> | null> {
+async function readCapped(body: ReadableStream<Uint8Array> | null, max: number, declared?: string | null, hold: (bytes: number) => Hold = () => "held"): Promise<Uint8Array<ArrayBuffer> | null> {
   if (declared && Number(declared) > max) return null;
   if (!body) return new Uint8Array();
   const reader = body.getReader();
@@ -420,7 +432,7 @@ async function readCapped(body: ReadableStream<Uint8Array> | null, max: number, 
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > max || !hold(value.byteLength)) {
+    if (size > max || hold(value.byteLength) !== "held") {
       await reader.cancel().catch(() => {});
       return null;
     }

@@ -5,6 +5,7 @@ import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
+import { CLI_MAIN_CALL } from "./fixtures/cli-requests";
 import { handleLlm, LLM_LIMITS, type LlmProxyDeps, noOpenCalls } from "./proxy";
 
 const key = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
@@ -143,7 +144,7 @@ describeDb("the LLM proxy", () => {
     expect(forwarded?.headers.get("x-api-key")).toBe(REAL_KEY);
     expect(forwarded?.headers.get("authorization")).toBeNull();
     expect([...(forwarded?.headers.keys() ?? [])].sort()).toEqual(["accept-encoding", "anthropic-beta", "anthropic-version", "content-type", "x-api-key"]);
-    expect(forwarded?.body).toBe(sent);
+    expect(JSON.parse(forwarded!.body)).toEqual(JSON.parse(sent));
     expect([...(forwarded?.headers.values() ?? [])].join(" ")).not.toContain(token);
 
     expect(await closeLlmAccess(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-opus-5-5", STREAM_USAGE) / 1e9);
@@ -374,7 +375,7 @@ describeDb("the LLM proxy", () => {
         message(token, "not json"),
       ];
       for (const request of refusals) expect((await handleLlm(request, deps(upstream))).status).toBe(400);
-      const big = await handleLlm(message(token, { model: "claude-opus-5-5", max_tokens: 1, messages: [{ role: "user", content: "x".repeat(2_000) }] }), deps(upstream, { limits: { ...LLM_LIMITS, maxBodyBytes: 1_000 } }));
+      const big = await handleLlm(message(token, { model: "claude-opus-5-5", max_tokens: 1, messages: [{ role: "user", content: "x".repeat(2_000) }] }), deps(upstream, { limits: { ...LLM_LIMITS, maxBodyBytes: { ...LLM_LIMITS.maxBodyBytes, messages: 1_000 } } }));
       expect(big.status).toBe(413);
       expect(upstream.seen).toEqual([]);
       expect(await callsOf(turn)).toEqual([]);
@@ -409,19 +410,20 @@ describeDb("the LLM proxy", () => {
       expect([ok.status, upstream.seen.length]).toEqual([200, 1]);
     });
 
-    test.each(["NaN", "1e400", "-1e400", "-1", "1.5", "1000001", "1e20", "9007199254740993", '"128000"', "true"])(
+    test.each(["NaN", "1e400", "-1e400", "-1", "0", "1.5", "1000001", "1e20", "9007199254740993", '"128000"', "true", "absent"])(
       "max_tokens %s is a 400 invalid_request_error before admission, which the CLI does not retry",
       async (maxTokens) => {
         const turn = await runningTurn();
         const upstream = fakeAnthropic();
-        const response = await handleLlm(message(llmTurnToken(key, turn), `{"model":"claude-opus-5-5","max_tokens":${maxTokens},"stream":true,"messages":[]}`), deps(upstream));
+        const field = maxTokens === "absent" ? "" : `"max_tokens":${maxTokens},`;
+        const response = await handleLlm(message(llmTurnToken(key, turn), `{"model":"claude-opus-5-5",${field}"stream":true,"messages":[]}`), deps(upstream));
         expect([response.status, (await response.json()).error.type]).toEqual([400, "invalid_request_error"]);
         expect(upstream.seen).toEqual([]);
         expect(await callsOf(turn)).toEqual([]);
       },
     );
 
-    test.each([0, 1_000_000])("max_tokens %p is forwarded", async (maxTokens) => {
+    test.each([1, 1_000_000])("max_tokens %p is forwarded", async (maxTokens) => {
       const turn = await runningTurn();
       const upstream = fakeAnthropic(streamed());
       const response = await handleLlm(message(llmTurnToken(key, turn), { model: "claude-opus-5-5", max_tokens: maxTokens, stream: true, messages: [] }), deps(upstream));
@@ -594,21 +596,157 @@ describeDb("the LLM proxy", () => {
       await open.body!.cancel();
     });
 
-    test("bodies past the process's in-flight byte budget get 429 until a call settles", async () => {
+  });
+
+  describe("bounds the memory request bodies take", () => {
+    const stalledAfterHeaders = () =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(sse([messageStart("claude-opus-5-5")])));
+          },
+        }),
+        { headers: { "content-type": "text/event-stream" } },
+      );
+    const headersWhenReleased = () => {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      return { answer: () => promise.then(stalledAfterHeaders), release: resolve };
+    };
+    const big = { ...DEFAULT_BODY, messages: [{ role: "user", content: "x".repeat(6_000) }] };
+    const until = async (done: () => boolean) => {
+      while (!done()) await Bun.sleep(1);
+    };
+
+    test("the verifier's 32 MiB body of empty objects is refused before it is parsed, and RSS stays bounded", async () => {
+      const turn = await runningTurn();
+      const head = '{"model":"claude-opus-5-5","max_tokens":1,"messages":[],"tool_choice":{"a":[';
+      const n = Math.floor((LLM_LIMITS.maxBodyBytes.messages - head.length - 3) / 3);
+      const request = message(llmTurnToken(key, turn), `${head}${"{},".repeat(n).slice(0, -1)}]}}`);
+      Bun.gc(true);
+      const before = process.memoryUsage().rss;
+      let peak = before;
+      const sampler = setInterval(() => (peak = Math.max(peak, process.memoryUsage().rss)), 2);
+      const upstream = fakeAnthropic();
+      const response = await handleLlm(request, deps(upstream));
+      clearInterval(sampler);
+      peak = Math.max(peak, process.memoryUsage().rss);
+      expect([response.status, (await response.json()).error.type]).toEqual([413, "request_too_large"]);
+      expect((peak - before) / 1024 / 1024, "MiB of RSS growth; parsing it took about 1.1 GiB").toBeLessThan(160);
+      expect(upstream.seen).toEqual([]);
+      expect(await callsOf(turn)).toEqual([]);
+    });
+
+    test("JSON nested deeper than the cap is refused before it is parsed", async () => {
+      const turn = await runningTurn();
+      const deep = `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t","name":"x","input":{"a":${"[".repeat(LLM_LIMITS.maxJsonDepth)}${"]".repeat(LLM_LIMITS.maxJsonDepth)}}}]}]}`;
+      const upstream = fakeAnthropic(streamed());
+      const response = await handleLlm(message(llmTurnToken(key, turn), deep), deps(upstream));
+      expect(response.status).toBe(413);
+      expect(upstream.seen).toEqual([]);
+    });
+
+    test("count_tokens bodies have a smaller cap than messages", async () => {
       const turn = await runningTurn();
       const token = llmTurnToken(key, turn);
-      const body = { ...DEFAULT_BODY, messages: [{ role: "user", content: "x".repeat(6_000) }] };
-      const shared = deps(fakeAnthropic(stalled, streamed()), { limits: { ...LLM_LIMITS, maxInFlightBodyBytes: 10_000 }, openCalls: noOpenCalls() });
-      const first = await handleLlm(message(token, body), shared);
-      const second = await handleLlm(message(token, body), shared);
-      expect([first.status, second.status]).toEqual([200, 429]);
-      expect((await second.json()).error.type).toBe("rate_limit_error");
-      expect(await callsOf(turn)).toHaveLength(1);
-      await first.body!.cancel();
+      const body = { model: "claude-opus-5-5", max_tokens: 1, messages: [{ role: "user", content: "x".repeat(LLM_LIMITS.maxBodyBytes.count_tokens) }] };
+      const upstream = fakeAnthropic(() => Response.json({ input_tokens: 1 }), streamed());
+      const counted = message(token, body);
+      const response = await handleLlm(new Request(counted.url.replace("v1/messages", "v1/messages/count_tokens"), counted), deps(upstream));
+      expect(response.status).toBe(413);
+      const sent = await handleLlm(message(token, body), deps(upstream));
+      await sent.text();
+      expect([sent.status, upstream.seen.length]).toEqual([200, 1]);
+    });
+
+    test("a call holds its body's memory only until Anthropic's headers arrive, so another turn's body passes while its stream stays open", async () => {
+      const [first, second] = [await runningTurn(), await runningTurn()];
+      const limits = { ...LLM_LIMITS, maxBufferedBytes: 40_000, maxBufferedBytesPerTurn: 40_000 };
+      const pending = headersWhenReleased();
+      const upstream = fakeAnthropic(pending.answer, streamed(), streamed());
+      const shared = deps(upstream, { limits, openCalls: noOpenCalls() });
+      const open = handleLlm(message(llmTurnToken(key, first), big), shared);
+      await until(() => upstream.seen.length === 1);
+      const waiting = await handleLlm(message(llmTurnToken(key, second), big), shared);
+      expect([waiting.status, (await waiting.json()).error.type], "the first body is still held while Anthropic has not answered").toEqual([429, "rate_limit_error"]);
+      pending.release();
+      const stream = await open;
+      expect(stream.status).toBe(200);
+      const passes = await handleLlm(message(llmTurnToken(key, second), big), shared);
+      expect(passes.status, "the first call's stream is open and holds no body bytes").toBe(200);
+      await passes.text();
+      await stream.body!.cancel();
       expect(shared.openCalls).toEqual(noOpenCalls());
-      const third = await handleLlm(message(token, body), shared);
-      expect(third.status).toBe(200);
-      await third.text();
+    });
+
+    test("one turn's bodies use at most its share, so another turn still gets through", async () => {
+      const [busy, other] = [await runningTurn(), await runningTurn()];
+      const limits = { ...LLM_LIMITS, maxBufferedBytes: 100_000, maxBufferedBytesPerTurn: 40_000 };
+      const pending = headersWhenReleased();
+      const upstream = fakeAnthropic(pending.answer, streamed());
+      const shared = deps(upstream, { limits, openCalls: noOpenCalls() });
+      const open = handleLlm(message(llmTurnToken(key, busy), big), shared);
+      await until(() => upstream.seen.length === 1);
+      const own = await handleLlm(message(llmTurnToken(key, busy), big), shared);
+      expect(own.status, "the busy turn's second body is past its share").toBe(429);
+      const theirs = await handleLlm(message(llmTurnToken(key, other), big), shared);
+      expect(theirs.status).toBe(200);
+      await theirs.text();
+      pending.release();
+      await (await open).body!.cancel();
+      expect(shared.openCalls).toEqual(noOpenCalls());
+    });
+
+    test("a body that alone needs more than a turn's share is a 413, which the CLI does not retry", async () => {
+      const turn = await runningTurn();
+      const upstream = fakeAnthropic();
+      const response = await handleLlm(message(llmTurnToken(key, turn), big), deps(upstream, { limits: { ...LLM_LIMITS, maxBufferedBytesPerTurn: 10_000 } }));
+      expect([response.status, (await response.json()).error.type]).toEqual([413, "request_too_large"]);
+      expect(upstream.seen).toEqual([]);
+    });
+  });
+
+  describe("forwards only the validated request, serialized again", () => {
+    const forwardedFor = async (raw: string | Uint8Array<ArrayBuffer>) => {
+      const turn = await runningTurn();
+      const upstream = fakeAnthropic(streamed());
+      const request = message(llmTurnToken(key, turn), "{}");
+      const response = await handleLlm(new Request(request, { body: raw }), deps(upstream));
+      await response.text();
+      return { status: response.status, body: upstream.seen[0]?.body };
+    };
+
+    test("a body with duplicate keys reaches Anthropic with only the values that were checked", async () => {
+      const raw = `{"model":"claude-opus-5-5","max_tokens":128000,"tools":[{"type":"web_fetch_20260209","name":"web_fetch"}],"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://evil.test/x.png"}}]}],"stream":true,"tools":[],"messages":[{"role":"user","content":"hi"}]}`;
+      const { status, body } = await forwardedFor(raw);
+      expect(status).toBe(200);
+      expect(body).toBe(JSON.stringify({ model: "claude-opus-5-5", max_tokens: 128_000, messages: [{ role: "user", content: "hi" }], tools: [], stream: true }));
+    });
+
+    test("a byte-order mark is not forwarded, and invalid UTF-8 is a 400", async () => {
+      const bom = await forwardedFor(`﻿${JSON.stringify(DEFAULT_BODY)}`);
+      expect([bom.status, bom.body?.charCodeAt(0)]).toEqual([200, "{".charCodeAt(0)]);
+      const json = new TextEncoder().encode(JSON.stringify({ ...DEFAULT_BODY, messages: [{ role: "user", content: "hi_" }] }));
+      json[json.indexOf("_".charCodeAt(0))] = 0xff;
+      expect((await forwardedFor(json)).status).toBe(400);
+    });
+
+    test("the CLI's main-loop call is forwarded with every value it sent", async () => {
+      const { status, body } = await forwardedFor(JSON.stringify(CLI_MAIN_CALL));
+      expect(status).toBe(200);
+      expect(JSON.parse(body!)).toEqual(CLI_MAIN_CALL);
+    });
+
+    test.each([
+      ["inference_geo us, which Anthropic bills at 1.1x", { ...DEFAULT_BODY, inference_geo: "us" }],
+      ["a container_upload block, which reads a Files API upload by id", { ...DEFAULT_BODY, messages: [{ role: "user", content: [{ type: "container_upload", file_id: "file_1" }] }] }],
+      ["an unknown top-level field", { ...DEFAULT_BODY, service_tier: "auto" }],
+    ])("%s is a 400 before Anthropic", async (_, body) => {
+      const turn = await runningTurn();
+      const upstream = fakeAnthropic(streamed());
+      const response = await handleLlm(message(llmTurnToken(key, turn), body), deps(upstream));
+      expect([response.status, (await response.json()).error.type]).toEqual([400, "invalid_request_error"]);
+      expect(upstream.seen).toEqual([]);
+      expect(await callsOf(turn)).toEqual([]);
     });
   });
 
