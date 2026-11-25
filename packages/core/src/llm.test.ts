@@ -43,12 +43,22 @@ describe("usage from a stream", () => {
 
 describe("cost", () => {
   test("opus 5.5: input, cache writes, cache reads, output and web searches at list price", () => {
-    const usage = { input: 1_000_000, output: 1_000_000, cacheWrite5m: 1_000_000, cacheWrite1h: 1_000_000, cacheRead: 1_000_000, webSearches: 3, fast: false };
+    const usage = { input: 1_000_000, output: 1_000_000, cacheWrite5m: 1_000_000, cacheWrite1h: 1_000_000, cacheRead: 1_000_000, webSearches: 3, fast: false, geoPinned: false };
     expect(llmCostNanoUsd("claude-opus-5-5", usage)).toBe(37_230_000_000);
   });
 
   test("fast mode doubles the token price", () => {
     expect(llmCostNanoUsd("claude-opus-5-5", { ...NO_LLM_USAGE, output: 1_000, fast: true })).toBe(2 * llmCostNanoUsd("claude-opus-5-5", { ...NO_LLM_USAGE, output: 1_000 }));
+  });
+
+  test("inference in one geography bills 1.1x the tokens, also with fast mode, and global bills list price", () => {
+    const usage = { ...NO_LLM_USAGE, input: 1_000, output: 1_000, cacheRead: 3_000 };
+    const list = llmCostNanoUsd("claude-opus-5-5", usage);
+    expect(llmCostNanoUsd("claude-opus-5-5", { ...usage, geoPinned: true })).toBe((list * 11) / 10);
+    expect(llmCostNanoUsd("claude-opus-5-5", { ...usage, geoPinned: true, fast: true })).toBe((list * 22) / 10);
+    expect(foldLlmUsage(NO_LLM_USAGE, { output_tokens: 1, inference_geo: "us" }).geoPinned).toBe(true);
+    expect(foldLlmUsage(NO_LLM_USAGE, { output_tokens: 1, inference_geo: "global" }).geoPinned).toBe(false);
+    expect(foldLlmUsage({ ...NO_LLM_USAGE, geoPinned: true }, { output_tokens: 2 }).geoPinned, "a delta without inference_geo keeps message_start's").toBe(true);
   });
 
   test("haiku 5.5 bills a prompt over 100K tokens at its long-prompt rate", () => {

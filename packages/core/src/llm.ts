@@ -37,6 +37,7 @@ export type LlmModel = keyof typeof ALLOWED_LLM_PRICES;
 
 const WEB_SEARCH_NANO_USD = 10_000_000;
 const FAST_MULTIPLIER = 2;
+const GEO_PINNED_PERCENT = 110;
 const CACHE_WRITE_5M = 1.25;
 const CACHE_WRITE_1H = 2;
 const ESTIMATED_TEXT_BYTES_PER_TOKEN = 3;
@@ -58,9 +59,10 @@ export interface LlmUsage {
   cacheRead: number;
   webSearches: number;
   fast: boolean;
+  geoPinned: boolean;
 }
 
-export const NO_LLM_USAGE: LlmUsage = { input: 0, output: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, webSearches: 0, fast: false };
+export const NO_LLM_USAGE: LlmUsage = { input: 0, output: 0, cacheWrite5m: 0, cacheWrite1h: 0, cacheRead: 0, webSearches: 0, fast: false, geoPinned: false };
 
 const count = z.number().int().nonnegative();
 const WireUsage = z.looseObject({
@@ -71,6 +73,7 @@ const WireUsage = z.looseObject({
   cache_creation: z.looseObject({ ephemeral_5m_input_tokens: count.nullish(), ephemeral_1h_input_tokens: count.nullish() }).nullish(),
   server_tool_use: z.looseObject({ web_search_requests: count.nullish() }).nullish(),
   speed: z.string().nullish(),
+  inference_geo: z.string().nullish(),
 });
 
 /**
@@ -101,6 +104,7 @@ export function foldLlmUsage(seen: LlmUsage, raw: unknown): LlmUsage {
     cacheRead: u.cache_read_input_tokens ?? seen.cacheRead,
     webSearches: u.server_tool_use?.web_search_requests ?? seen.webSearches,
     fast: u.speed != null ? u.speed === "fast" : seen.fast,
+    geoPinned: u.inference_geo != null ? u.inference_geo !== "global" : seen.geoPinned,
   };
 }
 
@@ -111,7 +115,7 @@ const rateFor = (model: LlmModel, promptTokens: number): NanoUsdPerToken => {
 
 function tokensNanoUsd(r: NanoUsdPerToken, usage: LlmUsage): number {
   const tokens = usage.input * r.input + usage.cacheWrite5m * r.input * CACHE_WRITE_5M + usage.cacheWrite1h * r.input * CACHE_WRITE_1H + usage.cacheRead * r.cacheRead + usage.output * r.output;
-  return Math.ceil(tokens * (usage.fast ? FAST_MULTIPLIER : 1));
+  return Math.ceil((tokens * (usage.fast ? FAST_MULTIPLIER : 1) * (usage.geoPinned ? GEO_PINNED_PERCENT : 100)) / 100);
 }
 
 export function llmCostNanoUsd(model: LlmModel, usage: LlmUsage): number {
