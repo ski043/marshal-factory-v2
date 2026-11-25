@@ -197,7 +197,7 @@ test("push and PR calls each mint a token for this one repo with only the permis
 
   expect(github.minted).toEqual([
     { installation: 1, repositories: ["marshal-factory-demo"], permissions: { contents: "write", metadata: "read" } },
-    { installation: 1, repositories: ["marshal-factory-demo"], permissions: { pull_requests: "write", metadata: "read" } },
+    { installation: 1, repositories: ["marshal-factory-demo"], permissions: { pull_requests: "write", contents: "read", metadata: "read" } },
   ]);
 });
 

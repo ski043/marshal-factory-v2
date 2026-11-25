@@ -21,6 +21,7 @@ class Refusal extends Error {
   constructor(
     readonly status: number,
     message: string,
+    readonly errors?: unknown[],
   ) {
     super(message);
   }
@@ -61,7 +62,7 @@ export class FakeGitHub {
       const [status, result] = this.route(method, parsed, body, authorization);
       return Response.json(result, { status });
     } catch (error) {
-      if (error instanceof Refusal) return Response.json({ message: error.message }, { status: error.status });
+      if (error instanceof Refusal) return Response.json({ message: error.message, ...(error.errors ? { errors: error.errors } : {}) }, { status: error.status });
       throw error;
     }
   };
@@ -164,7 +165,10 @@ export class FakeGitHub {
       return this.git(method, repo, rest.slice(4), body, token);
     }
     if (rest === "pulls") {
-      this.authorize(authorization, repo, "pull_requests", method === "GET" ? "read" : "write");
+      const token = this.authorize(authorization, repo, "pull_requests", method === "GET" ? "read" : "write");
+      if (method === "POST" && !allows(token.permissions.contents, "read")) {
+        throw new Refusal(422, "Validation Failed", [{ resource: "PullRequest", code: "custom", message: "not all refs are readable" }]);
+      }
       return this.pullsRoute(method, repo, url.searchParams, body);
     }
     throw new Refusal(404, `no route for ${method} ${url.pathname}`);

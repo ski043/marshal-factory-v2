@@ -15,7 +15,8 @@ export type Permissions = Readonly<Partial<Record<"contents" | "pull_requests" |
 export const GRANTS = {
   clone: { contents: "read" },
   push: { contents: "write" },
-  pullRequests: { pull_requests: "write" },
+  // GitHub's permission table lists only pull_requests for POST /pulls, but on a private repo it answers 422 "not all refs are readable" without contents.
+  pullRequests: { pull_requests: "write", contents: "read" },
 } as const satisfies Record<string, Permissions>;
 export type Grant = keyof typeof GRANTS;
 

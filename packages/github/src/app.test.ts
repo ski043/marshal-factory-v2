@@ -31,15 +31,15 @@ test("the clone token can read the repo's git data but not write it", async () =
   expect(write.status).toBe(403);
 });
 
-test("a token GitHub grants wider than the call asked for is refused", async () => {
+test.each(["clone", "pullRequests"] as const)("a %s token GitHub grants wider than the call asked for is refused", async (grant) => {
   const widening: typeof github.fetch = async (url, init) => {
     const response = await github.fetch(url, init);
     if (!url.endsWith("/access_tokens")) return response;
     const body = (await response.json()) as { permissions: Record<string, string> };
-    return Response.json({ ...body, permissions: { ...body.permissions, contents: "write" } }, { status: response.status });
+    return Response.json({ ...body, permissions: { ...body.permissions, workflows: "write" } }, { status: response.status });
   };
 
-  await expect(cloneAccess(app(widening), repo)).rejects.toThrow("for the clone grant");
+  await expect(app(widening).token(repo, grant)).rejects.toThrow(`for the ${grant} grant`);
 });
 
 test("a repo the App is not installed on fails with GitHub's 404", async () => {
