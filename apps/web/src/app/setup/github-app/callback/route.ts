@@ -2,7 +2,7 @@ import { saveGitHubApp, storedGitHubApp } from "@factory/db";
 import { convertManifest, SETUP_PATH } from "@factory/github";
 import { type NextRequest, NextResponse } from "next/server";
 import { authConfig } from "../../../../auth";
-import { completeManifest, isManifestState } from "../../../../github-app";
+import { completeManifest, consumeStateNonce, manifestStateNonce } from "../../../../github-app";
 import { requireOwner } from "../../../../owner";
 import { db, sealingKey } from "../../../../services";
 
@@ -13,13 +13,16 @@ export async function GET(request: NextRequest) {
   const config = authConfig(process.env);
   const params = request.nextUrl.searchParams;
   const database = db().db;
+  const now = Date.now();
+  const nonce = manifestStateNonce(config.secret, owner.sessionId, params.get("state"), now);
+  const stateValid = nonce !== null && (await consumeStateNonce(database, nonce, now));
   const outcome = await completeManifest(
     {
       stored: () => storedGitHubApp(database),
       convert: (code) => convertManifest(code),
       save: (app, secrets) => saveGitHubApp(database, sealingKey(), app, secrets),
     },
-    { code: params.get("code"), stateValid: isManifestState(config.secret, owner.sessionId, params.get("state"), Date.now()) },
+    { code: params.get("code"), stateValid, owner: owner.githubLogin },
   );
   const result = outcome.kind === "refused" ? outcome.reason : outcome.kind;
   console.info(JSON.stringify({ level: "info", msg: "github app manifest callback", result }));
