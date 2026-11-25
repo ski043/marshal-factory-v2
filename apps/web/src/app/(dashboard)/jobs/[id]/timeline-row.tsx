@@ -30,12 +30,12 @@ import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { formatUsd, OUTCOME_TEXT } from "../../../../live/format";
+import { formatUsd } from "../../../../live/format";
 import type { TimelineItem } from "../../../../live/timeline";
 
 type Of<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
 
-const CAUSE_TEXT: Record<string, string> = { report: "reported by the agent", turn_failed: "the turn failed", inferred: "inferred by the factory" };
+const CAUSE_TEXT: Record<string, string> = { report: "reported by the agent", turn_failed: "the turn failed", pr_result: "set by the PR result" };
 
 function Row({ icon: Icon, tone, at, children }: { icon: LucideIcon; tone?: "muted" | "success" | "warning" | "destructive" | undefined; at: string; children: ReactNode }) {
   return (
@@ -137,7 +137,7 @@ function Turn({ item }: { item: Of<"turn"> }) {
       return (
         <Row icon={ok ? CheckCircle2Icon : mark.outcome === "cancelled" ? SquareIcon : XCircleIcon} tone={ok ? "success" : mark.outcome === "cancelled" ? "muted" : "destructive"} at={item.at}>
           <span>
-            Turn {item.n} ended: {OUTCOME_TEXT[mark.outcome]}
+            Turn {item.n} ended: {mark.text}
             {mark.costUsd !== null ? <span className="text-muted-foreground tabular-nums"> · {formatUsd(mark.costUsd)}</span> : null}
           </span>
         </Row>
@@ -234,6 +234,17 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
             <CollapsibleContent className="pt-2">{item.request?.body ? <Pre label="Body">{item.request.body}</Pre> : null}</CollapsibleContent>
           </Row>
         </Collapsible>
+      );
+    case "pr_opened":
+      return (
+        <Row icon={GitPullRequestIcon} tone="success" at={item.at}>
+          <span>
+            <span className="text-muted-foreground">PR opened: </span>
+            <a href={item.url} target="_blank" rel="noreferrer" className="font-medium underline-offset-4 hover:underline">
+              #{item.number}
+            </a>
+          </span>
+        </Row>
       );
     case "notice":
       return (

@@ -51,6 +51,13 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: Exclude<Tu
       if ((await recordTurnFact(db, p, { kind: "sandbox_reserved", name: step.name })) === "recorded") await crash("after-reserve");
       return;
     case "attach_sandbox": {
+      if (deps.source.mode === "clone") {
+        const access = await deps.source.access(p.job.repo);
+        if (access.kind === "blocked") {
+          deps.log("the job's repo is out of the GitHub App's reach", { turn: p.turn.id, repo: p.job.repo, outcome: access.outcome });
+          return endTurnUnlessDecided(deps, p.turn.id, access.outcome);
+        }
+      }
       const attached = await attachSandbox(deps, p, step.name);
       if (attached.kind === "no_snapshot") {
         deps.log("no base snapshot; run buildBaseSnapshot", { turn: p.turn.id, provisionHash: deps.provisionHash, groupId: deps.groupId });
@@ -60,9 +67,10 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: Exclude<Tu
       return;
     }
     case "prepare_workspace": {
-      const { path, baseSha } = await prepareWorkspace(deps, p, step.sandboxId);
+      const prepared = await prepareWorkspace(deps, p, step.sandboxId);
+      if (prepared.kind === "blocked") return endTurnUnlessDecided(deps, p.turn.id, prepared.outcome);
       await crash("after-prepare");
-      await recordTurnFact(db, p, { kind: "workspace_prepared", path, baseSha, mode: "scratch" });
+      await recordTurnFact(db, p, { kind: "workspace_prepared", path: prepared.path, baseSha: prepared.baseSha, mode: prepared.mode });
       return;
     }
     case "start_turn": {

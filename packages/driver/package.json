@@ -6,6 +6,7 @@
   "dependencies": {
     "@factory/core": "workspace:*",
     "@factory/events": "workspace:*",
+    "@factory/github": "workspace:*",
     "@factory/sandbox": "workspace:*",
     "zod": "4.6.7"
   },

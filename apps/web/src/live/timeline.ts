@@ -1,8 +1,9 @@
 import { type Cause, isAfter, JOB_START, type JobCursor, OUTCOMES, parseCursor, type Stage, type TurnId, type TurnOutcome, type TurnState } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import type { PrRequest, StageReport } from "@factory/events";
+import { outcomeText, PR_FAILURE_TEXT } from "./format";
 
-export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started" } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; costUsd: number | null };
+export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started" } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; costUsd: number | null };
 
 export type Diff = { path: string; added: number; removed: number };
 
@@ -16,6 +17,7 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "plan"; turn: TurnId; entries: { content: string; status: string }[] }
   | { kind: "report"; turn: TurnId; report: StageReport }
   | { kind: "pr"; turn: TurnId; request: PrRequest | null }
+  | { kind: "pr_opened"; turn: TurnId; number: number; url: string }
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string }
 );
 
@@ -33,13 +35,14 @@ export interface JobView {
   prompt: string | null;
   stage: Stage;
   turns: TurnSummary[];
+  pr: { number: number; url: string } | null;
   items: TimelineItem[];
   cursor: string;
   events: number;
   slots: Record<string, number>;
 }
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", turns: [], items: [], cursor: "0-0", events: 0, slots: {} };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", turns: [], pr: null, items: [], cursor: "0-0", events: 0, slots: {} };
 
 const cursorOf = (wire: string): JobCursor => parseCursor(wire) ?? JOB_START;
 
@@ -110,10 +113,17 @@ function apply(view: JobView, feed: FeedEvent): void {
       const { turn_id, outcome, cost_usd } = event.payload;
       const t = summary(turn_id);
       if (t) Object.assign(t, { state: OUTCOMES[outcome].state, outcome, costUsd: cost_usd ?? t.costUsd });
-      return add({ key, at, kind: "turn", turn: turn_id, n: nOf(turn_id), mark: { phase: "ended", outcome, costUsd: cost_usd } });
+      return add({ key, at, kind: "turn", turn: turn_id, n: nOf(turn_id), mark: { phase: "ended", outcome, text: outcomeText(outcome, view.repo), costUsd: cost_usd } });
     }
     case "pr.dispatched":
       return;
+    case "pr.opened": {
+      const { turn_id, number, url } = event.payload;
+      view.pr = { number, url };
+      return add({ key, at, kind: "pr_opened", turn: turn_id, number, url });
+    }
+    case "pr.failed":
+      return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "error", text: `${PR_FAILURE_TEXT[event.payload.reason]}. ${event.payload.detail}` });
     case "agent.message": {
       if (!turn) return;
       const { message_id, role, text } = event.payload;

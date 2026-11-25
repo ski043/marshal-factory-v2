@@ -68,7 +68,7 @@ function githubAccount(profile: Record<string, unknown> | undefined): GitHubAcco
   return (typeof id === "number" || typeof id === "string") && typeof login === "string" ? { id: String(id), login } : null;
 }
 
-export type OwnerCheck = { kind: "owner"; user: { id: string; githubLogin: string } } | { kind: "signed_out" } | { kind: "refused"; refusal: SignInRefusal };
+export type OwnerCheck = { kind: "owner"; user: { id: string; githubLogin: string }; sessionId: string } | { kind: "signed_out" } | { kind: "refused"; refusal: SignInRefusal };
 
 export function deniedPath(check: Exclude<OwnerCheck, { kind: "owner" }>): string {
   return check.kind === "signed_out" ? "/sign-in" : `/sign-in/error?error=${check.refusal.reason}`;
@@ -115,7 +115,7 @@ export function createAuth(config: AuthConfig, database: Db) {
     const decision: OwnerDecision = github
       ? await authorizeOwner(database, config.ownerLogin, { id: github.id, login: user.githubLogin })
       : { kind: "refuse", refusal: { reason: "not_invited", githubLogin: user.githubLogin } };
-    if (decision.kind === "allow") return { kind: "owner", user: { id: user.id, githubLogin: user.githubLogin } };
+    if (decision.kind === "allow") return { kind: "owner", user: { id: user.id, githubLogin: user.githubLogin }, sessionId: session.session.id };
     await (await betterAuthInstance.$context).internalAdapter.deleteUserSessions(user.id);
     return { kind: "refused", refusal: decision.refusal };
   }

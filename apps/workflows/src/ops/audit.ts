@@ -1,4 +1,4 @@
-import { type TurnId, turnStateOf } from "@factory/core";
+import { factoryEventId, type TurnId, turnStateOf } from "@factory/core";
 import { type Db, loadTurnProgress, readStream, schema } from "@factory/db";
 import { driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { lineRejected, parseLine, stageReported, type TurnEvent } from "@factory/events";
@@ -39,14 +39,19 @@ export async function auditTurn(deps: { db: Db; sandboxes: SandboxClient; driver
   if (outcome === "done") check(count("pr.dispatched") === 1, `${count("pr.dispatched")} pr.dispatched facts`);
 
   const reports = rows.filter((row) => row.type === stageReported.type).map((row) => ({ seq: row.streamVersion, stage: (row.payload as { stage: string }).stage }));
-  const moves = (await readStream(deps.db, `job:${p.job.id}`, 0, 10_000))
-    .filter((e) => (e.payload as { move_id?: string }).move_id?.startsWith(`report:${turn}:`))
+  const jobFacts = await readStream(deps.db, `job:${p.job.id}`, 0, 10_000);
+  const moveId = (e: (typeof jobFacts)[number]) => (e.payload as { move_id?: string }).move_id ?? "";
+  const moves = jobFacts
+    .filter((e) => moveId(e).startsWith(`report:${turn}:`))
     .map((e) => ({ type: e.type, seq: Number((e.payload as { move_id: string }).move_id.split(":").at(-1)), to: (e.payload as { to: string }).to }));
   check(Bun.deepEquals(moves.map((m) => m.seq), reports.map((r) => r.seq)), "one stage move per stage report, in order");
   const [jobRow] = await deps.db.select().from(schema.jobs).where(eq(schema.jobs.id, p.job.id));
   const [turnRow] = await deps.db.select().from(schema.turns).where(eq(schema.turns.id, turn));
   const applied = moves.filter((m) => m.type === "job.stage_changed").at(-1);
-  if (applied && outcome === "done") check(jobRow?.stage === applied.to, `the job's stage is ${jobRow?.stage}, the last applied report ${applied.to}`);
+  const prResultIds = (["pr", "waiting"] as const).map((stage) => factoryEventId("pr_result", stage, turn));
+  const prResult = jobFacts.filter((e) => e.type === "job.stage_changed" && prResultIds.includes(moveId(e))).at(-1);
+  const expected = prResult ? { stage: (prResult.payload as { to: string }).to, by: "PR result" } : applied ? { stage: applied.to, by: "report" } : null;
+  if (expected && outcome === "done") check(jobRow?.stage === expected.stage, `the job's stage is ${jobRow?.stage}, the last applied ${expected.by} ${expected.stage}`);
   check(turnRow?.state === turnStateOf(p.turn.life) && turnRow?.lastSeq === rows.length, "the turns projection matches the facts");
 
   const ps = await deps.sandboxes.exec(p.sandbox.sandboxId, "ps -o pid,stat,args --no-headers -u runner 2>/dev/null || true");

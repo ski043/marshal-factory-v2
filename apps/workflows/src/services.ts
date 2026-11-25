@@ -1,7 +1,10 @@
-import { createDatabase, type Database } from "@factory/db";
+import type { RepoFullName } from "@factory/core";
+import { createDatabase, type Database, type Db, gitHubAppCredentials, sealingKeyFrom } from "@factory/db";
+import { cloneAccess, gitHubApp, GitHubError, pullRequests } from "@factory/github";
 import { baseProvision, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
+import type { PrDeps } from "./pr/open-pr";
 import type { CrashHook } from "./turn/crash";
-import { TURN_TIMINGS, type TurnDeps } from "./turn/deps";
+import { type RepoAccess, TURN_TIMINGS, type TurnDeps, type WorkspaceSource } from "./turn/deps";
 
 type Env = Record<string, string | undefined>;
 
@@ -14,7 +17,24 @@ const required = (env: Env, ...names: string[]) => {
 
 const log = (msg: string, fields: Record<string, unknown> = {}) => console.error(JSON.stringify({ level: "info", component: "turn", msg, ...fields }));
 
-export async function withTurnDeps<T>(crash: CrashHook, run: (deps: TurnDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+export async function repoAccess(db: Db, env: Env, repo: RepoFullName): Promise<RepoAccess> {
+  const credentials = await gitHubAppCredentials(db, sealingKeyFrom(env.FACTORY_ENCRYPTION_KEY));
+  if (!credentials) return { kind: "blocked", outcome: "failed_no_github_app" };
+  try {
+    const { cloneUrl, token } = await cloneAccess(gitHubApp(credentials), repo);
+    return { kind: "granted", cloneUrl, token };
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) return { kind: "blocked", outcome: "failed_github_not_installed" };
+    throw error;
+  }
+}
+
+export interface RunOptions {
+  crash: CrashHook;
+  workspace?: WorkspaceSource["mode"];
+}
+
+export async function withTurnDeps<T>({ crash, workspace = "clone" }: RunOptions, run: (deps: TurnDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, "DATABASE_URL", "RENDER_API_KEY", "ANTHROPIC_API_KEY");
   const apiKey = env.RENDER_API_KEY as string;
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
@@ -30,10 +50,32 @@ export async function withTurnDeps<T>(crash: CrashHook, run: (deps: TurnDeps) =>
       sandboxEnv: { ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY as string },
       driver: {},
       workspace: { rootInSandbox: "/workspace", user: "runner" },
+      source: workspace === "clone" ? { mode: "clone", access: (repo) => repoAccess(database.db, env, repo) } : { mode: "scratch" },
       crash,
       clock: () => new Date(),
       timings: TURN_TIMINGS,
       log,
+    });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "RENDER_API_KEY");
+  const apiKey = env.RENDER_API_KEY as string;
+  const database: Database = createDatabase(env.DATABASE_URL as string, 2);
+  try {
+    return await run({
+      db: database.db,
+      sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
+      driver: {},
+      async pullRequests() {
+        const credentials = await gitHubAppCredentials(database.db, sealingKeyFrom(env.FACTORY_ENCRYPTION_KEY));
+        return credentials ? pullRequests(gitHubApp(credentials)) : null;
+      },
+      crash: () => {},
+      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "pr", msg, ...fields })),
     });
   } finally {
     await database.end();

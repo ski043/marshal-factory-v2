@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { canTransition, CAUSES, causeOf, decideStage, FACTORY_CAUSES, factoryEventId, reportMoveId, type Cause, type Stage, STAGES } from "./stages";
 
 const WORKING: Stage[] = ["queued", "triage", "investigating", "implementing", "verifying"];
+const NON_TERMINAL = STAGES.filter((stage) => stage !== "merged" && stage !== "failed");
 
 const allowed: [Stage, Stage, Cause][] = [
   ["queued", "triage", "report"],
@@ -34,8 +35,10 @@ const allowed: [Stage, Stage, Cause][] = [
     [from, "failed", "turn_failed"],
     [from, "failed", "stop"],
     [from, "merged", "merged"],
-    [from, "pr", "inferred"],
-    [from, "waiting", "inferred"],
+  ]),
+  ...NON_TERMINAL.flatMap((from): [Stage, Stage, Cause][] => [
+    [from, "pr", "pr_result"],
+    [from, "waiting", "pr_result"],
   ]),
 ];
 
@@ -62,8 +65,7 @@ const forbidden: [Stage, Stage, Cause][] = [
   ...WORKING.flatMap((from) => STAGES.filter((to) => to !== "failed").map((to): [Stage, Stage, Cause] => [from, to, "turn_failed"])),
   ["triage", "failed", "closed"],
   ["pr", "verifying", "conflict"],
-  ...STAGES.flatMap((to) => (["pr", "waiting"] as const).map((from): [Stage, Stage, Cause] => [from, to, "inferred"])),
-  ...WORKING.flatMap((from) => STAGES.filter((to) => to !== "pr" && to !== "waiting").map((to): [Stage, Stage, Cause] => [from, to, "inferred"])),
+  ...NON_TERMINAL.flatMap((from) => STAGES.filter((to) => to !== "pr" && to !== "waiting").map((to): [Stage, Stage, Cause] => [from, to, "pr_result"])),
 ];
 
 describe("STAGE_TRANSITIONS", () => {
@@ -125,6 +127,17 @@ describe("decideStage", () => {
       cause: "report",
       reason: "failed -> pr (report) is not in STAGE_TRANSITIONS",
     });
+  });
+
+  const prResultFrom = (stage: Stage, to: Stage) =>
+    decideStage({ ...row, stage, stageEventId: reportMoveId("turn_a", 9) }, { stage: to, at: new Date(2_000), eventId: factoryEventId("pr_result", to, "turn_a"), branch: "factory/FAC-7-a2" });
+
+  test.each(NON_TERMINAL.flatMap((from) => (["pr", "waiting"] as const).map((to) => [from, to] as const)))("a PR result moves a job at %s to %s", (from, to) => {
+    expect(prResultFrom(from, to)).toEqual({ outcome: "apply", cause: "pr_result" });
+  });
+
+  test.each(["merged", "failed"] as const)("a PR result leaves a %s job where it is", (from) => {
+    expect(prResultFrom(from, "pr")).toMatchObject({ outcome: "refuse", cause: "pr_result" });
   });
 
   test("a failed check on the PR sends the agent back to implementing", () => {

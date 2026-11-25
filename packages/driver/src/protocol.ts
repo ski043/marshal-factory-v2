@@ -35,6 +35,7 @@ export interface TurnPaths {
   control: string;
   err: string;
   acp: string;
+  changes: string;
 }
 
 export const turnsDir = (root: string) => `${root}/turns`;
@@ -51,6 +52,7 @@ export function turnPaths(root: string, turn: TurnId): TurnPaths {
     control: `${dir}/control`,
     err: `${dir}/driver.err`,
     acp: `${dir}/acp.jsonl`,
+    changes: `${dir}/changes.json`,
   };
 }
 
@@ -66,6 +68,16 @@ export const TurnInput = z.strictObject({
 export type TurnInput = z.infer<typeof TurnInput>;
 
 const controlId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/, "expected a file-name-safe control id");
+export interface ChangeLimits {
+  maxFiles: number;
+  maxBytes: number;
+  maxFileBytes: number;
+}
+
+export const CHANGE_LIMITS: ChangeLimits = { maxFiles: 2_000, maxBytes: 40 * 1024 * 1024, maxFileBytes: 20 * 1024 * 1024 };
+
+export const ChangeSummary = z.strictObject({ files: z.number().int().nonnegative(), truncated: z.boolean() });
+
 export const ControlMessage = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("stop"), control_id: controlId, reason: z.enum(["deadline", "job_stopped"]) }),
   z.strictObject({ type: z.literal("cancel"), control_id: controlId }),

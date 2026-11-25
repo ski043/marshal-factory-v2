@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { signOut } from "@/app/actions";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 
 export function SiteHeader({ login }: { login: string }) {
   return (
@@ -13,6 +13,9 @@ export function SiteHeader({ login }: { login: string }) {
         </Link>
         <div className="flex items-center gap-1">
           <span className="mr-2 hidden text-xs text-muted-foreground sm:inline">{login}</span>
+          <Link href="/setup/github-app" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+            GitHub App
+          </Link>
           <ThemeToggle />
           <form action={signOut}>
             <Button type="submit" variant="ghost" size="sm">

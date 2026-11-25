@@ -3,7 +3,8 @@ import { parseLine } from "@factory/events";
 import { type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { FAKE_ACP_AGENT, LocalSandboxApi } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { BUILD_SCRIPT } from "../scripts/build";
 import { type DriverBundle, type DriverHost, driverHost, loadDriverBundle, type TurnInputFields } from "./host";
 import { selfOwner } from "./bin/claim";
@@ -118,5 +119,86 @@ describe("DriverHost", () => {
     const doomed = (await other.create({ name: "doomed", groupId: SandboxGroupId.parse("sbg-local000000000000000"), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } })).id;
     await other.terminate(doomed);
     expect(await driverHost(other, doomed, { bundle, root }).follow(turn, 0, () => {})).toEqual({ kind: "gone" });
+  });
+
+  describe("changes", () => {
+    const dir = () => `${api.root}/workspace/changes`;
+    const gitAt = (cwd: string, ...args: string[]) => {
+      const run = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stderr: "pipe", env: { ...process.env } });
+      if (run.exitCode !== 0) throw new Error(run.stderr.toString());
+      return run.stdout.toString().trim();
+    };
+    const git = (...args: string[]) => gitAt(dir(), ...args);
+    const b64 = (text: string | Buffer) => Buffer.from(text).toString("base64");
+    let base: string;
+    let turn: TurnId;
+
+    beforeAll(async () => {
+      mkdirSync(dir(), { recursive: true });
+      git("init", "-q", "-b", "main");
+      writeFileSync(`${dir()}/README.md`, "hello\n");
+      writeFileSync(`${dir()}/old.txt`, "remove me\n");
+      writeFileSync(`${dir()}/build.sh`, "make\n");
+      chmodSync(`${dir()}/build.sh`, 0o755);
+      writeFileSync(`${dir()}/.gitignore`, "dist/\n");
+      git("add", "-A");
+      git("commit", "-q", "-m", "base");
+      base = git("rev-parse", "HEAD");
+      turn = newTurn();
+      await host.putInput(turn, fields(turn, { cwd: "/workspace/changes" }));
+    });
+
+    test("an add, a modify, a delete, an exec-bit change, a symlink and a 1 MiB file come back through the file with their modes", async () => {
+      const big = randomBytes(1024 * 1024);
+      writeFileSync(`${dir()}/README.md`, "HELLO\n");
+      rmSync(`${dir()}/old.txt`);
+      chmodSync(`${dir()}/build.sh`, 0o644);
+      mkdirSync(`${dir()}/scripts`, { recursive: true });
+      writeFileSync(`${dir()}/scripts/run.sh`, "#!/bin/sh\necho hi\n");
+      chmodSync(`${dir()}/scripts/run.sh`, 0o755);
+      symlinkSync("scripts/run.sh", `${dir()}/latest`);
+      writeFileSync(`${dir()}/big.bin`, big);
+      mkdirSync(`${dir()}/dist`, { recursive: true });
+      writeFileSync(`${dir()}/dist/ignored.js`, "built\n");
+      git("add", "README.md");
+      const agentIndex = git("status", "--porcelain");
+
+      const set = await host.changes(turn, base);
+
+      expect(set).toEqual({
+        baseSha: base,
+        truncated: false,
+        files: [
+          { path: "README.md", mode: "100644", contentBase64: b64("HELLO\n") },
+          { path: "big.bin", mode: "100644", contentBase64: b64(big) },
+          { path: "build.sh", mode: "100644", contentBase64: b64("make\n") },
+          { path: "latest", mode: "120000", contentBase64: b64("scripts/run.sh") },
+          { path: "old.txt", deleted: true },
+          { path: "scripts/run.sh", mode: "100755", contentBase64: b64("#!/bin/sh\necho hi\n") },
+        ],
+      });
+      expect(git("status", "--porcelain"), "the agent's own index is untouched").toBe(agentIndex);
+    });
+
+    test("past maxFiles, maxFileBytes or maxBytes the set is truncated and carries no files", async () => {
+      const limits = { maxFiles: 100, maxBytes: 10 * 1024 * 1024, maxFileBytes: 10 * 1024 * 1024 };
+      expect(await host.changes(turn, base, { ...limits, maxFiles: 5 })).toEqual({ baseSha: base, files: [], truncated: true });
+      expect(await host.changes(turn, base, { ...limits, maxFileBytes: 1024 })).toEqual({ baseSha: base, files: [], truncated: true });
+      expect(await host.changes(turn, base, { ...limits, maxBytes: 1024 * 1024 })).toEqual({ baseSha: base, files: [], truncated: true });
+      expect((await host.changes(turn, base, limits)).files).toHaveLength(6);
+    });
+
+    test("a workspace still at its base has no changes", async () => {
+      const clean = newTurn();
+      const at = `${api.root}/workspace/clean`;
+      mkdirSync(at, { recursive: true });
+      gitAt(at, "init", "-q", "-b", "main");
+      writeFileSync(`${at}/a.txt`, "a\n");
+      gitAt(at, "add", "-A");
+      gitAt(at, "commit", "-q", "-m", "base");
+      const sha = gitAt(at, "rev-parse", "HEAD");
+      await host.putInput(clean, fields(clean, { cwd: "/workspace/clean" }));
+      expect(await host.changes(clean, sha)).toEqual({ baseSha: sha, files: [], truncated: false });
+    });
   });
 });

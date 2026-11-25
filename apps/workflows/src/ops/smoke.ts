@@ -17,10 +17,12 @@ export const SmokeInput = z.strictObject({
       return true;
     })
     .optional(),
+  workspace: z.literal("scratch").optional(),
 });
 
 export async function smokeTurn(db: Db, tasks: TaskStarter, input: z.infer<typeof SmokeInput>) {
   const claimed = await claimJob(db, { source: "dashboard", externalId: randomUUID(), task: input.prompt, repo: input.repo ?? RepoFullName.parse(DEMO_REPO), claimedBy: "ops", model: input.model ?? null });
-  const { runId } = await dispatchTurn(db, tasks, claimed.turn, input.crashAt ? { ops: { crashAt: input.crashAt } } : {});
+  const ops = { ...(input.crashAt ? { crashAt: input.crashAt } : {}), ...(input.workspace ? { workspace: input.workspace } : {}) };
+  const { runId } = await dispatchTurn(db, tasks, claimed.turn, Object.keys(ops).length > 0 ? { ops } : {});
   return { ...claimed, runId };
 }

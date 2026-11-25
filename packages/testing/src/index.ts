@@ -4,3 +4,5 @@ export * from "./stall-proxy";
 export * from "./sandbox";
 export * from "./local-sandbox";
 export * from "./fake-acp";
+export * from "./github";
+export * from "./git-http";

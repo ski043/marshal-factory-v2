@@ -1,7 +1,7 @@
 "use client";
 
 import { isTerminalTurn } from "@factory/core";
-import { RotateCcwIcon } from "lucide-react";
+import { GitPullRequestIcon, RotateCcwIcon } from "lucide-react";
 import { useActionState, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { canResume, resumeTurn } from "../../../../jobs/actions";
-import { formatUsd, OUTCOME_TEXT, STATE_TEXT } from "../../../../live/format";
+import { formatUsd, outcomeText, STATE_TEXT } from "../../../../live/format";
 import { jobCost, type JobView, latestTurn, type TurnSummary } from "../../../../live/timeline";
 import { type FeedStatus, useJobFeed } from "../../../../live/use-job-feed";
 import { TimelineRow } from "./timeline-row";
@@ -18,14 +18,14 @@ const RESUME_CHECK_MS = 15_000;
 
 const STATUS_TEXT: Record<FeedStatus, string> = { connecting: "Connecting", live: "Live", reconnecting: "Reconnecting", signed_out: "Signed out" };
 
-function TurnStatus({ turn }: { turn: TurnSummary | null }) {
+function TurnStatus({ turn, repo }: { turn: TurnSummary | null; repo: string | null }) {
   if (!turn) return null;
   const live = !isTerminalTurn(turn.state);
   return (
     <span className={cn("flex items-center gap-1.5", turn.state === "failed" && "text-destructive")}>
       {live ? <Spinner className="size-3" /> : null}
       {STATE_TEXT[turn.state]}
-      {turn.outcome && turn.outcome !== "done" ? <span className="text-muted-foreground">({OUTCOME_TEXT[turn.outcome]})</span> : null}
+      {turn.outcome && turn.outcome !== "done" ? <span className="text-muted-foreground">({outcomeText(turn.outcome, repo)})</span> : null}
     </span>
   );
 }
@@ -68,12 +68,18 @@ function Header({ view, status, resume }: { view: JobView; status: FeedStatus; r
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
         <StageBadge stage={view.stage} />
-        <TurnStatus turn={turn} />
+        <TurnStatus turn={turn} repo={view.repo} />
         <span className="tabular-nums">{cost === null ? "No cost yet" : formatUsd(cost)}</span>
         {view.repo ? (
           <Badge variant="outline" className="font-mono">
             {view.repo}
           </Badge>
+        ) : null}
+        {view.pr ? (
+          <a href={view.pr.url} target="_blank" rel="noreferrer" className="flex items-center gap-1 font-medium text-foreground underline-offset-4 hover:underline">
+            <GitPullRequestIcon aria-hidden className="size-3.5" />
+            PR #{view.pr.number}
+          </a>
         ) : null}
         <span className="ml-auto">
           <Connection status={status} />

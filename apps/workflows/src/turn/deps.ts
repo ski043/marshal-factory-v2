@@ -1,4 +1,4 @@
-import type { ProvisionHash, SandboxGroupId, TaskStarter } from "@factory/core";
+import type { ProvisionHash, RepoFullName, SandboxGroupId, TaskStarter, TurnOutcome } from "@factory/core";
 import type { Db } from "@factory/db";
 import type { DriverHostOptions } from "@factory/driver/host";
 import type { NetworkPolicy, SandboxClient } from "@factory/sandbox";
@@ -18,6 +18,12 @@ export const TURN_TIMINGS: TurnTimings = {
   batchMs: 250,
 };
 
+export type GitHubBlock = Extract<TurnOutcome, "failed_no_github_app" | "failed_github_not_installed">;
+
+export type RepoAccess = { kind: "granted"; cloneUrl: string; token: string } | { kind: "blocked"; outcome: GitHubBlock };
+
+export type WorkspaceSource = { mode: "clone"; access: (repo: RepoFullName) => Promise<RepoAccess> } | { mode: "scratch" };
+
 export interface TurnDeps {
   db: Db;
   sandboxes: SandboxClient;
@@ -28,6 +34,7 @@ export interface TurnDeps {
   sandboxEnv: Record<string, string>;
   driver: DriverHostOptions;
   workspace: { rootInSandbox: string; user: string | null };
+  source: WorkspaceSource;
   crash: CrashHook;
   clock: () => Date;
   timings: TurnTimings;

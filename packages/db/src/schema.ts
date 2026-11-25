@@ -156,6 +156,21 @@ export const ownerBinding = pgTable(
   (t) => [check("owner_binding_one_row", sql`${t.singleton}`)],
 );
 
+export const githubApp = pgTable(
+  "github_app",
+  {
+    singleton: boolean("singleton").primaryKey().default(true),
+    appId: integer("app_id").notNull(),
+    slug: text("slug").notNull(),
+    htmlUrl: text("html_url").notNull(),
+    ownerLogin: text("owner_login").notNull(),
+    clientId: text("client_id").notNull(),
+    secrets: text("secrets").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("github_app_one_row", sql`${t.singleton}`)],
+);
+
 export const BASE_SNAPSHOT_STATUSES = ["building", "ready", "failed", "gone"] as const;
 export const baseSnapshotStatus = pgEnum("base_snapshot_status", BASE_SNAPSHOT_STATUSES);
 

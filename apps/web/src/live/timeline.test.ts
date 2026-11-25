@@ -78,6 +78,32 @@ describe("foldTimeline", () => {
     expect(view.items.at(-1)).toMatchObject({ kind: "turn", mark: { phase: "ended", outcome } });
   });
 
+  test("a turn blocked by a missing installation names the repo in its ended row and the header", () => {
+    const view = foldFeed(EMPTY_VIEW, [...claimed(), at({ type: "turn.ended", payload: { turn_id: TURN, outcome: "failed_github_not_installed", last_seq: 0, cost_usd: null } }, "attempt")]);
+    expect(view.items.at(-1)).toMatchObject({ kind: "turn", mark: { phase: "ended", text: "GitHub App not installed on acme/web" } });
+  });
+
+  test("pr.opened adds a PR row and puts the PR in the header; pr.failed is an error row with its reason", () => {
+    const view = foldFeed(EMPTY_VIEW, [
+      ...claimed(),
+      at({ type: "pr.opened", payload: { turn_id: TURN, number: 12, url: "https://github.com/acme/web/pull/12", head_sha: "a".repeat(40) } }, "attempt"),
+    ]);
+    expect(view.pr).toEqual({ number: 12, url: "https://github.com/acme/web/pull/12" });
+    expect(view.items.at(-1)).toMatchObject({ kind: "pr_opened", number: 12, url: "https://github.com/acme/web/pull/12" });
+    const failed = foldFeed(EMPTY_VIEW, [...claimed(), at({ type: "pr.failed", payload: { turn_id: TURN, reason: "head_unknown", detail: "refs/heads/factory/d-abc moved" } }, "attempt")]);
+    expect(failed.pr).toBeNull();
+    expect(failed.items.at(-1)).toMatchObject({ kind: "notice", level: "error", text: "No PR: the branch has commits the factory did not make. refs/heads/factory/d-abc moved" });
+    const workflows = foldFeed(EMPTY_VIEW, [
+      ...claimed(),
+      at({ type: "pr.failed", payload: { turn_id: TURN, reason: "workflow_files", detail: "Workflow files: .github/workflows/ci.yml" } }, "attempt"),
+    ]);
+    expect(workflows.items.at(-1)).toMatchObject({
+      kind: "notice",
+      level: "error",
+      text: "No PR: the change edits GitHub Actions workflows, which the factory's GitHub App may not push. Workflow files: .github/workflows/ci.yml",
+    });
+  });
+
   test("folding the server's first page, then the live rest, gives the same view as folding it all at once", () => {
     const events = [...claimed(), part("m2", 0, "a"), at({ type: "agent.usage", payload: { session_cost_usd: 0.1, context_used: 1, context_size: 2 } }), part("m2", 1, "b")];
     const split = foldFeed(foldFeed(EMPTY_VIEW, events.slice(0, 3)), events.slice(2));
