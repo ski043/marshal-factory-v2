@@ -55,6 +55,7 @@ async function createFrom(deps: TurnDeps, base: ReadyBaseSnapshot, name: string)
     if (classify(error).kind === "transient") throw error;
     const found = await deps.sandboxes.getSnapshot(deps.groupId, base.snapshotId);
     if (found?.status === "available") throw error;
+    if (found?.status === "creating") throw new Error(`ready base snapshot ${base.id} points at ${base.snapshotId}, which Render reports still creating: ${String(error)}`);
     const retired = await retireBaseSnapshot(deps.db, base.id);
     deps.log("the ready base snapshot is unusable on Render", { buildId: base.id, snapshotId: base.snapshotId, renderStatus: found?.status ?? "not found", retired, error: String(error) });
     return { kind: "snapshot_gone" };

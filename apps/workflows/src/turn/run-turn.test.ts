@@ -574,6 +574,29 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   );
 
   test(
+    "a ready base snapshot Render still reports creating stays ready, and the create error goes back to Render to retry",
+    async () => {
+      const group = SandboxGroupId.parse("sbg-creatingsnap00000000");
+      const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, group);
+      const { id } = await lock.reserve();
+      await lock.release();
+      await recordBuilderSandbox(pg.db, id, { id: SandboxId.parse("sbx-builder"), groupId: group });
+      await markBaseSnapshotReady(pg.db, id, SnapshotId.parse("snp-creating"));
+      const creating = refusing({
+        create: async () => Promise.reject(status(400)),
+        snapshots: { create: async () => ({}), get: async () => ({ id: "snp-creating", sandboxGroupId: group, status: "creating" }) },
+      });
+      const s = await scenario({ groupId: group }, { sandboxApi: creating });
+      await expect(runTurn(s.deps, s.claimed.turn, run("trn-creating"))).rejects.toThrow("still creating");
+      expect((await loadTurnProgress(pg.db, s.claimed.turn)).turn.life.phase).toBe("pending");
+      expect(await readyBaseSnapshot(pg.db, baseProvision().hash, group)).toMatchObject({ id, snapshotId: "snp-creating" });
+      expect(await runTurn(s.deps, s.claimed.turn, run("trn-creating-last", true))).toEqual({ turnId: s.claimed.turn, outcome: "failed_start" });
+      expect(await readyBaseSnapshot(pg.db, baseProvision().hash, group), "the last attempt gives up without retiring it").toMatchObject({ id });
+    },
+    TIMEOUT,
+  );
+
+  test(
     "a deadline stop the sandbox won't take still ends the turn stopped_deadline at the hard deadline, and terminates the sandbox",
     async () => {
       let now = Date.now();
