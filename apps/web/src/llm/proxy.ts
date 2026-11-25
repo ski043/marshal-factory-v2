@@ -1,7 +1,8 @@
+import { Buffer, isUtf8 } from "node:buffer";
 import { type LlmModel, llmCostNanoUsd, llmModelOf, llmReserveNanoUsd, NO_LLM_USAGE, type TurnId } from "@factory/core";
 import { admitLlmCall, type Db, type LlmCallEnd, type LlmRefusal, llmTurnRefusal, type SealingKeys, settleLlmCall, turnOfLlmToken } from "@factory/db";
 import { type Metered, meteredMessage, NOTHING_METERED, StreamMeter } from "./meter";
-import { LLM_REQUESTS, mediaOf, scanJson } from "./request";
+import { LLM_REQUESTS, mediaOf, refusalOf, scanJson } from "./request";
 
 export const LLM_MOUNT = "/api/llm";
 
@@ -23,7 +24,7 @@ export interface LlmLimits {
 const MiB = 1024 * 1024;
 
 export const LLM_LIMITS: LlmLimits = {
-  maxBodyBytes: { messages: 32 * MiB, count_tokens: 8 * MiB },
+  maxBodyBytes: { messages: 30 * MiB, count_tokens: 8 * MiB },
   maxJsonItems: 400_000,
   maxJsonDepth: 64,
   headersTimeoutMs: 120_000,
@@ -31,15 +32,16 @@ export const LLM_LIMITS: LlmLimits = {
   totalTimeoutMs: 60 * 60_000,
   maxOpenCallsPerTurn: 10,
   maxBufferedBytes: 256 * MiB,
-  maxBufferedBytesPerTurn: 192 * MiB,
+  maxBufferedBytesPerTurn: 256 * MiB,
 };
 
 /**
- * What a body costs this process while it is read, parsed, validated and serialized again, measured on Bun 1.4.5:
- * the bytes, their decoded text, the serialized copy and its encoding (32 MiB of text grew RSS by 2.9x on top of the
- * bytes), plus the parsed tree (up to 140 bytes per item for the CLI's own shapes).
+ * What a body costs this process while it is read, parsed, validated and serialized again (the bytes, the decoded
+ * text, the parsed strings, the serialized copy, the bytes sent and fetch's copy of them), above the most measured on
+ * Bun 1.4.5 and Node 22 and 24: 6.6 bytes per body byte decoded byte by byte, 10.6 decoded as UTF-8 text, where a
+ * character above U+00FF makes every string two bytes per character, and up to 110 bytes per item.
  */
-const MEMORY_PER_BODY_BYTE = 4;
+const MEMORY_PER_BODY_BYTE = { bytes: 8, text: 12 } as const;
 const MEMORY_PER_JSON_ITEM = 160;
 
 export interface OpenCalls {
@@ -64,7 +66,7 @@ export interface LlmProxyDeps {
 }
 
 /** The betas claude-agent-acp 0.110.1 (Claude Code 2.1.330) sends, measured; its title call adds structured outputs. A CLI bump that adds one fails loudly. */
-const BETAS: ReadonlySet<string> = new Set([
+const MESSAGES_BETAS = [
   "claude-code-20250219",
   "interleaved-thinking-2025-05-14",
   "context-management-2025-06-27",
@@ -75,7 +77,13 @@ const BETAS: ReadonlySet<string> = new Set([
   "effort-2025-11-24",
   "thinking-display-updates-2026-08-18",
   "structured-outputs-2025-12-15",
-]);
+];
+
+/** The SDK's `countTokens` adds the beta that opted into the endpoint before it was GA; it changes nothing on a free endpoint. */
+const BETAS: Readonly<Record<Endpoint, ReadonlySet<string>>> = {
+  messages: new Set(MESSAGES_BETAS),
+  count_tokens: new Set([...MESSAGES_BETAS, "token-counting-2024-11-01"]),
+};
 
 const ANTHROPIC_VERSION = "2023-06-01";
 
@@ -134,7 +142,7 @@ export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<R
 
   const version = request.headers.get("anthropic-version");
   if (version !== null && version !== ANTHROPIC_VERSION) return invalid(`anthropic-version ${version} is not allowed`);
-  const beta = betasOf(request.headers).find((b) => !BETAS.has(b));
+  const beta = betasOf(request.headers).find((b) => !BETAS[endpoint].has(b));
   if (beta) return invalid(`the beta ${beta} is not allowed`);
 
   const early = await llmTurnRefusal(deps.db, { turn, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
@@ -168,34 +176,45 @@ type Read =
 async function readRequest(request: Request, endpoint: Endpoint, limits: LlmLimits, slot: Slot): Promise<Read> {
   const refused = (response: Response): Read => ({ kind: "refused", response });
   const maxBytes = limits.maxBodyBytes[endpoint];
-  const bytes = await readCapped(request.body, maxBytes, request.headers.get("content-length"), (n) => slot.hold(n * MEMORY_PER_BODY_BYTE));
+  let bytes = await readCapped(request.body, maxBytes, request.headers.get("content-length"), (n) => slot.hold(n * MEMORY_PER_BODY_BYTE.bytes));
   if (!bytes && slot.refused) return refused(bufferRefusal(slot.refused));
   if (!bytes) return refused(anthropicError(413, "request_too_large", `${endpoint} request bodies are capped at ${maxBytes} bytes`));
+  if (!isUtf8(bytes)) return refused(invalid("the body is not UTF-8 JSON"));
   const scan = scanJson(bytes, { maxItems: limits.maxJsonItems, maxDepth: limits.maxJsonDepth });
   if (scan.kind === "too_deep") return refused(anthropicError(413, "request_too_large", `JSON nesting is capped at ${limits.maxJsonDepth} levels`));
   if (scan.kind === "too_many_items") return refused(anthropicError(413, "request_too_large", `a request may hold at most ${limits.maxJsonItems} JSON containers, elements and members`));
-  const held = slot.hold(scan.items * MEMORY_PER_JSON_ITEM);
+  const asText = scan.escapesAboveAscii ? bytes.byteLength * (MEMORY_PER_BODY_BYTE.text - MEMORY_PER_BODY_BYTE.bytes) : 0;
+  const held = slot.hold(scan.items * MEMORY_PER_JSON_ITEM + asText);
   if (held !== "held") return refused(bufferRefusal(held));
 
+  const encoding: BodyEncoding = scan.escapesAboveAscii ? "utf8" : "latin1";
+  let text: string | null = decode(withoutBom(bytes), encoding);
+  bytes = null;
   let json: unknown;
   try {
-    json = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    json = JSON.parse(text);
   } catch {
     return refused(invalid("the body is not UTF-8 JSON"));
+  } finally {
+    text = null;
   }
-  const parsed = LLM_REQUESTS[endpoint].safeParse(json);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    return refused(invalid(`${issue?.path.join(".") || "the body"}: ${issue?.message ?? "not allowed"}`.slice(0, 500)));
-  }
-  const model = llmModelOf(parsed.data.model);
-  if (!model) return refused(invalid(`the model ${parsed.data.model.slice(0, 100)} is not allowed`));
-  return {
-    kind: "read",
-    call: { model, maxTokens: parsed.data.max_tokens ?? 0, fast: parsed.data.speed === "fast", media: mediaOf(parsed.data) },
-    body: new TextEncoder().encode(JSON.stringify(parsed.data)),
-  };
+  const schema = LLM_REQUESTS[endpoint];
+  if (!schema.validate(json)) return refused(invalid(refusalOf(schema, json).slice(0, 500)));
+  const model = llmModelOf(json.model);
+  if (!model) return refused(invalid(`the model ${json.model.slice(0, 100)} is not allowed`));
+  const call = { model, maxTokens: json.max_tokens ?? 0, fast: json.speed === "fast", media: mediaOf(json) };
+  let serialized: string | null = JSON.stringify(json);
+  json = null;
+  const body = Buffer.from(serialized, encoding);
+  serialized = null;
+  return { kind: "read", call, body };
 }
+
+type BodyEncoding = "latin1" | "utf8";
+
+const decode = (bytes: Uint8Array, encoding: BodyEncoding) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString(encoding);
+
+const withoutBom = (bytes: Uint8Array) => (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes);
 
 const bufferRefusal = (held: Exclude<Hold, "held">) =>
   held === "over_turn_share"

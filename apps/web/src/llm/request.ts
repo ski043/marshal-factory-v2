@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const MAX_OUTPUT_TOKENS = 1_000_000;
 
-export type JsonScan = { kind: "ok"; items: number } | { kind: "too_deep" } | { kind: "too_many_items" };
+export type JsonScan = { kind: "ok"; items: number; escapesAboveAscii: boolean } | { kind: "too_deep" } | { kind: "too_many_items" };
 
 const OPEN_OBJECT = 0x7b;
 const OPEN_ARRAY = 0x5b;
@@ -12,6 +12,9 @@ const COMMA = 0x2c;
 const COLON = 0x3a;
 const QUOTE = 0x22;
 const BACKSLASH = 0x5c;
+const LOWER_U = 0x75;
+const ZERO = 0x30;
+const EIGHT = 0x38;
 
 /**
  * Counts what `JSON.parse` would allocate: every `{`, `[`, `,` and `:` outside a string is one item (a container, an
@@ -21,11 +24,14 @@ export function scanJson(bytes: Uint8Array, caps: { maxItems: number; maxDepth: 
   let items = 1;
   let depth = 0;
   let inString = false;
+  let escapesAboveAscii = false;
   for (let i = 0; i < bytes.length; i += 1) {
     const byte = bytes[i];
     if (inString) {
-      if (byte === BACKSLASH) i += 1;
-      else if (byte === QUOTE) inString = false;
+      if (byte === BACKSLASH) {
+        i += 1;
+        if (bytes[i] === LOWER_U && !(bytes[i + 1] === ZERO && bytes[i + 2] === ZERO && bytes[i + 3]! < EIGHT)) escapesAboveAscii = true;
+      } else if (byte === QUOTE) inString = false;
       continue;
     }
     if (byte === QUOTE) inString = true;
@@ -38,7 +44,7 @@ export function scanJson(bytes: Uint8Array, caps: { maxItems: number; maxDepth: 
     else continue;
     if (items > caps.maxItems) return { kind: "too_many_items" };
   }
-  return { kind: "ok", items };
+  return { kind: "ok", items, escapesAboveAscii };
 }
 
 const Unknown = z.unknown();
@@ -110,7 +116,7 @@ const fields = {
   metadata: z.strictObject({ user_id: z.string().nullish() }).optional(),
   thinking: JsonObject.optional(),
   output_config: JsonObject.optional(),
-  context_management: JsonObject.optional(),
+  context_management: z.strictObject({ edits: z.array(z.discriminatedUnion("type", [z.looseObject({ type: z.literal("clear_tool_uses_20250919") }), z.looseObject({ type: z.literal("clear_thinking_20251015") })])) }).optional(),
   speed: z.enum(["standard", "fast"]).optional(),
   temperature: z.number().optional(),
   top_p: z.number().optional(),
@@ -124,6 +130,15 @@ export const LLM_REQUESTS = {
   messages: z.strictObject({ ...fields, max_tokens: fields.max_tokens.unwrap() }),
   count_tokens: z.strictObject(fields),
 };
+
+/** zod's `safeParse` builds an issue tree that took about 300 MiB for 200,000 bad blocks; `validate` stops at the first failure. */
+export function refusalOf(schema: (typeof LLM_REQUESTS)[keyof typeof LLM_REQUESTS], body: unknown): string {
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return "the body must be a JSON object";
+  const shape: Readonly<Record<string, z.ZodType>> = schema.shape;
+  for (const [key, field] of Object.entries(shape)) if (!field.validate((body as Record<string, unknown>)[key])) return Object.hasOwn(body, key) ? `${key} is not in an allowed form` : `${key} is required`;
+  for (const key in body) if (!Object.hasOwn(shape, key)) return `the field ${key.slice(0, 100)} is not allowed`;
+  return "the body is not allowed";
+}
 
 export type LlmRequest = z.infer<(typeof LLM_REQUESTS)["count_tokens"]>;
 

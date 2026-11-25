@@ -1,7 +1,7 @@
 import { ALLOWED_LLM_PRICES, type LlmModel, llmReserveNanoUsd } from "@factory/core";
 import { describe, expect, test } from "bun:test";
 import { CLI_MAIN_CALL, CLI_TITLE_CALL, CLI_UNRECORDED_BLOCKS } from "./fixtures/cli-requests";
-import { LLM_REQUESTS, MAX_OUTPUT_TOKENS, mediaOf, scanJson } from "./request";
+import { LLM_REQUESTS, MAX_OUTPUT_TOKENS, mediaOf, refusalOf, scanJson } from "./request";
 
 const { messages, count_tokens } = LLM_REQUESTS;
 const BASE = { model: "claude-opus-5-5", max_tokens: 1_000, messages: [] };
@@ -72,10 +72,27 @@ describe("the request allow-list", () => {
     ["a text block carrying a fetched image", userSays({ type: "text", text: "hi", content: [{ type: "image", source: { type: "url", url: "https://x/a.png" } }] })],
     ["a URL document in the system prompt", { ...BASE, system: [{ type: "document", source: { type: "url", url: "https://x/a.pdf" } }] }],
     ["a server tool", { ...BASE, tools: [{ type: "web_search_20260209", name: "web_search" }] }],
+    ["a compaction edit, which runs a summarizing call", { ...BASE, context_management: { edits: [{ type: "compact_20260112" }] } }],
+    ["a context_management field beside edits", { ...BASE, context_management: { edits: [], other: 1 } }],
     ["a server tool with an input_schema", { ...BASE, tools: [{ ...CLI_MAIN_CALL.tools[0], type: "code_execution_20260521" }] }],
     ["a client tool callable from code execution", { ...BASE, tools: [{ ...CLI_MAIN_CALL.tools[0], allowed_callers: ["code_execution_20260120"] }] }],
   ])("refuses %s", (_, body) => {
     for (const schema of [messages, count_tokens]) expect(schema.safeParse(body).success).toBe(false);
+  });
+
+  test("passes the CLI's two context edits", () => {
+    const edits = [
+      { type: "clear_thinking_20251015", keep: "all" },
+      { type: "clear_tool_uses_20250919", trigger: { type: "tool_uses", value: 30 }, keep: { type: "tool_uses", value: 10 }, clear_at_least: { type: "input_tokens", value: 5_000 }, exclude_tools: ["Read"], clear_tool_inputs: ["Bash"] },
+    ];
+    expect(messages.safeParse({ ...BASE, context_management: { edits } }).success).toBe(true);
+  });
+
+  test("a refusal names the first field that fails", () => {
+    expect(refusalOf(messages, { ...BASE, max_tokens: 0 })).toBe("max_tokens is not in an allowed form");
+    expect(refusalOf(messages, { model: "claude-opus-5-5", messages: [] })).toBe("max_tokens is required");
+    expect(refusalOf(messages, { ...BASE, mcp_servers: [] })).toBe("the field mcp_servers is not allowed");
+    expect(refusalOf(messages, [BASE])).toBe("the body must be a JSON object");
   });
 
   test("counts base64 images and documents wherever they sit", () => {
@@ -93,8 +110,18 @@ describe("the JSON pre-scan", () => {
   const caps = { maxItems: 1_000, maxDepth: 8 };
 
   test("counts containers, elements and members, not the brackets, commas or quotes inside strings", () => {
-    expect(scanJson(bytesOf('{"a":[1,2,{}],"b":"x"}'), caps)).toEqual({ kind: "ok", items: 9 });
-    expect(scanJson(bytesOf('{"a":"[{,:}] \\" [{,:}]"}'), caps)).toEqual({ kind: "ok", items: 3 });
+    expect(scanJson(bytesOf('{"a":[1,2,{}],"b":"x"}'), caps)).toEqual({ kind: "ok", items: 9, escapesAboveAscii: false });
+    expect(scanJson(bytesOf('{"a":"[{,:}] \\" [{,:}]"}'), caps)).toEqual({ kind: "ok", items: 3, escapesAboveAscii: false });
+  });
+
+  test.each([
+    ["raw UTF-8 above U+00FF", '"\u2014 \u{1F600}"', false],
+    ["escapes below U+0080", String.raw`"\u001b \u007F \\u00e9"`, false],
+    ["an escape for é", String.raw`"\u00e9"`, true],
+    ["an escape for an em dash", String.raw`"\u2014"`, true],
+    ["an escaped surrogate", String.raw`"\ud83d"`, true],
+  ])("flags a body that must be decoded as UTF-8 text: %s", (_, json, flagged) => {
+    expect(scanJson(bytesOf(`{"a":${json}}`), caps)).toMatchObject({ kind: "ok", escapesAboveAscii: flagged });
   });
 
   test("refuses past the item and depth caps", () => {

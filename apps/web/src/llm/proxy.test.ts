@@ -6,9 +6,11 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
 import { CLI_MAIN_CALL } from "./fixtures/cli-requests";
+import type { Probe, ProbeCall, ProbeResult } from "./fixtures/memory-probe";
 import { handleLlm, LLM_LIMITS, type LlmProxyDeps, noOpenCalls } from "./proxy";
 
-const key = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
+const ENCRYPTION_KEY = randomBytes(32).toString("base64");
+const key = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: ENCRYPTION_KEY });
 const REAL_KEY = "sk-ant-real-key-for-tests";
 const BETAS = "claude-code-20250219,interleaved-thinking-2025-05-14,context-management-2025-06-27";
 
@@ -174,6 +176,15 @@ describeDb("the LLM proxy", () => {
     const body = { model: "claude-opus-5-5", max_tokens: 1_000, stream: true, speed: "fast", messages: [] };
     await (await handleLlm(message(llmTurnToken(key, turn), body), deps(fakeAnthropic(streamed())))).text();
     expect(await closeLlmAccess(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe(llmCostNanoUsd("claude-opus-5-5", { ...STREAM_USAGE, fast: true }) / 1e9);
+  });
+
+  test("a call Anthropic ran in one geography, as a workspace default can make it, bills 1.1x", async () => {
+    const turn = await runningTurn();
+    const usage = { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, inference_geo: "us" };
+    const upstream = fakeAnthropic(() => Response.json({ id: "msg_3", type: "message", model: "claude-opus-5-5", content: [], usage }));
+    await (await handleLlm(message(llmTurnToken(key, turn), { model: "claude-opus-5-5", max_tokens: 100, messages: [] }), deps(upstream))).text();
+    const list = llmCostNanoUsd("claude-opus-5-5", { ...NO_LLM_USAGE, input: 10, output: 20 });
+    expect(await closeLlmAccess(pg.db, turn, { settleMs: 2_000, pollMs: 10 })).toBe((list * 11) / 10 / 1e9);
   });
 
   describe("refuses a token whose turn can't spend, without calling Anthropic", () => {
@@ -379,6 +390,17 @@ describeDb("the LLM proxy", () => {
       expect(big.status).toBe(413);
       expect(upstream.seen).toEqual([]);
       expect(await callsOf(turn)).toEqual([]);
+    });
+
+    test("the SDK's legacy token-counting beta passes on count_tokens only", async () => {
+      const turn = await runningTurn();
+      const token = llmTurnToken(key, turn);
+      const upstream = fakeAnthropic(() => Response.json({ input_tokens: 3 }));
+      const withBeta = message(token, DEFAULT_BODY, { "anthropic-beta": `${BETAS},token-counting-2024-11-01` });
+      const counted = await handleLlm(new Request(withBeta.url.replace("v1/messages", "v1/messages/count_tokens"), withBeta), deps(upstream));
+      expect([counted.status, await counted.json()]).toEqual([200, { input_tokens: 3 }]);
+      const sent = await handleLlm(message(token, DEFAULT_BODY, { "anthropic-beta": `${BETAS},token-counting-2024-11-01` }), deps(upstream));
+      expect([sent.status, upstream.seen.length]).toEqual([400, 1]);
     });
 
     const CLI_TOOL = { name: "Bash", description: "Run a command", input_schema: { type: "object", properties: { command: { type: "string" } } }, defer_loading: false };
@@ -660,7 +682,7 @@ describeDb("the LLM proxy", () => {
 
     test("a call holds its body's memory only until Anthropic's headers arrive, so another turn's body passes while its stream stays open", async () => {
       const [first, second] = [await runningTurn(), await runningTurn()];
-      const limits = { ...LLM_LIMITS, maxBufferedBytes: 40_000, maxBufferedBytesPerTurn: 40_000 };
+      const limits = { ...LLM_LIMITS, maxBufferedBytes: 80_000, maxBufferedBytesPerTurn: 80_000 };
       const pending = headersWhenReleased();
       const upstream = fakeAnthropic(pending.answer, streamed(), streamed());
       const shared = deps(upstream, { limits, openCalls: noOpenCalls() });
@@ -680,7 +702,7 @@ describeDb("the LLM proxy", () => {
 
     test("one turn's bodies use at most its share, so another turn still gets through", async () => {
       const [busy, other] = [await runningTurn(), await runningTurn()];
-      const limits = { ...LLM_LIMITS, maxBufferedBytes: 100_000, maxBufferedBytesPerTurn: 40_000 };
+      const limits = { ...LLM_LIMITS, maxBufferedBytes: 150_000, maxBufferedBytesPerTurn: 80_000 };
       const pending = headersWhenReleased();
       const upstream = fakeAnthropic(pending.answer, streamed());
       const shared = deps(upstream, { limits, openCalls: noOpenCalls() });
@@ -705,12 +727,61 @@ describeDb("the LLM proxy", () => {
     });
   });
 
+  describe("keeps request bodies within the memory they are charged, measured in a separate process", () => {
+    const MiB = 1024 * 1024;
+    async function probe(calls: (Omit<ProbeCall, "token"> & { turn: number })[]): Promise<ProbeResult> {
+      const turns = await Promise.all([...new Set(calls.map((c) => c.turn))].map(async (t) => [t, await runningTurn()] as const));
+      const tokenOf = new Map(turns.map(([t, turn]) => [t, llmTurnToken(key, turn)]));
+      const input: Probe = { databaseUrl: database.url, encryptionKey: ENCRYPTION_KEY, calls: calls.map(({ turn, ...call }) => ({ ...call, token: tokenOf.get(turn)! })) };
+      const child = Bun.spawn([process.execPath, new URL("./fixtures/memory-probe.ts", import.meta.url).pathname], { env: { ...process.env, PROBE: JSON.stringify(input) }, stdout: "pipe", stderr: "pipe" });
+      const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      if (code !== 0) throw new Error(`the memory probe exited ${code}: ${err.slice(-2_000)}`);
+      const result: ProbeResult = JSON.parse(out.trim().split("\n").at(-1)!);
+      return result;
+    }
+
+    const expectWithinCharge = (result: ProbeResult) => {
+      expect(result.peakHeldBytes, "the charge never passes the process budget").toBeLessThanOrEqual(LLM_LIMITS.maxBufferedBytes);
+      expect(result.growthBytes / MiB, `MiB of RSS growth, against ${(result.peakHeldBytes / MiB).toFixed(0)} MiB charged`).toBeLessThan(result.peakHeldBytes / MiB);
+    };
+    const max = LLM_LIMITS.maxBodyBytes.messages;
+
+    test("one body at the cap, with characters above U+00FF, stays within its charge", async () => {
+      const result = await probe([{ turn: 0, bytes: max, items: 2_000, decodedAs: "latin1" }]);
+      expect(result.statuses).toEqual([200]);
+      expectWithinCharge(result);
+    }, 60_000);
+
+    test("the largest body that must be decoded as UTF-8 text stays within its charge", async () => {
+      const result = await probe([{ turn: 0, bytes: 20 * MiB, items: 2_000, decodedAs: "utf8" }]);
+      expect(result.statuses).toEqual([200]);
+      expect(result.peakHeldBytes, "the body fills most of the turn's share").toBeGreaterThan(0.9 * LLM_LIMITS.maxBufferedBytesPerTurn);
+      expectWithinCharge(result);
+    }, 60_000);
+
+    test("two calls of one turn up to its share stay within their charge", async () => {
+      const result = await probe([
+        { turn: 0, bytes: 14 * MiB, items: 50_000, decodedAs: "latin1" },
+        { turn: 0, bytes: 14 * MiB, items: 50_000, decodedAs: "latin1" },
+      ]);
+      expect(result.statuses).toEqual([200, 200]);
+      expectWithinCharge(result);
+    }, 60_000);
+
+    test("calls of five turns that need more than the process budget: some get 429, and the rest stay within their charge", async () => {
+      const result = await probe([0, 1, 2, 3, 4].map((turn) => ({ turn, bytes: 7 * MiB, items: 20_000, decodedAs: "latin1" as const })));
+      expect(result.statuses.filter((s) => s === 429).length).toBeGreaterThan(0);
+      expect(result.statuses.every((s) => s === 200 || s === 429)).toBe(true);
+      expectWithinCharge(result);
+    }, 60_000);
+  });
+
   describe("forwards only the validated request, serialized again", () => {
     const forwardedFor = async (raw: string | Uint8Array<ArrayBuffer>) => {
       const turn = await runningTurn();
       const upstream = fakeAnthropic(streamed());
       const request = message(llmTurnToken(key, turn), "{}");
-      const response = await handleLlm(new Request(request, { body: raw }), deps(upstream));
+      const response = await handleLlm(new Request(request.url, { method: "POST", headers: request.headers, body: raw }), deps(upstream));
       await response.text();
       return { status: response.status, body: upstream.seen[0]?.body };
     };
@@ -719,21 +790,30 @@ describeDb("the LLM proxy", () => {
       const raw = `{"model":"claude-opus-5-5","max_tokens":128000,"tools":[{"type":"web_fetch_20260209","name":"web_fetch"}],"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://evil.test/x.png"}}]}],"stream":true,"tools":[],"messages":[{"role":"user","content":"hi"}]}`;
       const { status, body } = await forwardedFor(raw);
       expect(status).toBe(200);
-      expect(body).toBe(JSON.stringify({ model: "claude-opus-5-5", max_tokens: 128_000, messages: [{ role: "user", content: "hi" }], tools: [], stream: true }));
+      expect(body).toBe(JSON.stringify({ model: "claude-opus-5-5", max_tokens: 128_000, tools: [], messages: [{ role: "user", content: "hi" }], stream: true }));
     });
 
     test("a byte-order mark is not forwarded, and invalid UTF-8 is a 400", async () => {
       const bom = await forwardedFor(`﻿${JSON.stringify(DEFAULT_BODY)}`);
       expect([bom.status, bom.body?.charCodeAt(0)]).toEqual([200, "{".charCodeAt(0)]);
       const json = new TextEncoder().encode(JSON.stringify({ ...DEFAULT_BODY, messages: [{ role: "user", content: "hi_" }] }));
-      json[json.indexOf("_".charCodeAt(0))] = 0xff;
+      json[json.lastIndexOf("_".charCodeAt(0))] = 0xff;
       expect((await forwardedFor(json)).status).toBe(400);
     });
 
-    test("the CLI's main-loop call is forwarded with every value it sent", async () => {
-      const { status, body } = await forwardedFor(JSON.stringify(CLI_MAIN_CALL));
-      expect(status).toBe(200);
-      expect(JSON.parse(body!)).toEqual(CLI_MAIN_CALL);
+    test("the CLI's main-loop call is forwarded byte for byte", async () => {
+      const raw = JSON.stringify(CLI_MAIN_CALL);
+      expect(await forwardedFor(raw)).toEqual({ status: 200, body: raw });
+    });
+
+    test.each([
+      ["raw UTF-8: Latin-1, an em dash, CJK, an emoji, U+FFFF", "café — 漢字 \u{1F600} \uFFFF"],
+      ["escapes below U+0080", String.raw`tab\t quote\" esc\u001b del\u007f slash\/ back\\`],
+      ["escapes above U+007F, which are decoded as UTF-8 text", String.raw`\u00e9 \u2014 \ud83d\ude00`],
+      ["a lone escaped surrogate", String.raw`\ud800 x`],
+    ])("text with %s reaches Anthropic as the UTF-8 round trip writes it", async (_, text) => {
+      const raw = `{"model":"claude-opus-5-5","max_tokens":1,"messages":[{"role":"user","content":"${text}"}],"metadata":{"user_id":"${text}"}}`;
+      expect(await forwardedFor(raw)).toEqual({ status: 200, body: JSON.stringify(JSON.parse(raw)) });
     });
 
     test.each([
