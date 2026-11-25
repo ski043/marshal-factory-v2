@@ -766,7 +766,7 @@ Giving up, per step: `reserve_sandbox`, `attach_sandbox`, `prepare_workspace` an
 
 **Transport is not a result.** `host.start` returns only what the driver printed. A failed exec throws (and is `transient`), so a dropped reattach never becomes `not_started`, and never reaps a live driver.
 
-**Reviving a PR.** `revivePr(turn)` (the `revivePr` ops task) starts openPr again for a turn that ended `done` and has no open PR, once its last openPr run is over. Generation 1 is runTurn's own dispatch, key `openPr:<turn>`. Generation `g ≥ 2` uses key `openPr:<turn>:<g>` and records `pr.dispatched { generation: g }`, key `pr-dispatched:<turn>:<g>`.
+**Reviving a PR.** `revivePr(turn)` (the `revivePr` ops task) starts openPr again for a turn that ended `done` and has no open PR, once its last openPr run is over. Generation 1 is runTurn's own dispatch, key `openPr:<turn>`. Generation `g ≥ 2` uses key `openPr:<turn>:<g>` and records `pr.dispatched { generation: g }`, key `pr-dispatched:<turn>:<g>`. A version conflict on that fact, such as the started run writing to the attempt stream first, reloads the turn and records it again, up to three times; after that revivePr throws, so a revival never returns a dispatch it did not record.
 
 #### 4.5 Projections added (migration 0005, both rebuilt by `db:rebuild`)
 

@@ -388,6 +388,35 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
+    "revivePr records generation 2's pr.dispatched even when another writer appends to the attempt stream while the run starts",
+    async () => {
+      const { claimed, input, github, prDeps, tasks } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
+      const down: typeof github.fetch = async (url, init) => (url.endsWith("/pulls") ? Response.json({ message: "Server Error" }, { status: 502 }) : github.fetch(url, init));
+      await expect(openPr(prDeps(undefined, down), input, { runId: "trn-pr", last: true })).rejects.toThrow("returned 502");
+
+      const next = turnIdOf(claimed.job, claimed.attempt, 2);
+      const racing = {
+        start: async (task: "runTurn" | "openPr", args: unknown[], key: string) => {
+          const started = await tasks.start(task, args, key);
+          await pg.db.transaction((tx) =>
+            append(tx, `attempt:${claimed.job}#${claimed.attempt}`, [
+              { type: turnRequested, source: "test", payload: { turn_id: next, n: 2, kind: "answer", prompt: "and a test", model: null }, idempotencyKey: `turn-requested:${next}` },
+            ]),
+          );
+          return started;
+        },
+        status: async (): Promise<RunStatus> => "failed",
+      };
+      const revived = await revivePr(pg.db, racing, claimed.turn);
+      expect(revived).toMatchObject({ dispatched: 2 });
+      const dispatched = (await facts(claimed.job, "pr.dispatched")).map((e) => e.payload as { generation?: number; run_id: string });
+      expect(dispatched.map((d) => d.generation ?? 1)).toEqual([1, 2]);
+      expect(dispatched.at(-1)?.run_id).toBe(typeof revived === "object" ? revived.runId : "");
+    },
+    TIMEOUT,
+  );
+
+  test(
     "an openPr whose sandbox is gone records pr.failed open_failed on the first attempt instead of failing every retry",
     async () => {
       const { claimed, input, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
