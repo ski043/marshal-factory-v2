@@ -54,7 +54,7 @@ export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promis
   if (decision.kind !== "dispatch") return decision.kind;
   const generation = decision.generation;
   const input = { job: progress.job.id, attempt: progress.attempt, turn_id: turn, request_seq: progress.turn.prRequestSeq };
-  const { runId } = await tasks.start("openPr", [input], generation === 1 ? `openPr:${turn}` : `openPr:${turn}:${generation}`);
+  const { runId } = await tasks.start("openPr", [input], `openPr:${turn}:${generation}`);
   const fact = { kind: "pr_dispatched", requestSeq: progress.turn.prRequestSeq, runId, generation } as const;
   // The run it just started may record its first fact at the same version.
   for (let p = progress, tries = 1; (await recordTurnFact(db, p, fact)) === "conflict"; tries++) {

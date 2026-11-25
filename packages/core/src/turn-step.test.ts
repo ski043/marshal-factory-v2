@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { decideRevive, type RunStatus } from "./dispatch";
+import { decidePrRevive, decideRevive, type RunStatus } from "./dispatch";
 import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
 import { nextTurnStep, type TurnProgress, type TurnStep, TURN_STATES } from "./turns";
 
@@ -70,5 +70,17 @@ describe("decideRevive", () => {
   });
   test("a turn never dispatched gets generation 1", () => {
     expect(decideRevive({ state: "pending", lastDispatch: null }, null)).toEqual({ kind: "dispatch", generation: 1 });
+  });
+});
+
+describe("decidePrRevive", () => {
+  test("a PR with no recorded dispatch gets generation 2, never runTurn's generation 1 key", () => {
+    expect(decidePrRevive({ opened: false, lastDispatch: null }, null)).toEqual({ kind: "dispatch", generation: 2 });
+  });
+  test("a failed generation 1 is replaced by generation 2", () => {
+    expect(decidePrRevive({ opened: false, lastDispatch: { generation: 1, runId: "trn-1" } }, "failed")).toEqual({ kind: "dispatch", generation: 2 });
+  });
+  test("an opened PR is done", () => {
+    expect(decidePrRevive({ opened: true, lastDispatch: null }, null)).toEqual({ kind: "done" });
   });
 });

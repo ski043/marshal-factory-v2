@@ -13,15 +13,16 @@ export type Revive = { kind: "done" } | { kind: "alive" } | { kind: "dispatch"; 
 
 export type LastDispatch = { generation: number; runId: string } | null;
 
-function revive(done: boolean, last: LastDispatch, run: RunStatus | null): Revive {
+function revive(done: boolean, last: LastDispatch, run: RunStatus | null, taken = 0): Revive {
   if (done) return { kind: "done" };
   if (last && (run === "pending" || run === "running" || run === "unknown")) return { kind: "alive" };
-  return { kind: "dispatch", generation: (last?.generation ?? 0) + 1 };
+  return { kind: "dispatch", generation: Math.max(last?.generation ?? 0, taken) + 1 };
 }
 
 export const decideRevive = (turn: { state: TurnState; lastDispatch: LastDispatch }, run: RunStatus | null): Revive => revive(isTerminalTurn(turn.state), turn.lastDispatch, run);
 
-export const decidePrRevive = (pr: { opened: boolean; lastDispatch: LastDispatch }, run: RunStatus | null): Revive => revive(pr.opened, pr.lastDispatch, run);
+/** Generation 1 is runTurn's key, which may hold a run it started but never recorded, so a revival starts at 2. */
+export const decidePrRevive = (pr: { opened: boolean; lastDispatch: LastDispatch }, run: RunStatus | null): Revive => revive(pr.opened, pr.lastDispatch, run, 1);
 
 export interface RetryPolicy {
   maxRetries: number;

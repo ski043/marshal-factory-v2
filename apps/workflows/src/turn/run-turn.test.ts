@@ -1,5 +1,5 @@
 import { RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { append, type Claimed, claimJob, createDatabase, type Database, loadTurnProgress, readyBaseSnapshot, lockBaseSnapshotBuilds, markBaseSnapshotReady, readStream, recordBuilderSandbox, schema, turnHead, turnIdOf } from "@factory/db";
+import { append, type Claimed, claimJob, createDatabase, type Database, loadTurnProgress, readyBaseSnapshot, lockBaseSnapshotBuilds, markBaseSnapshotReady, readStream, recordBuilderSandbox, revivePr, schema, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
@@ -649,6 +649,44 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       expect((await untilReturns({ ...s.deps, crash: noCrash }, s.claimed.turn)).result.outcome).toBe("failed_protocol");
       const lines = await readStream(pg.db, `turn:${s.claimed.turn}`);
       expect(lines.at(-1)).toMatchObject({ type: "line.rejected", payload: { type: "driver.finished" } });
+    },
+    TIMEOUT,
+  );
+
+  const attemptFacts = async (s: Scenario, type: string) => (await readStream(pg.db, `attempt:${s.claimed.job}#1`)).filter((e) => e.type === type);
+
+  test(
+    "a last attempt that throws after openPr started records no pr.failed, and the retry records the run it started",
+    async () => {
+      const s = await scenario({ crash: throwOnNthHit("after-pr-start", 1).hook });
+      await expect(runTurn(s.deps, s.claimed.turn, run("trn-last", true))).rejects.toBeInstanceOf(Crash);
+      expect(await attemptFacts(s, "pr.failed"), "the started openPr is not settled as failed").toEqual([]);
+      expect(await runTurn(s.deps, s.claimed.turn, run("trn-retry"))).toEqual({ turnId: s.claimed.turn, outcome: "done" });
+      expect((await attemptFacts(s, "pr.dispatched")).map((e) => e.payload)).toMatchObject([{ run_id: "trn-1" }]);
+      expect(s.deps.tasks.starts.map((start) => start.key)).toEqual([`openPr:${s.claimed.turn}`, `openPr:${s.claimed.turn}`]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an openPr start Render refuses on the last attempt records pr.failed open_failed",
+    async () => {
+      const s = await scenario();
+      s.deps.tasks.start = async () => Promise.reject(status(400));
+      await expect(runTurn(s.deps, s.claimed.turn, run("trn-refused", true))).rejects.toThrow("Render answered 400");
+      expect((await attemptFacts(s, "pr.failed")).map((e) => e.payload)).toMatchObject([{ reason: "open_failed" }]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "revivePr after a dispatch runTurn never recorded starts generation 2, not runTurn's key that Render would map back to its run",
+    async () => {
+      const s = await scenario({ crash: throwOnNthHit("after-pr-start", 1).hook });
+      await expect(runTurn(s.deps, s.claimed.turn, run("trn-last", true))).rejects.toBeInstanceOf(Crash);
+      expect(await revivePr(pg.db, s.deps.tasks, s.claimed.turn)).toEqual({ dispatched: 2, runId: "trn-2" });
+      expect(s.deps.tasks.starts.map((start) => start.key)).toEqual([`openPr:${s.claimed.turn}`, `openPr:${s.claimed.turn}:2`]);
+      expect((await attemptFacts(s, "pr.dispatched")).map((e) => e.payload)).toMatchObject([{ run_id: "trn-2", generation: 2 }]);
     },
     TIMEOUT,
   );

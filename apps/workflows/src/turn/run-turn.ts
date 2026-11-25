@@ -49,9 +49,15 @@ function giveUpOn(step: ActiveStep, failure: Failure, attempt: TaskAttempt): Giv
   return { kind: "rethrow" };
 }
 
-async function afterStepFailed(deps: TurnDeps, p: TurnProgress, step: ActiveStep, attempt: TaskAttempt, error: unknown): Promise<void> {
+/** Only a throw from starting openPr may give up on the PR. Once it started, a retry finds the same run by its key. */
+class OpenPrNotStarted extends Error {
+  override readonly name = "OpenPrNotStarted";
+}
+
+async function afterStepFailed(deps: TurnDeps, p: TurnProgress, step: ActiveStep, attempt: TaskAttempt, thrown: unknown): Promise<void> {
+  const error = thrown instanceof OpenPrNotStarted ? thrown.cause : thrown;
   const failure = classify(error);
-  const giveUp = giveUpOn(step, failure, attempt);
+  const giveUp: GiveUp = step.kind === "dispatch_pr" && !(thrown instanceof OpenPrNotStarted) ? { kind: "rethrow" } : giveUpOn(step, failure, attempt);
   deps.log("turn step failed", { turn: p.turn.id, run: attempt.runId, step: step.kind, failure: failure.kind, lastAttempt: attempt.last, then: giveUp.kind, detail: failure.detail });
   switch (giveUp.kind) {
     case "rethrow":
@@ -150,7 +156,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
       return;
     case "dispatch_pr": {
       const input: OpenPrInput = { job: p.job.id, attempt: p.attempt, turn_id: p.turn.id, request_seq: step.requestSeq };
-      const { runId: prRun } = await deps.tasks.start("openPr", [input], `openPr:${p.turn.id}`);
+      const { runId: prRun } = await deps.tasks.start("openPr", [input], `openPr:${p.turn.id}`).catch((error: unknown) => Promise.reject(new OpenPrNotStarted("could not start openPr", { cause: error })));
       await crash("after-pr-start");
       await recordTurnFact(db, p, { kind: "pr_dispatched", requestSeq: step.requestSeq, runId: prRun, generation: 1 });
       return;
