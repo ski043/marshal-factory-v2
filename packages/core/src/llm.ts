@@ -104,19 +104,23 @@ const rateFor = (model: LlmModel, promptTokens: number): NanoUsdPerToken => {
   return price.longPrompt && promptTokens > price.longPrompt.aboveTokens ? price.longPrompt.rate : price.standard;
 };
 
-export function llmCostNanoUsd(model: LlmModel, usage: LlmUsage): number {
-  const r = rateFor(model, usage.input + usage.cacheWrite5m + usage.cacheWrite1h + usage.cacheRead);
+function tokensNanoUsd(r: NanoUsdPerToken, usage: LlmUsage): number {
   const tokens = usage.input * r.input + usage.cacheWrite5m * r.input * CACHE_WRITE_5M + usage.cacheWrite1h * r.input * CACHE_WRITE_1H + usage.cacheRead * r.cacheRead + usage.output * r.output;
-  return Math.ceil(tokens * (usage.fast ? FAST_MULTIPLIER : 1)) + usage.webSearches * WEB_SEARCH_NANO_USD;
+  return Math.ceil(tokens * (usage.fast ? FAST_MULTIPLIER : 1));
+}
+
+export function llmCostNanoUsd(model: LlmModel, usage: LlmUsage): number {
+  return tokensNanoUsd(rateFor(model, usage.input + usage.cacheWrite5m + usage.cacheWrite1h + usage.cacheRead), usage) + usage.webSearches * WEB_SEARCH_NANO_USD;
 }
 
 /**
- * An upper bound on what a call can bill before its usage is known: the whole body as uncached input written to the
- * 1 h cache, plus `max_tokens` of output. The proxy holds this against the turn's cap while the call runs.
+ * What the proxy holds against the turn's cap while a call runs. It is not a bound for every body: an image or a PDF
+ * can hold more tokens than bytes.
  */
 export function llmReserveNanoUsd(model: LlmModel, call: { bodyBytes: number; maxTokens: number; fast: boolean }): number {
-  const input = Math.ceil(call.bodyBytes / RESERVE_BYTES_PER_TOKEN);
-  return llmCostNanoUsd(model, { ...NO_LLM_USAGE, cacheWrite1h: input, output: call.maxTokens, fast: call.fast });
+  const usage = { ...NO_LLM_USAGE, cacheWrite1h: Math.ceil(call.bodyBytes / RESERVE_BYTES_PER_TOKEN), output: call.maxTokens, fast: call.fast };
+  const price: ModelPrice = ALLOWED_LLM_PRICES[model];
+  return Math.max(...[price.standard, ...(price.longPrompt ? [price.longPrompt.rate] : [])].map((rate) => tokensNanoUsd(rate, usage)));
 }
 
 export const nanoUsdToUsd = (nano: number): number => nano / 1e9;

@@ -61,6 +61,12 @@ describe("cost", () => {
     const billed = llmCostNanoUsd("claude-opus-5-5", { ...NO_LLM_USAGE, input: 16_000, output: 128_000 });
     expect(reserve).toBeGreaterThan(billed);
   });
+
+  test("the reserve covers a prompt that crosses the long-prompt threshold although the body estimate stays under it", () => {
+    const reserve = llmReserveNanoUsd("claude-haiku-5-5", { bodyBytes: 290_000, maxTokens: 1_000, fast: false });
+    const billed = llmCostNanoUsd("claude-haiku-5-5", { ...NO_LLM_USAGE, input: 110_000, output: 1_000 });
+    expect(reserve).toBeGreaterThanOrEqual(billed);
+  });
 });
 
 test("the token pattern finds a token inside other text", () => {
