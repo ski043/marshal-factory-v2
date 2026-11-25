@@ -67,6 +67,9 @@ const FIELDS_REACHING_PAST_EGRESS = ["mcp_servers", "container"];
 
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;
 
+/** Far above any model's output limit, and low enough that the reserve stays an exact integer inside `bigint`. */
+const MAX_OUTPUT_TOKENS = 1_000_000;
+
 type ErrorType = "invalid_request_error" | "authentication_error" | "permission_error" | "billing_error" | "not_found_error" | "request_too_large" | "api_error" | "timeout_error";
 
 const anthropicError = (status: number, type: ErrorType, message: string) => Response.json({ type: "error", error: { type, message } }, { status });
@@ -103,9 +106,13 @@ export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<R
   const refused = FIELDS_REACHING_PAST_EGRESS.find((field) => field in fields);
   if (refused) return anthropicError(400, "invalid_request_error", `the field ${refused} is not allowed`);
 
+  const maxTokens = fields.max_tokens ?? 0;
+  if (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 0 || maxTokens > MAX_OUTPUT_TOKENS)
+    return anthropicError(400, "invalid_request_error", `max_tokens must be an integer from 0 to ${MAX_OUTPUT_TOKENS}`);
+
   const id = deps.newId();
   const fast = fields.speed === "fast";
-  const reserveNanoUsd = endpoint === "messages" ? llmReserveNanoUsd(model, { bodyBytes: body.byteLength, maxTokens: typeof fields.max_tokens === "number" ? fields.max_tokens : 0, fast }) : 0;
+  const reserveNanoUsd = endpoint === "messages" ? llmReserveNanoUsd(model, { bodyBytes: body.byteLength, maxTokens, fast }) : 0;
   const admission = await admitLlmCall(deps.db, { id, turn, endpoint, model, reserveNanoUsd, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
   if (admission.kind === "refused") {
     deps.log("llm call refused", { turn, reason: admission.reason });

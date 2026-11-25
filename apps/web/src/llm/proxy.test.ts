@@ -290,6 +290,26 @@ describeDb("the LLM proxy", () => {
       expect(upstream.seen).toEqual([]);
       expect(await callsOf(turn)).toEqual([]);
     });
+
+    test.each(["NaN", "1e400", "-1e400", "-1", "1.5", "1000001", "1e20", "9007199254740993", '"128000"', "true"])(
+      "max_tokens %s is a 400 invalid_request_error before admission, which the CLI does not retry",
+      async (maxTokens) => {
+        const turn = await runningTurn();
+        const upstream = fakeAnthropic();
+        const response = await handleLlm(message(llmTurnToken(key, turn), `{"model":"claude-opus-5-5","max_tokens":${maxTokens},"stream":true,"messages":[]}`), deps(upstream));
+        expect([response.status, (await response.json()).error.type]).toEqual([400, "invalid_request_error"]);
+        expect(upstream.seen).toEqual([]);
+        expect(await callsOf(turn)).toEqual([]);
+      },
+    );
+
+    test.each([0, 1_000_000])("max_tokens %p is forwarded", async (maxTokens) => {
+      const turn = await runningTurn();
+      const upstream = fakeAnthropic(streamed());
+      const response = await handleLlm(message(llmTurnToken(key, turn), { model: "claude-opus-5-5", max_tokens: maxTokens, stream: true, messages: [] }), deps(upstream));
+      await response.text();
+      expect([response.status, upstream.seen.length]).toEqual([200, 1]);
+    });
   });
 
   test("through real sockets: a client that disconnects aborts the proxy's request to Anthropic", async () => {
