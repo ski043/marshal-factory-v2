@@ -5,11 +5,11 @@ import {
   claimJob,
   createDatabase,
   type Database,
+  lockBaseSnapshotBuilds,
   markBaseSnapshotReady,
   moveStage,
   readStream,
   recordBuilderSandbox,
-  reserveBaseSnapshotBuild,
   schema,
   turnHead,
   turnIdOf,
@@ -59,7 +59,9 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     api = new LocalSandboxApi();
     mkdirSync(`${api.root}/workspace`, { recursive: true });
     origin = new GitHttpRepo("marshal-factory-demo", FILES);
-    const build1 = await reserveBaseSnapshotBuild(pg.db, baseProvision().hash);
+    const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, GROUP);
+    const { id: build1 } = await lock.reserve();
+    await lock.release();
     await recordBuilderSandbox(pg.db, build1, { id: SandboxId.parse("sbx-builder"), groupId: GROUP });
     await markBaseSnapshotReady(pg.db, build1, SnapshotId.parse("snp-local"));
   });

@@ -1,5 +1,5 @@
 import { RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskStarter, type TurnId } from "@factory/core";
-import { append, type Claimed, claimJob, createDatabase, type Database, loadTurnProgress, markBaseSnapshotReady, readStream, recordBuilderSandbox, reserveBaseSnapshotBuild, schema, turnHead, turnIdOf } from "@factory/db";
+import { append, type Claimed, claimJob, createDatabase, type Database, loadTurnProgress, lockBaseSnapshotBuilds, markBaseSnapshotReady, readStream, recordBuilderSandbox, schema, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
@@ -63,7 +63,9 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     pg = createDatabase(database.url, 8);
     api = new LocalSandboxApi();
     mkdirSync(`${api.root}/workspace`, { recursive: true });
-    const build1 = await reserveBaseSnapshotBuild(pg.db, baseProvision().hash);
+    const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, GROUP);
+    const { id: build1 } = await lock.reserve();
+    await lock.release();
     await recordBuilderSandbox(pg.db, build1, { id: SandboxId.parse("sbx-builder"), groupId: GROUP });
     await markBaseSnapshotReady(pg.db, build1, SnapshotId.parse("snp-local"));
   });

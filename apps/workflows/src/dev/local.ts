@@ -1,5 +1,5 @@
 import { SandboxGroupId, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { createDatabase, markBaseSnapshotReady, readyBaseSnapshot, recordBuilderSandbox, reserveBaseSnapshotBuild, reviveTurn } from "@factory/db";
+import { createDatabase, lockBaseSnapshotBuilds, markBaseSnapshotReady, readyBaseSnapshot, recordBuilderSandbox, reviveTurn } from "@factory/db";
 import { loadDriverBundle } from "@factory/driver/host";
 import { baseProvision, renderTasks, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { FAKE_ACP_AGENT, LocalSandboxApi } from "@factory/testing";
@@ -26,7 +26,9 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
   try {
     const hash = baseProvision().hash;
     if (!(await readyBaseSnapshot(database.db, hash, GROUP))) {
-      const build = await reserveBaseSnapshotBuild(database.db, hash);
+      const lock = await lockBaseSnapshotBuilds(database, hash, GROUP);
+      const { id: build } = await lock.reserve();
+      await lock.release();
       await recordBuilderSandbox(database.db, build, { id: SandboxId.parse("sbx-localbuilder"), groupId: GROUP });
       await markBaseSnapshotReady(database.db, build, SnapshotId.parse("snp-local"));
     }

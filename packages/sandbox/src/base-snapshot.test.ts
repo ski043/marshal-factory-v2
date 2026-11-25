@@ -1,5 +1,5 @@
 import { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId } from "@factory/core";
-import { baseSnapshotStore, createDatabase, type Database, getBaseSnapshotBuild } from "@factory/db";
+import { baseSnapshotStore, createDatabase, type Database, getBaseSnapshotBuild, schema } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, FAKE_DEFAULT_GROUP, FakeSandboxApi, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -36,7 +36,7 @@ describeDb("buildBaseSnapshot", () => {
   const setup = () => {
     const api = new FakeSandboxApi();
     api.onExec = (command) => (command === `bash ${BASE_SCRIPT_PATH} verify` ? { stdout: `base: ok\n${JSON.stringify(VERSIONS)}\n` } : {});
-    const deps = { sandboxes: new SandboxClient(api, { pollMs: 0 }), store: baseSnapshotStore(pg.db), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), provision: provision(`echo ${randomUUID()}\n`), log: () => {} };
+    const deps = { sandboxes: new SandboxClient(api, { pollMs: 0 }), store: baseSnapshotStore(pg), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), provision: provision(`echo ${randomUUID()}\n`), log: () => {} };
     return { api, deps };
   };
   const onlySandbox = (api: FakeSandboxApi) => {
@@ -98,6 +98,30 @@ describeDb("buildBaseSnapshot", () => {
     const sandbox = onlySandbox(api);
     expect(await getBaseSnapshotBuild(pg.db, BaseSnapshotBuildId.parse(sandbox.name))).toMatchObject({ status: "building", provisionHash: deps.provision.hash, sandboxId: sandbox.id, sandboxGroupId: sandbox.sandboxGroupId });
     expect(sandbox.status).toBe("running");
+  });
+
+  test("a retried build takes over the building row its crashed attempt left, fails it, terminates its builder, and builds", async () => {
+    const { api, deps } = setup();
+    const crashed = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
+    await pg.db.insert(schema.baseSnapshots).values({ id: crashed, provisionHash: deps.provision.hash, sandboxGroupId: deps.groupId });
+    const orphan = await deps.sandboxes.create({ name: crashed, groupId: deps.groupId, source: { kind: "base-image" }, networkPolicy: BUILDER_EGRESS });
+
+    const result = await buildBaseSnapshot(deps);
+
+    expect(result.outcome).toBe("built");
+    expect(await getBaseSnapshotBuild(pg.db, crashed)).toMatchObject({ status: "failed", error: expect.stringContaining("abandoned") });
+    expect(api.sandboxes.get(orphan.id)?.status).toBe("terminated");
+    expect((await deps.store.findReady(deps.provision.hash, deps.groupId))?.id).toBe(result.snapshot.id);
+  });
+
+  test("two concurrent builds for one provision hash and group build once; the second waits and reuses the first", async () => {
+    const { api, deps } = setup();
+
+    const results = await Promise.all([buildBaseSnapshot(deps), buildBaseSnapshot(deps)]);
+
+    expect(results.map((result) => result.outcome).sort()).toEqual(["built", "existing"]);
+    expect(results[0]?.snapshot).toEqual(results[1]?.snapshot);
+    expect(api.calls.filter((call) => call === "create")).toHaveLength(1);
   });
 
   test("a ready snapshot for the same provision hash is returned without creating a sandbox", async () => {
