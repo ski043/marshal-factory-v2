@@ -69,15 +69,16 @@ const REFUSED_FIELDS = ["mcp_servers", "container"];
 
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;
 
-type ErrorType = "invalid_request_error" | "authentication_error" | "billing_error" | "not_found_error" | "request_too_large" | "api_error" | "timeout_error";
+type ErrorType = "invalid_request_error" | "authentication_error" | "permission_error" | "billing_error" | "not_found_error" | "request_too_large" | "api_error" | "timeout_error";
 
-/** Anthropic's error shape, so the CLI parses it. 4xx statuses other than 429 are not retried by the CLI. */
+/** Anthropic's error shape, so the CLI parses it. */
 const failure = (status: number, type: ErrorType, message: string) => Response.json({ type: "error", error: { type, message } }, { status });
 
+/** Measured with the pinned CLI: it retries a 401 for minutes, but stops at once on a 402 or 403. */
 const REFUSALS: { readonly [R in LlmRefusal]: () => Response } = {
-  unknown_turn: () => failure(401, "authentication_error", "this token's turn is unknown"),
-  not_running: () => failure(401, "authentication_error", "this token's turn is not running"),
-  expired: () => failure(401, "authentication_error", "this token's turn is past its deadline"),
+  unknown_turn: () => failure(403, "permission_error", "this token's turn is unknown"),
+  not_running: () => failure(403, "permission_error", "this token's turn is not running"),
+  expired: () => failure(403, "permission_error", "this token's turn is past its deadline"),
   over_cap: () => failure(402, "billing_error", "this turn has reached its spend cap"),
 };
 

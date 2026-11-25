@@ -152,12 +152,12 @@ describeDb("the LLM proxy", () => {
   });
 
   describe("refuses a token whose turn can't spend, without calling Anthropic", () => {
-    test("a turn that has ended: recording turn.ended revoked its token", async () => {
+    test("a turn that has ended: recording turn.ended revoked its token (403, which the CLI does not retry)", async () => {
       const turn = await runningTurn();
       await endTurn(turn);
       const upstream = fakeAnthropic();
       const response = await handleLlm(message(llmTurnToken(key, turn)), deps(upstream));
-      expect([response.status, (await response.json()).error.type]).toEqual([401, "authentication_error"]);
+      expect([response.status, (await response.json()).error.type]).toEqual([403, "permission_error"]);
       expect(upstream.seen).toEqual([]);
     });
 
@@ -165,7 +165,7 @@ describeDb("the LLM proxy", () => {
       const turn = await runningTurn();
       const upstream = fakeAnthropic();
       const response = await handleLlm(message(llmTurnToken(key, turn)), deps(upstream, { clock: () => new Date(deadline.getTime() + 3 * 60_000) }));
-      expect(response.status).toBe(401);
+      expect(response.status).toBe(403);
       expect(upstream.seen).toEqual([]);
     });
 
