@@ -5,12 +5,13 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { turnPaths } from "../../protocol";
 import { claimTurn, selfOwner } from "../claim";
 import { LogWriter } from "../log";
+import { Secrets } from "../secrets";
 
 /** `bun writer.ts <root> <turn> <lines> <finish|torn|die> [<intervalMs> [<lingerMs>]]` */
 const [root = "", turn = "", count = "0", end = "finish", interval = "0", linger = "0"] = process.argv.slice(2);
 const paths = turnPaths(root, TurnId.parse(turn));
 if (claimTurn(paths, selfOwner(new Date())) !== "claimed") throw new Error("the turn was already claimed");
-const log = LogWriter.open(paths.log);
+const log = LogWriter.open(paths.log, new Secrets({}));
 for (let i = 0; i < Number(count); i++) {
   log.event({ type: "agent.message", payload: { message_id: "m1", part: i, role: "assistant", text: `line ${i + 1} grüße` } }, new Date());
   if (Number(interval) > 0) await sleep(Number(interval));

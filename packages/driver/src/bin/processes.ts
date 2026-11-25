@@ -5,7 +5,7 @@ import type { AgentPid, ReapResult } from "../protocol";
 
 export type Kill = (pid: number, signal: NodeJS.Signals | 0) => void;
 type GroupOutcome = ReapResult["agent"];
-type Proc = { pid: number; ppid: number; pgid: number; uid: number };
+type Proc = { pid: number; ppid: number; pgid: number; uid: number; threads: number };
 
 const systemKill: Kill = (pid, signal) => process.kill(pid, signal);
 
@@ -74,7 +74,9 @@ export async function stopAgent(agent: AgentPid, graceMs: number, kill: Kill = s
   return { group, strays: killAgentProcesses(agent, kill, strays) };
 }
 
-function listProcesses(): Proc[] {
+export const agentTasks = (agent: AgentPid) => agentProcesses(agent, listProcesses(true)).reduce((sum, p) => sum + p.threads, 0);
+
+function listProcesses(withZombies = false): Proc[] {
   if (process.platform !== "linux") return psProcesses();
   return readdirSync("/proc").flatMap((name) => {
     if (!/^\d+$/.test(name)) return [];
@@ -88,8 +90,9 @@ function listProcesses(): Proc[] {
     }
     const [state, ppid, pgid] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
     const uid = /^Uid:\s+(\d+)/m.exec(status)?.[1];
-    if (state === "Z" || state === "X" || uid === undefined) return [];
-    return [{ pid: Number(name), ppid: Number(ppid), pgid: Number(pgid), uid: Number(uid) }];
+    if ((state === "Z" && !withZombies) || state === "X" || uid === undefined) return [];
+    const threads = Number(/^Threads:\s+(\d+)/m.exec(status)?.[1] ?? 1);
+    return [{ pid: Number(name), ppid: Number(ppid), pgid: Number(pgid), uid: Number(uid), threads }];
   });
 }
 
@@ -99,6 +102,6 @@ function psProcesses(): Proc[] {
     .flatMap((line) => {
       const [pid, ppid, pgid, uid, stat] = line.trim().split(/\s+/);
       if (!stat || stat.startsWith("Z")) return [];
-      return [{ pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid), uid: Number(uid) }];
+      return [{ pid: Number(pid), ppid: Number(ppid), pgid: Number(pgid), uid: Number(uid), threads: 1 }];
     });
 }

@@ -8,9 +8,9 @@ const dir = mkdtempSync(`${tmpdir()}/rs-`);
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 let n = 0;
 
-async function serve(limits: { readMs: number; maxBytes: number }): Promise<{ path: string; server: ReportServer }> {
+async function serve(limits: { readMs: number; maxBytes: number; maxConnections?: number }): Promise<{ path: string; server: ReportServer }> {
   const path = `${dir}/${n++}.sock`;
-  return { path, server: await serveReports(path, (_, reply) => reply({ ok: true, seq: 1 }), limits) };
+  return { path, server: await serveReports(path, (_, reply) => reply({ ok: true, seq: 1 }), { maxConnections: 16, ...limits }) };
 }
 
 function connect(path: string): Promise<{ socket: Socket; received: () => string; closed: Promise<number> }> {
@@ -54,4 +54,30 @@ test("close returns promptly and drops a silent connection instead of waiting fo
   await server.close();
   expect(Date.now() - start).toBeLessThan(500);
   expect(await silent.closed).toBeLessThan(1_000);
+});
+
+test("past the connection cap a new connection is refused at once while the open ones still get their answer", async () => {
+  const { path, server } = await serve({ readMs: 5_000, maxBytes: 1_024, maxConnections: 2 });
+  const held = [await connect(path), await connect(path)];
+  const refused = await connect(path);
+  await refused.closed;
+  expect(JSON.parse(refused.received())).toEqual({ ok: false, error: "more than 2 reports are open at once" });
+  held[0]?.socket.write(`${JSON.stringify({ tool: "report_stage", args: { stage: "implementing", summary: "s" } })}\n`);
+  await held[0]?.closed;
+  expect(JSON.parse(held[0]?.received() ?? "")).toEqual({ ok: true, seq: 1 });
+  await server.close();
+});
+
+test("close returns promptly while refused connections are held open by a client that never reads", async () => {
+  const { path, server } = await serve({ readMs: 60_000, maxBytes: 1_024, maxConnections: 1 });
+  const held = await connect(path);
+  const refused = await Promise.all(Array.from({ length: 20 }, () => connect(path)));
+  for (const r of refused) r.socket.pause();
+  const start = Date.now();
+  await server.close();
+  expect(Date.now() - start).toBeLessThan(500);
+  expect(await held.closed).toBeLessThan(1_000);
+  for (const r of refused) r.socket.resume();
+  for (const r of refused) expect(await r.closed).toBeLessThan(1_000);
+  expect(refused.map((r) => r.received())).toEqual(refused.map(() => `${JSON.stringify({ ok: false, error: "more than 1 reports are open at once" })}\n`));
 });

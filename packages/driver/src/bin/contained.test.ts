@@ -1,0 +1,136 @@
+import { TurnId } from "@factory/core";
+import { type AgentEvent, parseLine } from "@factory/events";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { BUILD_SCRIPT } from "../../scripts/build";
+import { DRIVER_PROTOCOL, type TurnInput, turnPaths } from "../protocol";
+import { HOSTILE_AGENT } from "./fixtures/root";
+import { TURN_LIMITS } from "./limits";
+
+const IMAGE = "node:24-bookworm-slim";
+const ROOT = "/srv/factory";
+const BUNDLE = `${ROOT}/driver/test`;
+const FIXTURES = "/fixtures";
+/** Not 1000 (the image's node user) nor 1001 (the CI runner): RLIMIT_NPROC counts a uid across the whole kernel. */
+const RUNNER_UID = 4242;
+
+let container = "";
+let dist = "";
+
+function docker(args: string[], input?: string): string {
+  const result = spawnSync("docker", args, { encoding: "utf8", input });
+  if (result.error || result.status !== 0) throw new Error(`docker ${args.slice(0, 3).join(" ")}: ${result.error?.message ?? result.stderr.trim()}`);
+  return result.stdout;
+}
+
+const inContainer = (script: string, input?: string) => docker(["exec", "-i", container, "bash", "-c", script], input);
+
+beforeAll(() => {
+  dist = mkdtempSync(`${tmpdir()}/driver-contained-`);
+  chmodSync(dist, 0o755);
+  const build = spawnSync("bun", [BUILD_SCRIPT, dist], { stdio: ["ignore", "ignore", "pipe"] });
+  if (build.status !== 0) throw new Error(`building the driver failed: ${build.stderr.toString()}`);
+  container = docker([
+    "run",
+    "-d",
+    "--rm",
+    "--init",
+    "--label",
+    "software-factory-test=1",
+    "--pids-limit",
+    String(TURN_LIMITS.agentTasks * 2),
+    "-v",
+    `${dist}:${BUNDLE}:ro`,
+    "-v",
+    `${dirname(HOSTILE_AGENT)}:${FIXTURES}:ro`,
+    IMAGE,
+    "sleep",
+    "infinity",
+  ]).trim();
+  spawn("sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${container}`], { detached: true, stdio: "ignore" }).unref();
+  inContainer(`useradd --uid ${RUNNER_UID} --create-home --user-group runner && install -d -m 0755 ${ROOT}/turns && install -d -o runner -g runner /workspace/demo`);
+});
+
+afterAll(() => {
+  if (container) spawnSync("docker", ["rm", "-f", container]);
+  if (dist) rmSync(dist, { recursive: true, force: true });
+});
+
+let n = 0;
+async function runHostile(mode: string, env: string[] = []) {
+  const turn = TurnId.parse(`turn_contained_${n++}`);
+  const paths = turnPaths(ROOT, turn);
+  const input: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null };
+  inContainer(`install -d -m 0755 ${paths.dir} ${paths.control} && cat > ${paths.input}`, JSON.stringify(input));
+  const command = JSON.stringify(["node", `${FIXTURES}/hostile-agent.mjs`, mode]);
+  const started = docker(["exec", "-e", `FACTORY_AGENT_COMMAND=${command}`, ...env.flatMap((e) => ["-e", e]), container, "node", `${BUNDLE}/driver.mjs`, "start", turn]);
+  expect(JSON.parse(started)).toMatchObject({ kind: "started" });
+  return { paths, events: () => readEvents(paths.log) };
+}
+
+function readEvents(log: string): AgentEvent[] {
+  return inContainer(`cat ${log} 2>/dev/null || true`)
+    .split("\n")
+    .filter(Boolean)
+    .flatMap((line) => {
+      const parsed = parseLine(line);
+      return parsed.kind === "event" ? [parsed.event] : [];
+    });
+}
+
+async function finished(events: () => AgentEvent[], ms: number): Promise<AgentEvent[]> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const all = events();
+    if (all.at(-1)?.type === "driver.finished") return all;
+    if (Date.now() > end) throw new Error(`no driver.finished within ${ms} ms; last: ${JSON.stringify(all.at(-1))}`);
+    await sleep(250);
+  }
+}
+
+const runnerProcesses = () =>
+  Number(
+    inContainer(
+      `node -e 'const fs=require("fs");console.log(fs.readdirSync("/proc").filter(p=>/^\\d+$/.test(p)).filter(p=>{try{return /^Uid:\\s+${RUNNER_UID}\\s/m.test(fs.readFileSync("/proc/"+p+"/status","utf8"))}catch{return false}}).length)'`,
+    ).trim(),
+  );
+
+describe("the agent contained by Linux rlimits as its own user, with the driver as root in a Debian container", () => {
+  test("the agent runs under the turn's process, file size and open file limits", async () => {
+    const { paths, events } = await runHostile("idle", ["FACTORY_CANCEL_GRACE_MS=200"]);
+    const end = Date.now() + 10_000;
+    while (inContainer(`test -s ${paths.agentPid} && echo y || true`).trim() !== "y") {
+      if (Date.now() > end) throw new Error("no agent.pid");
+      await sleep(100);
+    }
+    const { pgid } = JSON.parse(inContainer(`cat ${paths.agentPid}`)) as { pgid: number };
+    const limits = inContainer(`cat /proc/${pgid}/limits`);
+    inContainer(`cat > ${paths.control}/0001.json`, JSON.stringify({ type: "stop", control_id: "c1", reason: "job_stopped" }));
+    await finished(events, 30_000);
+    expect(limits).toMatch(new RegExp(`Max processes\\s+${TURN_LIMITS.agentTasks}\\s+${TURN_LIMITS.agentTasks}\\s`));
+    expect(limits).toMatch(new RegExp(`Max file size\\s+${TURN_LIMITS.agentFileBytes}\\s+${TURN_LIMITS.agentFileBytes}\\s`));
+    expect(limits).toMatch(new RegExp(`Max open files\\s+${TURN_LIMITS.agentOpenFiles}\\s+${TURN_LIMITS.agentOpenFiles}\\s`));
+  }, 60_000);
+
+  test("a report flood ends the turn at the report cap", async () => {
+    const { events } = await runHostile("report_flood");
+    const all = await finished(events, 30_000);
+    expect(all.filter((e) => e.type === "stage.reported")).toHaveLength(TURN_LIMITS.reports);
+    expect(all.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "error", error: `the agent sent more than ${TURN_LIMITS.reports} reports` } });
+  }, 60_000);
+
+  test("a fork bomb ends the turn, and none of its processes outlive it", async () => {
+    const { events } = await runHostile("fork_bomb");
+    const all = await finished(events, 60_000);
+    expect(all.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "error", error: expect.stringMatching(new RegExp(`^the agent ran \\d+ tasks, near its limit of ${TURN_LIMITS.agentTasks}$`)) } });
+    const end = Date.now() + 10_000;
+    while (runnerProcesses() > 0) {
+      if (Date.now() > end) throw new Error(`${runnerProcesses()} runner processes are still alive`);
+      await sleep(250);
+    }
+  }, 120_000);
+});

@@ -1,7 +1,7 @@
-import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { z } from "zod";
 import type { RequestId } from "./core";
+import { TURN_LIMITS } from "./limits";
 
 /** Unknown requests (fs/*, terminal/*) are answered in this file: the driver advertises neither. */
 export type AcpIncoming =
@@ -28,7 +28,7 @@ export class AcpConnection {
     private readonly onMessage: (message: AcpIncoming) => void,
     private readonly tap: FrameTap = () => {},
   ) {
-    createInterface({ input: stdout, crlfDelay: Infinity }).on("line", (line) => this.receive(line));
+    readLines(stdout, TURN_LIMITS.acpLineBytes, (line) => this.receive(line));
   }
 
   request(id: RequestId, method: string, params: unknown): void {
@@ -54,7 +54,7 @@ export class AcpConnection {
     try {
       json = JSON.parse(line);
     } catch {
-      process.stderr.write(`agent wrote a non-JSON line: ${line.slice(0, 200)}\n`);
+      process.stderr.write(`agent wrote a non-JSON line of ${line.length} characters\n`);
       return;
     }
     this.tap("in", json);
@@ -62,6 +62,32 @@ export class AcpConnection {
     if (message?.kind === "unsupported") this.send({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: `${message.method} is not supported by this client` } });
     else if (message) this.onMessage(message);
   }
+}
+
+export function readLines(input: Readable, maxBytes: number, onLine: (line: string) => void): void {
+  let parts: Buffer[] = [];
+  let size = 0;
+  const flush = () => {
+    if (size > maxBytes) process.stderr.write(`agent wrote a line of ${size} bytes, past the ${maxBytes} byte cap; dropped\n`);
+    else onLine(Buffer.concat(parts).toString("utf8").replace(/\r$/, ""));
+    parts = [];
+    size = 0;
+  };
+  input.on("data", (chunk: Buffer) => {
+    for (let at = 0; at < chunk.length; ) {
+      const newline = chunk.indexOf(0x0a, at);
+      const end = newline === -1 ? chunk.length : newline;
+      size += end - at;
+      if (size <= maxBytes) parts.push(chunk.subarray(at, end));
+      else parts = [];
+      if (newline === -1) break;
+      flush();
+      at = newline + 1;
+    }
+  });
+  input.on("end", () => {
+    if (size > 0) flush();
+  });
 }
 
 export function classify(json: unknown): AcpIncoming | { kind: "unsupported"; id: RequestId; method: string } | null {

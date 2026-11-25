@@ -9,6 +9,7 @@ export const WRITER = fileURLToPath(new URL("./writer.ts", import.meta.url));
 export const CLAIMER = fileURLToPath(new URL("./claimer.ts", import.meta.url));
 export const STUBBORN_AGENT = fileURLToPath(new URL("./stubborn-agent.ts", import.meta.url));
 export const LEAKY_AGENT = fileURLToPath(new URL("./leaky-agent.ts", import.meta.url));
+export const HOSTILE_AGENT = fileURLToPath(new URL("./hostile-agent.mjs", import.meta.url));
 
 export function alive(pid: number): boolean {
   const stat = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)], { stdout: "pipe" }).stdout.toString().trim();

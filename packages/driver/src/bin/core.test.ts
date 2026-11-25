@@ -3,10 +3,12 @@ import { type AgentEvent, parseLine } from "@factory/events";
 import { readAcpFixture } from "@factory/testing";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { PassThrough } from "node:stream";
 import { DRIVER_PROTOCOL, type TurnInput } from "../protocol";
-import { classify } from "./acp";
+import { classify, readLines } from "./acp";
 import { CLAUDE } from "./claude";
 import { type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, lineDelta, type McpServer } from "./core";
+import { TURN_LIMITS } from "./limits";
 import { fileURLToPath } from "node:url";
 
 const FIXTURES = fileURLToPath(new URL("../../../testing/fixtures/acp/", import.meta.url));
@@ -347,5 +349,41 @@ describe("driverStep tools", () => {
     ["a\nb\nc\n", "a\n", 0, 2],
   ])("lineDelta(%p, %p) is +%p -%p", (before, after, added, removed) => {
     expect(lineDelta(before, after)).toEqual({ added, removed });
+  });
+});
+
+describe("containment", () => {
+  test("the report past the per-turn cap is refused and ends the turn with the reason, killing the agent", () => {
+    const h = new Harness().prompting();
+    const report = (replyTo: number): DriverInput => ({ kind: "report", request: { tool: "report_stage", args: { stage: "implementing", summary: `${replyTo}` } }, replyTo });
+    for (let i = 0; i < TURN_LIMITS.reports; i++) h.feed(report(i));
+    expect(h.events.filter((e) => e.type === "stage.reported")).toHaveLength(TURN_LIMITS.reports);
+    const over = h.feed(report(TURN_LIMITS.reports));
+    const reason = `the agent sent more than ${TURN_LIMITS.reports} reports`;
+    expect(over).toEqual([
+      { kind: "reportError", replyTo: TURN_LIMITS.reports, error: "The turn has ended." },
+      { kind: "emit", event: { type: "driver.notice", payload: { level: "error", code: "limit_reached", message: reason } } },
+      { kind: "killAgent" },
+      { kind: "end", event: { type: "driver.finished", payload: { stop: "error", stopped_by: null, tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 }, error: reason } } },
+    ]);
+  });
+
+  test("a limit the shell detects ends the turn the same way, even while cancelling", () => {
+    const h = new Harness().prompting();
+    h.feed({ kind: "control", message: { type: "stop", control_id: "c1", reason: "job_stopped" }, now: 0 });
+    expect(h.feed({ kind: "limit", reason: "too many lines" }).map((o) => o.kind)).toEqual(["emit", "killAgent", "end"]);
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "error", error: "too many lines" } });
+  });
+
+  test("readLines drops a line past its cap as it streams, keeps the lines around it, and flushes a final unterminated line", async () => {
+    const input = new PassThrough();
+    const lines: string[] = [];
+    readLines(input, 10, (line) => lines.push(line));
+    input.write("short\n0123456");
+    input.write("789abcdef");
+    input.write("ghij\nok\r\n");
+    input.end("tail");
+    await new Promise((resolve) => input.on("end", resolve));
+    expect(lines).toEqual(["short", "ok", "tail"]);
   });
 });
