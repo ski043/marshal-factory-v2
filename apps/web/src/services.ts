@@ -72,6 +72,7 @@ export function llmProxyDeps(): LlmProxyDeps {
     clock: () => new Date(),
     newId: randomUUID,
     log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "llm", msg, ...fields })),
+    openCalls: new Map(),
   };
   return llm;
 }

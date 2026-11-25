@@ -1,6 +1,6 @@
-import { type LlmModel, llmCostNanoUsd, llmModelOf, llmReserveNanoUsd, type LlmUsage, type TurnId } from "@factory/core";
-import { admitLlmCall, type Db, type LlmCallEnd, type LlmRefusal, type SealingKeys, settleLlmCall, turnOfLlmToken } from "@factory/db";
-import { StreamMeter, usageOfMessage } from "./meter";
+import { type LlmModel, llmCostNanoUsd, llmModelOf, llmReserveNanoUsd, NO_LLM_USAGE, type TurnId } from "@factory/core";
+import { admitLlmCall, type Db, type LlmCallEnd, type LlmRefusal, llmTurnRefusal, type SealingKeys, settleLlmCall, turnOfLlmToken } from "@factory/db";
+import { type Metered, meteredMessage, NOTHING_METERED, StreamMeter } from "./meter";
 
 export const LLM_MOUNT = "/api/llm";
 
@@ -9,9 +9,10 @@ export interface LlmLimits {
   headersTimeoutMs: number;
   idleTimeoutMs: number;
   totalTimeoutMs: number;
+  maxOpenCallsPerTurn: number;
 }
 
-export const LLM_LIMITS: LlmLimits = { maxBodyBytes: 32 * 1024 * 1024, headersTimeoutMs: 120_000, idleTimeoutMs: 180_000, totalTimeoutMs: 60 * 60_000 };
+export const LLM_LIMITS: LlmLimits = { maxBodyBytes: 32 * 1024 * 1024, headersTimeoutMs: 120_000, idleTimeoutMs: 180_000, totalTimeoutMs: 60 * 60_000, maxOpenCallsPerTurn: 10 };
 
 export interface LlmProxyDeps {
   db: Db;
@@ -24,6 +25,7 @@ export interface LlmProxyDeps {
   clock: () => Date;
   newId: () => string;
   log: (msg: string, fields?: Record<string, unknown>) => void;
+  openCalls: Map<TurnId, number>;
 }
 
 const ENDPOINTS = { "/v1/messages": "messages", "/v1/messages/count_tokens": "count_tokens" } as const;
@@ -70,7 +72,16 @@ const MAX_ERROR_BODY_BYTES = 1024 * 1024;
 /** Far above any model's output limit, and low enough that the reserve stays an exact integer inside `bigint`. */
 const MAX_OUTPUT_TOKENS = 1_000_000;
 
-type ErrorType = "invalid_request_error" | "authentication_error" | "permission_error" | "billing_error" | "not_found_error" | "request_too_large" | "api_error" | "timeout_error";
+type ErrorType =
+  | "invalid_request_error"
+  | "authentication_error"
+  | "permission_error"
+  | "billing_error"
+  | "not_found_error"
+  | "request_too_large"
+  | "rate_limit_error"
+  | "api_error"
+  | "timeout_error";
 
 const anthropicError = (status: number, type: ErrorType, message: string) => Response.json({ type: "error", error: { type, message } }, { status });
 
@@ -97,28 +108,66 @@ export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<R
   const beta = betasOf(request.headers).find((b) => !BETAS.has(b));
   if (beta) return anthropicError(400, "invalid_request_error", `the beta ${beta} is not allowed`);
 
-  const body = await readCapped(request.body, deps.limits.maxBodyBytes, request.headers.get("content-length"));
-  if (!body) return anthropicError(413, "request_too_large", `request bodies are capped at ${deps.limits.maxBodyBytes} bytes`);
-  const fields = jsonObject(body);
-  if (!fields) return anthropicError(400, "invalid_request_error", "the body is not a JSON object");
-  const model = typeof fields.model === "string" ? llmModelOf(fields.model) : null;
-  if (!model) return anthropicError(400, "invalid_request_error", `the model ${String(fields.model)} is not allowed`);
-  const refused = FIELDS_REACHING_PAST_EGRESS.find((field) => field in fields);
-  if (refused) return anthropicError(400, "invalid_request_error", `the field ${refused} is not allowed`);
+  const release = openSlot(deps.openCalls, turn, deps.limits.maxOpenCallsPerTurn);
+  if (!release) return anthropicError(429, "rate_limit_error", `a turn may hold ${deps.limits.maxOpenCallsPerTurn} model calls open at once`);
+  let forwarded = false;
+  try {
+    const early = await llmTurnRefusal(deps.db, { turn, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
+    if (early) return refusal(deps, turn, early);
 
-  const maxTokens = fields.max_tokens ?? 0;
-  if (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 0 || maxTokens > MAX_OUTPUT_TOKENS)
-    return anthropicError(400, "invalid_request_error", `max_tokens must be an integer from 0 to ${MAX_OUTPUT_TOKENS}`);
+    const body = await readCapped(request.body, deps.limits.maxBodyBytes, request.headers.get("content-length"));
+    if (!body) return anthropicError(413, "request_too_large", `request bodies are capped at ${deps.limits.maxBodyBytes} bytes`);
+    const fields = jsonObject(body);
+    if (!fields) return anthropicError(400, "invalid_request_error", "the body is not a JSON object");
+    const model = typeof fields.model === "string" ? llmModelOf(fields.model) : null;
+    if (!model) return anthropicError(400, "invalid_request_error", `the model ${String(fields.model)} is not allowed`);
+    const refused = FIELDS_REACHING_PAST_EGRESS.find((field) => field in fields);
+    if (refused) return anthropicError(400, "invalid_request_error", `the field ${refused} is not allowed`);
+    const tools = fields.tools ?? [];
+    if (!Array.isArray(tools)) return anthropicError(400, "invalid_request_error", "tools must be a list");
+    const serverTool = tools.find((tool) => !isClientTool(tool));
+    if (serverTool !== undefined) return anthropicError(400, "invalid_request_error", `only client tools with an input_schema are allowed, not ${JSON.stringify(serverTool).slice(0, 200)}`);
 
-  const id = deps.newId();
-  const fast = fields.speed === "fast";
-  const reserveNanoUsd = endpoint === "messages" ? llmReserveNanoUsd(model, { bodyBytes: body.byteLength, maxTokens, fast }) : 0;
-  const admission = await admitLlmCall(deps.db, { id, turn, endpoint, model, reserveNanoUsd, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
-  if (admission.kind === "refused") {
-    deps.log("llm call refused", { turn, reason: admission.reason });
-    return REFUSALS[admission.reason]();
+    const maxTokens = fields.max_tokens ?? 0;
+    if (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 0 || maxTokens > MAX_OUTPUT_TOKENS)
+      return anthropicError(400, "invalid_request_error", `max_tokens must be an integer from 0 to ${MAX_OUTPUT_TOKENS}`);
+
+    const id = deps.newId();
+    const fast = fields.speed === "fast";
+    const reserveNanoUsd = endpoint === "messages" ? llmReserveNanoUsd(model, { bodyBytes: body.byteLength, maxTokens, fast }) : 0;
+    const admission = await admitLlmCall(deps.db, { id, turn, endpoint, model, reserveNanoUsd, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
+    if (admission.kind === "refused") return refusal(deps, turn, admission.reason);
+    forwarded = true;
+    return await forward(request, deps, { id, turn, model, endpoint, path, body, fast, reserveNanoUsd }, release);
+  } finally {
+    if (!forwarded) release();
   }
-  return forward(request, deps, { id, turn, model, endpoint, path, body, fast });
+}
+
+function refusal(deps: LlmProxyDeps, turn: TurnId, reason: LlmRefusal): Response {
+  deps.log("llm call refused", { turn, reason });
+  return REFUSALS[reason]();
+}
+
+function openSlot(open: Map<TurnId, number>, turn: TurnId, max: number): (() => void) | null {
+  const held = open.get(turn) ?? 0;
+  if (held >= max) return null;
+  open.set(turn, held + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const left = (open.get(turn) ?? 1) - 1;
+    if (left > 0) open.set(turn, left);
+    else open.delete(turn);
+  };
+}
+
+/** A tool the CLI runs inside the sandbox. A server tool (web search, web fetch, code execution, MCP) runs at Anthropic, outside the sandbox's egress. */
+function isClientTool(tool: unknown): boolean {
+  if (tool === null || typeof tool !== "object") return false;
+  const { type, input_schema: schema } = tool as { type?: unknown; input_schema?: unknown };
+  return (type === undefined || type === "custom") && schema !== null && typeof schema === "object";
 }
 
 interface Call {
@@ -129,9 +178,20 @@ interface Call {
   path: string;
   body: Uint8Array<ArrayBuffer>;
   fast: boolean;
+  reserveNanoUsd: number;
 }
 
-async function forward(request: Request, deps: LlmProxyDeps, call: Call): Promise<Response> {
+function billedNanoUsd(call: Call, end: LlmCallEnd, metered: Metered): number {
+  if (call.endpoint !== "messages" || end === "upstream_status") return 0;
+  const reported = metered.model === null ? null : llmModelOf(metered.model);
+  const usage = metered.usage ?? NO_LLM_USAGE;
+  const priced = { ...usage, fast: usage.fast || call.fast };
+  const measured = Math.max(llmCostNanoUsd(call.model, priced), reported ? llmCostNanoUsd(reported, priced) : 0);
+  const ranToItsReportedEnd = end === "complete" && metered.sawFinalUsage && reported !== null;
+  return ranToItsReportedEnd ? measured : Math.max(call.reserveNanoUsd, measured);
+}
+
+async function forward(request: Request, deps: LlmProxyDeps, call: Call, release: () => void): Promise<Response> {
   const abort = new AbortController();
   let ended: LlmCallEnd | null = null;
   const stop = (end: LlmCallEnd) => {
@@ -140,15 +200,18 @@ async function forward(request: Request, deps: LlmProxyDeps, call: Call): Promis
   };
   const onClientGone = () => stop("client_gone");
   request.signal.addEventListener("abort", onClientGone);
+  if (request.signal.aborted) onClientGone();
   const total = setTimeout(() => stop("timeout"), deps.limits.totalTimeoutMs);
   let settled = false;
-  const settle = (end: LlmCallEnd, usage: LlmUsage | null, upstreamStatus: number | null) => {
+  const settle = (end: LlmCallEnd, metered: Metered, upstreamStatus: number | null) => {
     if (settled) return;
     settled = true;
     clearTimeout(total);
     request.signal.removeEventListener("abort", onClientGone);
-    const costNanoUsd = usage && call.endpoint === "messages" ? llmCostNanoUsd(call.model, { ...usage, fast: usage.fast || call.fast }) : 0;
-    settleLlmCall(deps.db, call.id, { usage, costNanoUsd, end, upstreamStatus, now: deps.clock() }).catch((error: unknown) =>
+    release();
+    if (metered.model !== null && llmModelOf(metered.model) !== call.model) deps.log("llm answered with another model", { call: call.id, turn: call.turn, asked: call.model, answered: metered.model });
+    const costNanoUsd = billedNanoUsd(call, end, metered);
+    settleLlmCall(deps.db, call.id, { usage: metered.usage, costNanoUsd, end, upstreamStatus, now: deps.clock() }).catch((error: unknown) =>
       deps.log("llm call settle failed; the call stays at its reserve", { call: call.id, turn: call.turn, error: String(error) }),
     );
   };
@@ -164,7 +227,7 @@ async function forward(request: Request, deps: LlmProxyDeps, call: Call): Promis
       redirect: "manual",
     });
   } catch (error) {
-    settle(ended ?? "upstream_error", null, null);
+    settle(ended ?? "upstream_error", NOTHING_METERED, null);
     deps.log("llm upstream failed", { call: call.id, turn: call.turn, end: ended ?? "upstream_error", error: String(error) });
     return ended === "timeout" ? anthropicError(504, "timeout_error", "Anthropic did not answer in time") : anthropicError(502, "api_error", "Anthropic could not be reached");
   } finally {
@@ -174,17 +237,16 @@ async function forward(request: Request, deps: LlmProxyDeps, call: Call): Promis
   const headers = downstreamHeaders(upstream.headers);
   if (!upstream.ok) {
     const text = await readCapped(upstream.body, MAX_ERROR_BODY_BYTES).catch(() => null);
-    settle("upstream_status", null, upstream.status);
+    settle("upstream_status", NOTHING_METERED, upstream.status);
     return new Response(text, { status: upstream.status, headers });
   }
   if (!(upstream.headers.get("content-type") ?? "").includes("text/event-stream")) {
     const bytes = await readCapped(upstream.body, deps.limits.maxBodyBytes).catch(() => null);
-    const usage = bytes ? usageOfMessage(new TextDecoder().decode(bytes)) : null;
-    settle(bytes ? "complete" : (ended ?? "upstream_error"), usage, upstream.status);
+    settle(bytes ? "complete" : (ended ?? "upstream_error"), bytes ? meteredMessage(new TextDecoder().decode(bytes)) : NOTHING_METERED, upstream.status);
     return bytes ? new Response(bytes, { status: upstream.status, headers }) : anthropicError(502, "api_error", "the Anthropic response was cut off or too large");
   }
   const meter = new StreamMeter();
-  return new Response(meteredBody(upstream.body, meter, abort.signal, deps.limits.idleTimeoutMs, stop, () => ended, (end) => settle(end, meter.usage, upstream.status)), { status: upstream.status, headers });
+  return new Response(meteredBody(upstream.body, meter, abort.signal, deps.limits.idleTimeoutMs, stop, () => ended, (end) => settle(end, meter.metered, upstream.status)), { status: upstream.status, headers });
 }
 
 function meteredBody(
