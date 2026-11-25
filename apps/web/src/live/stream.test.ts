@@ -13,7 +13,7 @@ import { createHub, type JobHub } from "./hub";
 import { loadJobView } from "./job-view";
 import { type StreamDeps, streamJob } from "./stream-route";
 
-const AUTH = { secret: "test-secret-at-least-thirty-two-characters", baseURL: "http://factory.test", github: { clientId: "id", clientSecret: "secret" }, ownerLogin: "octocat" };
+const AUTH = { secret: "test-secret-at-least-thirty-two-characters", baseURL: "http://factory.test", github: { clientId: "id", clientSecret: "secret" }, ownerLogin: "octocat", ownerId: undefined };
 const notice = (seq: number): ParsedLine => ({ kind: "event", seq, event: { type: "driver.notice", payload: { level: "info", code: `n${seq}`, message: "" } } });
 
 type Frame = { id?: string; data?: string; retry?: number; comment?: string };

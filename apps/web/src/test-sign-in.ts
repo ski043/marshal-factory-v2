@@ -27,13 +27,7 @@ const cookiesOf = (response: Response) => response.headers.getSetCookie().map((c
 export async function signIn(auth: Auth, profile: GitHubProfile, base = "http://factory.test") {
   const restore = fakeGitHub(profile);
   try {
-    const start = await auth.handler(
-      new Request(`${base}/api/auth/sign-in/social`, {
-        method: "POST",
-        headers: { "content-type": "application/json", origin: base },
-        body: JSON.stringify({ provider: "github", callbackURL: "/" }),
-      }),
-    );
+    const start = await auth.api.signInSocial({ body: { provider: "github", callbackURL: "/" }, headers: new Headers({ origin: base }), asResponse: true });
     const { url } = (await start.json()) as { url: string };
     const state = new URL(url).searchParams.get("state") ?? "";
     const callback = await auth.handler(

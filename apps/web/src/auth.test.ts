@@ -11,6 +11,7 @@ const CONFIG: AuthConfig = {
   baseURL: BASE,
   github: { clientId: "dummy-client-id", clientSecret: "dummy-client-secret" },
   ownerLogin: "Octocat",
+  ownerId: undefined,
 };
 
 const CUSTOM_URL = "https://factory.example";
@@ -40,7 +41,7 @@ describe("authConfig", () => {
 describe("deniedPath", () => {
   test("sends a signed-out request to sign-in and a refused one to the refusal page with its reason", () => {
     expect(deniedPath({ kind: "signed_out" })).toBe("/sign-in");
-    expect(deniedPath({ kind: "refused", refusal: { reason: "owner_account_mismatch", githubLogin: "octocat", setting: "FACTORY_OWNER_GITHUB_LOGIN" } })).toBe(
+    expect(deniedPath({ kind: "refused", refusal: { reason: "owner_account_mismatch", githubLogin: "octocat", githubId: "1", setting: "FACTORY_OWNER_GITHUB_LOGIN" } })).toBe(
       "/sign-in/error?error=owner_account_mismatch",
     );
   });
@@ -159,12 +160,57 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
     expect(await counts()).toEqual({ users: 1, sessions: 2 });
   });
 
+  test("changing the owner login to another account's login is refused, and leaves the binding and the owner's sessions", async () => {
+    await signIn(createAuth(CONFIG, pg.db), OCTOCAT);
+    const { callback, cookie } = await signIn(createAuth({ ...CONFIG, ownerLogin: "hubot" }, pg.db), HUBOT);
+    expect(errorOf(callback)).toBe("owner_account_mismatch");
+    expect(cookie).not.toContain("session_token");
+    expect(await binding()).toEqual([{ githubId: "583231", githubLogin: "octocat" }]);
+    expect(await counts()).toEqual({ users: 1, sessions: 1 });
+  });
+
+  test("the id pin hands the factory to another account and purges every session of the former owner", async () => {
+    const former = createAuth(CONFIG, pg.db);
+    const { cookie: formerCookie } = await signIn(former, OCTOCAT);
+    await signIn(former, OCTOCAT);
+    const handedOver = createAuth({ ...CONFIG, ownerLogin: "hubot", ownerId: String(HUBOT.id) }, pg.db);
+    const { callback, cookie } = await signIn(handedOver, HUBOT);
+    expect(callback.headers.get("location")).toBe("/");
+    expect(await binding()).toEqual([{ githubId: "480938", githubLogin: "hubot" }]);
+    expect(await counts()).toEqual({ users: 2, sessions: 1 });
+    expect((await handedOver.api.getSession({ headers: new Headers({ cookie }) }))?.user.githubLogin).toBe("hubot");
+    expect(await handedOver.api.getSession({ headers: new Headers({ cookie: formerCookie }) })).toBeNull();
+  });
+
+  test("keeps none of the user's GitHub OAuth tokens, on the first sign-in or a later one", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    const tokens = () => pg.db.select({ access: schema.accounts.accessToken, refresh: schema.accounts.refreshToken, id: schema.accounts.idToken }).from(schema.accounts);
+    await signIn(auth, OCTOCAT);
+    expect(await tokens()).toEqual([{ access: null, refresh: null, id: null }]);
+    await signIn(auth, OCTOCAT);
+    expect(await tokens()).toEqual([{ access: null, refresh: null, id: null }]);
+  });
+
+  test.each(["/sign-in/social", "/sign-in/email", "/sign-up/email", "/list-sessions", "/list-accounts", "/account-info", "/get-access-token", "/refresh-token", "/link-social", "/update-session", "/get-session", "/sign-out", "/delete-user"])(
+    "serves no %s route over HTTP, even to the owner",
+    async (path) => {
+      const auth = createAuth(CONFIG, pg.db);
+      const { cookie } = await signIn(auth, OCTOCAT);
+      for (const method of ["GET", "POST"]) {
+        const response = await auth.handler(
+          new Request(`${BASE}/api/auth${path}`, { method, headers: { "content-type": "application/json", origin: BASE, cookie }, ...(method === "POST" ? { body: "{}" } : {}) }),
+        );
+        expect(response.status).toBe(404);
+      }
+    },
+  );
+
   test("an account that loses the race to bind the owner login reads the winner and is refused", async () => {
     const rival = await pg.pool.connect();
     try {
       await rival.query("begin");
       await rival.query("insert into owner_binding (github_id, github_login) values ('583231', 'octocat')");
-      const loser = authorizeOwner(pg.db, "octocat", { id: "999999", login: "octocat" });
+      const loser = authorizeOwner(pg.db, { ownerLogin: "octocat", ownerId: undefined }, { id: "999999", login: "octocat" });
       while ((await rival.query("select 1 from pg_locks where not granted")).rowCount === 0) await Bun.sleep(5);
       await rival.query("commit");
       expect(await loser).toMatchObject({ kind: "refuse", refusal: { reason: "owner_account_mismatch" } });
@@ -222,6 +268,17 @@ describeDb("the per-request owner check", () => {
     await pg.db.update(schema.ownerBinding).set({ githubId: "999999" });
     expect(await check(auth, cookie)).toMatchObject({ kind: "refused", refusal: { reason: "owner_account_mismatch" } });
     expect(await sessionCount()).toBe(0);
+  });
+
+  test("a rebind on the owner's next request purges the sessions of every other user", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    const { cookie } = await signIn(auth, OCTOCAT);
+    const [owner] = await pg.db.select({ userId: schema.sessions.userId }).from(schema.sessions);
+    await pg.db.insert(schema.users).values({ id: "stray", name: "Stray", email: "stray@example.com", emailVerified: true, githubLogin: "stray", createdAt: new Date(), updatedAt: new Date() });
+    await pg.db.insert(schema.sessions).values({ id: "stray-session", token: "stray-token", userId: "stray", expiresAt: new Date(Date.now() + 3_600_000), createdAt: new Date(), updatedAt: new Date() });
+    await pg.db.delete(schema.ownerBinding);
+    expect(await check(auth, cookie)).toMatchObject({ kind: "owner" });
+    expect(await pg.db.select({ userId: schema.sessions.userId }).from(schema.sessions)).toEqual([owner!]);
   });
 
   test("binds the owner from a session that predates the binding", async () => {
