@@ -11,7 +11,7 @@ import { turnHome } from "./turns";
 
 export const BASE_BRANCH = "main";
 
-export type PrSettled = { kind: "opened"; number: number; url: string; headSha: string } | { kind: "failed"; reason: PrFailure };
+export type PrSettled = { kind: "opened"; number: number; url: string; headSha: string };
 
 export interface PrHandoff {
   job: JobId;
@@ -59,11 +59,6 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
         if (opened.turn_id === input.turn) settled = { kind: "opened", number: opened.number, url: opened.url, headSha: opened.head_sha };
         break;
       }
-      case prFailed.type: {
-        const failed = prFailed.payload.parse(fact.payload);
-        if (failed.turn_id === input.turn) settled = { kind: "failed", reason: failed.reason };
-        break;
-      }
     }
   }
   if (!sandboxId || !workspace || n === null) throw new Error(`turn ${input.turn} has no sandbox, workspace or request to open a PR from`);
@@ -105,7 +100,7 @@ export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult): Pr
     result.kind === "opened"
       ? { type: prOpened, source: "workflows", payload: { turn_id, number: result.number, url: result.url, head_sha: result.headSha }, idempotencyKey: `pr-opened:${turn_id}` }
       : result.kind === "failed"
-        ? { type: prFailed, source: "workflows", payload: { turn_id, reason: result.reason, detail: clip(result.detail, TITLE_MAX) }, idempotencyKey: `pr-failed:${turn_id}` }
+        ? { type: prFailed, source: "workflows", payload: { turn_id, reason: result.reason, detail: clip(result.detail, TITLE_MAX) }, idempotencyKey: `pr-failed:${turn_id}:${result.reason}` }
         : null;
   const stage: Stage = result.kind === "opened" ? "pr" : "waiting";
   for (let tries = 1; ; tries++) {

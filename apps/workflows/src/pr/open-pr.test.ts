@@ -105,11 +105,11 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: REPO, claimedBy: "test" });
     expect((await runTurn(deps, claimed.turn, "trn-turn")).outcome).toBe("done");
     const input = OpenPrInput.parse(starts[0]?.[0]);
-    const prDeps = (crash: PrDeps["crash"] = () => {}): PrDeps => ({
+    const prDeps = (crash: PrDeps["crash"] = () => {}, fetchFn = github.fetch): PrDeps => ({
       db: pg.db,
       sandboxes,
       driver: deps.driver,
-      pullRequests: async () => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch),
+      pullRequests: async () => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: fetchFn }), fetchFn),
       crash,
       log: () => {},
     });
@@ -192,6 +192,29 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
+    "a run whose PR create fails after the push converges on the retry: the App's own head is adopted, one commit, one PR, one pr.opened",
+    async () => {
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
+      let refused = false;
+      const refuseFirstPr: typeof github.fetch = async (url, init) => {
+        if (init.method !== "POST" || !url.endsWith("/pulls") || refused) return github.fetch(url, init);
+        refused = true;
+        return Response.json({ message: "Validation Failed", errors: [{ resource: "PullRequest", code: "custom", message: "refused once" }] }, { status: 422 });
+      };
+      await expect(openPr(prDeps(undefined, refuseFirstPr), input)).rejects.toThrow("refused once");
+      expect(commitsMade(github)).toBe(1);
+
+      expect(await openPr(prDeps(undefined, refuseFirstPr), input)).toMatchObject({ kind: "opened", number: 1 });
+      expect(commitsMade(github), "one commit").toBe(1);
+      expect(github.pulls, "one PR").toHaveLength(1);
+      expect(await facts(claimed.job, "pr.opened"), "one pr.opened").toHaveLength(1);
+      expect(await facts(claimed.job, "pr.failed")).toEqual([]);
+      expect((await jobRow(claimed.job))?.stage).toBe("pr");
+    },
+    TIMEOUT,
+  );
+
+  test(
     "a done turn that changed nothing opens nothing and moves the job to waiting",
     async () => {
       const { claimed, input, github, prDeps } = await openPrInputAfterTurn("true");
@@ -263,12 +286,33 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
-    "an App not installed on the repo is a pr.failed not_installed, not a retry loop",
+    "an App not installed on the repo is a pr.failed not_installed, not a retry loop, and a rerun after the install opens the PR",
     async () => {
-      const { claimed, input, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md", seededGitHub(false));
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md", seededGitHub(false));
       expect(await openPr(prDeps(), input)).toMatchObject({ kind: "failed", reason: "not_installed" });
-      expect(await openPr(prDeps(), input)).toEqual({ kind: "already", settled: { kind: "failed", reason: "not_installed" } });
+      expect(await openPr(prDeps(), input)).toMatchObject({ kind: "failed", reason: "not_installed" });
       expect(await facts(claimed.job, "pr.failed")).toHaveLength(1);
+      expect((await jobRow(claimed.job))?.stage).toBe("waiting");
+
+      github.installations.set(REPO, 1);
+      expect(await openPr(prDeps(), input)).toMatchObject({ kind: "opened", number: 1 });
+      expect(await facts(claimed.job, "pr.opened")).toHaveLength(1);
+      expect(await jobRow(claimed.job)).toMatchObject({ stage: "pr", stageEventId: `pr_result:pr:${claimed.turn}` });
+      expect(await openPr(prDeps(), input)).toMatchObject({ kind: "already", settled: { kind: "opened", number: 1 } });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a rerun that fails for another reason records that reason too, so the timeline shows why the latest run opened nothing",
+    async () => {
+      const { claimed, key, input, github, prDeps } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md", seededGitHub(false));
+      expect(await openPr(prDeps(), input)).toMatchObject({ kind: "failed", reason: "not_installed" });
+      github.installations.set(REPO, 1);
+      github.pushAsHuman(REPO, `factory/${key}`, { "README.md": "a reviewer's fix\n" });
+      expect(await openPr(prDeps(), input)).toMatchObject({ kind: "failed", reason: "head_unknown" });
+      expect((await facts(claimed.job, "pr.failed")).map((e) => (e.payload as { reason: string }).reason)).toEqual(["not_installed", "head_unknown"]);
+      expect((await jobRow(claimed.job))?.stage).toBe("waiting");
     },
     TIMEOUT,
   );
