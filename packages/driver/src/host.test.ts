@@ -49,10 +49,10 @@ describe("DriverHost", () => {
     expect(readFileSync(`${root}/driver/${bundle.sha12}/driver.mjs`, "utf8")).toBe(bundle.driver);
   });
 
-  test("start on a terminated sandbox is gone, not the retryable start_failed a dropped exec gives", async () => {
+  test("a dropped exec at start throws for the caller to retry, never a start_failed the driver did not say; a terminated sandbox is gone", async () => {
     const turn = newTurn();
     api.dropNextExecs(1);
-    expect((await host.start(turn)).kind).toBe("start_failed");
+    await expect(host.start(turn)).rejects.toThrow("socket hang up");
     const doomed = (await sandboxes.create({ name: "host-gone", groupId: SandboxGroupId.parse("sbg-local000000000000000"), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } })).id;
     await api.terminate(doomed);
     expect(await driverHost(sandboxes, doomed, { bundle, root }).start(turn)).toEqual({ kind: "gone" });

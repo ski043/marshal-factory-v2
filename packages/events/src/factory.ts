@@ -88,10 +88,11 @@ export const prDispatched = defineEvent(
   "attempt",
   "pr.dispatched",
   1,
-  z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId }),
+  /** generation counts the openPr runs dispatched for the turn; absent is 1, the run runTurn dispatches. */
+  z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId, generation: z.number().int().min(2).optional() }),
 );
 
-export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "workflow_files", "head_unknown"] as const;
+export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "workflow_files", "head_unknown", "open_failed"] as const;
 export const PrFailure = z.enum(PR_FAILURES);
 export type PrFailure = z.infer<typeof PrFailure>;
 

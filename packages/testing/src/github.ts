@@ -60,7 +60,7 @@ export class FakeGitHub {
     const authorization = new Headers(init.headers).get("authorization") ?? "";
     try {
       const [status, result] = this.route(method, parsed, body, authorization);
-      return Response.json(result, { status });
+      return status === 204 ? new Response(null, { status }) : Response.json(result, { status });
     } catch (error) {
       if (error instanceof Refusal) return Response.json({ message: error.message, ...(error.errors ? { errors: error.errors } : {}) }, { status: error.status });
       throw error;
@@ -149,6 +149,10 @@ export class FakeGitHub {
       return [200, { id: Number(this.appId), slug: this.slug, name: "Marshal Factory (test)" }];
     }
     if (method === "POST" && (match = at("/app/installations/*/access_tokens"))) return this.mint(Number(match[0]), body, authorization);
+    if (method === "DELETE" && at("/installation/token")) {
+      if (!this.tokens.delete(authorization.replace(/^token /, ""))) throw new Refusal(401, "Bad credentials");
+      return [204, undefined];
+    }
     if (method === "GET" && (match = at("/repos/*/*/installation"))) {
       this.verifyJwt(authorization);
       const id = this.installations.get(`${match[0]}/${match[1]}`);

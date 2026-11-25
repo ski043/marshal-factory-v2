@@ -130,7 +130,7 @@ describeDb("turn storage on Postgres", () => {
       { kind: "workspace_prepared", path: "/workspace/x", baseSha: "a".repeat(40), mode: "scratch" },
       { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date("2026-11-24T15:00:00Z") },
       { kind: "turn_ended", outcome: "failed_lost", lastSeq: 0, costUsd: null },
-      { kind: "pr_dispatched", requestSeq: null, runId: "trn-2" },
+      { kind: "pr_dispatched", requestSeq: null, runId: "trn-2", generation: 1 },
     ];
 
     test("each fact twice is recorded once, and the failing end moves the job to failed once", async () => {

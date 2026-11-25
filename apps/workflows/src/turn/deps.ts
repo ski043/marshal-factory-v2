@@ -20,9 +20,18 @@ export const TURN_TIMINGS: TurnTimings = {
 
 export type GitHubBlock = Extract<TurnOutcome, "failed_no_github_app" | "failed_github_not_installed">;
 
-export type RepoAccess = { kind: "granted"; cloneUrl: string; token: string } | { kind: "blocked"; outcome: GitHubBlock };
+export type RepoAccess = { kind: "granted" } | { kind: "blocked"; outcome: GitHubBlock };
 
-export type WorkspaceSource = { mode: "clone"; access: (repo: RepoFullName) => Promise<RepoAccess> } | { mode: "scratch" };
+/** A read-only token for one clone: minted only when a checkout is missing, and revoked once the clone is done. */
+export interface CloneCredential {
+  cloneUrl: string;
+  token: string;
+  revoke(): Promise<void>;
+}
+
+export type WorkspaceSource =
+  | { mode: "clone"; access: (repo: RepoFullName) => Promise<RepoAccess>; mint: (repo: RepoFullName) => Promise<CloneCredential> }
+  | { mode: "scratch" };
 
 export interface TurnDeps {
   db: Db;
@@ -36,6 +45,8 @@ export interface TurnDeps {
   workspace: { rootInSandbox: string; user: string | null };
   source: WorkspaceSource;
   crash: CrashHook;
+  /** Leaves the sandbox of an ended turn running, for auditTurn to read; otherwise it is terminated once nothing needs it. */
+  keepSandbox: boolean;
   clock: () => Date;
   timings: TurnTimings;
   log: (msg: string, fields?: Record<string, unknown>) => void;

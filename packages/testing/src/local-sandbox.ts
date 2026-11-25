@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 type ExecEvent = { type: "output"; stream: "stdout" | "stderr"; data: string } | { type: "exit"; exit_code: number };
@@ -8,9 +8,25 @@ type ExecEvent = { type: "output"; stream: "stdout" | "stderr"; data: string } |
 const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { statusCode: 404 });
 const LOCAL_GROUP = "sbg-local000000000000000";
 
+/** util-linux `flock <fd>`, which the base image has and macOS lacks: a lock on an inherited descriptor outlives this process. */
+const FLOCK_SHIM = `#!/usr/bin/env perl
+use Fcntl ":flock";
+open(my $fh, ">&=", $ARGV[0]) or die "flock: $!";
+flock($fh, LOCK_EX) or die "flock: $!";
+`;
+
+function toolsPath(root: string): string {
+  if (Bun.which("flock")) return process.env.PATH ?? "";
+  mkdirSync(`${root}/.bin`);
+  writeFileSync(`${root}/.bin/flock`, FLOCK_SHIM);
+  chmodSync(`${root}/.bin/flock`, 0o755);
+  return `${root}/.bin:${process.env.PATH ?? ""}`;
+}
+
 /** Like Render, an aborted exec leaves its command running. */
 export class LocalSandboxApi {
   readonly root = mkdtempSync(`${tmpdir()}/local-sandbox-`);
+  private readonly tools: Record<string, string> = { PATH: toolsPath(this.root) };
   readonly execs: string[] = [];
   readonly uploads: string[] = [];
   readonly created: string[] = [];
@@ -52,7 +68,7 @@ export class LocalSandboxApi {
       this.failExec--;
       throw Object.assign(new Error("socket hang up"), { code: "ECONNRESET" });
     }
-    const child = spawn("bash", ["-c", command], { cwd: this.root, env: { ...process.env, ...this.baseEnv, ...env }, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn("bash", ["-c", command], { cwd: this.root, env: { ...process.env, ...this.tools, ...this.baseEnv, ...env }, stdio: ["ignore", "pipe", "pipe"] });
     this.children.add(child);
     child.on("exit", () => this.children.delete(child));
     return events(child, signal);

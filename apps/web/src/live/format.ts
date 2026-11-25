@@ -28,6 +28,7 @@ export const PR_FAILURE_TEXT: Record<PrFailure, string> = {
   truncated: "No PR: the change set passed its size limits",
   workflow_files: "No PR: the change edits GitHub Actions workflows, which the factory's GitHub App may not push",
   head_unknown: "No PR: the branch has commits the factory did not make",
+  open_failed: "No PR: opening it failed on every try",
 };
 
 export const STATE_TEXT: Record<TurnState, string> = { pending: "Starting", running: "Running", done: "Done", cancelled: "Cancelled", failed: "Failed" };

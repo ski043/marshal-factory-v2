@@ -32,7 +32,7 @@ export class GitHubError extends Error {
 }
 
 export interface GitHubRequest {
-  method: "GET" | "POST" | "PATCH";
+  method: "GET" | "POST" | "PATCH" | "DELETE";
   path: string;
   authorization?: string;
   body?: unknown;

@@ -45,6 +45,8 @@ export interface GitHubApp {
   installations(): Promise<Installations>;
   installationId(repo: RepoFullName): Promise<number>;
   token(repo: RepoFullName, grant: Grant, installationId?: number): Promise<InstallationToken>;
+  /** Ends an installation token before it expires. */
+  revoke(token: string): Promise<void>;
 }
 
 export interface GitHubAppOptions {
@@ -77,6 +79,9 @@ export function gitHubApp(credentials: AppCredentials, options: GitHubAppOptions
       assertGranted(grant, permissions, minted.permissions);
       return { token: minted.token, expiresAt: new Date(minted.expires_at) };
     },
+    async revoke(token) {
+      await gitHubCall(fetchFn, { method: "DELETE", path: "/installation/token", authorization: `token ${token}` }, z.undefined());
+    },
   };
 }
 
@@ -103,7 +108,8 @@ export interface CloneAccess {
   expiresAt: Date;
 }
 
+/** The token travels apart from the URL, so neither the clone command nor .git/config ever holds it. */
 export async function cloneAccess(app: GitHubApp, repo: RepoFullName): Promise<CloneAccess> {
   const { token, expiresAt } = await app.token(repo, "clone");
-  return { token, expiresAt, cloneUrl: `https://x-access-token:${token}@github.com/${repo}.git` };
+  return { token, expiresAt, cloneUrl: `https://github.com/${repo}.git` };
 }

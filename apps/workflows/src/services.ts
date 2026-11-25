@@ -5,7 +5,8 @@ import { cloneAccess, gitHubApp, GitHubError, pullRequests } from "@factory/gith
 import { baseProvision, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { PrDeps } from "./pr/open-pr";
 import type { CrashHook } from "./turn/crash";
-import { type RepoAccess, TURN_TIMINGS, type TurnDeps, type WorkspaceSource } from "./turn/deps";
+import { Refused } from "./failure";
+import { type CloneCredential, type RepoAccess, TURN_TIMINGS, type TurnDeps, type WorkspaceSource } from "./turn/deps";
 
 type Env = Record<string, string | undefined>;
 
@@ -23,24 +24,40 @@ async function migrateAndOpenDatabase(url: string, poolSize: number): Promise<Da
   return createDatabase(url, poolSize);
 }
 
-export async function repoAccess(db: Db, env: Env, repo: RepoFullName): Promise<RepoAccess> {
-  const credentials = await gitHubAppCredentials(db, sealingKeysFrom(env));
-  if (!credentials) return { kind: "blocked", outcome: "failed_no_github_app" };
-  try {
-    const { cloneUrl, token } = await cloneAccess(gitHubApp(credentials), repo);
-    return { kind: "granted", cloneUrl, token };
-  } catch (error) {
-    if (error instanceof GitHubError && error.status === 404) return { kind: "blocked", outcome: "failed_github_not_installed" };
-    throw error;
-  }
+export function cloneSource(db: Db, env: Env): WorkspaceSource {
+  const app = async () => {
+    const credentials = await gitHubAppCredentials(db, sealingKeysFrom(env));
+    return credentials ? gitHubApp(credentials) : null;
+  };
+  return {
+    mode: "clone",
+    async access(repo: RepoFullName): Promise<RepoAccess> {
+      const github = await app();
+      if (!github) return { kind: "blocked", outcome: "failed_no_github_app" };
+      try {
+        await github.installationId(repo);
+        return { kind: "granted" };
+      } catch (error) {
+        if (error instanceof GitHubError && error.status === 404) return { kind: "blocked", outcome: "failed_github_not_installed" };
+        throw error;
+      }
+    },
+    async mint(repo: RepoFullName): Promise<CloneCredential> {
+      const github = await app();
+      if (!github) throw new Refused("the GitHub App was removed before the clone");
+      const { cloneUrl, token } = await cloneAccess(github, repo);
+      return { cloneUrl, token, revoke: () => github.revoke(token) };
+    },
+  };
 }
 
 export interface RunOptions {
   crash: CrashHook;
   workspace?: WorkspaceSource["mode"];
+  keepSandbox?: boolean;
 }
 
-export async function withTurnDeps<T>({ crash, workspace = "clone" }: RunOptions, run: (deps: TurnDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+export async function withTurnDeps<T>({ crash, workspace = "clone", keepSandbox = false }: RunOptions, run: (deps: TurnDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, "DATABASE_URL", "RENDER_API_KEY", "ANTHROPIC_API_KEY");
   const apiKey = env.RENDER_API_KEY as string;
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
@@ -56,8 +73,9 @@ export async function withTurnDeps<T>({ crash, workspace = "clone" }: RunOptions
       sandboxEnv: { ANTHROPIC_API_KEY: env.ANTHROPIC_API_KEY as string },
       driver: {},
       workspace: { rootInSandbox: "/workspace", user: "runner" },
-      source: workspace === "clone" ? { mode: "clone", access: (repo) => repoAccess(database.db, env, repo) } : { mode: "scratch" },
+      source: workspace === "clone" ? cloneSource(database.db, env) : { mode: "scratch" },
       crash,
+      keepSandbox,
       clock: () => new Date(),
       timings: TURN_TIMINGS,
       log,

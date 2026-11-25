@@ -1,11 +1,17 @@
-import { AttemptNumber, JobId, TurnId } from "@factory/core";
-import { type Db, loadPrHandoff, type PrResult, type PrSettled, recordPrResult } from "@factory/db";
+import { AttemptNumber, JobId, type TaskAttempt, TurnId } from "@factory/core";
+import { type Db, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrResult } from "@factory/db";
 import { driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { GitHubError, type PrOutcome, type PullRequests } from "@factory/github";
 import type { SandboxClient } from "@factory/sandbox";
 import { z } from "zod";
+import { classify } from "../failure";
 
-export const OpenPrInput = z.strictObject({ job: JobId, attempt: AttemptNumber, turn_id: TurnId, request_seq: z.number().int().positive().nullable() });
+export const OpenPrInput = z.strictObject({
+  job: JobId,
+  attempt: AttemptNumber,
+  turn_id: TurnId,
+  request_seq: z.number().int().positive().nullable(),
+});
 export type OpenPrInput = z.infer<typeof OpenPrInput>;
 
 export const PR_CRASH_POINTS = ["after-changes", "after-push"] as const;
@@ -22,7 +28,7 @@ export interface PrDeps {
 
 export type OpenPrRun = PrResult | { kind: "already"; settled: PrSettled };
 
-export async function openPr(deps: PrDeps, input: OpenPrInput): Promise<OpenPrRun> {
+export async function openPr(deps: PrDeps, input: OpenPrInput, attempt: TaskAttempt): Promise<OpenPrRun> {
   const handoff = await loadPrHandoff(deps.db, { job: input.job, attempt: input.attempt, turn: input.turn_id, requestSeq: input.request_seq });
   if (handoff.settled) return { kind: "already", settled: handoff.settled };
   const settle = async (result: PrResult) => {
@@ -30,24 +36,39 @@ export async function openPr(deps: PrDeps, input: OpenPrInput): Promise<OpenPrRu
     await recordPrResult(deps.db, handoff, result);
     return result;
   };
-  if (handoff.mode === "scratch") return settle({ kind: "failed", reason: "scratch_workspace", detail: `the base ${handoff.base.sha} exists only in the sandbox` });
+  let result: PrResult;
+  try {
+    result = await attemptPr(deps, handoff);
+  } catch (error) {
+    const failure = classify(error);
+    deps.log("openPr failed", { turn: input.turn_id, run: attempt.runId, failure: failure.kind, lastAttempt: attempt.last, detail: failure.detail });
+    if (failure.kind === "transient" && !attempt.last) throw error;
+    const failed = await settle({ kind: "failed", reason: "open_failed", detail: failure.detail });
+    if (failure.kind === "transient") throw error;
+    return failed;
+  }
+  return settle(result);
+}
+
+async function attemptPr(deps: PrDeps, handoff: PrHandoff): Promise<PrResult> {
+  if (handoff.mode === "scratch") return { kind: "failed", reason: "scratch_workspace", detail: `the base ${handoff.base.sha} exists only in the sandbox` };
 
   const changes = await driverHost(deps.sandboxes, handoff.sandboxId, deps.driver).changes(handoff.turn, handoff.base.sha);
   await deps.crash("after-changes");
-  if (changes.files.length === 0 && !changes.truncated) return settle({ kind: "empty" });
+  if (changes.files.length === 0 && !changes.truncated) return { kind: "empty" };
 
   const pulls = await deps.pullRequests();
-  if (!pulls) return settle({ kind: "failed", reason: "no_github_app", detail: "create the App from GitHub App setup" });
+  if (!pulls) return { kind: "failed", reason: "no_github_app", detail: "create the App from GitHub App setup" };
   let outcome: PrOutcome;
   try {
     outcome = await pulls.openOrUpdate({ repo: handoff.repo, base: handoff.base, head: handoff.head, ...handoff.text }, changes, handoff.ownedHeads);
   } catch (error) {
     if (error instanceof GitHubError && error.status === 404 && error.path.endsWith("/installation")) {
-      return settle({ kind: "failed", reason: "not_installed", detail: `install the App on ${handoff.repo}` });
+      return { kind: "failed", reason: "not_installed", detail: `install the App on ${handoff.repo}` };
     }
     throw error;
   }
-  if (outcome.kind === "refused") return settle(outcome.reason === "empty" ? { kind: "empty" } : { kind: "failed", reason: outcome.reason, detail: outcome.detail });
+  if (outcome.kind === "refused") return outcome.reason === "empty" ? { kind: "empty" } : { kind: "failed", reason: outcome.reason, detail: outcome.detail };
   await deps.crash("after-push");
-  return settle({ kind: "opened", number: outcome.number, url: outcome.url, headSha: outcome.headSha });
+  return { kind: "opened", number: outcome.number, url: outcome.url, headSha: outcome.headSha };
 }

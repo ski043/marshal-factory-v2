@@ -2,9 +2,10 @@ import { AttemptNumber, JobId, RepoFullName, SandboxGroupId, type SandboxId, Tur
 import { type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { GitHttpRepo, LocalSandboxApi } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import type { RepoAccess, TurnDeps } from "./deps";
-import { prepareWorkspace, TokenLeft } from "./ensure-sandbox";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { Refused } from "../failure";
+import type { CloneCredential, RepoAccess, TurnDeps } from "./deps";
+import { prepareWorkspace } from "./ensure-sandbox";
 
 let api: LocalSandboxApi;
 let origin: GitHttpRepo;
@@ -46,10 +47,20 @@ const progress = (key: string): TurnProgress => ({
   },
 });
 
-const deps = (access: () => Promise<RepoAccess>) =>
-  ({ sandboxes, workspace: { rootInSandbox: `${api.root}/workspace`, user: null }, source: { mode: "clone", access } }) as unknown as TurnDeps;
+const minted: string[] = [];
+const revoked: string[] = [];
+const mint = async (): Promise<CloneCredential> => {
+  minted.push(origin.token);
+  const url = new URL(origin.cloneUrl);
+  url.username = "";
+  url.password = "";
+  return { cloneUrl: url.toString(), token: origin.token, revoke: async () => void revoked.push(origin.token) };
+};
 
-const granted = async (): Promise<RepoAccess> => ({ kind: "granted", cloneUrl: origin.cloneUrl, token: origin.token });
+const deps = (access: () => Promise<RepoAccess>, over: Partial<TurnDeps> = {}) =>
+  ({ sandboxes, workspace: { rootInSandbox: `${api.root}/workspace`, user: null }, source: { mode: "clone", access, mint }, log: () => {}, ...over }) as unknown as TurnDeps;
+
+const granted = async (): Promise<RepoAccess> => ({ kind: "granted" });
 
 function filesUnder(dir: string): string[] {
   return [...new Bun.Glob("**/*").scanSync({ cwd: dir, dot: true, onlyFiles: true })].map((path) => `${dir}/${path}`);
@@ -79,7 +90,7 @@ test("a token found anywhere under the workspace root fails the prepare and remo
   const key = `clone-${n++}`;
   writeFileSync(`${api.root}/workspace/.leak-${key}`, `token=${origin.token}\n`);
   try {
-    await expect(prepareWorkspace(deps(granted), progress(key), sandboxId)).rejects.toBeInstanceOf(TokenLeft);
+    await expect(prepareWorkspace(deps(granted), progress(key), sandboxId)).rejects.toBeInstanceOf(Refused);
   } finally {
     writeFileSync(`${api.root}/workspace/.leak-${key}`, "");
   }
@@ -92,3 +103,53 @@ test("a repo the App can't reach returns the block without touching the sandbox"
   expect(blocked).toEqual({ kind: "blocked", outcome: "failed_github_not_installed" });
   expect(api.execs.length).toBe(execs);
 });
+
+test("a clone mints one token, revokes it after the clone, and no command text carries it; a reused checkout mints none", async () => {
+  const key = `clone-${n++}`;
+  const [execs, mints, revokes] = [api.execs.length, minted.length, revoked.length];
+  await prepareWorkspace(deps(granted), progress(key), sandboxId);
+  expect(minted.length - mints, "minted for the clone").toBe(1);
+  expect(revoked.length - revokes, "revoked after it").toBe(1);
+  expect(api.execs.slice(execs).filter((command) => command.includes(origin.token)), "commands holding the token").toEqual([]);
+  await prepareWorkspace(deps(granted), progress(key), sandboxId);
+  expect(minted.length - mints, "a reused checkout mints nothing").toBe(1);
+});
+
+test("a repo with no main branch is refused, not retried", async () => {
+  const bare = new GitHttpRepo("no-main", { "README.md": "x\n" }, { branch: "trunk" });
+  try {
+    const url = new URL(bare.cloneUrl);
+    url.username = "";
+    url.password = "";
+    const source = { mode: "clone", access: granted, mint: async () => ({ cloneUrl: url.toString(), token: bare.token, revoke: async () => {} }) };
+    await expect(prepareWorkspace(deps(granted, { source } as Partial<TurnDeps>), progress(`clone-${n++}`), sandboxId)).rejects.toBeInstanceOf(Refused);
+  } finally {
+    bare.dispose();
+  }
+});
+
+test("a prepare whose earlier holder was killed while holding the lock goes ahead at once", async () => {
+  const key = `scratch-${n++}`;
+  const bin = `${api.root}/slow-git-${key}`;
+  mkdirSync(bin);
+  writeFileSync(`${bin}/git`, `#!/bin/sh\n[ -e ${bin}/stall ] && exec perl -e 'sleep 300' ${key}\nexec "$REAL_GIT" "$@"\n`, { mode: 0o755 });
+  writeFileSync(`${bin}/stall`, "");
+  const slowId = (
+    await sandboxes.create({
+      name: key,
+      groupId: SandboxGroupId.parse("sbg-local000000000000000"),
+      source: { kind: "base-image" },
+      networkPolicy: { type: "allow-all" },
+      env: { PATH: `${bin}:${api.root}/.bin:${process.env.PATH}`, REAL_GIT: Bun.which("git") ?? "git" },
+    })
+  ).id;
+  const scratch = deps(granted, { source: { mode: "scratch" } });
+  const first = prepareWorkspace(scratch, progress(key), slowId).catch(() => "killed");
+  for (let i = 0; i < 200 && Bun.spawnSync(["pgrep", "-f", `sleep 300.*${key}`]).exitCode !== 0; i++) await Bun.sleep(25);
+  Bun.spawnSync(["pkill", "-9", "-f", key]);
+  expect(await first).toBe("killed");
+  rmSync(`${bin}/stall`);
+  const started = Date.now();
+  expect(await prepareWorkspace(scratch, progress(key), slowId)).toMatchObject({ kind: "prepared", mode: "scratch" });
+  expect(Date.now() - started, "no wait for a stale lock").toBeLessThan(10_000);
+}, 30_000);
