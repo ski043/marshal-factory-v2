@@ -27,7 +27,7 @@ type Commit = z.infer<typeof Commit>;
 
 const Ref = z.object({ ref: z.string(), object: z.object({ sha: GitSha, type: z.string() }) });
 const Created = z.object({ sha: GitSha });
-const Tree = z.object({ tree: z.array(z.object({ type: z.string(), sha: GitSha })) });
+const Tree = z.object({ tree: z.array(z.object({ type: z.string(), sha: GitSha })), truncated: z.boolean() });
 
 const BLOB_UPLOADS = 8;
 const INLINE_MAX_BYTES = 128 * 1024;
@@ -182,13 +182,12 @@ async function buildTree(call: Call, changes: ChangeSet, baseTree: string, known
     }
   }
 
-  const present = blobs.size === 0 ? new Set<string>() : new Set((await call("GET", `/trees/${knownTree}?recursive=1`, Tree)).tree.filter((e) => e.type === "blob").map((e) => e.sha));
-  const pending = [...blobs].filter(([sha]) => !present.has(sha));
+  const pending = blobs.size === 0 ? [] : await missingBlobs(call, knownTree, [...blobs]);
   if (pending.length > MAX_BLOB_UPLOADS) {
     return {
       kind: "refused",
       reason: "truncated",
-      detail: `${pending.length} new blobs (binary files, symlinks or text over ${INLINE_MAX_BYTES / 1024} KiB) need uploading, and one push uploads at most ${MAX_BLOB_UPLOADS}`,
+      detail: `at least ${pending.length} new blobs (binary files, symlinks or text over ${INLINE_MAX_BYTES / 1024} KiB) need uploading, and one push uploads at most ${MAX_BLOB_UPLOADS}`,
     };
   }
   const worker = async () => {
@@ -213,6 +212,35 @@ async function buildTree(call: Call, changes: ChangeSet, baseTree: string, known
   let tree = baseTree;
   for (const batch of batches.filter((b) => b.length > 0)) tree = (await call("POST", "/trees", Created, { base_tree: tree, tree: batch })).sha;
   return tree;
+}
+
+/**
+ * The blobs to upload: those `tree` lacks. GitHub cuts a recursive listing short on a large repo, so then
+ * each blob the listing misses is looked up by sha, stopping once more are missing than one push uploads.
+ */
+async function missingBlobs(call: Call, tree: string, blobs: [string, Buffer][]): Promise<[string, Buffer][]> {
+  const listing = await call("GET", `/trees/${tree}?recursive=1`, Tree);
+  const listed = new Set(listing.tree.filter((e) => e.type === "blob").map((e) => e.sha));
+  const unlisted = blobs.filter(([sha]) => !listed.has(sha));
+  if (!listing.truncated) return unlisted;
+  const missing: [string, Buffer][] = [];
+  const worker = async () => {
+    for (let next = unlisted.shift(); next && missing.length <= MAX_BLOB_UPLOADS; next = unlisted.shift()) {
+      if (!(await blobExists(call, next[0]))) missing.push(next);
+    }
+  };
+  await Promise.all(Array.from({ length: BLOB_UPLOADS }, worker));
+  return missing;
+}
+
+async function blobExists(call: Call, sha: string): Promise<boolean> {
+  try {
+    await call("GET", `/blobs/${sha}`, Created);
+    return true;
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) return false;
+    throw error;
+  }
 }
 
 const byPath = <T extends { path: string }>(entries: T[]) => entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));

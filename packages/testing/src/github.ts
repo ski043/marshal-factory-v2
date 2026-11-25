@@ -44,6 +44,8 @@ export class FakeGitHub {
   readonly pulls: Pull[] = [];
   readonly manifestCodes = new Map<string, Record<string, unknown>>();
   readonly tokenThrottles: Throttle[] = [];
+  /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */
+  treeListingLimit = Number.POSITIVE_INFINITY;
   private readonly tokens = new Map<string, Token>();
   private serial = 0;
   now = () => Date.now();
@@ -275,7 +277,14 @@ export class FakeGitHub {
       const sha = rest.slice("trees/".length);
       const tree = this.trees.get(sha);
       if (!tree) throw new Refusal(404, "Not Found");
-      return [200, { sha, tree: [...tree].map(([path, entry]) => ({ path, mode: entry.mode, type: "blob", sha: entry.sha })), truncated: false }];
+      const entries = [...tree].map(([path, entry]) => ({ path, mode: entry.mode, type: "blob", sha: entry.sha }));
+      return [200, { sha, tree: entries.slice(0, this.treeListingLimit), truncated: entries.length > this.treeListingLimit }];
+    }
+    if (method === "GET" && rest.startsWith("blobs/")) {
+      const sha = rest.slice("blobs/".length);
+      const bytes = this.blobs.get(sha);
+      if (!bytes) throw new Refusal(404, "Not Found");
+      return [200, { sha, size: bytes.length, content: bytes.toString("base64"), encoding: "base64" }];
     }
     if (method === "GET" && rest.startsWith("commits/")) {
       const sha = rest.slice("commits/".length);

@@ -370,6 +370,28 @@ test(`blobs the branch already holds don't count toward the ${MAX_BLOB_UPLOADS} 
   expect(posts("/git/blobs")).toBe(MAX_BLOB_UPLOADS + 1);
 });
 
+test("when GitHub truncates the branch's tree listing, blobs it left out are looked up, so a small change is neither refused nor re-uploaded", async () => {
+  const first = await prs.openOrUpdate(target, changes(Array.from({ length: MAX_BLOB_UPLOADS }, (_, n) => binary(n))), heads());
+  if (first.kind !== "pr") throw new Error("expected a PR");
+  github.treeListingLimit = 2;
+  const next = await prs.openOrUpdate(target, changes(Array.from({ length: MAX_BLOB_UPLOADS + 1 }, (_, n) => binary(n))), heads([first.headSha]));
+  expect(next).toMatchObject({ kind: "pr", commit: "created" });
+  expect(posts("/git/blobs")).toBe(MAX_BLOB_UPLOADS + 1);
+  if (next.kind !== "pr") throw new Error("expected a PR");
+  const tree = github.trees.get(github.commits.get(next.headSha)?.tree ?? "") ?? new Map();
+  expect([...tree.keys()].filter((path) => path.startsWith("img/"))).toHaveLength(MAX_BLOB_UPLOADS + 1);
+  const added = binary(MAX_BLOB_UPLOADS);
+  expect(github.blobs.get(tree.get(added.path)?.sha ?? "")).toEqual(Buffer.from(added.contentBase64, "base64"));
+});
+
+test(`when the tree listing is truncated, more than ${MAX_BLOB_UPLOADS} blobs GitHub lacks are still refused before anything is written`, async () => {
+  github.treeListingLimit = 1;
+  const outcome = await prs.openOrUpdate(target, changes(Array.from({ length: 2 * MAX_BLOB_UPLOADS }, (_, n) => binary(n))), heads());
+  expect(outcome).toMatchObject({ kind: "refused", reason: "truncated", detail: expect.stringContaining(`at most ${MAX_BLOB_UPLOADS}`) });
+  expect(github.writes()).toEqual([]);
+  expect(github.calls.filter((call) => call.method === "GET" && call.path.includes("/git/blobs/")).length).toBeLessThan(2 * MAX_BLOB_UPLOADS);
+});
+
 test("a thousand text files cost one tree request and no blob uploads", async () => {
   const files = Array.from({ length: 1_000 }, (_, n) => ({ path: `src/${n}.ts`, mode: "100644" as const, contentBase64: b64(`export const n = ${n};\n`) }));
   const outcome = await prs.openOrUpdate(target, changes(files), heads());
