@@ -3,6 +3,7 @@ import { type AgentEvent, clip, codePointCut, ID_MAX, MESSAGE_PART_MAX, PATH_MAX
 import { z } from "zod";
 import type { ControlMessage, ReportRequest, TurnInput } from "../protocol";
 import type { HarnessProfile } from "./claude";
+import { TURN_LIMITS } from "./limits";
 
 export type RequestId = number | string;
 export type ReportConnectionId = number;
@@ -42,6 +43,7 @@ export type DriverState = {
   lastPlan: string | null;
   lastCost: number | null;
   unknownKinds: ReadonlySet<string>;
+  reports: number;
 };
 
 export const initialDriverState: DriverState = {
@@ -55,6 +57,7 @@ export const initialDriverState: DriverState = {
   lastPlan: null,
   lastCost: null,
   unknownKinds: new Set(),
+  reports: 0,
 };
 
 export type DriverInput =
@@ -67,6 +70,7 @@ export type DriverInput =
   | { kind: "control"; message: ControlMessage; now: number }
   | { kind: "control.rejected"; name: string; error: string }
   | { kind: "agent.exit"; code: number | null; signal: string | null }
+  | { kind: "limit"; reason: string }
   | { kind: "tick"; now: number };
 
 export type AcpMethod = "initialize" | "session/new" | "session/load" | "session/set_mode" | "session/prompt";
@@ -140,6 +144,8 @@ class Step {
         return this.notice("warn", "control_rejected", `control/${input.name}: ${input.error}`);
       case "agent.exit":
         return this.agentExit(input.code, input.signal);
+      case "limit":
+        return this.limit(input.reason);
       case "tick":
         return this.tick(input.now);
     }
@@ -410,7 +416,18 @@ class Step {
     this.out.push({ kind: "acp.permissionReply", request: input.request, optionId: allow?.optionId ?? null });
   }
 
+  private limit(reason: string) {
+    this.notice("error", "limit_reached", reason);
+    this.out.push({ kind: "killAgent" });
+    this.finish("error", null, NO_TOKENS, reason);
+  }
+
   private report(request: ReportRequest, replyTo: ReportConnectionId) {
+    if (this.state.reports >= TURN_LIMITS.reports) {
+      this.out.push({ kind: "reportError", replyTo, error: "The turn has ended." });
+      return this.limit(`the agent sent more than ${TURN_LIMITS.reports} reports`);
+    }
+    this.state = { ...this.state, reports: this.state.reports + 1 };
     if (request.tool === "report_stage") this.emit({ type: "stage.reported", payload: request.args }, replyTo);
     else this.emit({ type: "pr.requested", payload: request.args }, replyTo);
   }

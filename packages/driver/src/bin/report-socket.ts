@@ -1,20 +1,26 @@
 import { createServer, type Socket } from "node:net";
 import { z } from "zod";
 import { REPORT_REQUEST_MAX_BYTES, ReportRequest, type ReportReply } from "../protocol";
+import { TURN_LIMITS } from "./limits";
 
 export interface ReportServer {
   /** Stops listening and drops every connection still open, answered or not. */
   close(): Promise<void>;
 }
 
-type ReportLimits = { readMs: number; maxBytes: number };
+type ReportLimits = { readMs: number; maxBytes: number; maxConnections: number };
 
-const LIMITS: ReportLimits = { readMs: 5_000, maxBytes: REPORT_REQUEST_MAX_BYTES };
+const LIMITS: ReportLimits = { readMs: 5_000, maxBytes: REPORT_REQUEST_MAX_BYTES, maxConnections: TURN_LIMITS.reportConnections };
 
 /** The path is relative to the process's cwd: sun_path holds 104 to 108 bytes, less than a long turn directory. */
 export function serveReports(path: string, onRequest: (request: ReportRequest, reply: (r: ReportReply) => void) => void, limits = LIMITS): Promise<ReportServer> {
   const open = new Set<Socket>();
   const server = createServer((socket) => {
+    if (open.size >= limits.maxConnections) {
+      socket.on("error", () => socket.destroy());
+      socket.end(`${JSON.stringify({ ok: false, error: `more than ${limits.maxConnections} reports are open at once` } satisfies ReportReply)}\n`, () => socket.destroy());
+      return;
+    }
     open.add(socket);
     const deadline = setTimeout(() => socket.destroy(), limits.readMs);
     socket.on("close", () => {
@@ -45,15 +51,17 @@ export function serveReports(path: string, onRequest: (request: ReportRequest, r
   });
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(path, () =>
+    server.listen(path, () => {
+      server.off("error", reject);
+      server.on("error", (error) => process.stderr.write(`report socket: ${error.message}\n`));
       resolve({
         close: () => {
           const closed = new Promise<void>((done) => server.close(() => done()));
           for (const socket of open) socket.destroy();
           return closed;
         },
-      }),
-    );
+      });
+    });
   });
 }
 

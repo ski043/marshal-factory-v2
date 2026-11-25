@@ -6,7 +6,8 @@ import { AcpConnection } from "./acp";
 import type { HarnessProfile } from "./claude";
 import { type DriverFinished, type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, type ReportConnectionId } from "./core";
 import type { LogWriter } from "./log";
-import { killAgentProcesses, stopAgent } from "./processes";
+import { TURN_LIMITS } from "./limits";
+import { agentTasks, killAgentProcesses, stopAgent } from "./processes";
 import { serveReports } from "./report-socket";
 
 export interface AgentUser {
@@ -31,6 +32,7 @@ const TICK_MS = 250;
 const CONTROL_POLL_MS = 500;
 const CONTROL_PARSE_GRACE_MS = 5_000;
 const TERM_GRACE_MS = 2_000;
+const TASK_POLL_MS = 1_000;
 
 export async function runDriver(run: DriverRun): Promise<void> {
   const { paths, input, log, profile, user } = run;
@@ -55,7 +57,8 @@ export async function runDriver(run: DriverRun): Promise<void> {
   chmodSync(paths.socket, user ? 0o660 : 0o600);
   if (user) chownSync(paths.socket, 0, user.gid);
 
-  const agent = spawn(profile.command[0] as string, profile.command.slice(1), {
+  const command = user ? contained(profile.command) : profile.command;
+  const agent = spawn(command[0] as string, command.slice(1), {
     cwd: input.cwd,
     env: agentEnv(profile, input, user),
     detached: true,
@@ -135,10 +138,17 @@ export async function runDriver(run: DriverRun): Promise<void> {
     const step = driverStep(state, next);
     state = step.state;
     for (const output of step.out) perform(output);
-    if (terminal) done(terminal);
+    if (terminal) return done(terminal);
+    const over = logOverLimit(log);
+    if (over) dispatch({ kind: "limit", reason: over });
   }
 
   const ticker = setInterval(() => dispatch({ kind: "tick", now: Date.now() }), TICK_MS);
+  const watchdog = setInterval(() => {
+    if (!user || !agentPid) return;
+    const tasks = agentTasks(agentPid);
+    if (tasks >= TURN_LIMITS.agentTasks * 0.9) dispatch({ kind: "limit", reason: `the agent ran ${tasks} tasks, near its limit of ${TURN_LIMITS.agentTasks}` });
+  }, TASK_POLL_MS);
   const controls = new ControlInbox(paths.control);
   const poller = setInterval(() => {
     for (const message of controls.poll(Date.now(), (name, error) => dispatch({ kind: "control.rejected", name, error }))) dispatch({ kind: "control", message, now: Date.now() });
@@ -148,6 +158,7 @@ export async function runDriver(run: DriverRun): Promise<void> {
 
   const last = await finished;
   clearInterval(ticker);
+  clearInterval(watchdog);
   clearInterval(poller);
   for (const reply of replies.values()) reply({ ok: false, error: "The turn has ended." });
   await reports.close();
@@ -155,6 +166,23 @@ export async function runDriver(run: DriverRun): Promise<void> {
   log.event(last, new Date());
   log.close();
 }
+
+const logOverLimit = (log: LogWriter) =>
+  log.lastSeq >= TURN_LIMITS.logLines
+    ? `the turn wrote ${log.lastSeq} log lines, its limit`
+    : log.bytes >= TURN_LIMITS.logBytes
+      ? `the turn wrote ${log.bytes} log bytes, past its limit of ${TURN_LIMITS.logBytes}`
+      : null;
+
+/** RLIMIT_NPROC counts every task of the agent's user, so a fork bomb stops at the limit and root keeps room to end it. */
+const contained = (command: readonly string[]) => [
+  "prlimit",
+  `--nproc=${TURN_LIMITS.agentTasks}`,
+  `--fsize=${TURN_LIMITS.agentFileBytes}`,
+  `--nofile=${TURN_LIMITS.agentOpenFiles}`,
+  "--",
+  ...command,
+];
 
 function agentEnv(profile: HarnessProfile, input: TurnInput, user: AgentUser | null): Record<string, string> {
   const env: Record<string, string> = {

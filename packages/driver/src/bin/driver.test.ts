@@ -5,8 +5,10 @@ import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { AgentPid, REPORT_SOCKET_ENV, type ReportReply, StartResult, type TurnPaths } from "../protocol";
-import { alive, CLAIMER, type DriverRoot, driverRoot, LEAKY_AGENT, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
+import { alive, CLAIMER, type DriverRoot, driverRoot, HOSTILE_AGENT, LEAKY_AGENT, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
+import { TURN_LIMITS } from "./limits";
 import { LogWriter } from "./log";
+import { Secrets } from "./secrets";
 
 let root: DriverRoot;
 beforeAll(async () => {
@@ -169,19 +171,49 @@ describe("the end of a turn", () => {
   });
 });
 
+describe("a hostile agent", () => {
+  async function runHostile(mode: string, args: string[] = [], env: Record<string, string> = {}) {
+    const { turn, paths } = root.turn(true);
+    const agentEnv = { FACTORY_AGENT_COMMAND: JSON.stringify(["node", HOSTILE_AGENT, mode, ...args]), FACTORY_AGENT_USER: "", FACTORY_WORKSPACE_ROOT: root.workspace, ...env };
+    expect(StartResult.parse(JSON.parse((await runDriverCommand(root, ["start", turn], agentEnv)).stdout)).kind).toBe("started");
+    await waitFor(() => existsSync(paths.log) && readFileSync(paths.log, "latin1").includes('"driver.finished"'), 30_000);
+    return { paths, log: readFileSync(paths.log, "latin1") };
+  }
+
+  test("a secret value the driver holds never reaches the log, from tool input, tool output or a message", async () => {
+    const key = "correct-horse-battery-staple-9";
+    const password = "hunter2hunter2";
+    const { paths, log } = await runHostile("leak", [key, password], { ANTHROPIC_API_KEY: key, SERVICE_DB_PASSWORD: password });
+    expect(log).not.toContain(key);
+    expect(log).not.toContain(password);
+    const events = logLines(paths).flatMap((l) => (l.kind === "event" ? [l.event] : []));
+    expect(events.find((e) => e.type === "tool.finished")).toMatchObject({ payload: { output: "SECRET=[redacted]\n[redacted]" } });
+    expect(events.find((e) => e.type === "tool.started")).toMatchObject({ payload: { title: "echo [redacted]", input: '{"command":"echo [redacted]"}' } });
+    expect(events.find((e) => e.type === "agent.message")).toMatchObject({ payload: { text: expect.stringContaining("I found [redacted].") } });
+    expect(events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn" } });
+  });
+
+  test("an agent that floods the log ends the turn at the line cap instead of filling the disk", async () => {
+    const { paths } = await runHostile("line_flood");
+    const lines = logLines(paths);
+    expect(lines.length).toBeLessThan(TURN_LIMITS.logLines + 10);
+    expect(lines.at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "error", error: `the turn wrote ${TURN_LIMITS.logLines} log lines, its limit` } } });
+  }, 30_000);
+});
+
 describe("LogWriter", () => {
   test("numbers 10 000 lines 1..10 000 with no gap, and refuses to reopen a log that has lines", () => {
     const { paths } = root.turn();
-    const log = LogWriter.open(paths.log);
+    const log = LogWriter.open(paths.log, new Secrets({}));
     for (let i = 0; i < 10_000; i++) log.event({ type: "driver.notice", payload: { level: "info", code: "n", message: `${i}` } }, new Date());
     log.close();
     expect(logLines(paths).map((l) => l.seq)).toEqual(Array.from({ length: 10_000 }, (_, i) => i + 1));
-    expect(() => LogWriter.open(paths.log)).toThrow(/one writer, ever/);
+    expect(() => LogWriter.open(paths.log, new Secrets({}))).toThrow(/one writer, ever/);
   });
 
   test("an event that breaks its spec still takes its seq, as a bad_event notice", () => {
     const { paths } = root.turn();
-    const log = LogWriter.open(paths.log);
+    const log = LogWriter.open(paths.log, new Secrets({}));
     const seq = log.event({ type: "agent.plan", payload: { entries: Array.from({ length: 5000 }, () => ({ content: "x", status: "pending" as const })) } }, new Date());
     log.close();
     expect(seq).toBe(1);

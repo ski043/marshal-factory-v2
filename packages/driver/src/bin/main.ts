@@ -20,6 +20,7 @@ import { claimTurn, ownerState, selfOwner } from "./claim";
 import { CLAUDE, type HarnessProfile } from "./claude";
 import { follow } from "./follow";
 import { LogWriter } from "./log";
+import { Secrets } from "./secrets";
 import { stopAgent, stopGroup } from "./processes";
 import { type AgentUser, runDriver } from "./shell";
 
@@ -96,7 +97,7 @@ async function run(paths: TurnPaths): Promise<void> {
   await runDriver({
     paths,
     input: { ...input, cwd: workspaceOf(input) },
-    log: LogWriter.open(paths.log),
+    log: LogWriter.open(paths.log, new Secrets(process.env)),
     profile,
     reportMcp: `${dirname(driverPath)}/report-mcp.mjs`,
     user: agentUser(profile),
