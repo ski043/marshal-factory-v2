@@ -1,7 +1,7 @@
 import { SandboxGroupId, SnapshotId } from "@factory/core";
 import { FAKE_DEFAULT_GROUP, FakeSandboxApi } from "@factory/testing";
 import { expect, test } from "bun:test";
-import { ExecFailed, SandboxClient } from "./client";
+import { CallTimedOut, ExecFailed, SandboxClient } from "./client";
 
 const setup = () => {
   const api = new FakeSandboxApi();
@@ -81,6 +81,19 @@ test("exec buffers both streams with the exit code, and execOrThrow throws ExecF
   expect(failure).toBeInstanceOf(ExecFailed);
   expect((failure as ExecFailed).result.exitCode).toBe(3);
   expect((failure as ExecFailed).message).toContain("boom");
+  api.onExec = () => ({ exitCode: 1 });
+  const secret = await client.execOrThrow(id, "token=ghs_secret; false").catch((error: unknown) => error);
+  expect((secret as Error).message, "the command text stays out of the error").not.toContain("ghs_secret");
+});
+
+test("a Render call that never answers fails as a timeout instead of hanging its caller", async () => {
+  const api = new FakeSandboxApi();
+  const client = new SandboxClient(api, { pollMs: 0, callTimeoutMs: 50 });
+  const { id } = await client.create({ groupId, name: "x", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  api.get = () => new Promise(() => {});
+  api.download = () => new Promise(() => {});
+  await expect(client.get(id)).rejects.toBeInstanceOf(CallTimedOut);
+  await expect(client.readFile(id, "/x")).rejects.toBeInstanceOf(CallTimedOut);
 });
 
 test("execStream hands over chunks in order and resolves with the exit code", async () => {

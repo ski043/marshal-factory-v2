@@ -71,12 +71,12 @@ The ids derive from `submissionId` plus the task: `startJob` claims with the ext
 ### Call site 2: the Workflow task (step 5, `apps/workflows/src/index.ts`)
 
 ```ts
-task({ name: "runTurn", plan: "starter", timeoutSeconds: 4 * 3600, retry: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 } },
-  (ctx, turnId: string) => runTurn(turnDeps(), TurnId.parse(turnId), ctx.metadata.taskRunId ?? "local"));
+task({ name: "runTurn", plan: "starter", timeoutSeconds: 4 * 3600, retry: RETRY.runTurn },   // { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 }
+  async (ctx, turnId: string) => runTurn(deps, TurnId.parse(turnId), await beginTaskAttempt(deps.db, "runTurn", ctx.metadata.taskRunId)));
 
 task({ name: "reviveTurn", plan: "starter" }, (_ctx, turnId: string) => reviveTurn(turnDeps().db, turnDeps().tasks, TurnId.parse(turnId)));
-task({ name: "openPr", plan: "starter", timeoutSeconds: 1800, retry: { maxRetries: 4, waitDurationMs: 10_000, backoffScaling: 2 } },
-  (_ctx, input: unknown) => openPr(prDeps(), OpenPrInput.parse(input)));      // a stub returning { skipped } in step 5; real in step 7
+task({ name: "openPr", plan: "starter", timeoutSeconds: 1800, retry: RETRY.openPr },          // { maxRetries: 4, waitDurationMs: 10_000, backoffScaling: 2 }
+  async (ctx, input: unknown) => openPr(deps, OpenPrInput.parse(input), await beginTaskAttempt(deps.db, "openPr", ctx.metadata.taskRunId)));
 ```
 
 ```ts
@@ -309,15 +309,15 @@ export const StopReason = z.enum(["end_turn", "cancelled", "max_tokens", "max_tu
 export const TurnOutcome = z.enum(["done", "cancelled", "failed_agent", "failed_lost", "failed_start", "failed_protocol", "failed_sandbox", "stopped_deadline"]);
 /** The one mapping from an outcome to TURN_TRANSITIONS' terminal state and its stage effect. A total Record: a new outcome fails the build. */
 export const OUTCOMES = {
-  done:             { state: "done",      failsJob: false },
-  cancelled:        { state: "cancelled", failsJob: false },
-  failed_agent:     { state: "failed",    failsJob: true },
-  failed_lost:      { state: "failed",    failsJob: true },
-  failed_start:     { state: "failed",    failsJob: true },
-  failed_protocol:  { state: "failed",    failsJob: true },
-  failed_sandbox:   { state: "failed",    failsJob: true },
-  stopped_deadline: { state: "failed",    failsJob: true },
-} as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJob: boolean } };
+  done:             { state: "done",      ends: null },
+  cancelled:        { state: "cancelled", ends: "stop" },
+  failed_agent:     { state: "failed",    ends: "turn_failed" },
+  failed_lost:      { state: "failed",    ends: "turn_failed" },
+  failed_start:     { state: "failed",    ends: "turn_failed" },
+  failed_protocol:  { state: "failed",    ends: "turn_failed" },
+  failed_sandbox:   { state: "failed",    ends: "turn_failed" },
+  stopped_deadline: { state: "failed",    ends: "turn_failed" },
+} as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; ends: "turn_failed" | "stop" | null } };
 /** end_turn → done; cancelled → cancelled; stopped → stopped_by "deadline" ? stopped_deadline : cancelled; the rest → failed_agent. */
 export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null }): TurnOutcome;
 /** Null when no cost was ever reported. A session cost that went down counts as the whole final value. */
@@ -612,7 +612,7 @@ export type TurnFact =
 /**
  * The only writer of turn lifecycle facts. One transaction: append to attempt:<job>#<n> with
  * expectedVersion = progress.attemptVersion and the fact's derived key, then, only if inserted,
- * the fact's effect (turn_ended with OUTCOMES[o].failsJob → moveStage(failed, "turn_failed:<turn>")).
+ * the fact's effect (turn_ended with OUTCOMES[o].ends → moveStage(failed, "<ends>:<turn>"), so a manual stop moves the job with cause stop).
  * "conflict": someone else wrote first; the caller reloads. "already": the key existed.
  */
 export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): Promise<"recorded" | "already" | "conflict">;
@@ -626,7 +626,7 @@ export async function loadTurnProgress(db: Queryable, turn: TurnId): Promise<Tur
 | `prepare_workspace` | (attached) | the workspace (scratch or clone, below); the host installs its bundle before its first driver command | `workspace.prepared { path, base_sha, mode }`, key `workspace-prepared:<job>#<a>` | An existing `.git` with a resolvable `HEAD` is reused. The driver hasn't started yet, so `HEAD` is still the base |
 | `start_turn` | (prepared) | `host.putInput(turn, inputOf(p))`, same bytes every time | `turn.started { run_id, sandbox_id, deadline = now + TURN_DEADLINE }`, key `turn-started:<turn>` | the upload converges, and the fact is fenced |
 | `follow` | `turn.started` | `host.start` (idempotent), then follow segments. The driver starts here | per line: `turn:<t>` rows and stage effects, in the same transaction | the stream head is the cursor, and the claim is `link(2)` |
-| `end_turn` | | `host.reap` first when the result was `lost` or the hard deadline | `turn.ended { outcome, last_seq, cost_usd }`, key `turn-ended:<turn>`, plus `moveStage(failed)` when `failsJob` | the key returns the first. Effects run only when the row was inserted |
+| `end_turn` | | a best-effort `host.reap` first for any end but `sandbox_gone`; a reap that fails is logged and never keeps the turn open | `turn.ended { outcome, last_seq, cost_usd }`, key `turn-ended:<turn>`, plus `moveStage(failed)` when `OUTCOMES[o].ends` is set | the key returns the first. Effects run only when the row was inserted |
 | `dispatch_pr` | none | `tasks.start("openPr", [{ job, attempt, turn_id, request_seq }], "openPr:<turn>")` | `pr.dispatched { request_seq, run_id }`, key `pr-dispatched:<turn>` | Render dedupes the key and returns the first run. The fact stops the step from being chosen again |
 
 `dispatch_pr` is the one step whose fact comes *after* its side effect. With the fact first, a crash would leave the turn dispatched with no run, and the step would never be chosen again. The idempotency key makes the side effect safe to repeat, and the run id it returns is the fact's payload.
@@ -638,19 +638,19 @@ The other facts come *before* their side effects. For example, the sandbox name 
 - `source`: the newest ready `base_snapshots` row for `baseProvision().hash`. If there is none, the turn ends `failed_start` with the notice "no base snapshot; run buildBaseSnapshot".
 - `networkPolicy` is an allow-list: `api.anthropic.com`, `registry.npmjs.org`, `github.com`, `codeload.github.com`.
 - `env`: `{ ANTHROPIC_API_KEY }`.
-- `idleTimeoutSeconds` 900; `timeoutSeconds` left at the API default of 24 h.
+- `idleTimeoutSeconds` 900; `timeoutSeconds` 6 h (`JOB_SANDBOX_TIMEOUT_SECONDS`), past runTurn's 4 h and the openPr after it. A turn whose outcome ends the job (`OUTCOMES[o].ends`) terminates its sandbox when runTurn returns, unless the run keeps it (`keepSandbox`, which `smokeTurn` sets so `auditTurn` can read it). A turn with a PR result keeps its sandbox for the attempt's later turns until the timeout.
 - `sandboxNameOf(job, attempt)` is `fx-` plus 24 base32 characters of `sha256(job#attempt)`.
 
 **Workspace modes.**
 
 - **`scratch`** (steps 5 and 6, no GitHub credential yet): `install -d -o runner -g runner /workspace/<name>`, then `git init -b main` and an empty commit `factory scratch`, both as `runner`. `base_sha` is `HEAD`.
-- **`clone`** (step 7): a read-only installation token for the job's repo. Clone as `runner` with `-c http.extraheader`, so the token is never written. Then check that `.git/config` holds no token, and use `base_sha = rev-parse HEAD`. The mode is chosen by whether `deps.fetchToken(repo)` returns a token.
+- **`clone`** (step 7): `source.access(repo)` asks GitHub whether the App is installed, which mints nothing. Only when the sandbox has no checkout yet does `source.mint(repo)` mint a read-only installation token. The token is uploaded through the file API into a root-only `0700` directory, read and deleted by the prepare script, and handed to `git` as `GIT_CONFIG_*` environment (`http.extraHeader`), so it is never in command text, argv, the clone URL or `.git/config`. The script then checks that no file git can write holds the token, and uses `base_sha = rev-parse HEAD`. The token is revoked (`DELETE /installation/token`) once the prepare returns. A repo with no `main` branch is refused at once. A prepare holds `flock` on `.<key>.prepare`, which the kernel frees when its holder dies.
 
 **Deadline.** `TURN_DEADLINE` is 3 h. It is stored in `turn.started`, so a retry doesn't reset it.
 
 1. Once `now > deadline`, `streamTurn` uploads `control/deadline.json` (`{ type: "stop", control_id: "deadline", reason: "deadline" }`) before each segment and keeps following. The fixed id makes the upload idempotent across retries.
 2. The driver ends the turn with `stop: "stopped", stopped_by: "deadline"`, which maps to `stopped_deadline`.
-3. If no `driver.finished` arrives by `deadline + 2 min` (a hung driver), `performTurnStep` reaps and records `stopped_deadline`. A run that starts after that point, such as a late revive, first follows once from the committed head, so a driver that already finished ends the turn with its own outcome.
+3. If no `driver.finished` arrives by `deadline + 2 min` (a hung driver), `performTurnStep` reaps (best effort) and records `stopped_deadline`, and the sandbox is then terminated through the API. A deadline stop that fails to upload is logged and the follow goes on, so the hard deadline still ends the turn. A run that starts after that point, such as a late revive, first follows once from the committed head, so a driver that already finished ends the turn with its own outcome.
 
 The task's `timeoutSeconds` is 4 h, which covers the deadline plus setup.
 
@@ -666,7 +666,8 @@ export type StreamEnd =
 /**
  * host.start, then loop follow segments from the ingester's committed head:
  *   paused → reattach now; dropped (ECONNRESET, abort, timeout, 5xx) → backoff 1, 2, 4 … 30 s and reattach;
- *   exit finished without an ingested driver.finished → treat as dropped (the replay converges);
+ *   exit finished without an ingested driver.finished → protocol_error finished_unseen, which ends the turn failed_protocol at once:
+ *     every line through the terminal one is committed, so the driver's own end was refused;
  *   404/410 on the sandbox → sandbox_gone. Uploads the deadline stop as above.
  */
 export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<TurnStep, { kind: "follow" }>): Promise<StreamEnd>;
@@ -748,6 +749,24 @@ The Render adapter (`renderTasks(apiKey)`: it resolves the workflow slug once th
 - later, the reconcile cron.
 
 A cancelled run (`DELETE /task-runs/{id}`) takes the same path.
+
+#### 4.4a Failures and the last attempt (`apps/workflows/src/failure.ts`)
+
+A step that throws is classified once, from what the Render and GitHub adapters throw:
+
+| Failure | From | runTurn | openPr |
+|---|---|---|---|
+| `transient` | Render 408, 429, 5xx; GitHub 403, 409, 422, 429, 5xx; a timeout (`CallTimedOut`), a dropped connection, anything unrecognized | rethrow, so Render retries the attempt; on the last attempt, give up as below | rethrow; on the last attempt, record `pr.failed open_failed`, then rethrow |
+| `repeatable` | Render 4xx; GitHub 400, 401, 404; a step's own `Refused` (no `main` branch, the clone token left behind) | give up at once | record `pr.failed open_failed` and return |
+| `gone` | Render 404 or 410 | `failed_sandbox` for a step with a sandbox; otherwise as `transient` | as `repeatable` |
+
+Giving up, per step: `reserve_sandbox`, `attach_sandbox`, `prepare_workspace` and `start_turn` end the turn `failed_start`; `follow` ends it `failed_lost`; `dispatch_pr` records `pr.failed open_failed` and rethrows; `end_turn` rethrows, since recording the end is what failed. A ready `base_snapshots` row whose snapshot Render no longer has is retired, and the turn ends `failed_start` as with no snapshot.
+
+**The attempt number.** A plain Render task is not told which attempt it is (`InputResponse.attempt` is for workflows only). Each attempt counts itself in `task_attempts` (migration 0009) by `taskRunId` before its first step, and `RETRY` in `packages/core/src/dispatch.ts` is the one source of each task's policy: `index.ts` registers it, and attempt `n` is the last when `n > maxRetries`. A run without a Render id runs in-process, where nothing retries it, so each attempt is the last.
+
+**Transport is not a result.** `host.start` returns only what the driver printed. A failed exec throws (and is `transient`), so a dropped reattach never becomes `not_started`, and never reaps a live driver.
+
+**Reviving a PR.** `revivePr(turn)` (the `revivePr` ops task) starts openPr again for a turn that ended `done` and has no open PR, once its last openPr run is over. Generation 1 is runTurn's own dispatch, key `openPr:<turn>`. Generation `g ≥ 2` uses key `openPr:<turn>:<g>` and records `pr.dispatched { generation: g }`, key `pr-dispatched:<turn>:<g>`.
 
 #### 4.5 Projections added (migration 0005, both rebuilt by `db:rebuild`)
 

@@ -65,6 +65,8 @@ export interface SandboxTimings {
   bootTimeoutMs: number;
   snapshotTimeoutMs: number;
   execTimeoutMs: number;
+  /** Any call other than exec; a transfer gets three times this, since one download was seen taking 88 s. */
+  callTimeoutMs: number;
 }
 
 const DEFAULT_TIMINGS: SandboxTimings = {
@@ -72,6 +74,7 @@ const DEFAULT_TIMINGS: SandboxTimings = {
   bootTimeoutMs: 5 * 60_000,
   snapshotTimeoutMs: 20 * 60_000,
   execTimeoutMs: 10 * 60_000,
+  callTimeoutMs: 60_000,
 };
 
 const OUTPUT_TAIL_CHARS = 256 * 1024;
@@ -91,16 +94,21 @@ export interface ExecOptions {
 
 export type ExecStreamOptions = ExecOptions & { onData: (stream: "stdout" | "stderr", data: string) => void };
 
+/** The message never quotes the command, which may carry what its caller passed in. */
 export class ExecFailed extends Error {
   constructor(
     readonly sandboxId: SandboxId,
-    readonly command: string,
     readonly result: ExecResult,
   ) {
     const output = (result.stderr || result.stdout).trim().slice(-2_000);
-    super(`\`${command.slice(0, 200)}\` exited ${result.exitCode} in ${sandboxId}${output ? `: ${output}` : ""}`);
+    super(`an exec exited ${result.exitCode} in ${sandboxId}${output ? `: ${output}` : ""}`);
     this.name = "ExecFailed";
   }
+}
+
+/** A Render call that did not answer in time. Nothing says whether it took effect, so it is transient and never retried here. */
+export class CallTimedOut extends Error {
+  override readonly name = "CallTimedOut";
 }
 
 export class SandboxClient {
@@ -158,17 +166,17 @@ export class SandboxClient {
     const timeout = AbortSignal.timeout(timeoutMs);
     const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
     try {
-      const stream = await this.call(() => this.api.exec(id, command, undefined, signal), TRANSIENT);
+      const stream = await this.call(() => this.api.exec(id, command, undefined, signal), TRANSIENT, null);
       for await (const raw of stream) {
         const event = ExecEvent.parse(raw);
         if (event.type === "exit") return event.exit_code;
         opts.onData(event.stream, event.data);
       }
     } catch (error) {
-      if (isAborted(timeout)) throw new Error(`exec in ${id} timed out after ${timeoutMs} ms: ${command.slice(0, 200)}`, { cause: error });
+      if (isAborted(timeout)) throw new CallTimedOut(`exec in ${id} timed out after ${timeoutMs} ms`, { cause: error });
       throw error;
     }
-    throw new Error(`exec in ${id} ended without an exit event: ${command.slice(0, 200)}`);
+    throw new Error(`exec in ${id} ended without an exit event`);
   }
 
   async exec(id: SandboxId, command: string, opts: ExecOptions = {}): Promise<ExecResult> {
@@ -186,16 +194,16 @@ export class SandboxClient {
 
   async execOrThrow(id: SandboxId, command: string, opts: ExecOptions = {}): Promise<string> {
     const result = await this.exec(id, command, opts);
-    if (result.exitCode !== 0) throw new ExecFailed(id, command, result);
+    if (result.exitCode !== 0) throw new ExecFailed(id, result);
     return result.stdout;
   }
 
   async writeFile(id: SandboxId, path: string, data: string | Uint8Array): Promise<void> {
-    await this.call(() => this.api.upload(id, path, data), TRANSIENT);
+    await this.call(() => this.api.upload(id, path, data), TRANSIENT, 3 * this.timings.callTimeoutMs);
   }
 
   async readFile(id: SandboxId, path: string): Promise<Uint8Array> {
-    return Download.parse(await this.call(() => this.api.download(id, path), TRANSIENT)).data;
+    return Download.parse(await this.call(() => this.api.download(id, path), TRANSIENT, 3 * this.timings.callTimeoutMs)).data;
   }
 
   /** The sandbox keeps running. */
@@ -232,16 +240,29 @@ export class SandboxClient {
     }
   }
 
-  private async call<T>(fn: () => Promise<T>, retryOn: readonly number[], attempts = 5): Promise<T> {
+  /** `timeoutMs` null leaves the bound to the caller's signal, as exec does. */
+  private async call<T>(fn: () => Promise<T>, retryOn: readonly number[], timeoutMs: number | null = this.timings.callTimeoutMs, attempts = 5): Promise<T> {
     for (let attempt = 1; ; attempt++) {
       try {
-        return await fn();
+        return timeoutMs === null ? await fn() : await withTimeout(fn(), timeoutMs);
       } catch (error) {
         const status = statusOf(error);
         if (attempt >= attempts || status === undefined || !retryOn.includes(status)) throw error;
         await sleep(this.timings.pollMs);
       }
     }
+  }
+}
+
+export async function withTimeout<T>(pending: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new CallTimedOut(`no answer from Render in ${ms} ms`)), ms);
+  });
+  try {
+    return await Promise.race([pending, expired]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

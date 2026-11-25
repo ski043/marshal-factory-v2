@@ -1,6 +1,9 @@
 import type { RunStatus, TaskName, TaskStarter } from "@factory/core";
 import { Render } from "@renderinc/sdk";
 import { z } from "zod";
+import { withTimeout } from "./client";
+
+const TASK_CALL_TIMEOUT_MS = 20_000;
 
 type Env = Record<string, string | undefined>;
 
@@ -37,11 +40,11 @@ export function renderTasks(apiKey: string, slug: string, { localDev = false }: 
   const workflows = new Render({ token: apiKey, useLocalDev: localDev }).workflows;
   return {
     async start(task: TaskName, args: unknown[], idempotencyKey: string) {
-      const run = await workflows.startTask(`${slug}/${task}`, args, { idempotencyKey });
+      const run = await withTimeout(workflows.startTask(`${slug}/${task}`, args, { idempotencyKey }), TASK_CALL_TIMEOUT_MS);
       return { runId: run.taskRunId };
     },
     async status(runId) {
-      return RUN_STATUS[(await workflows.getTaskRun(runId)).status] ?? "unknown";
+      return RUN_STATUS[(await withTimeout(workflows.getTaskRun(runId), TASK_CALL_TIMEOUT_MS)).status] ?? "unknown";
     },
   };
 }
