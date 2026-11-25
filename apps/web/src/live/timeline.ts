@@ -81,8 +81,10 @@ export function foldFeed(view: JobView, events: readonly FeedEvent[], window: Fo
   if (fresh.length === 0) return view;
   const next: JobView = { ...view, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
   const before = window.onlyBefore === undefined ? undefined : cursorOf(window.onlyBefore);
+  // A windowed fold runs on the server, and every older page it hands out is folded through its cursor or a later one.
+  const serverFold = window.keepNewest !== undefined;
   for (const event of fresh) {
-    if (apply(next, event, before) === "outside") next.unloadedUpdates.push(event);
+    if (apply(next, event, before) === "outside" && !serverFold) next.unloadedUpdates.push(event);
   }
   if (window.keepNewest !== undefined && next.items.length > window.keepNewest) {
     next.items = next.items.slice(-window.keepNewest);
