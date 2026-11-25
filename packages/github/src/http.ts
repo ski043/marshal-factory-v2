@@ -7,7 +7,17 @@ const TIMEOUT_MS = 30_000;
 
 export const GitSha = z.string().regex(/^[0-9a-f]{40}$/, "expected a 40-character git sha");
 
-const ErrorBody = z.object({ message: z.string() }).partial();
+const FieldError = z.union([z.string(), z.object({ resource: z.string(), field: z.string(), code: z.string(), message: z.string() }).partial()]);
+const ErrorBody = z.object({ message: z.string(), errors: z.array(FieldError), documentation_url: z.string() }).partial();
+const DETAIL_MAX = 1_000;
+
+function errorDetail(text: string): string {
+  const parsed = ErrorBody.safeParse(safeJson(text));
+  if (!parsed.success) return "";
+  const { message, errors, documentation_url } = parsed.data;
+  const parts = [message, errors?.length ? `errors ${JSON.stringify(errors)}` : undefined, documentation_url ? `see ${documentation_url}` : undefined];
+  return parts.filter(Boolean).join("; ").slice(0, DETAIL_MAX);
+}
 
 export class GitHubError extends Error {
   constructor(
@@ -42,10 +52,7 @@ export async function gitHubCall<S extends z.ZodType>(fetchFn: Fetch, request: G
     signal: AbortSignal.timeout(TIMEOUT_MS),
   });
   const text = await response.text();
-  if (!response.ok) {
-    const parsed = ErrorBody.safeParse(safeJson(text));
-    throw new GitHubError(response.status, request.method, request.path, (parsed.success ? parsed.data.message : undefined)?.slice(0, 200) ?? "");
-  }
+  if (!response.ok) throw new GitHubError(response.status, request.method, request.path, errorDetail(text));
   const parsed = schema.safeParse(safeJson(text));
   if (!parsed.success) throw new Error(`GitHub ${request.method} ${request.path} returned an unexpected body: ${z.prettifyError(parsed.error)}`);
   return parsed.data;
