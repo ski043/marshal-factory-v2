@@ -1,5 +1,6 @@
 import type { RepoFullName } from "@factory/core";
 import { createDatabase, type Database, type Db, gitHubAppCredentials, sealingKeysFrom } from "@factory/db";
+import { migrate } from "@factory/db/migrate";
 import { cloneAccess, gitHubApp, GitHubError, pullRequests } from "@factory/github";
 import { baseProvision, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { PrDeps } from "./pr/open-pr";
@@ -16,6 +17,12 @@ const required = (env: Env, ...names: string[]) => {
 };
 
 const log = (msg: string, fields: Record<string, unknown> = {}) => console.error(JSON.stringify({ level: "info", component: "turn", msg, ...fields }));
+
+/** This service deploys apart from web, whose preDeploy migrates, so a task brings the schema up to its own code before it reads anything. */
+async function openDatabase(url: string, poolSize: number): Promise<Database> {
+  await migrate(url);
+  return createDatabase(url, poolSize);
+}
 
 export async function repoAccess(db: Db, env: Env, repo: RepoFullName): Promise<RepoAccess> {
   const credentials = await gitHubAppCredentials(db, sealingKeysFrom(env));
@@ -38,7 +45,7 @@ export async function withTurnDeps<T>({ crash, workspace = "clone" }: RunOptions
   required(env, "DATABASE_URL", "RENDER_API_KEY", "ANTHROPIC_API_KEY");
   const apiKey = env.RENDER_API_KEY as string;
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
-  const database: Database = createDatabase(env.DATABASE_URL as string, 3);
+  const database = await openDatabase(env.DATABASE_URL as string, 3);
   try {
     return await run({
       db: database.db,
@@ -64,7 +71,7 @@ export async function withTurnDeps<T>({ crash, workspace = "clone" }: RunOptions
 export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, "DATABASE_URL", "RENDER_API_KEY");
   const apiKey = env.RENDER_API_KEY as string;
-  const database: Database = createDatabase(env.DATABASE_URL as string, 2);
+  const database = await openDatabase(env.DATABASE_URL as string, 2);
   try {
     return await run({
       db: database.db,
