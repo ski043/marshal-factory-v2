@@ -15,6 +15,6 @@ test("task starts go to the Render API even when RENDER_USE_LOCAL_DEV is set", a
     return Response.json({ id: "trn-1", taskRunId: "trn-1", status: "pending" });
   }) as typeof fetch;
 
-  expect(await renderTasks("api-key", "factory-workflows-abc").start("ping", [], "key-1")).toEqual({ runId: "trn-1" });
+  expect(await renderTasks("api-key", "factory-workflows-abc").start("runTurn", [], "key-1")).toEqual({ runId: "trn-1" });
   expect(hosts).toEqual(["api.render.com"]);
 });
