@@ -132,50 +132,40 @@ describe("the end of a turn", () => {
   async function startLeaky(mode: "crash" | "exit_on_cancel" | "end_turn") {
     const { turn, paths } = root.turn(true);
     const pidFile = `${paths.dir}/tool.pids`;
-    const env = { FACTORY_AGENT_COMMAND: JSON.stringify(["bun", LEAKY_AGENT, mode, pidFile]), FACTORY_AGENT_USER: "", FACTORY_WORKSPACE_ROOT: root.workspace };
+    const seen = `${paths.dir}/tool.saw-finished`;
+    const env = { FACTORY_AGENT_COMMAND: JSON.stringify(["bun", LEAKY_AGENT, mode, pidFile, paths.log, seen]), FACTORY_AGENT_USER: "", FACTORY_WORKSPACE_ROOT: root.workspace };
     const started = StartResult.parse(JSON.parse((await runDriverCommand(root, ["start", turn], env)).stdout));
     if (started.kind !== "started") throw new Error(`start: ${started.kind}`);
     await waitFor(() => existsSync(pidFile) && Bun.file(pidFile).size > 0);
     const { runner, tool, runnerGroup, toolGroup } = JSON.parse(readFileSync(pidFile, "utf8")) as { runner: number; tool: number; runnerGroup: number; toolGroup: number };
     expect(toolGroup, "the tool runs in its own process group").toBe(tool);
     expect(runnerGroup, "the runner stays in the agent's group").toBe(AgentPid.parse(JSON.parse(readFileSync(paths.agentPid, "utf8"))).pgid);
-    return { paths, driver: started.pid, runner, tool };
+    return { paths, driver: started.pid, runner, tool, seen };
   }
 
-  async function aliveWithDriverFrozenAtTerminalLine(paths: TurnPaths, driver: number, pids: number[]) {
-    const end = Date.now() + 15_000;
-    while (!(existsSync(paths.log) && readFileSync(paths.log, "latin1").includes('"driver.finished"'))) {
-      if (Date.now() > end) throw new Error("no driver.finished");
-      await sleep(1);
-    }
-    process.kill(driver, "SIGSTOP");
-    try {
-      return pids.map(alive);
-    } finally {
-      process.kill(driver, "SIGCONT");
-    }
+  async function afterTheTurn({ paths, driver, runner, tool, seen }: Awaited<ReturnType<typeof startLeaky>>) {
+    await waitFor(() => existsSync(paths.log) && readFileSync(paths.log, "latin1").includes('"driver.finished"'), 15_000);
+    await waitFor(() => !alive(driver), 2_000);
+    return { toolSawTerminalLine: existsSync(seen), alive: [runner, tool].map(alive) };
   }
 
   test("an agent that crashes while its tool runs in its own process group: the tool is gone before driver.finished is written", async () => {
-    const { paths, driver, runner, tool } = await startLeaky("crash");
-    expect(await aliveWithDriverFrozenAtTerminalLine(paths, driver, [runner, tool])).toEqual([false, false]);
-    expect(logLines(paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "agent_exited", error: "agent exited (code 3)" } } });
-    await waitFor(() => !alive(driver), 2_000);
+    const turn = await startLeaky("crash");
+    expect(await afterTheTurn(turn)).toEqual({ toolSawTerminalLine: false, alive: [false, false] });
+    expect(logLines(turn.paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "agent_exited", error: "agent exited (code 3)" } } });
   });
 
   test("an agent that exits during cancelling: its tool is gone before driver.finished stopped is written", async () => {
-    const { paths, driver, runner, tool } = await startLeaky("exit_on_cancel");
-    writeFileSync(`${paths.control}/0001.json`, JSON.stringify({ type: "stop", control_id: "job-stop-1", reason: "job_stopped" }));
-    expect(await aliveWithDriverFrozenAtTerminalLine(paths, driver, [runner, tool])).toEqual([false, false]);
-    expect(logLines(paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "stopped", stopped_by: "job-stop-1", error: null } } });
-    await waitFor(() => !alive(driver), 2_000);
+    const turn = await startLeaky("exit_on_cancel");
+    writeFileSync(`${turn.paths.control}/0001.json`, JSON.stringify({ type: "stop", control_id: "job-stop-1", reason: "job_stopped" }));
+    expect(await afterTheTurn(turn)).toEqual({ toolSawTerminalLine: false, alive: [false, false] });
+    expect(logLines(turn.paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "stopped", stopped_by: "job-stop-1", error: null } } });
   });
 
   test("a turn that ends end_turn with a background process left: it is gone before driver.finished is written", async () => {
-    const { paths, driver, runner, tool } = await startLeaky("end_turn");
-    expect(await aliveWithDriverFrozenAtTerminalLine(paths, driver, [runner, tool])).toEqual([false, false]);
-    expect(logLines(paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "end_turn" } } });
-    await waitFor(() => !alive(driver), 2_000);
+    const turn = await startLeaky("end_turn");
+    expect(await afterTheTurn(turn)).toEqual({ toolSawTerminalLine: false, alive: [false, false] });
+    expect(logLines(turn.paths).at(-1)).toMatchObject({ event: { type: "driver.finished", payload: { stop: "end_turn" } } });
   });
 });
 
