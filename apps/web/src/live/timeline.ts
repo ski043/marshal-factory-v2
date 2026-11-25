@@ -1,6 +1,6 @@
 import { type Cause, isAfter, JOB_START, type JobCursor, OUTCOMES, parseCursor, type Stage, type TurnId, type TurnOutcome, type TurnState } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
-import type { PrRequest, StageReport } from "@factory/events";
+import { clip, type PrRequest, type StageReport } from "@factory/events";
 import { outcomeText, PR_FAILURE_TEXT } from "./format";
 
 export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started" } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; costUsd: number | null };
@@ -12,7 +12,7 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "stage"; from: Stage; to: Stage; cause: Cause }
   | { kind: "stage_refused"; from: Stage; to: Stage; reason: string }
   | { kind: "turn"; turn: TurnId; n: number; mark: TurnMark }
-  | { kind: "message"; turn: TurnId; messageId: string; role: "assistant" | "thought"; text: string }
+  | { kind: "message"; turn: TurnId; messageId: string; role: "assistant" | "thought"; text: string; clipped: boolean }
   | { kind: "tool"; turn: TurnId; callId: string; title: string; toolKind: string; status: "running" | "completed" | "failed"; input: string; output: string | null; diffs: Diff[] }
   | { kind: "plan"; turn: TurnId; entries: { content: string; status: string }[] }
   | { kind: "report"; turn: TurnId; report: StageReport }
@@ -36,13 +36,37 @@ export interface JobView {
   stage: Stage;
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
+  /** The loaded window of the timeline, in cursor order. Rows before `items[0]` load on demand while `older` is true. */
   items: TimelineItem[];
+  older: boolean;
   cursor: string;
   events: number;
-  slots: Record<string, number>;
+  /** Each updatable row's key, by slot. A slot whose row is outside the window still names it, so a late update is not mistaken for a new row. */
+  slots: Record<string, string>;
+  /** Updates that reached a row outside the window, replayed when that row loads. */
+  deferred: FeedEvent[];
 }
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", turns: [], pr: null, items: [], cursor: "0-0", events: 0, slots: {} };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", turns: [], pr: null, items: [], older: false, cursor: "0-0", events: 0, slots: {}, deferred: [] };
+
+/** Rows the job page renders on load; older ones load on demand. */
+export const TIMELINE_WINDOW = 200;
+/** A message stops growing here, so one runaway message cannot fill the page. */
+export const MESSAGE_TEXT_MAX = 64_000;
+
+/** `keep` trims the view to its newest rows; `before` folds only rows created before that key, for loading older rows. */
+export interface FoldWindow {
+  keep?: number;
+  before?: string;
+}
+
+export interface OlderRows {
+  before: string;
+  /** The cursor the server folded through, which the client had already folded. */
+  through: string;
+  items: TimelineItem[];
+  older: boolean;
+}
 
 const cursorOf = (wire: string): JobCursor => parseCursor(wire) ?? JOB_START;
 
@@ -53,7 +77,7 @@ export function jobCost(view: JobView): number | null {
   return known.length === 0 ? null : Math.round(known.reduce((a, b) => a + b, 0) * 1e6) / 1e6;
 }
 
-export function foldFeed(view: JobView, events: readonly FeedEvent[]): JobView {
+export function foldFeed(view: JobView, events: readonly FeedEvent[], window: FoldWindow = {}): JobView {
   let last = cursorOf(view.cursor);
   const fresh = events.filter((event) => {
     const at = cursorOf(event.cursor);
@@ -62,26 +86,57 @@ export function foldFeed(view: JobView, events: readonly FeedEvent[]): JobView {
     return true;
   });
   if (fresh.length === 0) return view;
-  const next: JobView = { ...view, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], slots: { ...view.slots } };
-  for (const event of fresh) apply(next, event);
+  const next: JobView = { ...view, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], slots: { ...view.slots }, deferred: [...view.deferred] };
+  const before = window.before === undefined ? undefined : cursorOf(window.before);
+  for (const event of fresh) {
+    if (apply(next, event, before) === "outside") next.deferred.push(event);
+  }
+  if (window.keep !== undefined && next.items.length > window.keep) {
+    next.items = next.items.slice(-window.keep);
+    next.older = true;
+  }
   next.cursor = fresh.at(-1)!.cursor;
   next.events += fresh.length;
   return next;
 }
 
-function apply(view: JobView, feed: FeedEvent): void {
-  const { event, cursor: key, at } = feed;
-  const turn = feed.turn;
-  const add = (item: TimelineItem, slot?: string) => {
-    if (slot) view.slots[slot] = view.items.length;
-    view.items.push(item);
+/** Puts older rows in front of the window, then replays the updates they missed after the server folded them. */
+export function withOlder(view: JobView, page: OlderRows): JobView {
+  if (view.items[0]?.key !== page.before) return view;
+  const through = cursorOf(page.through);
+  const rows: JobView = { ...EMPTY_VIEW, items: [...page.items], slots: view.slots };
+  const deferred = view.deferred.filter((event) => isAfter(cursorOf(event.cursor), through) && apply(rows, event, undefined) === "outside");
+  return { ...view, items: [...rows.items, ...view.items], older: page.older, deferred };
+}
+
+type Applied = "applied" | "outside";
+
+/** Folds one event into the window; "outside" when it updates a row that is not loaded. */
+function apply(view: JobView, feed: FeedEvent, before: JobCursor | undefined): Applied {
+  let applied: Applied = "applied";
+  const add: Add = (item, slot) => {
+    if (slot) view.slots[slot] = item.key;
+    if (before === undefined || isAfter(before, cursorOf(item.key))) view.items.push(item);
   };
-  const update = (slot: string, change: (item: TimelineItem) => TimelineItem): boolean => {
-    const index = view.slots[slot];
-    if (index === undefined) return false;
-    view.items[index] = change(view.items[index]!);
+  const update: Update = (slot, change) => {
+    const rowKey = view.slots[slot];
+    if (rowKey === undefined) return false;
+    const index = view.items.findLastIndex((item) => item.key === rowKey);
+    if (index < 0) applied = "outside";
+    else view.items[index] = change(view.items[index]!);
     return true;
   };
+  applyEvent(view, feed, add, update);
+  return applied;
+}
+
+type Add = (item: TimelineItem, slot?: string) => void;
+/** False when no row holds the slot yet, so the caller adds one. */
+type Update = (slot: string, change: (item: TimelineItem) => TimelineItem) => boolean;
+
+function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): void {
+  const { event, cursor: key, at } = feed;
+  const turn = feed.turn;
   const summary = (id: TurnId | null) => (id ? view.turns.find((t) => t.id === id) : undefined);
   const nOf = (id: TurnId) => summary(id)?.n ?? 0;
   const notice = (level: "info" | "warn" | "error", text: string) => add({ key, at, kind: "notice", turn, level, text });
@@ -128,8 +183,8 @@ function apply(view: JobView, feed: FeedEvent): void {
       if (!turn) return;
       const { message_id, role, text } = event.payload;
       const slot = `message:${turn}:${message_id}`;
-      if (update(slot, (item) => (item.kind === "message" ? { ...item, text: item.text + text } : item))) return;
-      return add({ key, at, kind: "message", turn, messageId: message_id, role, text }, slot);
+      if (update(slot, (item) => (item.kind === "message" ? grow(item, text) : item))) return;
+      return add(grow({ key, at, kind: "message" as const, turn, messageId: message_id, role, text: "", clipped: false }, text), slot);
     }
     case "agent.plan":
       if (!turn) return;
@@ -182,4 +237,10 @@ function apply(view: JobView, feed: FeedEvent): void {
       throw new Error(`the timeline has no row for ${(unhandled as { type: string }).type}`);
     }
   }
+}
+
+function grow<M extends { text: string; clipped: boolean }>(message: M, text: string): M {
+  if (message.clipped) return message;
+  const whole = message.text + text;
+  return whole.length <= MESSAGE_TEXT_MAX ? { ...message, text: whole } : { ...message, text: clip(whole, MESSAGE_TEXT_MAX), clipped: true };
 }

@@ -4,7 +4,7 @@ import { parseLine, type StoredEvent } from "@factory/events";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { EMPTY_VIEW, foldFeed, jobCost, latestTurn } from "./timeline";
+import { EMPTY_VIEW, foldFeed, jobCost, latestTurn, MESSAGE_TEXT_MAX, type OlderRows, withOlder } from "./timeline";
 
 const TURN = TurnId.parse("turn_a");
 const FIXTURE = fileURLToPath(new URL("../../../../packages/testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
@@ -109,5 +109,61 @@ describe("foldTimeline", () => {
     const split = foldFeed(foldFeed(EMPTY_VIEW, events.slice(0, 3)), events.slice(2));
     expect(split).toEqual(foldFeed(EMPTY_VIEW, events));
     expect(jobCost(split)).toBe(0.1);
+  });
+
+  test("a message stops growing at its cap and says so", () => {
+    const chunk = "x".repeat(10_000);
+    const events = [...claimed(), ...Array.from({ length: 8 }, (_, n) => part("m3", n, chunk))];
+    const view = foldFeed(EMPTY_VIEW, events);
+    const message = view.items.find((i) => i.kind === "message");
+    expect(message).toMatchObject({ kind: "message", clipped: true });
+    expect(message?.kind === "message" && message.text.length).toBe(MESSAGE_TEXT_MAX);
+    expect(foldFeed(view, [part("m3", 9, "more")]).items.find((i) => i.kind === "message")).toEqual(message);
+  });
+});
+
+describe("the timeline window", () => {
+  const tool = (id: string) => at({ type: "tool.started", payload: { call_id: id, title: `Run ${id}`, kind: "execute", input: id } });
+  const done = (id: string) => at({ type: "tool.finished", payload: { call_id: id, status: "completed", output: `${id} ok`, diffs: [] } });
+  const feed = () => [...claimed(), tool("c1"), part("m1", 0, "Thinking"), tool("c2"), part("m1", 1, " more"), done("c2"), tool("c3"), tool("c4"), done("c1"), tool("c5")];
+  const server = (events: FeedEvent[], view: { items: { key: string }[]; cursor: string }): OlderRows => {
+    const before = view.items[0]!.key;
+    const through = Number(view.cursor.split("-")[1]);
+    const folded = foldFeed(EMPTY_VIEW, events.filter((e) => Number(e.cursor.split("-")[1]) <= through), { keep: 3, before });
+    return { before, through: view.cursor, items: folded.items, older: folded.older };
+  };
+
+  test("keeps the newest rows exactly as the whole fold has them, and a late update to an older row adds no row", () => {
+    const events = feed();
+    const whole = foldFeed(EMPTY_VIEW, events);
+    const windowed = foldFeed(EMPTY_VIEW, events, { keep: 3 });
+    expect(windowed.items).toEqual(whole.items.slice(-3));
+    expect(windowed.older).toBe(true);
+    expect([windowed.stage, windowed.turns, windowed.events]).toEqual([whole.stage, whole.turns, whole.events]);
+    expect(whole.older).toBe(false);
+  });
+
+  test("loading older rows page by page, while live updates reach rows not yet loaded, ends with the whole fold's rows", () => {
+    const events = feed();
+    const initial = foldFeed(EMPTY_VIEW, events.slice(0, 9), { keep: 3 });
+    const page = server(events, initial);
+    const live = foldFeed(initial, events.slice(9));
+    expect(live.items.map((i) => i.key)).toEqual([...initial.items.map((i) => i.key), ...live.items.slice(3).map((i) => i.key)]);
+    expect(live.deferred.length).toBeGreaterThan(0);
+
+    let view = withOlder(live, page);
+    while (view.older) view = withOlder(view, server(events, view));
+    const whole = foldFeed(EMPTY_VIEW, events);
+    expect(view.items).toEqual(whole.items);
+    expect(view.deferred).toEqual([]);
+    expect(view.items.find((i) => i.kind === "tool" && i.callId === "c1")).toMatchObject({ status: "completed", output: "c1 ok" });
+  });
+
+  test("a page for a window the view has since moved past is ignored", () => {
+    const events = feed();
+    const view = foldFeed(EMPTY_VIEW, events, { keep: 3 });
+    const page = server(events, view);
+    const loaded = withOlder(view, page);
+    expect(withOlder(loaded, page)).toBe(loaded);
   });
 });

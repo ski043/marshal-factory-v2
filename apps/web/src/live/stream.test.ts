@@ -1,4 +1,4 @@
-import { formatCursor, JOB_START, jobId, RepoFullName } from "@factory/core";
+import { formatCursor, isAfter, JOB_START, jobId, parseCursor, RepoFullName } from "@factory/core";
 import { appendTurnLines, type Claimed, claimJob, createDatabase, type Database, type FeedEvent, readJobFeed, schema } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ParsedLine } from "@factory/events";
@@ -11,7 +11,8 @@ import { createAuth } from "../auth";
 import { OCTOCAT, signIn } from "../test-sign-in";
 import { FEED_TIMING, type FeedTiming } from "./feed-stream";
 import { createHub, type JobHub } from "./hub";
-import { loadJobView } from "./job-view";
+import { loadJobView, loadOlderRows } from "./job-view";
+import { TIMELINE_WINDOW } from "./timeline";
 import { type StreamDeps, streamJob } from "./stream-route";
 
 const AUTH = { secret: "test-secret-at-least-thirty-two-characters", baseURL: "http://factory.test", github: { clientId: "id", clientSecret: "secret" }, ownerLogin: "octocat", ownerId: undefined };
@@ -200,6 +201,28 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
       await older.end();
     }
     expect(await loadJobView(db.db, jobId("dashboard", randomUUID()))).toBeNull();
+  });
+
+  test("a long job's page loads only the newest rows, and older ones load page by page through the cursor the page has", async () => {
+    const c = await claim();
+    await append(c, 1, 450);
+    const view = (await loadJobView(db.db, c.job))!;
+    expect(view.items).toHaveLength(TIMELINE_WINDOW);
+    expect(view.older).toBe(true);
+    expect(view.events).toBe(453);
+
+    await append(c, 451, 460);
+    const all = [view];
+    let rows = view;
+    while (rows.older) {
+      const page = await loadOlderRows(db.db, c.job, parseCursor(rows.items[0]!.key)!, parseCursor(view.cursor)!);
+      rows = { ...rows, items: page.items, older: page.older };
+      all.unshift(rows);
+    }
+    const keys = all.flatMap((v) => v.items.map((item) => item.key));
+    const whole = await readJobFeed(db.db, c.job, JOB_START, 10_000);
+    const rowEvents = whole.events.filter((e) => e.event.type !== "attempt.started" && !isAfter(parseCursor(e.cursor)!, parseCursor(view.cursor)!));
+    expect(keys).toEqual(rowEvents.map((e) => e.cursor));
   });
 
   test("the hub reconnects after its LISTEN connection dies and wakes every reader, which is their catch-up", async () => {
