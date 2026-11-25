@@ -1,14 +1,14 @@
-import { ProvisionHash, SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
+import { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   getBaseSnapshotBuild,
   markBaseSnapshotFailed,
   markBaseSnapshotReady,
   readyBaseSnapshot,
   recordBuilderSandbox,
-  reserveBaseSnapshotBuild,
+  lockBaseSnapshotBuilds,
   retireBaseSnapshot,
 } from "./base-snapshots";
 import { migrate } from "./migrate";
@@ -32,9 +32,18 @@ describeDb("base snapshot builds on Postgres", () => {
     await database?.drop();
   });
 
+  const reserve = async (provisionHash: ProvisionHash) => {
+    const lock = await lockBaseSnapshotBuilds(pg, provisionHash, sandbox.groupId);
+    try {
+      return (await lock.reserve()).id;
+    } finally {
+      await lock.release();
+    }
+  };
+
   test("a reserved build is building, then holds its sandbox, then is ready with its snapshot", async () => {
     const provisionHash = hash();
-    const id = await reserveBaseSnapshotBuild(pg.db, provisionHash);
+    const id = await reserve(provisionHash);
     expect(await getBaseSnapshotBuild(pg.db, id)).toMatchObject({ status: "building", provisionHash, sandboxId: null });
 
     await recordBuilderSandbox(pg.db, id, sandbox);
@@ -48,15 +57,15 @@ describeDb("base snapshot builds on Postgres", () => {
 
   test("the current ready snapshot is the newest ready one for that hash; failed and other hashes don't count", async () => {
     const provisionHash = hash();
-    const older = await reserveBaseSnapshotBuild(pg.db, provisionHash);
+    const older = await reserve(provisionHash);
     await recordBuilderSandbox(pg.db, older, sandbox);
     await markBaseSnapshotReady(pg.db, older, snapshot(1));
-    const newer = await reserveBaseSnapshotBuild(pg.db, provisionHash);
+    const newer = await reserve(provisionHash);
     await recordBuilderSandbox(pg.db, newer, sandbox);
     await markBaseSnapshotReady(pg.db, newer, snapshot(2));
-    const failed = await reserveBaseSnapshotBuild(pg.db, provisionHash);
+    const failed = await reserve(provisionHash);
     await markBaseSnapshotFailed(pg.db, failed, "install exited 1");
-    await reserveBaseSnapshotBuild(pg.db, provisionHash);
+    await reserve(provisionHash);
 
     expect((await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId))?.snapshotId).toBe(snapshot(2));
     expect(await readyBaseSnapshot(pg.db, hash(), sandbox.groupId)).toBeNull();
@@ -65,7 +74,7 @@ describeDb("base snapshot builds on Postgres", () => {
 
   test("a ready snapshot counts only for the sandbox group it was captured in", async () => {
     const provisionHash = hash();
-    const id = await reserveBaseSnapshotBuild(pg.db, provisionHash);
+    const id = await reserve(provisionHash);
     await recordBuilderSandbox(pg.db, id, sandbox);
     await markBaseSnapshotReady(pg.db, id, snapshot(4));
 
@@ -75,7 +84,7 @@ describeDb("base snapshot builds on Postgres", () => {
 
   test("retiring moves only a ready row to gone, keeps its snapshot, and drops it from the ready lookup", async () => {
     const provisionHash = hash();
-    const id = await reserveBaseSnapshotBuild(pg.db, provisionHash);
+    const id = await reserve(provisionHash);
     expect(await retireBaseSnapshot(pg.db, id)).toBe(false);
     await recordBuilderSandbox(pg.db, id, sandbox);
     await markBaseSnapshotReady(pg.db, id, snapshot(5));
@@ -91,7 +100,7 @@ describeDb("base snapshot builds on Postgres", () => {
   });
 
   test("only a building row moves; a settled build stays settled", async () => {
-    const id = await reserveBaseSnapshotBuild(pg.db, hash());
+    const id = await reserve(hash());
     await markBaseSnapshotFailed(pg.db, id, "boom");
     await expect(markBaseSnapshotReady(pg.db, id, snapshot(3))).rejects.toThrow("is not building");
     await expect(recordBuilderSandbox(pg.db, id, sandbox)).rejects.toThrow("is not building");
@@ -120,5 +129,46 @@ describeDb("base snapshot builds on Postgres", () => {
     await expect(pg.db.insert(baseSnapshots).values({ ...base, id: "base_00000000-0000-0000-0000-000000000006" as never, status: "gone", retiredAt: new Date() }).execute()).rejects.toMatchObject({
       cause: { constraint: "base_snapshots_ready_has_snapshot" },
     });
+  });
+
+  test("a second lock on the same hash and group waits for the first; another group does not", async () => {
+    const provisionHash = hash();
+    const otherGroup = SandboxGroupId.parse("sbg-dc2crkm7bikc7389905g");
+    const first = await lockBaseSnapshotBuilds(pg, provisionHash, sandbox.groupId);
+    const other = await lockBaseSnapshotBuilds(pg, provisionHash, otherGroup);
+    let acquired = false;
+    const second = lockBaseSnapshotBuilds(pg, provisionHash, sandbox.groupId).then((lock) => {
+      acquired = true;
+      return lock;
+    });
+    await Bun.sleep(200);
+    expect(acquired).toBe(false);
+
+    await first.release();
+    await (await second).release();
+    expect(acquired).toBe(true);
+    await other.release();
+  });
+
+  test("reserving under the lock fails the building rows a dead holder left in that group, and only those", async () => {
+    const provisionHash = hash();
+    const otherGroup = SandboxGroupId.parse("sbg-dc2crkm7bikc7389905g");
+    const dead = await reserve(provisionHash);
+    await recordBuilderSandbox(pg.db, dead, sandbox);
+    const elsewhere = await lockBaseSnapshotBuilds(pg, provisionHash, otherGroup);
+    const { id: inOtherGroup } = await elsewhere.reserve();
+    await elsewhere.release();
+    const legacy = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
+    await pg.db.insert(baseSnapshots).values({ id: legacy, provisionHash });
+
+    const lock = await lockBaseSnapshotBuilds(pg, provisionHash, sandbox.groupId);
+    const reserved = await lock.reserve();
+    await lock.release();
+
+    expect(reserved.abandoned.sort()).toEqual([dead, legacy].sort());
+    expect(await getBaseSnapshotBuild(pg.db, dead)).toMatchObject({ status: "failed", sandboxId: sandbox.id, error: expect.stringContaining("abandoned") });
+    expect(await getBaseSnapshotBuild(pg.db, legacy)).toMatchObject({ status: "failed" });
+    expect(await getBaseSnapshotBuild(pg.db, inOtherGroup)).toMatchObject({ status: "building" });
+    expect(await getBaseSnapshotBuild(pg.db, reserved.id)).toMatchObject({ status: "building", sandboxGroupId: sandbox.groupId, sandboxId: null });
   });
 });

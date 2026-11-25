@@ -1,6 +1,6 @@
 export * from "./base-snapshots";
-export { dispatchTurn, revivalDecision, reviveTurn } from "./dispatch";
-export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed } from "./feed";
+export { dispatchTurn, revivalDecision, revivePr, reviveTurn } from "./dispatch";
+export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
 export { type JobSummary, listJobs } from "./job-list";
 export { claimJob, type Claimed, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";
 export { migrationCount } from "./migrations";
@@ -16,3 +16,4 @@ export { append, type Appended, type AppendOptions, MAX_PAYLOAD_BYTES, type NewE
 export * from "./github-app";
 export { BASE_BRANCH, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrResult } from "./pr";
 export { needsReseal, type SealingKeys, sealingKeysFrom, seal, unseal } from "./sealed";
+export { beginTaskAttempt } from "./task-attempts";

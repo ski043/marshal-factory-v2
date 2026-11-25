@@ -55,9 +55,14 @@ export interface ReadyBaseSnapshot {
   sandboxGroupId: SandboxGroupId;
 }
 
+export interface BaseSnapshotBuildLock {
+  reserve(): Promise<{ id: BaseSnapshotBuildId; abandoned: BaseSnapshotBuildId[] }>;
+  release(): Promise<void>;
+}
+
 export interface BaseSnapshotStore {
   findReady(hash: ProvisionHash, groupId: SandboxGroupId): Promise<ReadyBaseSnapshot | null>;
-  reserve(hash: ProvisionHash): Promise<BaseSnapshotBuildId>;
+  lock(hash: ProvisionHash, groupId: SandboxGroupId): Promise<BaseSnapshotBuildLock>;
   recordSandbox(id: BaseSnapshotBuildId, sandbox: { id: SandboxId; groupId: SandboxGroupId }): Promise<void>;
   markReady(id: BaseSnapshotBuildId, snapshotId: SnapshotId): Promise<ReadyBaseSnapshot>;
   markFailed(id: BaseSnapshotBuildId, error: string): Promise<void>;
@@ -84,10 +89,30 @@ export type BaseSnapshotResult =
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<BaseSnapshotResult> {
-  const { sandboxes, store, groupId } = deps;
+  const { store, groupId } = deps;
   const log = deps.log ?? stderrLog;
-  const { script, hash } = deps.provision ?? baseProvision();
+  const provisioned = deps.provision ?? baseProvision();
+  const lock = await store.lock(provisioned.hash, groupId);
+  try {
+    return await buildUnderLock(deps, lock, provisioned, log);
+  } finally {
+    await lock.release().catch((error: unknown) => log("could not release the build lock", { provisionHash: provisioned.hash, error: message(error) }));
+  }
+}
 
+async function terminateAbandoned(sandboxes: SandboxClient, buildId: BaseSnapshotBuildId, log: Log): Promise<void> {
+  try {
+    for (const sandbox of await sandboxes.listFirstPage({ name: buildId })) {
+      if (sandbox.status !== "terminated") await sandboxes.terminate(sandbox.id);
+    }
+    log("abandoned base snapshot build taken over", { buildId });
+  } catch (error) {
+    log("could not terminate an abandoned builder sandbox", { buildId, error: message(error) });
+  }
+}
+
+async function buildUnderLock(deps: BuildBaseSnapshotDeps, lock: BaseSnapshotBuildLock, { script, hash }: Provision, log: Log): Promise<BaseSnapshotResult> {
+  const { sandboxes, store, groupId } = deps;
   for (let existing = await store.findReady(hash, groupId); existing; existing = await store.findReady(hash, groupId)) {
     const found = await sandboxes.getSnapshot(groupId, existing.snapshotId);
     if (found?.status === "available") {
@@ -99,7 +124,8 @@ export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<Ba
     log("ready base snapshot is gone", { buildId: existing.id, snapshotId: existing.snapshotId, renderStatus: found?.status ?? "not found", retired });
   }
 
-  const buildId = await store.reserve(hash);
+  const { id: buildId, abandoned } = await lock.reserve();
+  for (const id of abandoned) await terminateAbandoned(sandboxes, id, log);
   log("base snapshot build started", { buildId, provisionHash: hash, sandboxGroupId: groupId });
   let sandboxId: SandboxId | undefined;
   try {

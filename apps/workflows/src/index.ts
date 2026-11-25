@@ -1,5 +1,5 @@
-import { TurnId } from "@factory/core";
-import { reviveTurn } from "@factory/db";
+import { RETRY, TASK_TIMEOUT_SECONDS, TurnId } from "@factory/core";
+import { beginTaskAttempt, revivePr, reviveTurn } from "@factory/db";
 import { task } from "@renderinc/sdk/workflows";
 import { z } from "zod";
 import { runBuildBaseSnapshot } from "./base-snapshot";
@@ -15,16 +15,21 @@ task({ name: "ping", plan: "starter" }, () => ({ ok: true, runtime: `bun ${Bun.v
 
 task({ name: "buildBaseSnapshot", plan: "starter", timeoutSeconds: 3_600 }, () => runBuildBaseSnapshot());
 
-const RunOps = z.strictObject({ crashAt: z.string(), workspace: z.literal("scratch") }).partial().optional();
+const RunOps = z.strictObject({ crashAt: z.string(), workspace: z.literal("scratch"), keepSandbox: z.literal(true) }).partial().optional();
 
-task({ name: "runTurn", plan: "starter", timeoutSeconds: 4 * 3_600, retry: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 } }, (ctx, turnId: string, ops?: unknown) => {
-  const { crashAt, workspace } = RunOps.parse(ops) ?? {};
-  return withTurnDeps({ crash: crashAt ? selfKillAt(parseSelfKill(crashAt)) : noCrash, ...(workspace ? { workspace } : {}) }, (deps) => runTurn(deps, TurnId.parse(turnId), ctx.metadata.taskRunId ?? "local"));
+task({ name: "runTurn", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.runTurn, retry: RETRY.runTurn }, (ctx, turnId: string, ops?: unknown) => {
+  const { crashAt, workspace, keepSandbox } = RunOps.parse(ops) ?? {};
+  const options = { crash: crashAt ? selfKillAt(parseSelfKill(crashAt)) : noCrash, ...(workspace ? { workspace } : {}), ...(keepSandbox ? { keepSandbox } : {}) };
+  return withTurnDeps(options, async (deps) => runTurn(deps, TurnId.parse(turnId), await beginTaskAttempt(deps.db, "runTurn", ctx.metadata.taskRunId)));
 });
 
 task({ name: "reviveTurn", plan: "starter" }, (_ctx, turnId: string) => withTurnDeps({ crash: noCrash }, (deps) => reviveTurn(deps.db, deps.tasks, TurnId.parse(turnId))));
 
-task({ name: "openPr", plan: "starter", timeoutSeconds: 1_800, retry: { maxRetries: 4, waitDurationMs: 10_000, backoffScaling: 2 } }, (_ctx, input: unknown) => withPrDeps((deps) => openPr(deps, OpenPrInput.parse(input))));
+task({ name: "revivePr", plan: "starter" }, (_ctx, turnId: string) => withTurnDeps({ crash: noCrash }, (deps) => revivePr(deps.db, deps.tasks, TurnId.parse(turnId))));
+
+task({ name: "openPr", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.openPr, retry: RETRY.openPr }, (ctx, input: unknown) =>
+  withPrDeps(async (deps) => openPr(deps, OpenPrInput.parse(input), await beginTaskAttempt(deps.db, "openPr", ctx.metadata.taskRunId))),
+);
 
 task({ name: "smokeTurn", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeTurn(deps.db, deps.tasks, SmokeInput.parse(input))));
 

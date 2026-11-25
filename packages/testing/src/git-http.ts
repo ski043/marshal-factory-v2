@@ -18,10 +18,11 @@ export class GitHttpRepo {
   constructor(
     readonly name: string,
     files: Record<string, string>,
+    { branch = "main" }: { branch?: string } = {},
   ) {
     const work = `${this.dir}/work`;
     mkdirSync(work);
-    run(work, "init", "-q", "-b", "main");
+    run(work, "init", "-q", "-b", branch);
     for (const [path, content] of Object.entries(files)) {
       mkdirSync(dirname(`${work}/${path}`), { recursive: true });
       writeFileSync(`${work}/${path}`, content);

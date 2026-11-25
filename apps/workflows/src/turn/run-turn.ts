@@ -1,6 +1,8 @@
-import { nextTurnStep, TURN_DEADLINE_MS, turnCost, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
-import { loadTurnProgress, recordTurnFact } from "@factory/db";
-import { driverHost, isGone, type TurnInputFields, turnInputIssue } from "@factory/driver/host";
+import { nextTurnStep, OUTCOMES, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, turnCost, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
+import { loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
+import { driverHost, type TurnInputFields, turnInputIssue } from "@factory/driver/host";
+import { classify, type Failure } from "../failure";
+import type { OpenPrInput } from "../pr/open-pr";
 import type { TurnDeps } from "./deps";
 import { attachSandbox, prepareWorkspace } from "./ensure-sandbox";
 import { type StreamEnd, streamTurn } from "./stream-turn";
@@ -10,19 +12,72 @@ export interface TurnResult {
   outcome: TurnOutcome;
 }
 
-export async function runTurn(deps: TurnDeps, turnId: TurnId, runId: string): Promise<TurnResult> {
+type ActiveStep = Exclude<TurnStep, { kind: "finished" }>;
+
+export async function runTurn(deps: TurnDeps, turnId: TurnId, attempt: TaskAttempt): Promise<TurnResult> {
   for (;;) {
     const progress = await loadTurnProgress(deps.db, turnId);
     const step = nextTurnStep(progress);
-    if (step.kind === "finished") return { turnId, outcome: step.outcome };
-    deps.log("turn step", { turn: turnId, run: runId, step: step.kind, head: progress.turn.ingestedSeq, attemptVersion: progress.attemptVersion });
-    try {
-      await performTurnStep(deps, progress, step, runId);
-    } catch (error) {
-      if (!("sandboxId" in step) || !isGone(error)) throw error;
-      deps.log("the sandbox is gone", { turn: turnId, step: step.kind, error: String(error) });
-      await endTurnUnlessDecided(deps, turnId, "failed_sandbox");
+    if (step.kind === "finished") {
+      if (OUTCOMES[step.outcome].failsJobWith) await releaseSandbox(deps, progress);
+      return { turnId, outcome: step.outcome };
     }
+    deps.log("turn step", { turn: turnId, run: attempt.runId, step: step.kind, head: progress.turn.ingestedSeq, attemptVersion: progress.attemptVersion });
+    try {
+      await performTurnStep(deps, progress, step, attempt.runId);
+    } catch (error) {
+      await afterStepFailed(deps, progress, step, attempt, error);
+    }
+  }
+}
+
+type GiveUp = { kind: "end_turn"; outcome: TurnOutcome } | { kind: "fail_pr" } | { kind: "rethrow" };
+
+const GIVE_UP: { readonly [K in ActiveStep["kind"]]: GiveUp } = {
+  reserve_sandbox: { kind: "end_turn", outcome: "failed_start" },
+  attach_sandbox: { kind: "end_turn", outcome: "failed_start" },
+  prepare_workspace: { kind: "end_turn", outcome: "failed_start" },
+  start_turn: { kind: "end_turn", outcome: "failed_start" },
+  follow: { kind: "end_turn", outcome: "failed_lost" },
+  end_turn: { kind: "rethrow" },
+  dispatch_pr: { kind: "fail_pr" },
+};
+
+function giveUpOn(step: ActiveStep, failure: Failure, attempt: TaskAttempt): GiveUp {
+  if (failure.kind === "gone" && "sandboxId" in step) return { kind: "end_turn", outcome: "failed_sandbox" };
+  if (failure.kind === "repeatable" || attempt.last) return GIVE_UP[step.kind];
+  return { kind: "rethrow" };
+}
+
+/** Only a throw from starting openPr may give up on the PR. Once it started, a retry finds the same run by its key. */
+class OpenPrNotStarted extends Error {
+  override readonly name = "OpenPrNotStarted";
+}
+
+async function afterStepFailed(deps: TurnDeps, p: TurnProgress, step: ActiveStep, attempt: TaskAttempt, thrown: unknown): Promise<void> {
+  const error = thrown instanceof OpenPrNotStarted ? thrown.cause : thrown;
+  const failure = classify(error);
+  const giveUp: GiveUp = step.kind === "dispatch_pr" && !(thrown instanceof OpenPrNotStarted) ? { kind: "rethrow" } : giveUpOn(step, failure, attempt);
+  deps.log("turn step failed", { turn: p.turn.id, run: attempt.runId, step: step.kind, failure: failure.kind, lastAttempt: attempt.last, then: giveUp.kind, detail: failure.detail });
+  switch (giveUp.kind) {
+    case "rethrow":
+      throw error;
+    case "end_turn":
+      return endTurnUnlessDecided(deps, p.turn.id, giveUp.outcome);
+    case "fail_pr": {
+      const handoff = await loadPrHandoff(deps.db, { job: p.job.id, attempt: p.attempt, turn: p.turn.id, requestSeq: p.turn.prRequestSeq });
+      await recordPrResult(deps.db, handoff, { kind: "failed", reason: "open_failed", detail: `the openPr task could not be started: ${failure.detail}` });
+      throw error;
+    }
+  }
+}
+
+async function releaseSandbox(deps: TurnDeps, p: TurnProgress): Promise<void> {
+  if (deps.keepSandbox || p.sandbox.state !== "attached") return;
+  try {
+    await deps.sandboxes.terminate(p.sandbox.sandboxId);
+  } catch (error) {
+    deps.log("could not terminate the ended turn's sandbox; its timeout ends it", { turn: p.turn.id, sandboxId: p.sandbox.sandboxId, error: String(error) });
   }
 }
 
@@ -44,7 +99,7 @@ const STREAM_OUTCOMES: { readonly [K in Exclude<StreamEnd["kind"], "finished">]:
   hard_deadline: "stopped_deadline",
 };
 
-async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: Exclude<TurnStep, { kind: "finished" }>, runId: string): Promise<void> {
+async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep, runId: string): Promise<void> {
   const { db, crash } = deps;
   switch (step.kind) {
     case "reserve_sandbox":
@@ -92,7 +147,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: Exclude<Tu
       const end = await streamTurn(deps, p, step);
       if (end.kind === "finished") return;
       deps.log("the turn ended in the sandbox", { turn: p.turn.id, end });
-      if (end.kind !== "sandbox_gone") await driverHost(deps.sandboxes, step.sandboxId, deps.driver).reap(p.turn.id);
+      if (end.kind !== "sandbox_gone") await reapQuietly(deps, p, step.sandboxId);
       return endTurnUnlessDecided(deps, p.turn.id, STREAM_OUTCOMES[end.kind]);
     }
     case "end_turn":
@@ -100,12 +155,20 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: Exclude<Tu
       if ((await recordTurnFact(db, p, ended(p, step.outcome))) === "recorded") await crash("after-turn-ended");
       return;
     case "dispatch_pr": {
-      const input = { job: p.job.id, attempt: p.attempt, turn_id: p.turn.id, request_seq: step.requestSeq };
-      const { runId: prRun } = await deps.tasks.start("openPr", [input], `openPr:${p.turn.id}`);
+      const input: OpenPrInput = { job: p.job.id, attempt: p.attempt, turn_id: p.turn.id, request_seq: step.requestSeq };
+      const { runId: prRun } = await deps.tasks.start("openPr", [input], `openPr:${p.turn.id}`).catch((error: unknown) => Promise.reject(new OpenPrNotStarted("could not start openPr", { cause: error })));
       await crash("after-pr-start");
-      await recordTurnFact(db, p, { kind: "pr_dispatched", requestSeq: step.requestSeq, runId: prRun });
+      await recordTurnFact(db, p, { kind: "pr_dispatched", requestSeq: step.requestSeq, runId: prRun, generation: 1 });
       return;
     }
+  }
+}
+
+async function reapQuietly(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId): Promise<void> {
+  try {
+    await driverHost(deps.sandboxes, sandboxId, deps.driver).reap(p.turn.id);
+  } catch (error) {
+    deps.log("could not reap the turn's driver", { turn: p.turn.id, sandboxId, error: String(error) });
   }
 }
 

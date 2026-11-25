@@ -13,12 +13,19 @@ beforeEach(() => {
 
 const app = (fetchFn = github.fetch) => gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: fetchFn });
 
-test("clone access is a read-only token for that one repo, carried in the clone URL", async () => {
+test("clone access is a read-only token for that one repo, kept out of the clone URL", async () => {
   const access = await cloneAccess(app(), repo);
 
   expect(github.minted).toEqual([{ installation: 77, repositories: ["marshal-factory-demo"], permissions: { contents: "read", metadata: "read" } }]);
-  expect(access.cloneUrl).toBe(`https://x-access-token:${access.token}@github.com/${repo}.git`);
+  expect(access.cloneUrl).toBe(`https://github.com/${repo}.git`);
   expect(access.expiresAt.getTime()).toBeGreaterThan(Date.now());
+});
+
+test("a revoked clone token reads nothing", async () => {
+  const { token } = await cloneAccess(app(), repo);
+  await app().revoke(token);
+  const read = await github.fetch(`https://api.github.com/repos/${repo}/git/ref/heads/main`, { headers: { authorization: `token ${token}` } });
+  expect(read.status).toBe(401);
 });
 
 test("the clone token can read the repo's git data but not write it", async () => {

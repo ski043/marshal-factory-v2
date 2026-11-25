@@ -1,29 +1,34 @@
 import type { SandboxId, TurnProgress } from "@factory/core";
-import { loadTurnProgress, readyBaseSnapshot, recordTurnFact } from "@factory/db";
-import type { SandboxStatus } from "@factory/sandbox";
-import type { GitHubBlock, TurnDeps, WorkspaceSource } from "./deps";
+import { loadTurnProgress, type ReadyBaseSnapshot, readyBaseSnapshot, recordTurnFact, retireBaseSnapshot } from "@factory/db";
+import type { SandboxInfo, SandboxStatus } from "@factory/sandbox";
+import { randomBytes } from "node:crypto";
+import { classify, Refused } from "../failure";
+import type { CloneCredential, GitHubBlock, TurnDeps, WorkspaceSource } from "./deps";
 
 const q = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
 
 const ALIVE: SandboxStatus[] = ["creating", "running", "suspending", "suspended", "resuming"];
 const IDLE_TIMEOUT_SECONDS = 900;
+/** Render's default workspace maximum (30 days). A snapshot-born sandbox would otherwise inherit the builder's short timeout, and later turns of the attempt reuse it after long waits. */
+export const JOB_SANDBOX_TIMEOUT_SECONDS = 30 * 24 * 3600;
+/** How many ready rows one attach tries, newest first, retiring each Render no longer has, before it ends with no snapshot. */
+const READY_SNAPSHOTS_TRIED = 3;
 
 export type Attach = { kind: "attached"; sandboxId: SandboxId } | { kind: "no_snapshot" };
 
 export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: string): Promise<Attach> {
-  const base = await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId);
+  let base = await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId);
   if (!base) return { kind: "no_snapshot" };
   let [sandbox] = await deps.sandboxes.listFirstPage({ name, status: ALIVE });
   let created = false;
   if (!sandbox) {
-    sandbox = await deps.sandboxes.create({
-      name,
-      groupId: deps.groupId,
-      source: { kind: "snapshot", snapshotId: base.snapshotId },
-      networkPolicy: deps.networkPolicy,
-      env: deps.sandboxEnv,
-      idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS,
-    });
+    let made = await createFrom(deps, base, name);
+    for (let tried = 1; made.kind === "snapshot_gone"; tried++) {
+      base = tried < READY_SNAPSHOTS_TRIED ? await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId) : null;
+      if (!base) return { kind: "no_snapshot" };
+      made = await createFrom(deps, base, name);
+    }
+    sandbox = made.sandbox;
     created = true;
     deps.log("sandbox created", { name, sandboxId: sandbox.id });
     await deps.crash("after-create");
@@ -40,32 +45,35 @@ export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: strin
   return { kind: "attached", sandboxId: sandbox.id };
 }
 
-const STALE_LOCK_MINUTES = 1;
+async function createFrom(deps: TurnDeps, base: ReadyBaseSnapshot, name: string): Promise<{ kind: "created"; sandbox: SandboxInfo } | { kind: "snapshot_gone" }> {
+  try {
+    const sandbox = await deps.sandboxes.create({
+      name,
+      groupId: deps.groupId,
+      source: { kind: "snapshot", snapshotId: base.snapshotId },
+      networkPolicy: deps.networkPolicy,
+      env: deps.sandboxEnv,
+      idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS,
+      timeoutSeconds: JOB_SANDBOX_TIMEOUT_SECONDS,
+    });
+    return { kind: "created", sandbox };
+  } catch (error) {
+    if (classify(error).kind === "transient") throw error;
+    const found = await deps.sandboxes.getSnapshot(deps.groupId, base.snapshotId);
+    if (found?.status === "available") throw error;
+    if (found?.status === "creating") throw new Error(`ready base snapshot ${base.id} points at ${base.snapshotId}, which Render reports still creating: ${String(error)}`);
+    const retired = await retireBaseSnapshot(deps.db, base.id);
+    deps.log("the ready base snapshot is unusable on Render", { buildId: base.id, snapshotId: base.snapshotId, renderStatus: found?.status ?? "not found", retired, error: String(error) });
+    return { kind: "snapshot_gone" };
+  }
+}
 
-/**
- * Shell lines that wait for a lock directory and free it when the script exits. A zombie run and
- * its retry can prepare one checkout at once, and the command outlives a task that dies.
- */
-const holdLockDir = (lock: string) => [
-  `lock=${q(lock)}`,
-  `until mkdir "$lock" 2>/dev/null; do find "$lock" -maxdepth 0 -mmin +${STALE_LOCK_MINUTES} -exec rmdir {} \\; 2>/dev/null || true; sleep 0.2; done`,
-  `trap 'rmdir "$lock"' EXIT`,
-];
+const holdLock = (lock: string) => [`exec 9>${q(lock)}`, "flock 9"];
 
 export type Prepared = { kind: "prepared"; path: string; baseSha: string; mode: WorkspaceSource["mode"] } | { kind: "blocked"; outcome: GitHubBlock };
 
 export const TOKEN_LEFT_EXIT = 3;
-
-export class TokenLeft extends Error {
-  override readonly name = "TokenLeft";
-}
-
-const withoutCredentials = (cloneUrl: string) => {
-  const url = new URL(cloneUrl);
-  url.username = "";
-  url.password = "";
-  return url.toString();
-};
+export const NO_MAIN_EXIT = 4;
 
 export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId): Promise<Prepared> {
   const { source } = deps;
@@ -78,33 +86,67 @@ export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxI
   const as = user ? `runuser -u ${q(user)} -- ` : "";
   const git = `${as}git -c user.name=factory -c user.email=factory@localhost`;
   const owned = user ? `-o ${q(user)} -g ${q(user)} ` : "";
-  const fill = access
-    ? [
-        `if [ ! -d ${dir}/.git ]; then`,
-        `  tmp=${q(`${root}/.${p.job.key}.clone`)}`,
-        `  rm -rf "$tmp"`,
-        `  install -d ${owned}"$tmp"`,
-        `  ${git} -c credential.helper= -c core.askPass= clone -q --single-branch --branch main -- ${q(access.cloneUrl)} "$tmp"`,
-        `  ${git} -C "$tmp" remote set-url origin ${q(withoutCredentials(access.cloneUrl))}`,
-        `  mv "$tmp" ${dir}`,
-        "fi",
-        ...scanForToken(access.token, root, user, dir),
-      ]
-    : [
-        `[ -d ${dir} ] || install -d ${owned}${dir}`,
-        `[ -d ${dir}/.git ] || ${git} -C ${dir} init -q -b main`,
-        `${git} -C ${dir} rev-parse -q --verify HEAD >/dev/null || ${git} -C ${dir} commit -q --allow-empty -m 'factory scratch'`,
-      ];
-  const run = await deps.sandboxes.exec(sandboxId, ["set -e", ...holdLockDir(`${root}/.${p.job.key}.prepare`), ...fill, `${git} -C ${dir} rev-parse HEAD`].join("\n"));
-  if (run.exitCode === TOKEN_LEFT_EXIT) throw new TokenLeft(`the clone token was still in the sandbox after the clone (${run.stderr.trim().slice(0, 500)}); the checkout was removed`);
-  if (run.exitCode !== 0) throw new Error(`prepare_workspace exited ${run.exitCode}: ${run.stderr.slice(-2_000)}`);
-  return { kind: "prepared", path, baseSha: run.stdout.trim().split("\n").at(-1) ?? "", mode: source.mode };
+  const secrets = `${root}/.factory-secrets`;
+  const head = (lines: string[]) => runPrepare(deps, sandboxId, ["set -e", ...holdLock(`${root}/.${p.job.key}.prepare`), ...lines, `${git} -C ${dir} rev-parse HEAD`]);
+
+  if (source.mode === "scratch") {
+    const baseSha = await head([
+      `[ -d ${dir} ] || install -d ${owned}${dir}`,
+      `[ -d ${dir}/.git ] || ${git} -C ${dir} init -q -b main`,
+      `${git} -C ${dir} rev-parse -q --verify HEAD >/dev/null || ${git} -C ${dir} commit -q --allow-empty -m 'factory scratch'`,
+    ]);
+    return { kind: "prepared", path, baseSha, mode: source.mode };
+  }
+  const checkout = await deps.sandboxes.exec(sandboxId, `install -d -m 0700 ${q(secrets)} && test -d ${dir}/.git`);
+  if (checkout.exitCode === 0) return { kind: "prepared", path, baseSha: await head([]), mode: source.mode };
+
+  const credential = await source.mint(p.job.repo);
+  try {
+    const tokenFile = `${secrets}/${p.job.key}.${randomBytes(6).toString("hex")}`;
+    await deps.sandboxes.writeFile(sandboxId, tokenFile, credential.token);
+    const tmp = q(`${root}/.${p.job.key}.clone`);
+    const baseSha = await head([
+      `token=$(cat ${q(tokenFile)}); rm -f ${q(tokenFile)}`,
+      `if [ ! -d ${dir}/.git ]; then`,
+      `  rm -rf ${tmp}`,
+      `  install -d ${owned}${tmp}`,
+      `  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$token" | base64 | tr -d '\\n')"`,
+      `  if ! out=$(LC_ALL=C ${git} -c credential.helper= -c core.askPass= clone -q --single-branch --branch main -- ${q(credential.cloneUrl)} ${tmp} 2>&1); then`,
+      `    echo "$out" >&2`,
+      `    case "$out" in *"Remote branch main not found"*) exit ${NO_MAIN_EXIT};; esac`,
+      "    exit 1",
+      "  fi",
+      "  unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0",
+      `  mv ${tmp} ${dir}`,
+      "fi",
+      ...scanForToken(root, user, dir),
+    ]);
+    return { kind: "prepared", path, baseSha, mode: source.mode };
+  } finally {
+    await revoke(deps, credential);
+  }
 }
 
-function scanForToken(token: string, root: string, user: string | null, dir: string): string[] {
+async function runPrepare(deps: TurnDeps, sandboxId: SandboxId, lines: string[]): Promise<string> {
+  const run = await deps.sandboxes.exec(sandboxId, lines.join("\n"));
+  const stderr = run.stderr.trim().slice(-2_000);
+  if (run.exitCode === TOKEN_LEFT_EXIT) throw new Refused(`the clone token was still in the sandbox after the clone (${stderr.slice(0, 500)}); the checkout was removed`);
+  if (run.exitCode === NO_MAIN_EXIT) throw new Refused(`the repo has no main branch to clone: ${stderr}`);
+  if (run.exitCode !== 0) throw new Error(`prepare_workspace exited ${run.exitCode}: ${stderr}`);
+  return run.stdout.trim().split("\n").at(-1) ?? "";
+}
+
+async function revoke(deps: TurnDeps, credential: CloneCredential): Promise<void> {
+  try {
+    await credential.revoke();
+  } catch (error) {
+    deps.log("could not revoke the clone token; it expires within the hour", { error: String(error) });
+  }
+}
+
+function scanForToken(root: string, user: string | null, dir: string): string[] {
   const placesGitCanKeepIt = [q(root), "/etc/gitconfig", "/root/.gitconfig", "/root/.git-credentials", "/root/.config/git"];
   return [
-    `token=${q(token)}`,
     `home=${user ? `$(getent passwd ${q(user)} | cut -d: -f6)` : ""}`,
     `left=$(grep -rlsF -e "$token" ${placesGitCanKeepIt.join(" ")} \${home:+"$home"} 2>/dev/null || true)`,
     `if [ -n "$left" ]; then rm -rf ${dir}; echo "$left" | head -5 >&2; exit ${TOKEN_LEFT_EXIT}; fi`,

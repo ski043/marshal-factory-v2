@@ -28,14 +28,14 @@ describeDb("TurnIngester on Postgres", () => {
 
   const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo: RepoFullName.parse("acme/web"), claimedBy: "test" });
 
-  function ingester(c: Claimed, { after = 0, crash = noCrash, db = pg.db }: { after?: number; crash?: CrashHook; db?: Db } = {}) {
+  function ingester(c: Claimed, { after = 0, crash = noCrash, db = pg.db, batchLines = 50 }: { after?: number; crash?: CrashHook; db?: Db; batchLines?: number } = {}) {
     const aborts: number[] = [];
     const sink = new TurnIngester({
       db,
       ctx: { job: c.job, jobKey: jobKeyOf(c.job), attempt: c.attempt, turn: c.turn },
       after,
       crash,
-      batchLines: 50,
+      batchLines,
       batchMs: 10,
       abort: () => aborts.push(1),
     });
@@ -152,5 +152,22 @@ describeDb("TurnIngester on Postgres", () => {
     expect(slow.sink.stop).toBeNull();
     const [job] = await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, c.job));
     expect(job?.stage).toBe("verifying");
+  });
+
+  test("two live generations ingesting one turn at different heads at once both commit, with each line stored once", async () => {
+    for (let trial = 0; trial < 20; trial++) {
+      const c = await claim();
+      const lines = Array.from({ length: 40 }, (_, i) => raw(i + 1, i % 10 === 0 ? report(i % 20 === 0 ? "implementing" : "verifying") : message(`line ${i + 1}`)));
+      const behind = ingester(c, { after: 0, batchLines: 2 });
+      const ahead = ingester(c, { after: 0, batchLines: 3 });
+      for (const line of lines.slice(0, 5)) ahead.sink.push(line);
+      await ahead.sink.flush();
+      for (const line of lines) behind.sink.push(line);
+      for (const line of lines.slice(5)) ahead.sink.push(line);
+      await Promise.all([behind.sink.flush(), ahead.sink.flush()]);
+      expect([behind.sink.stop, ahead.sink.stop], `trial ${trial}`).toEqual([null, null]);
+      expect(await turnHead(pg.db, c.turn)).toBe(40);
+      expect((await readStream(pg.db, `turn:${c.turn}`)).map((e) => e.streamVersion)).toEqual(lines.map((_, i) => i + 1));
+    }
   });
 });

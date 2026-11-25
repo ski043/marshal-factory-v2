@@ -117,16 +117,18 @@ function useFollowBottom(newest: string) {
   }, [newest]);
 }
 
-export function JobLive({ job, initial, resumable }: { job: string; initial: JobView; resumable: boolean }) {
+export function JobLive({ job, initial }: { job: string; initial: JobView }) {
   const { view, status, lastInitialKey, loadOlder } = useJobFeed(job, initial);
-  const [offerResume, setOfferResume] = useState(resumable);
+  const [offerResume, setOfferResume] = useState(false);
   const turn = latestTurn(view);
   const live = turn && !isTerminalTurn(turn.state) ? turn.id : null;
   useFollowBottom(view.items.at(-1)?.key ?? "");
 
   useEffect(() => {
     if (!live) return setOfferResume(false);
-    const timer = setInterval(() => canResume(live).then(setOfferResume, () => {}), RESUME_CHECK_MS);
+    const check = () => canResume(live).then(setOfferResume, () => {});
+    void check();
+    const timer = setInterval(check, RESUME_CHECK_MS);
     return () => clearInterval(timer);
   }, [live]);
 

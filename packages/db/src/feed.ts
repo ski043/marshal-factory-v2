@@ -1,8 +1,14 @@
 import { formatCursor, JOB_START, type JobCursor, type JobId, type TurnId } from "@factory/core";
 import { specFor, type StoredEvent, type StreamKind } from "@factory/events";
+import { z } from "zod";
 import type { Queryable } from "./pool";
 import { type LogEvent, readJob } from "./read";
 import { parseStream } from "./streams";
+
+export interface UnreadableEvent {
+  type: "feed.unreadable";
+  payload: { type: string; stream: string; reason: string };
+}
 
 export interface FeedEvent {
   cursor: string;
@@ -10,7 +16,7 @@ export interface FeedEvent {
   stream: StreamKind;
   turn: TurnId | null;
   streamVersion: number;
-  event: StoredEvent;
+  event: StoredEvent | UnreadableEvent;
 }
 
 export interface FeedPage {
@@ -19,10 +25,19 @@ export interface FeedPage {
   cursor: JobCursor;
 }
 
-export function feedEventOf(row: LogEvent): FeedEvent {
+const REASON_MAX = 300;
+
+function readEvent(row: LogEvent): StoredEvent | UnreadableEvent {
+  const unreadable = (reason: string): UnreadableEvent => ({ type: "feed.unreadable", payload: { type: row.type, stream: row.stream, reason: reason.slice(0, REASON_MAX) } });
   const spec = specFor(row.type);
-  if (!spec) throw new Error(`${row.type} at ${row.stream}#${row.streamVersion} has no spec in this build`);
-  const event = { type: spec.type, payload: spec.payload.parse(row.payload) } as StoredEvent;
+  if (!spec) return unreadable("its type has no spec in this build");
+  const parsed = spec.payload.safeParse(row.payload);
+  if (!parsed.success) return unreadable(`its payload fails the schema: ${z.prettifyError(parsed.error)}`);
+  return { type: spec.type, payload: parsed.data } as StoredEvent;
+}
+
+export function feedEventOf(row: LogEvent): FeedEvent {
+  const event = readEvent(row);
   const key = parseStream(row.stream);
   const named = (event.payload as { turn_id?: TurnId }).turn_id;
   return {

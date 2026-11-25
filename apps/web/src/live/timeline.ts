@@ -216,6 +216,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return;
     case "line.rejected":
       return notice("warn", `A ${event.payload.type} line was rejected (${event.payload.reason}): ${event.payload.detail}`);
+    case "feed.unreadable":
+      return notice("warn", `A stored ${event.payload.type} event (${event.payload.stream}#${feed.streamVersion}) could not be read: ${event.payload.reason}`);
     case "attempt.started":
     case "delivery.recorded":
     case "sandbox.reserved":

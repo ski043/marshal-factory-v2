@@ -41,7 +41,7 @@ export type TurnFact =
   | { kind: "workspace_prepared"; path: string; baseSha: string; mode: "scratch" | "clone" }
   | { kind: "turn_started"; runId: string; sandboxId: SandboxId; deadline: Date }
   | { kind: "turn_ended"; outcome: TurnOutcome; lastSeq: number; costUsd: number | null }
-  | { kind: "pr_dispatched"; requestSeq: number | null; runId: string };
+  | { kind: "pr_dispatched"; requestSeq: number | null; runId: string; generation: number };
 
 export class UnknownTurn extends Error {
   override readonly name = "UnknownTurn";
@@ -167,7 +167,14 @@ function factEvent(p: TurnProgress, fact: TurnFact): NewEvent {
     case "turn_ended":
       return { type: turnEnded, source, payload: { turn_id, outcome: fact.outcome, last_seq: fact.lastSeq, cost_usd: fact.costUsd }, idempotencyKey: `turn-ended:${turn_id}` };
     case "pr_dispatched":
-      return { type: prDispatched, source, payload: { turn_id, request_seq: fact.requestSeq, run_id: fact.runId }, idempotencyKey: `pr-dispatched:${turn_id}` };
+      return fact.generation === 1
+        ? { type: prDispatched, source, payload: { turn_id, request_seq: fact.requestSeq, run_id: fact.runId }, idempotencyKey: `pr-dispatched:${turn_id}` }
+        : {
+            type: prDispatched,
+            source,
+            payload: { turn_id, request_seq: fact.requestSeq, run_id: fact.runId, generation: fact.generation },
+            idempotencyKey: `pr-dispatched:${turn_id}:${fact.generation}`,
+          };
   }
 }
 
@@ -177,9 +184,8 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
     return await db.transaction(async (tx) => {
       const [row] = await insertEvents(tx, stream, [factEvent(p, fact)], { expectedVersion: p.attemptVersion });
       if (!row?.inserted) return "already";
-      if (fact.kind === "turn_ended" && OUTCOMES[fact.outcome].failsJob) {
-        await moveStage(tx, p.job.id, { stage: "failed", at: row.createdAt, eventId: factoryEventId("turn_failed", p.turn.id), branch: attemptBranch(p.job.key, p.attempt) });
-      }
+      const failsJobWith = fact.kind === "turn_ended" ? OUTCOMES[fact.outcome].failsJobWith : null;
+      if (failsJobWith) await moveStage(tx, p.job.id, { stage: "failed", at: row.createdAt, eventId: factoryEventId(failsJobWith, p.turn.id), branch: attemptBranch(p.job.key, p.attempt) });
       return "recorded";
     });
   } catch (error) {

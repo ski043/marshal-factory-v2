@@ -75,7 +75,7 @@ export interface FollowOptions {
 export interface DriverHost {
   install(): Promise<void>;
   putInput(turn: TurnId, input: TurnInputFields): Promise<void>;
-  /** Idempotent: one driver per turn, ever. */
+  /** Idempotent: one driver per turn, ever. Only the driver's own answer is a result; a failed exec throws. */
   start(turn: TurnId): Promise<HostStart>;
   /** Calls `onLine` for each complete line after seq `after`, in order. */
   follow(turn: TurnId, after: number, onLine: (line: string) => void, opts?: FollowOptions): Promise<FollowEnd>;
@@ -163,7 +163,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
         return await lastJsonLine(`${opts.record ? "FACTORY_ACP_RECORD=1 " : ""}${await invoke("start", turn)}`, StartResultSchema);
       } catch (error) {
         if (isGone(error)) return { kind: "gone" };
-        return { kind: "start_failed", detail: String((error as Error).message).slice(0, 4_000) };
+        throw error;
       }
     },
 

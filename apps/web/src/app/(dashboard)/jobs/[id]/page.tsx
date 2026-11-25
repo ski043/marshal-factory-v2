@@ -1,26 +1,13 @@
-import { isTerminalTurn, JobId } from "@factory/core";
-import { revivalDecision } from "@factory/db";
+import { JobId } from "@factory/core";
 import { ArrowLeftIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { loadJobView } from "../../../../live/job-view";
-import { latestTurn, type JobView } from "../../../../live/timeline";
 import { requireOwner } from "../../../../owner";
-import { db, tasks } from "../../../../services";
+import { db } from "../../../../services";
 import { JobLive } from "./job-live";
 
 export const dynamic = "force-dynamic";
-
-async function resumable(view: JobView): Promise<boolean> {
-  const turn = latestTurn(view);
-  if (!turn || isTerminalTurn(turn.state)) return false;
-  try {
-    return (await revivalDecision(db().db, await tasks(), turn.id)).kind === "dispatch";
-  } catch (error) {
-    console.error(JSON.stringify({ level: "warn", component: "web", msg: "could not ask Render for the run's status", error: String(error) }));
-    return false;
-  }
-}
 
 export default async function JobPage({ params }: { params: Promise<{ id: string }> }) {
   await requireOwner();
@@ -34,7 +21,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         <ArrowLeftIcon className="size-3.5" />
         Jobs
       </Link>
-      <JobLive job={job.data} initial={view} resumable={await resumable(view)} />
+      <JobLive job={job.data} initial={view} />
     </main>
   );
 }

@@ -10,12 +10,11 @@ export type StreamEnd =
   | { kind: "lost" }
   | { kind: "not_started"; detail: string }
   | { kind: "protocol_mismatch"; detail: string }
-  | { kind: "protocol_error"; error: LineProtocolError | "gap" }
+  | { kind: "protocol_error"; error: LineProtocolError | "gap" | "finish_refused" }
   | { kind: "sandbox_gone" }
   | { kind: "hard_deadline" };
 
 const MIN_SEGMENT_MS = 1_000;
-/** host.start reports a dropped exec as start_failed too, and a running driver must not end its turn on one blip. */
 const START_ATTEMPTS = 5;
 
 export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<TurnStep, { kind: "follow" }>): Promise<StreamEnd> {
@@ -58,7 +57,11 @@ export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<
   });
   for (let dropped = 0; ; ) {
     const now = deps.clock().getTime();
-    if (now >= step.deadline.getTime()) await host.control(turn, { type: "stop", control_id: DEADLINE_CONTROL_ID, reason: "deadline" });
+    if (now >= step.deadline.getTime()) {
+      await host.control(turn, { type: "stop", control_id: DEADLINE_CONTROL_ID, reason: "deadline" }).catch((error: unknown) => {
+        deps.log("could not upload the deadline stop; following on to the hard deadline", { turn, error: String(error) });
+      });
+    }
     const until = now < step.deadline.getTime() ? step.deadline.getTime() : hard;
     const controller = new AbortController() as unknown as { abort(): void; signal: AbortSignal };
     segment = controller;
@@ -85,10 +88,11 @@ export async function streamTurn(deps: TurnDeps, p: TurnProgress, step: Extract<
         dropped = 0;
         continue;
       case "finished":
+        return { kind: "protocol_error", error: "finish_refused" };
       case "dropped":
         if (now >= hard) return { kind: "hard_deadline" };
         dropped++;
-        deps.log("follow segment dropped", { turn, after: ingester.committed, end: end.kind, error: end.kind === "dropped" ? String(end.error) : null, dropped });
+        deps.log("follow segment dropped", { turn, after: ingester.committed, error: String(end.error), dropped });
         await sleep(deps.timings.reattachDelayMs(dropped));
     }
   }

@@ -11,8 +11,36 @@ export interface TaskStarter {
 
 export type Revive = { kind: "done" } | { kind: "alive" } | { kind: "dispatch"; generation: number };
 
-export function decideRevive(turn: { state: TurnState; lastDispatch: { generation: number; runId: string } | null }, run: RunStatus | null): Revive {
-  if (isTerminalTurn(turn.state)) return { kind: "done" };
-  if (turn.lastDispatch && (run === "pending" || run === "running" || run === "unknown")) return { kind: "alive" };
-  return { kind: "dispatch", generation: (turn.lastDispatch?.generation ?? 0) + 1 };
+export type LastDispatch = { generation: number; runId: string } | null;
+
+function revive(done: boolean, last: LastDispatch, run: RunStatus | null, taken = 0): Revive {
+  if (done) return { kind: "done" };
+  if (last && (run === "pending" || run === "running" || run === "unknown")) return { kind: "alive" };
+  return { kind: "dispatch", generation: Math.max(last?.generation ?? 0, taken) + 1 };
 }
+
+export const decideRevive = (turn: { state: TurnState; lastDispatch: LastDispatch }, run: RunStatus | null): Revive => revive(isTerminalTurn(turn.state), turn.lastDispatch, run);
+
+/** Generation 1 is runTurn's key, which may hold a run it started but never recorded, so a revival starts at 2. */
+export const decidePrRevive = (pr: { opened: boolean; lastDispatch: LastDispatch }, run: RunStatus | null): Revive => revive(pr.opened, pr.lastDispatch, run, 1);
+
+export interface RetryPolicy {
+  maxRetries: number;
+  waitDurationMs: number;
+  backoffScaling: number;
+}
+
+export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800 } as const satisfies Record<TaskName, number>;
+
+export const RETRY = {
+  runTurn: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 },
+  openPr: { maxRetries: 4, waitDurationMs: 10_000, backoffScaling: 2 },
+} as const satisfies Record<TaskName, RetryPolicy>;
+
+export interface TaskAttempt {
+  runId: string;
+  last: boolean;
+}
+
+/** `n` counts from 1; Render runs a task 1 + maxRetries times. */
+export const taskAttempt = (task: TaskName, runId: string, n: number): TaskAttempt => ({ runId, last: n > RETRY[task].maxRetries });

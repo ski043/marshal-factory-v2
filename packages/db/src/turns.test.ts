@@ -130,7 +130,7 @@ describeDb("turn storage on Postgres", () => {
       { kind: "workspace_prepared", path: "/workspace/x", baseSha: "a".repeat(40), mode: "scratch" },
       { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date("2026-11-24T15:00:00Z") },
       { kind: "turn_ended", outcome: "failed_lost", lastSeq: 0, costUsd: null },
-      { kind: "pr_dispatched", requestSeq: null, runId: "trn-2" },
+      { kind: "pr_dispatched", requestSeq: null, runId: "trn-2", generation: 1 },
     ];
 
     test("each fact twice is recorded once, and the failing end moves the job to failed once", async () => {
@@ -148,6 +148,15 @@ describeDb("turn storage on Postgres", () => {
         ["job.claimed", undefined],
         ["job.stage_changed", factoryEventId("turn_failed", c.turn)],
       ]);
+      expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage).toBe("failed");
+    });
+
+    test("a cancelled end moves the job to failed with cause stop, so a stopped job never shows a working stage", async () => {
+      const c = await claim();
+      for (const fact of [...facts.slice(0, 4), { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null } as const]) {
+        expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact), fact.kind).toBe("recorded");
+      }
+      expect((await readStream(pg.db, jobStream(c.job))).map((e) => (e.payload as { move_id?: string }).move_id)).toEqual([undefined, factoryEventId("stop", c.turn)]);
       expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage).toBe("failed");
     });
 

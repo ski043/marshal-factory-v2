@@ -1,5 +1,5 @@
 import { SandboxGroupId, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { createDatabase, markBaseSnapshotReady, readyBaseSnapshot, recordBuilderSandbox, reserveBaseSnapshotBuild, reviveTurn } from "@factory/db";
+import { createDatabase, lockBaseSnapshotBuilds, markBaseSnapshotReady, readyBaseSnapshot, recordBuilderSandbox, reviveTurn, beginTaskAttempt } from "@factory/db";
 import { loadDriverBundle } from "@factory/driver/host";
 import { baseProvision, renderTasks, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { FAKE_ACP_AGENT, LocalSandboxApi } from "@factory/testing";
@@ -26,7 +26,9 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
   try {
     const hash = baseProvision().hash;
     if (!(await readyBaseSnapshot(database.db, hash, GROUP))) {
-      const build = await reserveBaseSnapshotBuild(database.db, hash);
+      const lock = await lockBaseSnapshotBuilds(database, hash, GROUP);
+      const { id: build } = await lock.reserve();
+      await lock.release();
       await recordBuilderSandbox(database.db, build, { id: SandboxId.parse("sbx-localbuilder"), groupId: GROUP });
       await markBaseSnapshotReady(database.db, build, SnapshotId.parse("snp-local"));
     }
@@ -46,6 +48,7 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "scratch" },
       crash: noCrash,
+      keepSandbox: true,
       clock: () => new Date(),
       timings: TURN_TIMINGS,
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "turn", msg, ...fields })),
@@ -56,7 +59,7 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
   }
 }
 
-task({ name: "runTurn", plan: "starter" }, (ctx, turnId: string) => withLocalDeps((deps) => runTurn(deps, TurnId.parse(turnId), ctx.metadata.taskRunId ?? "local")));
+task({ name: "runTurn", plan: "starter" }, (ctx, turnId: string) => withLocalDeps(async (deps) => runTurn(deps, TurnId.parse(turnId), await beginTaskAttempt(deps.db, "runTurn", ctx.metadata.taskRunId))));
 
 task({ name: "reviveTurn", plan: "starter" }, (_ctx, turnId: string) => withLocalDeps((deps) => reviveTurn(deps.db, deps.tasks, TurnId.parse(turnId))));
 
