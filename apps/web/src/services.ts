@@ -1,15 +1,17 @@
-import { RepoFullName, type TaskStarter } from "@factory/core";
+import { RepoFullName, type TaskStarter, usdToNanoUsd } from "@factory/core";
 import { createDatabase, type Database, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { localWorkflowsRequested, renderTasks, workflowSlug } from "@factory/sandbox";
+import { randomUUID } from "node:crypto";
 import type pg from "pg";
 import { createHub, type JobHub } from "./live/hub";
+import { LLM_LIMITS, type LlmProxyDeps } from "./llm/proxy";
 
 /** Below checkHealth's outer deadline, so the driver retires a stalled connection before the probe gives up on it. */
 export const DRIVER_TIMEOUT_MS = 1_500;
 
 let database: Database | undefined;
 
-function env(name: "DATABASE_URL" | "RENDER_API_KEY" | "FACTORY_DEMO_REPO"): string {
+function env(name: "DATABASE_URL" | "RENDER_API_KEY" | "FACTORY_DEMO_REPO" | "ANTHROPIC_API_KEY"): string {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is not set`);
   return value;
@@ -47,3 +49,26 @@ export const sealingKey = (): SealingKeys => sealingKeysFrom(process.env);
 const PING: pg.QueryConfig & { query_timeout: number } = { text: "select 1", query_timeout: DRIVER_TIMEOUT_MS };
 
 export const pingDatabase = (pool: pg.Pool) => pool.query(PING);
+
+/** The per-turn spend cap when `FACTORY_TURN_SPEND_CAP_USD` is unset. */
+export const DEFAULT_TURN_SPEND_CAP_USD = 30;
+
+let llm: LlmProxyDeps | undefined;
+
+export function llmProxyDeps(): LlmProxyDeps {
+  const cap = Number(process.env.FACTORY_TURN_SPEND_CAP_USD ?? DEFAULT_TURN_SPEND_CAP_USD);
+  if (!(cap > 0)) throw new Error("FACTORY_TURN_SPEND_CAP_USD must be a positive number of dollars");
+  llm ??= {
+    db: db().db,
+    key: sealingKey(),
+    anthropicKey: env("ANTHROPIC_API_KEY"),
+    upstream: "https://api.anthropic.com",
+    fetch,
+    capNanoUsd: usdToNanoUsd(cap),
+    limits: LLM_LIMITS,
+    clock: () => new Date(),
+    newId: randomUUID,
+    log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "llm", msg, ...fields })),
+  };
+  return llm;
+}

@@ -5,6 +5,8 @@ import type { Db } from "./pool";
 import { llmCalls, type LlmCallEnd, turns } from "./schema";
 import type { SealingKey } from "./sealed";
 
+export type { LlmCallEnd } from "./schema";
+
 const VERSION = "sft1";
 
 const macKey = (key: SealingKey) => Buffer.from(hkdfSync("sha256", key, Buffer.alloc(0), "factory/llm-turn-token/v1", 32));

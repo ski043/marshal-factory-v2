@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { denied, isPublicPath } from "./proxy";
+import { config, denied, isPublicPath } from "./proxy";
 import { contentSecurityPolicy } from "./security";
 
 test.each(["/sign-in", "/sign-in/error", "/api/auth/callback/github", "/api/health"])("lets %p through without a session", (path) => {
@@ -37,4 +37,10 @@ test("the page policy runs only nonced scripts, cannot be framed, and posts form
     "connect-src": "'self'",
   });
   expect(contentSecurityPolicy("abc123", true)).toContain("'unsafe-eval'");
+});
+
+test("the gate runs on every path but the model proxy, which authenticates by turn token", () => {
+  const gated = (path: string) => config.matcher.some((pattern) => new RegExp(`^${pattern}$`).test(path));
+  expect(["/", "/jobs", "/api/jobs/x/stream", "/api/llmx", "/api/llm"].filter(gated)).toEqual(["/", "/jobs", "/api/jobs/x/stream", "/api/llmx", "/api/llm"]);
+  expect(["/api/llm/v1/messages", "/api/llm/api/hello"].filter(gated)).toEqual([]);
 });
