@@ -22,13 +22,12 @@ export const LLM_LIMITS: LlmLimits = {
   maxInFlightBodyBytes: 64 * 1024 * 1024,
 };
 
-/** What this process holds for calls not yet settled: open calls per turn, and the request body bytes they buffer. */
 export interface OpenCalls {
   perTurn: Map<TurnId, number>;
-  bodyBytes: number;
+  bufferedBodyBytes: number;
 }
 
-export const noOpenCalls = (): OpenCalls => ({ perTurn: new Map(), bodyBytes: 0 });
+export const noOpenCalls = (): OpenCalls => ({ perTurn: new Map(), bufferedBodyBytes: 0 });
 
 export interface LlmProxyDeps {
   db: Db;
@@ -148,7 +147,7 @@ export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<R
     const serverTool = tools.find((tool) => !isClientTool(tool));
     if (serverTool !== undefined) return anthropicError(400, "invalid_request_error", `only client tools with an input_schema are allowed, not ${JSON.stringify(serverTool).slice(0, 200)}`);
     const media = mediaOf(fields);
-    if (typeof media === "string") return anthropicError(400, "invalid_request_error", `only inline content is allowed, not the source type ${media.slice(0, 200)}`);
+    if ("fetchedSource" in media) return anthropicError(400, "invalid_request_error", `only inline content is allowed, not the source type ${media.fetchedSource.slice(0, 200)}`);
 
     const maxTokens = fields.max_tokens ?? 0;
     if (typeof maxTokens !== "number" || !Number.isSafeInteger(maxTokens) || maxTokens < 0 || maxTokens > MAX_OUTPUT_TOKENS)
@@ -186,18 +185,18 @@ function openSlot(open: OpenCalls, turn: TurnId, limits: LlmLimits): Slot | null
   const slot = {
     refusedBytes: false,
     hold: (bytes: number) => {
-      if (open.bodyBytes + bytes > limits.maxInFlightBodyBytes) {
+      if (open.bufferedBodyBytes + bytes > limits.maxInFlightBodyBytes) {
         slot.refusedBytes = true;
         return false;
       }
-      open.bodyBytes += bytes;
+      open.bufferedBodyBytes += bytes;
       held += bytes;
       return true;
     },
     release: () => {
       if (released) return;
       released = true;
-      open.bodyBytes -= held;
+      open.bufferedBodyBytes -= held;
       const left = (open.perTurn.get(turn) ?? 1) - 1;
       if (left > 0) open.perTurn.set(turn, left);
       else open.perTurn.delete(turn);
@@ -206,11 +205,7 @@ function openSlot(open: OpenCalls, turn: TurnId, limits: LlmLimits): Slot | null
   return slot;
 }
 
-/**
- * Counts the base64 images and documents in the system prompt and the messages, nested tool results and documents
- * included, or returns the first source type Anthropic would have to fetch.
- */
-function mediaOf(fields: Record<string, unknown>): { images: number; documents: number } | string {
+function mediaOf(fields: Record<string, unknown>): { images: number; documents: number } | { fetchedSource: string } {
   const media = { images: 0, documents: 0 };
   const pending: unknown[] = [fields.system];
   if (Array.isArray(fields.messages)) for (const message of fields.messages) pending.push(isRecord(message) ? message.content : undefined);
@@ -224,7 +219,7 @@ function mediaOf(fields: Record<string, unknown>): { images: number; documents: 
     pending.push(value.content);
     const source = value.source;
     if (!isRecord(source)) continue;
-    if (!INLINE_SOURCES.has(source.type)) return JSON.stringify(source.type) ?? "undefined";
+    if (!INLINE_SOURCES.has(source.type)) return { fetchedSource: JSON.stringify(source.type) ?? "undefined" };
     pending.push(source.content);
     if (source.type === "base64") media[value.type === "image" ? "images" : "documents"] += 1;
   }

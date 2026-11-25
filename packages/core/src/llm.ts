@@ -39,7 +39,7 @@ const WEB_SEARCH_NANO_USD = 10_000_000;
 const FAST_MULTIPLIER = 2;
 const CACHE_WRITE_5M = 1.25;
 const CACHE_WRITE_1H = 2;
-const RESERVE_BYTES_PER_TOKEN = 3;
+const ESTIMATED_TEXT_BYTES_PER_TOKEN = 3;
 /** The most an image costs after Anthropic's resize: 3.75 MP at 750 px per token, above the 4784 documented for the high-res models. */
 const IMAGE_TOKENS = 5_000;
 
@@ -126,15 +126,9 @@ export interface LlmCallShape {
   documents: number;
 }
 
-/**
- * What the proxy holds against the turn's cap while a call runs: the prompt as input written to the 1 h cache plus
- * `max_tokens` of output, at the model's dearest rate. Text counts 3 bytes per token, an image its post-resize maximum,
- * and a document the whole context window (up to 600 pages of at least an image each), all capped at the context window.
- * Only the text estimate can fall short, for text denser than 3 bytes per token.
- */
 export function llmReserveNanoUsd(model: LlmModel, call: LlmCallShape): number {
   const price: ModelPrice = ALLOWED_LLM_PRICES[model];
-  const prompt = Math.ceil(call.bodyBytes / RESERVE_BYTES_PER_TOKEN) + call.images * IMAGE_TOKENS + call.documents * price.contextTokens;
+  const prompt = Math.ceil(call.bodyBytes / ESTIMATED_TEXT_BYTES_PER_TOKEN) + call.images * IMAGE_TOKENS + call.documents * price.contextTokens;
   const usage = { ...NO_LLM_USAGE, cacheWrite1h: Math.min(prompt, price.contextTokens), output: call.maxTokens, fast: call.fast };
   return Math.max(...[price.standard, ...(price.longPrompt ? [price.longPrompt.rate] : [])].map((rate) => tokensNanoUsd(rate, usage)));
 }
