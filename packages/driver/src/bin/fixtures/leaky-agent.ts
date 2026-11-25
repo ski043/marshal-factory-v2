@@ -10,7 +10,8 @@ const send = (id: unknown, result: unknown) => process.stdout.write(`${JSON.stri
 
 async function startToolInOwnGroup(pidFile: string) {
   writeFileSync(pidFile, "");
-  spawn("bash", ["-c", `set -m; sleep 300 & echo "{\\"runner\\":$$,\\"tool\\":$!}" > '${pidFile}'; wait`], { stdio: "ignore" });
+  const record = `{\\"runner\\":$$,\\"tool\\":$!,\\"runnerGroup\\":$(ps -o pgid= -p $$ | tr -d ' '),\\"toolGroup\\":$(ps -o pgid= -p $! | tr -d ' ')}`;
+  spawn("bash", ["-c", `set -m; sleep 300 & echo "${record}" > '${pidFile}'; wait`], { stdio: "ignore" });
   while (readFileSync(pidFile, "utf8") === "") await sleep(10);
 }
 

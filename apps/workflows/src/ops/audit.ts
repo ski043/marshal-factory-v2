@@ -54,7 +54,8 @@ export async function auditTurn(deps: { db: Db; sandboxes: SandboxClient; driver
   if (expected && outcome === "done") check(jobRow?.stage === expected.stage, `the job's stage is ${jobRow?.stage}, the last applied ${expected.by} ${expected.stage}`);
   check(turnRow?.state === turnStateOf(p.turn.life) && turnRow?.lastSeq === rows.length, "the turns projection matches the facts");
 
-  const ps = await deps.sandboxes.exec(p.sandbox.sandboxId, "ps -o pid,stat,args --no-headers -u runner 2>/dev/null || true");
+  // The driver runs the agent as FACTORY_AGENT_USER when set, else as runner; empty means no separate user, so nothing to tell apart.
+  const ps = await deps.sandboxes.exec(p.sandbox.sandboxId, 'u="${FACTORY_AGENT_USER-runner}"; [ -n "$u" ] && ps -o pid,stat,args --no-headers -u "$u" 2>/dev/null || true');
   const runnerProcesses = ps.stdout.split("\n").filter(Boolean);
   if (outcome) check(runnerProcesses.length === 0, `${runnerProcesses.length} agent-user processes outlive the ended turn`);
 

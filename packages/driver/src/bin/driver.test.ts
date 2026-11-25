@@ -136,10 +136,9 @@ describe("the end of a turn", () => {
     const started = StartResult.parse(JSON.parse((await runDriverCommand(root, ["start", turn], env)).stdout));
     if (started.kind !== "started") throw new Error(`start: ${started.kind}`);
     await waitFor(() => existsSync(pidFile) && Bun.file(pidFile).size > 0);
-    const { runner, tool } = JSON.parse(readFileSync(pidFile, "utf8")) as { runner: number; tool: number };
-    const groupOf = (pid: number) => Number(Bun.spawnSync(["ps", "-o", "pgid=", "-p", String(pid)], { stdout: "pipe" }).stdout.toString().trim());
-    expect(groupOf(tool)).toBe(tool);
-    expect(groupOf(runner)).toBe(AgentPid.parse(JSON.parse(readFileSync(paths.agentPid, "utf8"))).pgid);
+    const { runner, tool, runnerGroup, toolGroup } = JSON.parse(readFileSync(pidFile, "utf8")) as { runner: number; tool: number; runnerGroup: number; toolGroup: number };
+    expect(toolGroup, "the tool runs in its own process group").toBe(tool);
+    expect(runnerGroup, "the runner stays in the agent's group").toBe(AgentPid.parse(JSON.parse(readFileSync(paths.agentPid, "utf8"))).pgid);
     return { paths, driver: started.pid, runner, tool };
   }
 
