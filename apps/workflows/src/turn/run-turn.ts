@@ -1,5 +1,5 @@
-import { nextTurnStep, OUTCOMES, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, turnCost, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
-import { loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
+import { nextTurnStep, OUTCOMES, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
+import { closeLlmAccess, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
 import { driverHost, type TurnInputFields, turnInputIssue } from "@factory/driver/host";
 import { classify, type Failure } from "../failure";
 import type { OpenPrInput } from "../pr/open-pr";
@@ -81,13 +81,14 @@ async function releaseSandbox(deps: TurnDeps, p: TurnProgress): Promise<void> {
   }
 }
 
-const inputOf = (p: TurnProgress, cwd: string): TurnInputFields => ({
+const inputOf = (p: TurnProgress, cwd: string, llm: TurnDeps["llm"]): TurnInputFields => ({
   turn_id: p.turn.id,
   input_id: p.turn.id,
   prompt: turnPrompt(p.turn.kind, p.turn.prompt),
   resume: null,
   cwd,
   model: p.turn.model,
+  llm: { base_url: llm.baseUrl, token: llm.tokenFor(p.turn.id) },
 });
 
 const STREAM_OUTCOMES: { readonly [K in Exclude<StreamEnd["kind"], "finished">]: TurnOutcome } = {
@@ -131,7 +132,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
     case "start_turn": {
       const workspace = p.workspace;
       if (!workspace) throw new Error(`turn ${p.turn.id} is starting without a workspace`);
-      const input = inputOf(p, workspace.path);
+      const input = inputOf(p, workspace.path, deps.llm);
       const issue = turnInputIssue(input);
       if (issue) {
         deps.log("the driver would refuse this turn's input", { turn: p.turn.id, issue });
@@ -152,7 +153,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
     }
     case "end_turn":
       await crash("after-finished-ingested");
-      if ((await recordTurnFact(db, p, ended(p, step.outcome))) === "recorded") await crash("after-turn-ended");
+      if ((await recordTurnFact(db, p, await ended(deps, p, step.outcome))) === "recorded") await crash("after-turn-ended");
       return;
     case "dispatch_pr": {
       const input: OpenPrInput = { job: p.job.id, attempt: p.attempt, turn_id: p.turn.id, request_seq: step.requestSeq };
@@ -172,11 +173,16 @@ async function reapQuietly(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId
   }
 }
 
-const ended = (p: TurnProgress, outcome: TurnOutcome) =>
-  ({ kind: "turn_ended", outcome, lastSeq: p.turn.ingestedSeq, costUsd: turnCost(p.turn.priorSessionCostUsd, p.turn.sessionCostUsd) }) as const;
+const ended = async (deps: TurnDeps, p: TurnProgress, outcome: TurnOutcome) =>
+  ({
+    kind: "turn_ended",
+    outcome,
+    lastSeq: p.turn.ingestedSeq,
+    costUsd: p.turn.life.phase === "pending" ? null : await closeLlmAccess(deps.db, p.turn.id, { settleMs: deps.llm.openCallWaitMs }),
+  }) as const;
 
 async function endTurnUnlessDecided(deps: TurnDeps, turn: TurnId, outcome: TurnOutcome): Promise<void> {
   const fresh = await loadTurnProgress(deps.db, turn);
   if (fresh.turn.life.phase === "ended" || fresh.turn.finished) return;
-  await recordTurnFact(deps.db, fresh, ended(fresh, outcome));
+  await recordTurnFact(deps.db, fresh, await ended(deps, fresh, outcome));
 }

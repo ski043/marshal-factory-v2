@@ -30,4 +30,5 @@ async function gate(request: NextRequest, pass: () => NextResponse): Promise<Res
   return check.kind === "owner" ? pass() : denied(request.nextUrl, check);
 }
 
-export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico).*)"] };
+/** `/api/llm` is the sandbox's model proxy: it authenticates by turn token, and the gate must not buffer its bodies. */
+export const config = { matcher: ["/((?!_next/static|_next/image|favicon.ico|api/llm/).*)"] };

@@ -41,7 +41,6 @@ const progress = (key: string): TurnProgress => ({
     ingestedSeq: 0,
     finished: null,
     sessionCostUsd: null,
-    priorSessionCostUsd: null,
     prRequestSeq: null,
     prDispatched: false,
   },

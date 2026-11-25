@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canTurnTransition, isTerminalTurn, OUTCOMES, outcomeOf, StopReason, TURN_STATES, TurnOutcome, turnCost, type TurnState } from "./turns";
+import { canTurnTransition, isTerminalTurn, OUTCOMES, outcomeOf, StopReason, TURN_STATES, TurnOutcome, type TurnState } from "./turns";
 
 const allowed: [TurnState, TurnState][] = [
   ["pending", "running"],
@@ -48,17 +48,5 @@ describe("turn outcomes", () => {
     expect(outcomeOf({ stop: "stopped", stoppedBy: "job_stopped" })).toBe("cancelled");
     expect(outcomeOf({ stop: "end_turn", stoppedBy: null })).toBe("done");
     expect(outcomeOf({ stop: "agent_exited", stoppedBy: null })).toBe("failed_agent");
-  });
-});
-
-describe("turnCost", () => {
-  test.each([
-    [null, 0.0012, 0.0012],
-    [0.000918, 0.001216, 0.000298],
-    [0.002, 0.001, 0.001],
-    [0.001, null, null],
-    [null, null, null],
-  ])("prior %p, final %p costs %p", (prior, final, expected) => {
-    expect(turnCost(prior, final)).toBe(expected);
   });
 });

@@ -1,7 +1,7 @@
 import { RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { append, type Claimed, claimJob, createDatabase, type Database, loadTurnProgress, readyBaseSnapshot, lockBaseSnapshotBuilds, markBaseSnapshotReady, readStream, recordBuilderSandbox, revivePr, schema, turnHead, turnIdOf } from "@factory/db";
+import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, readyBaseSnapshot, lockBaseSnapshotBuilds, markBaseSnapshotReady, readStream, recordBuilderSandbox, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
+import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
 import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { describeDb, FAKE_ACP_AGENT, freshDatabase, GitHttpRepo, LocalSandboxApi, type TestDatabase } from "@factory/testing";
@@ -19,6 +19,7 @@ const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
 const GROUP = SandboxGroupId.parse("sbg-local000000000000000");
 const TIMEOUT = 60_000;
+const LLM_KEY = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "k".repeat(32) });
 
 const run = (runId: string, last = false): TaskAttempt => ({ runId, last });
 
@@ -97,6 +98,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         FACTORY_AGENT_USER: "",
         FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
       },
+      llm: { baseUrl: "https://factory.test/api/llm", tokenFor: (turn) => llmTurnToken(LLM_KEY, turn), openCallWaitMs: 0 },
       driver: { bundle, root: `${api.root}/factory` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "scratch" },
@@ -171,6 +173,71 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         "attempt 7 turn.ended",
         "attempt 8 pr.dispatched",
       ]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "the agent gets this turn's proxy token, and turn.ended carries the proxy's measured cost, not the agent's",
+    async () => {
+      const crash: CrashHook = async (at) => {
+        if (at !== "after-finished-ingested" || (await pg.db.select().from(schema.llmCalls).where(eq(schema.llmCalls.turnId, s.claimed.turn))).length) return;
+        const call = { id: randomUUID(), turn: s.claimed.turn, endpoint: "messages", model: "claude-opus-5-5", reserveNanoUsd: 10, capNanoUsd: 30e9, now: new Date() } as const;
+        expect(await admitLlmCall(pg.db, call)).toEqual({ kind: "admitted" });
+        await settleLlmCall(pg.db, call.id, { usage: null, costNanoUsd: 2_500_000, end: "complete", upstreamStatus: 200, now: new Date() });
+      };
+      const s = await scenario({ crash });
+      expect((await runTurn(s.deps, s.claimed.turn, run("trn-llm"))).outcome).toBe("done");
+      const input = TurnInput.parse(JSON.parse(readFileSync(turnPaths(`${api.root}/factory`, s.claimed.turn).input, "utf8")));
+      expect(input.llm).toEqual({ base_url: "https://factory.test/api/llm", token: llmTurnToken(LLM_KEY, s.claimed.turn) });
+      const ended = (await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt))).find((e) => e.type === "turn.ended");
+      const agentReported = (await pg.db.select().from(schema.turns).where(eq(schema.turns.id, s.claimed.turn)))[0]?.sessionCostUsd;
+      expect(agentReported).not.toBe(0.0025);
+      expect(ended?.payload).toMatchObject({ cost_usd: 0.0025 });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a call that arrives after turn.ended's cost is summed but before it commits is refused, so the cost holds every admitted call",
+    async () => {
+      const llmCall = (turn: TurnId) => ({ id: randomUUID(), turn, endpoint: "messages", model: "claude-opus-5-5", reserveNanoUsd: 10, capNanoUsd: 30e9, now: new Date() }) as const;
+      const blockedOnTurns = async () => {
+        for (;;) {
+          const { rows } = await pg.pool.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);
+          if (rows[0]?.n) return;
+          await Bun.sleep(10);
+        }
+      };
+      let late: Promise<Awaited<ReturnType<typeof admitLlmCall>>> | undefined;
+      const crash: CrashHook = async (at) => {
+        if (at !== "after-finished-ingested" || late) return;
+        const early = llmCall(s.claimed.turn);
+        expect(await admitLlmCall(pg.db, early)).toEqual({ kind: "admitted" });
+        await settleLlmCall(pg.db, early.id, { usage: null, costNanoUsd: 2_500_000, end: "complete", upstreamStatus: 200, now: new Date() });
+        const holder = await pg.pool.connect();
+        await holder.query("begin");
+        await holder.query("lock table turns in share mode");
+        late = (async () => {
+          try {
+            await blockedOnTurns();
+            const call = llmCall(s.claimed.turn);
+            const admission = await admitLlmCall(pg.db, call);
+            if (admission.kind === "admitted") await settleLlmCall(pg.db, call.id, { usage: null, costNanoUsd: 1_000_000, end: "complete", upstreamStatus: 200, now: new Date() });
+            return admission;
+          } finally {
+            await holder.query("commit");
+            holder.release();
+          }
+        })();
+      };
+      const s = await scenario({ crash });
+      expect((await runTurn(s.deps, s.claimed.turn, run("trn-llm-late"))).outcome).toBe("done");
+      expect(await late, "a call after the cost was summed").toEqual({ kind: "refused", reason: "not_running" });
+      const ended = (await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt))).find((e) => e.type === "turn.ended");
+      const [ledger] = await pg.pool.query<{ nano: string }>(`select sum(cost_nano_usd)::text as nano from llm_calls where turn_id = $1`, [s.claimed.turn]).then((r) => r.rows);
+      expect(ended?.payload).toMatchObject({ cost_usd: 0.0025 });
+      expect(ledger?.nano, "turn.ended's cost is the whole ledger").toBe("2500000");
     },
     TIMEOUT,
   );

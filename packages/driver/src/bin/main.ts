@@ -9,6 +9,7 @@ import {
   FOLLOW_EXIT,
   type ReapResult,
   rootOfBundle,
+  secretValuesOf,
   START_WAIT_MS,
   type StartResult,
   TurnInput,
@@ -97,7 +98,7 @@ async function run(paths: TurnPaths): Promise<void> {
   await runDriver({
     paths,
     input: { ...input, cwd: workspaceOf(input) },
-    log: LogWriter.open(paths.log, new Secrets(process.env)),
+    log: LogWriter.open(paths.log, new Secrets(process.env, secretValuesOf(input))),
     profile,
     reportMcp: `${dirname(driverPath)}/report-mcp.mjs`,
     user: agentUser(profile),

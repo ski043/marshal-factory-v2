@@ -53,10 +53,8 @@ export interface BranchHeads {
   record: (sha: string) => Promise<void>;
 }
 
-export interface Secret {
-  name: string;
-  value: string;
-}
+/** A value the factory holds, or the shape of a family of them, such as every turn's model token. */
+export type Secret = { name: string; value: string } | { name: string; pattern: RegExp };
 
 export interface PushInput {
   repo: RepoFullName;
@@ -87,16 +85,28 @@ export function refusalOf(changes: ChangeSet, text: readonly string[], secrets: 
 
 function secretsIn(changes: ChangeSet, text: readonly string[], secrets: readonly Secret[]): string[] {
   const leaks: string[] = [];
-  for (const { name, value } of secrets) {
-    if (value.length < SECRET_MIN) throw new Error(`secret ${name} is shorter than ${SECRET_MIN} characters, too short to scan for`);
-    const bytes = Buffer.from(value);
+  for (const secret of secrets) {
+    const find = finder(secret);
+    const tag = `<${secret.name}>`;
     const where = [
-      ...(text.some((t) => t.includes(value)) ? ["the PR title or body"] : []),
-      ...changes.files.filter((file) => file.path.includes(value) || (!("deleted" in file) && Buffer.from(file.contentBase64, "base64").includes(bytes))).map((file) => file.path.replaceAll(value, `<${name}>`)),
+      ...(text.some(find.inText) ? ["the PR title or body"] : []),
+      ...changes.files.filter((file) => find.inText(file.path) || (!("deleted" in file) && find.inBytes(Buffer.from(file.contentBase64, "base64")))).map((file) => find.redact(file.path, tag)),
     ];
-    if (where.length > 0) leaks.push(`${name} appears in ${where.join(", ")}`);
+    if (where.length > 0) leaks.push(`${secret.name} appears in ${where.join(", ")}`);
   }
   return leaks;
+}
+
+function finder(secret: Secret) {
+  if ("pattern" in secret) {
+    const one = new RegExp(secret.pattern.source, secret.pattern.flags.replace("g", ""));
+    const every = new RegExp(secret.pattern.source, `${one.flags}g`);
+    return { inText: (t: string) => one.test(t), inBytes: (b: Buffer) => one.test(b.toString("latin1")), redact: (t: string, tag: string) => t.replace(every, tag) };
+  }
+  const { name, value } = secret;
+  if (value.length < SECRET_MIN) throw new Error(`secret ${name} is shorter than ${SECRET_MIN} characters, too short to scan for`);
+  const bytes = Buffer.from(value);
+  return { inText: (t: string) => t.includes(value), inBytes: (b: Buffer) => b.includes(bytes), redact: (t: string, tag: string) => t.replaceAll(value, tag) };
 }
 
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });

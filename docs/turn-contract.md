@@ -131,7 +131,7 @@ report_stage({ stage: "implementing", summary: "Adding the price formatter" })
 packages/core/src/
   ids.ts            + TurnId (moved from db/streams.ts; db imports it from core)
   stages.ts         export REPORTED_STAGES (today's private REPORTED); + cause "turn_failed" (working stages → failed)
-  turns.ts          + StopReason, TurnOutcome, OUTCOMES, outcomeOf(), turnCost(), TurnProgress, TurnStep, nextTurnStep()
+  turns.ts          + StopReason, TurnOutcome, OUTCOMES, outcomeOf(), TurnProgress, TurnStep, nextTurnStep()
   dispatch.ts       NEW  TaskStarter port, RunStatus, decideRevive()
   prompts.ts        NEW  turnPrompt(kind, task): the factory preamble (report_stage, request_pr)
 packages/events/    NEW. Pure: zod + @factory/core only (same lint boundary as core). Imported by driver, db, workflows, web.
@@ -244,7 +244,7 @@ export const toolFinished   = defineEvent("turn", "tool.finished", 1, z.strictOb
 export const permissionDecided = defineEvent("turn", "permission.decided", 1, z.strictObject({ call_id: id, title: z.string().max(TITLE_MAX), decision: z.enum(["allow", "deny"]), reason: z.string().max(TITLE_MAX) }));
 export const stageReported  = defineEvent("turn", "stage.reported", 1, StageReport);
 export const prRequested    = defineEvent("turn", "pr.requested", 1, PrRequest);
-/** The session's cumulative cost after a usage_update that carried one, written only when it changed. Raw fact; turnCost() derives the turn's number. */
+/** The session's cumulative cost after a usage_update that carried one, written only when it changed. Raw fact, advisory: the turn's trusted cost is the model proxy's ledger (`turn.ended.cost_usd`). */
 export const agentUsage     = defineEvent("turn", "agent.usage", 1, z.strictObject({ session_cost_usd: z.number().nonnegative(), context_used: count, context_size: count }));
 export const controlReceived = defineEvent("turn", "control.received", 1, z.strictObject({ control_id: id, control: z.enum(["stop", "cancel", "steer"]) }));
 export const driverNotice   = defineEvent("turn", "driver.notice", 1, z.strictObject({ level: z.enum(["info", "warn", "error"]), code: id, message: z.string().max(SUMMARY_MAX) }));
@@ -320,8 +320,6 @@ export const OUTCOMES = {
 } as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJobWith: "turn_failed" | "stop" | null } };
 /** end_turn → done; cancelled → cancelled; stopped → stopped_by "deadline" ? stopped_deadline : cancelled; the rest → failed_agent. */
 export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null }): TurnOutcome;
-/** Null when no cost was ever reported. A session cost that went down counts as the whole final value. */
-export function turnCost(prior: number | null, final: number | null): number | null;
 ```
 
 ### 2. The log line format and the follow protocol
@@ -414,7 +412,7 @@ exec (held, by host.follow)  node driver.js follow <t> --after <s> --max-ms 6000
 ```
 
 - **One driver incarnation per turn, ever.** `owner.json` is never removed. Two concurrent `start` calls, from a zombie task and its retry, can both spawn `run`, but exactly one wins the link. A lost driver is never restarted. Its turn ends `failed_lost`, and a later turn can resume the session.
-- **The agent runs as `runner`, under limits.** The driver spawns it through `prlimit --nproc --fsize --nofile` (values in `bin/limits.ts`) with Node's `spawn` `uid` and `gid` options and an explicit env: `HOME=/home/runner`, `PATH`, `IS_SANDBOX=1`, `ANTHROPIC_API_KEY` (from the sandbox env), and `ANTHROPIC_MODEL` (from `input.model`, when set). The driver, its log and `/opt/factory` are root-owned, so the agent can read its log but can't forge or truncate it, and it can't signal the driver (§9). The report MCP server is the agent's child, so it also runs as `runner`. That is why it reaches the driver over a socket instead of writing the log. The driver ends a turn with `stop: "error"` and a `limit_reached` notice that names the cap when the agent sends more than 50 reports, its tasks near the nproc limit, or the log passes its line or byte cap. The log writer replaces every secret value the driver holds in each event, then redacts credential-shaped text in tool input and output.
+- **The agent runs as `runner`, under limits.** The driver spawns it through `prlimit --nproc --fsize --nofile` (values in `bin/limits.ts`) with Node's `spawn` `uid` and `gid` options and an explicit env: `HOME=/home/runner`, `PATH`, `IS_SANDBOX=1`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` (from `input.llm`: the factory's model proxy and this turn's token, architecture §8), and `ANTHROPIC_MODEL` (from `input.model`, when set). It never copies a key from its own env. The driver, its log and `/opt/factory` are root-owned, so the agent can read its log but can't forge or truncate it, and it can't signal the driver (§9). The report MCP server is the agent's child, so it also runs as `runner`. That is why it reaches the driver over a socket instead of writing the log. The driver ends a turn with `stop: "error"` and a `limit_reached` notice that names the cap when the agent sends more than 50 reports, its tasks near the nproc limit, or the log passes its line or byte cap. The log writer replaces every secret value the driver holds in each event, then redacts credential-shaped text in tool input and output.
 - **Node, not Bun.** S3 proved the ACP SDK and spawning on Node 24, and the snapshot has it. Both SDKs are bundled into the bundles, so nothing couples to the snapshot's `node_modules` versions. `claude-agent-acp` is the snapshot's global binary (0.110.1).
 
 **`TurnInput`** (`protocol.ts`; the host uploads it; it is derived only from facts, so a retry uploads the same bytes):
@@ -428,6 +426,7 @@ export const TurnInput = z.strictObject({
   resume: z.strictObject({ session_id: z.string().max(ID_MAX) }).nullable(),  // from the DB (attempts.session_id), never the sandbox. null in Phase 1
   cwd: z.string().regex(/^\/workspace\/[\w.-]+$/),
   model: z.string().max(100).nullable(),
+  llm: z.strictObject({ base_url: z.url(), token: /* LLM_TOKEN_PATTERN: sft1.<turn>.<mac> */ z.string() }),  // derived from the turn id, so a retry uploads the same bytes
 });
 export const ControlMessage = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("stop"), control_id: z.string().max(100), reason: z.enum(["deadline", "job_stopped"]) }),  // Phase 1
@@ -562,7 +561,6 @@ export type TurnProgress = {
     ingestedSeq: number;                        // turnHead(turn)
     finished: { stop: StopReason; stoppedBy: string | null } | null;   // the ingested driver.finished
     sessionCostUsd: number | null;              // last agent.usage of this turn
-    priorSessionCostUsd: number | null;         // last ended turn on the same session (null in Phase 1)
     outcome: TurnOutcome | null;
     prRequestSeq: number | null;                // last pr.requested of this turn (title and body for the PR; not a gate)
     prDispatched: boolean;
@@ -622,7 +620,7 @@ export async function loadTurnProgress(db: Queryable, turn: TurnId): Promise<Tur
 | Step | Fact before the side effect | Side effect | Fact after | Why a retry or a zombie is safe |
 |---|---|---|---|---|
 | `reserve_sandbox` | `sandbox.reserved { name }`, key `sandbox-reserved:<job>#<a>` | none | | fenced, keyed |
-| `attach_sandbox` | (reserved) | `listFirstPage({ name, status: [creating, running, suspending, suspended, resuming] })`. Adopt the first, or `create({ name, source: { kind: "snapshot", snapshotId }, networkPolicy: JOB_EGRESS, env })`. Then `waitUntilRunning` | `sandbox.attached { sandbox_id, snapshot_id }`, key `sandbox-attached:<job>#<a>` | A crash after create is found by name. If a zombie and a retry both create, the fence picks one winner, and the loser reloads, sees the winner's id, and **terminates its own** |
+| `attach_sandbox` | (reserved) | `listFirstPage({ name, status: [creating, running, suspending, suspended, resuming] })`. Adopt the first, or `create({ name, source: { kind: "snapshot", snapshotId }, networkPolicy: jobEgress(llmBaseUrl), env })`. Then `waitUntilRunning` | `sandbox.attached { sandbox_id, snapshot_id }`, key `sandbox-attached:<job>#<a>` | A crash after create is found by name. If a zombie and a retry both create, the fence picks one winner, and the loser reloads, sees the winner's id, and **terminates its own** |
 | `prepare_workspace` | (attached) | the workspace (scratch or clone, below); the host installs its bundle before its first driver command | `workspace.prepared { path, base_sha, mode }`, key `workspace-prepared:<job>#<a>` | An existing `.git` with a resolvable `HEAD` is reused. The driver hasn't started yet, so `HEAD` is still the base |
 | `start_turn` | (prepared) | `host.putInput(turn, inputOf(p))`, same bytes every time | `turn.started { run_id, sandbox_id, deadline = now + TURN_DEADLINE }`, key `turn-started:<turn>` | the upload converges, and the fact is fenced |
 | `follow` | `turn.started` | `host.start` (idempotent), then follow segments. The driver starts here | per line: `turn:<t>` rows and stage effects, in the same transaction | the stream head is the cursor, and the claim is `link(2)` |
@@ -636,8 +634,8 @@ The other facts come *before* their side effects. For example, the sandbox name 
 **Job sandbox spec.**
 
 - `source`: the newest ready `base_snapshots` row for `baseProvision().hash`. If there is none, the turn ends `failed_start` with the notice "no base snapshot; run buildBaseSnapshot".
-- `networkPolicy` is an allow-list: `api.anthropic.com`, `registry.npmjs.org`, `github.com`, `codeload.github.com`.
-- `env`: `{ ANTHROPIC_API_KEY }`.
+- `networkPolicy` is an allow-list: the model proxy's host (from `FACTORY_PUBLIC_URL`), `registry.npmjs.org`, `github.com`, `codeload.github.com`.
+- `env`: none. The job sandbox gets no env, and `SandboxClient.create` leaves an empty `env` out of the request. No model key enters the sandbox (architecture §8).
 - `idleTimeoutSeconds` 900; `timeoutSeconds` 30 days (`JOB_SANDBOX_TIMEOUT_SECONDS`), the most Render allows by default (`invalid_timeout_seconds` above the workspace maximum, 2592000). Later turns of the same attempt reuse the sandbox after waits at `waiting` or `pr` of any length, and a sandbox that expires takes its workspace and any unlanded `factory/` commits with it. Without an explicit value, a sandbox created from the base snapshot inherits the builder sandbox's timeout. A turn whose outcome ends the job (`OUTCOMES[o].failsJobWith`) terminates its sandbox when runTurn returns, unless the run keeps it (`keepSandbox`, which `smokeTurn` sets so `auditTurn` can read it). A turn with a PR result keeps its sandbox for the attempt's later turns until the timeout.
 - `sandboxNameOf(job, attempt)` is `fx-` plus 24 base32 characters of `sha256(job#attempt)`.
 
@@ -1053,7 +1051,7 @@ Each unit is one PR. Each ends in a check against the real platform, not a proxy
 
 **Files.**
 
-- `packages/core`: `ids.ts` (`TurnId` moved), `turns.ts` (`StopReason`, `TurnOutcome`, `OUTCOMES`, `outcomeOf`, `turnCost`), `stages.ts` (`REPORTED_STAGES` exported, `turn_failed` added), and `prompts.ts`.
+- `packages/core`: `ids.ts` (`TurnId` moved), `turns.ts` (`StopReason`, `TurnOutcome`, `OUTCOMES`, `outcomeOf`), `stages.ts` (`REPORTED_STAGES` exported, `turn_failed` added), and `prompts.ts`.
 - `packages/events/*`, all new: `define`, `limits`, `agent`, `factory` (the four moved specs only), `registry`, `line`, `index`, plus tests.
 - `packages/db`: delete `catalog.ts`; migrate `store.ts`, `projections.ts` and their tests to `@factory/events`; `streams.ts` imports `TurnId` from core.
 - `packages/driver/*`, all new: `protocol.ts`, `host.ts`, `bin/{main,claim,follow,log,core,shell,acp,claude,report-socket}.ts`, `report-mcp/main.ts`, `scripts/{build,live-turn}.ts`, plus tests.
@@ -1071,9 +1069,9 @@ Each unit is one PR. Each ends in a check against the real platform, not a proxy
 - §3 in full.
 - `DriverHost`: `install`, `putInput`, `start`, `follow`, `control`, `reap`. `changes` is a stub until step 7.
 
-**Live check.** Run `bun packages/driver/scripts/live-turn.ts --snapshot snp-… [--record]` from a laptop with `RENDER_API_KEY` and `ANTHROPIC_API_KEY`. The snapshot id comes from the `buildBaseSnapshot` run output. The script:
+**Live check.** Run `bun packages/driver/scripts/live-turn.ts --snapshot snp-… [--record]` from a laptop with `RENDER_API_KEY`, `FACTORY_LLM_URL` and `FACTORY_LLM_TOKEN` (a model proxy and a token it admits; since S1 the script no longer puts a key in the sandbox). The snapshot id comes from the `buildBaseSnapshot` run output. The script:
 
-1. Creates a sandbox from the base snapshot under the allow-list `api.anthropic.com`, with `env { ANTHROPIC_API_KEY }`. It then runs `host.install()` and `putInput()` with the prompt "create hello.txt containing hi, report stage implementing, then call request_pr", in a scratch `/workspace/demo` set up by the script.
+1. Creates a sandbox from the base snapshot under an allow-list of the proxy's host, with no env. It then runs `host.install()` and `putInput()` with the prompt "create hello.txt containing hi, report stage implementing, then call request_pr", in a scratch `/workspace/demo` set up by the script.
 2. Runs `host.start` twice concurrently: exactly one reports `started` and the other `running` (this proves `link(2)` on the sandbox filesystem). A third `start` after the end reports `finished`.
 3. Runs `host.follow` from 0, aborts the client after the 3rd line, and reattaches from the last seq printed. Asserts:
    - lines are `seq` 1..N, dense, once each;
@@ -1097,7 +1095,7 @@ Each unit is one PR. Each ends in a check against the real platform, not a proxy
   - new files `turn-log.ts`, `turns.ts`, `stage.ts`, `jobs.ts`, `dispatch.ts`;
   - `projections.ts` (`attempts` and `turns`), `schema.ts` and `drizzle/0005_turns.sql`, and `pool.ts` (the idle timeout).
 - `apps/workflows/src`: `index.ts`, `services.ts`, `turn/*` and `ops/{smoke,audit}.ts`.
-- `render.yaml`: workflows env gets `ANTHROPIC_API_KEY` (`sync: false`), `FACTORY_DEMO_REPO`, and `FACTORY_CRASH_AT` (unset by default).
+- `render.yaml`: workflows env gets `ANTHROPIC_API_KEY` (`sync: false`; S1 later moved it to web, see architecture §8), `FACTORY_DEMO_REPO`, and `FACTORY_CRASH_AT` (unset by default).
 
 **Contract.** §4 in full, the kill matrix in §7, and the NOTIFY emission from §5. The NOTIFY ships here, because the store owns it.
 
@@ -1178,7 +1176,6 @@ Each test names the defect it catches. Postgres tests use `packages/testing`'s d
 | `events/registry` | every exported spec is in `EVENT_SPECS`; types are unique; `LINE_SPECS` excludes `line.rejected` and every non-turn spec | a new event missing from storage; a forged `job.stage_changed` in a line |
 | | the largest legal payload of each spec encodes under `MAX_LINE_BYTES` | the store rejecting a legal line |
 | `core/turns` | `outcomeOf` is total over `StopReason`, and every `OUTCOMES[o].state` is reachable from `running` through `canTurnTransition` | an outcome the projection would refuse |
-| | `turnCost(null, 0.0012) = 0.0012`, `(0.000918, 0.001216) = 0.000298`, `(0.002, 0.001) = 0.001` | the cumulative cost counted as the turn's cost |
 | `driver/follow` (real processes, temp dir) | A writer appends 540 lines. `follow(after = s)` for s ∈ {0, 1, 59, 539}, cut at a random byte and resumed from the last printed seq, concatenates to seq 1..540, each once | an off-by-one seek; duplicates at the cut |
 | | The writer writes 10 lines and half of an 11th, then gets `SIGKILL`: the follower prints exactly 10 and exits `lost` | printing a torn tail; hanging on a dead writer |
 | | The writer dies after line 5 with no terminal line: `lost` within 3 polls | the S1 `pgrep` hang |

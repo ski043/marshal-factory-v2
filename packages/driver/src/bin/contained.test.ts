@@ -64,7 +64,7 @@ let n = 0;
 async function runHostile(mode: string, env: string[] = []) {
   const turn = TurnId.parse(`turn_contained_${n++}`);
   const paths = turnPaths(ROOT, turn);
-  const input: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null };
+  const input: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null, llm: { base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` } };
   inContainer(`install -d -m 0755 ${paths.dir} ${paths.control} && cat > ${paths.input}`, JSON.stringify(input));
   const command = JSON.stringify(["node", `${FIXTURES}/hostile-agent.mjs`, mode]);
   const started = docker(["exec", "-e", `FACTORY_AGENT_COMMAND=${command}`, ...env.flatMap((e) => ["-e", e]), container, "node", `${BUNDLE}/driver.mjs`, "start", turn]);

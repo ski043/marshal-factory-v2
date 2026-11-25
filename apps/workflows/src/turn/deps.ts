@@ -1,4 +1,4 @@
-import type { ProvisionHash, RepoFullName, SandboxGroupId, TaskStarter, TurnOutcome } from "@factory/core";
+import type { ProvisionHash, RepoFullName, SandboxGroupId, TaskStarter, TurnId, TurnOutcome } from "@factory/core";
 import type { Db } from "@factory/db";
 import type { DriverHostOptions } from "@factory/driver/host";
 import type { NetworkPolicy, SandboxClient } from "@factory/sandbox";
@@ -32,6 +32,12 @@ export type WorkspaceSource =
   | { mode: "clone"; access: (repo: RepoFullName) => Promise<RepoAccess>; mint: (repo: RepoFullName) => Promise<CloneCredential> }
   | { mode: "scratch" };
 
+export interface LlmAccess {
+  baseUrl: string;
+  tokenFor: (turn: TurnId) => string;
+  openCallWaitMs: number;
+}
+
 export interface TurnDeps {
   db: Db;
   sandboxes: SandboxClient;
@@ -40,6 +46,7 @@ export interface TurnDeps {
   tasks: TaskStarter;
   networkPolicy: NetworkPolicy;
   sandboxEnv: Record<string, string>;
+  llm: LlmAccess;
   driver: DriverHostOptions;
   workspace: { rootInSandbox: string; user: string | null };
   source: WorkspaceSource;

@@ -14,7 +14,7 @@ import { fileURLToPath } from "node:url";
 const FIXTURES = fileURLToPath(new URL("../../../testing/fixtures/acp/", import.meta.url));
 const MCP: McpServer = { name: "factory", command: "node", args: ["/opt/factory/driver/x/report-mcp.mjs"], env: [] };
 const turn = TurnId.parse("turn_test");
-const INPUT: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "do it", resume: null, cwd: "/workspace/demo", model: null };
+const INPUT: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "do it", resume: null, cwd: "/workspace/demo", model: null, llm: { base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` } };
 
 class Harness {
   state: DriverState = initialDriverState;

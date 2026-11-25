@@ -191,7 +191,7 @@ function agentEnv(profile: HarnessProfile, input: TurnInput, user: AgentUser | n
     ...profile.env,
   };
   if (user) Object.assign(env, { USER: user.name, LOGNAME: user.name, SHELL: "/bin/bash" });
-  if (process.env.ANTHROPIC_API_KEY) env.ANTHROPIC_API_KEY = process.env.ANTHROPIC_API_KEY;
+  Object.assign(env, { ANTHROPIC_BASE_URL: input.llm.base_url, ANTHROPIC_AUTH_TOKEN: input.llm.token });
   if (input.model) env.ANTHROPIC_MODEL = input.model;
   return env;
 }

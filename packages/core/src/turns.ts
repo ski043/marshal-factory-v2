@@ -71,13 +71,6 @@ export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null
   }
 }
 
-/** A cumulative cost that went down means a new session. */
-export function turnCost(prior: number | null, final: number | null): number | null {
-  if (final === null) return null;
-  if (prior === null || final < prior) return final;
-  return Math.round((final - prior) * 1e9) / 1e9;
-}
-
 export const TURN_DEADLINE_MS = 3 * 3_600_000;
 export const HARD_DEADLINE_GRACE_MS = 2 * 60_000;
 
@@ -103,7 +96,6 @@ export interface TurnProgress {
     ingestedSeq: number;
     finished: { stop: StopReason; stoppedBy: string | null } | null;
     sessionCostUsd: number | null;
-    priorSessionCostUsd: number | null;
     prRequestSeq: number | null;
     prDispatched: boolean;
   };

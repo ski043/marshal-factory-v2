@@ -1,7 +1,7 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
 import type { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
 import { sql } from "drizzle-orm";
-import { bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core";
+import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core";
 
 /** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
@@ -196,6 +196,36 @@ export const baseSnapshots = pgTable(
     index("base_snapshots_ready").on(t.provisionHash, t.sandboxGroupId, t.finishedAt.desc()).where(sql`${t.status} = 'ready'`),
   ],
 );
+
+export const LLM_CALL_ENDS = ["complete", "upstream_status", "client_gone", "upstream_error", "timeout"] as const;
+export type LlmCallEnd = (typeof LLM_CALL_ENDS)[number];
+
+export const llmCalls = pgTable(
+  "llm_calls",
+  {
+    id: text("id").primaryKey(),
+    turnId: text("turn_id").$type<TurnId>().notNull(),
+    endpoint: text("endpoint").$type<"messages" | "count_tokens">().notNull(),
+    model: text("model").notNull(),
+    costNanoUsd: bigint("cost_nano_usd", { mode: "number" }).notNull(),
+    usage: jsonb("usage"),
+    end: text("end_reason").$type<LlmCallEnd>(),
+    upstreamStatus: integer("upstream_status"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    settledAt: timestamp("settled_at", { withTimezone: true }),
+  },
+  (t) => [
+    check("llm_calls_settled_iff_ended", sql`(${t.settledAt} is null) = (${t.end} is null)`),
+    check("llm_calls_cost_nonnegative", sql`${t.costNanoUsd} >= 0`),
+    index("llm_calls_turn").on(t.turnId),
+  ],
+);
+
+/** A turn whose model access is closed: `end_turn` writes it before it sums the ledger, and admission refuses a turn that has one. Not a projection, so `db:rebuild` keeps it. */
+export const llmClosedTurns = pgTable("llm_closed_turns", {
+  turnId: text("turn_id").$type<TurnId>().primaryKey(),
+  closedAt: timestamp("closed_at", { withTimezone: true }).notNull().defaultNow(),
+});
 
 export const authTables = { user: users, session: sessions, account: accounts, verification: verifications };
 
