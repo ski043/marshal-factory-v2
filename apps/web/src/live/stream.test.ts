@@ -5,6 +5,7 @@ import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
 import pg from "pg";
 import { createAuth } from "../auth";
 import { OCTOCAT, signIn } from "../test-sign-in";
@@ -84,6 +85,7 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
 
   const deps = (over: Partial<StreamDeps> = {}): StreamDeps => ({
     isOwner: async (headers) => (await auth().enforceOwner(headers)).kind === "owner",
+    exists: async (job) => (await db.db.select({ id: schema.jobs.id }).from(schema.jobs).where(eq(schema.jobs.id, job))).length > 0,
     read: (job, after) => readJobFeed(db.db, job, after),
     hub,
     ...over,
@@ -297,6 +299,12 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
       expect((await open(c, { after: "1-2-3" }).response).status).toBe(400);
       const job = await streamJob(new Request("http://factory.test/api/jobs/nope/stream", { headers: { cookie } }), "nope", deps());
       expect(job.status).toBe(404);
+    });
+
+    test("a well-formed id of a job that does not exist gets a 404, not a stream that polls forever", async () => {
+      const id = jobId("dashboard", randomUUID());
+      const response = await streamJob(new Request(`http://factory.test/api/jobs/${id}/stream`, { headers: { cookie } }), encodeURIComponent(id), deps());
+      expect(response.status).toBe(404);
     });
   });
 });

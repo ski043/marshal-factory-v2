@@ -5,6 +5,7 @@ import type { JobHub } from "./hub";
 
 export interface StreamDeps {
   isOwner(headers: Headers): Promise<boolean>;
+  exists(job: JobId): Promise<boolean>;
   read(job: JobId, after: JobCursor): Promise<FeedPage>;
   hub: Pick<JobHub, "onJob">;
   timing?: FeedTiming;
@@ -21,7 +22,7 @@ const decoded = (param: string) => {
 export async function streamJob(request: Request, jobParam: string, deps: StreamDeps): Promise<Response> {
   if (!(await deps.isOwner(request.headers))) return new Response("Sign in as the owner to follow this job.", { status: 401 });
   const job = JobId.safeParse(decoded(jobParam));
-  if (!job.success) return new Response("No such job.", { status: 404 });
+  if (!job.success || !(await deps.exists(job.data))) return new Response("No such job.", { status: 404 });
   const wire = request.headers.get("last-event-id") ?? new URL(request.url).searchParams.get("after");
   const after = wire === null ? JOB_START : parseCursor(wire);
   if (!after) return new Response("The cursor must look like <tx>-<seq>.", { status: 400 });
