@@ -1,4 +1,4 @@
-import { RETRY, type SandboxId, TASK_TIMEOUT_SECONDS, type TurnProgress } from "@factory/core";
+import type { SandboxId, TurnProgress } from "@factory/core";
 import { loadTurnProgress, type ReadyBaseSnapshot, readyBaseSnapshot, recordTurnFact, retireBaseSnapshot } from "@factory/db";
 import type { SandboxInfo, SandboxStatus } from "@factory/sandbox";
 import { randomBytes } from "node:crypto";
@@ -9,7 +9,8 @@ const q = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
 
 const ALIVE: SandboxStatus[] = ["creating", "running", "suspending", "suspended", "resuming"];
 const IDLE_TIMEOUT_SECONDS = 900;
-export const JOB_SANDBOX_TIMEOUT_SECONDS = TASK_TIMEOUT_SECONDS.runTurn + (1 + RETRY.openPr.maxRetries) * TASK_TIMEOUT_SECONDS.openPr;
+/** Render's default workspace maximum (30 days). A snapshot-born sandbox would otherwise inherit the builder's short timeout, and later turns of the attempt reuse it after long waits. */
+export const JOB_SANDBOX_TIMEOUT_SECONDS = 30 * 24 * 3600;
 
 export type Attach = { kind: "attached"; sandboxId: SandboxId } | { kind: "no_snapshot" };
 
