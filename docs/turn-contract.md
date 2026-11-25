@@ -414,7 +414,7 @@ exec (held, by host.follow)  node driver.js follow <t> --after <s> --max-ms 6000
 ```
 
 - **One driver incarnation per turn, ever.** `owner.json` is never removed. Two concurrent `start` calls, from a zombie task and its retry, can both spawn `run`, but exactly one wins the link. A lost driver is never restarted. Its turn ends `failed_lost`, and a later turn can resume the session.
-- **The agent runs as `runner`, under limits.** The driver spawns it through `prlimit --nproc --fsize --nofile` (values in `bin/limits.ts`) with Node's `spawn` `uid` and `gid` options and an explicit env: `HOME=/home/runner`, `PATH`, `IS_SANDBOX=1`, `ANTHROPIC_API_KEY` (from the sandbox env), and `ANTHROPIC_MODEL` (from `input.model`, when set). The driver, its log and `/opt/factory` are root-owned, so the agent can read its log but can't forge or truncate it, and it can't signal the driver (§9). The report MCP server is the agent's child, so it also runs as `runner`. That is why it reaches the driver over a socket instead of writing the log. The driver ends a turn with `stop: "error"` and a `limit_reached` notice that names the cap when the agent sends more than 50 reports, its tasks near the nproc limit, or the log passes its line or byte cap. The log writer replaces every secret value the driver holds in each event, then redacts credential-shaped text in tool input and output.
+- **The agent runs as `runner`, under limits.** The driver spawns it through `prlimit --nproc --fsize --nofile` (values in `bin/limits.ts`) with Node's `spawn` `uid` and `gid` options and an explicit env: `HOME=/home/runner`, `PATH`, `IS_SANDBOX=1`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` (from `input.llm`: the factory's model proxy and this turn's token, architecture §8), and `ANTHROPIC_MODEL` (from `input.model`, when set). It never copies a key from its own env. The driver, its log and `/opt/factory` are root-owned, so the agent can read its log but can't forge or truncate it, and it can't signal the driver (§9). The report MCP server is the agent's child, so it also runs as `runner`. That is why it reaches the driver over a socket instead of writing the log. The driver ends a turn with `stop: "error"` and a `limit_reached` notice that names the cap when the agent sends more than 50 reports, its tasks near the nproc limit, or the log passes its line or byte cap. The log writer replaces every secret value the driver holds in each event, then redacts credential-shaped text in tool input and output.
 - **Node, not Bun.** S3 proved the ACP SDK and spawning on Node 24, and the snapshot has it. Both SDKs are bundled into the bundles, so nothing couples to the snapshot's `node_modules` versions. `claude-agent-acp` is the snapshot's global binary (0.110.1).
 
 **`TurnInput`** (`protocol.ts`; the host uploads it; it is derived only from facts, so a retry uploads the same bytes):
@@ -428,6 +428,7 @@ export const TurnInput = z.strictObject({
   resume: z.strictObject({ session_id: z.string().max(ID_MAX) }).nullable(),  // from the DB (attempts.session_id), never the sandbox. null in Phase 1
   cwd: z.string().regex(/^\/workspace\/[\w.-]+$/),
   model: z.string().max(100).nullable(),
+  llm: z.strictObject({ base_url: z.url(), token: /* LLM_TOKEN_PATTERN: sft1.<turn>.<mac> */ z.string() }),  // derived from the turn id, so a retry uploads the same bytes
 });
 export const ControlMessage = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("stop"), control_id: z.string().max(100), reason: z.enum(["deadline", "job_stopped"]) }),  // Phase 1
@@ -622,7 +623,7 @@ export async function loadTurnProgress(db: Queryable, turn: TurnId): Promise<Tur
 | Step | Fact before the side effect | Side effect | Fact after | Why a retry or a zombie is safe |
 |---|---|---|---|---|
 | `reserve_sandbox` | `sandbox.reserved { name }`, key `sandbox-reserved:<job>#<a>` | none | | fenced, keyed |
-| `attach_sandbox` | (reserved) | `listFirstPage({ name, status: [creating, running, suspending, suspended, resuming] })`. Adopt the first, or `create({ name, source: { kind: "snapshot", snapshotId }, networkPolicy: JOB_EGRESS, env })`. Then `waitUntilRunning` | `sandbox.attached { sandbox_id, snapshot_id }`, key `sandbox-attached:<job>#<a>` | A crash after create is found by name. If a zombie and a retry both create, the fence picks one winner, and the loser reloads, sees the winner's id, and **terminates its own** |
+| `attach_sandbox` | (reserved) | `listFirstPage({ name, status: [creating, running, suspending, suspended, resuming] })`. Adopt the first, or `create({ name, source: { kind: "snapshot", snapshotId }, networkPolicy: jobEgress(llmBaseUrl), env })`. Then `waitUntilRunning` | `sandbox.attached { sandbox_id, snapshot_id }`, key `sandbox-attached:<job>#<a>` | A crash after create is found by name. If a zombie and a retry both create, the fence picks one winner, and the loser reloads, sees the winner's id, and **terminates its own** |
 | `prepare_workspace` | (attached) | the workspace (scratch or clone, below); the host installs its bundle before its first driver command | `workspace.prepared { path, base_sha, mode }`, key `workspace-prepared:<job>#<a>` | An existing `.git` with a resolvable `HEAD` is reused. The driver hasn't started yet, so `HEAD` is still the base |
 | `start_turn` | (prepared) | `host.putInput(turn, inputOf(p))`, same bytes every time | `turn.started { run_id, sandbox_id, deadline = now + TURN_DEADLINE }`, key `turn-started:<turn>` | the upload converges, and the fact is fenced |
 | `follow` | `turn.started` | `host.start` (idempotent), then follow segments. The driver starts here | per line: `turn:<t>` rows and stage effects, in the same transaction | the stream head is the cursor, and the claim is `link(2)` |
@@ -636,8 +637,8 @@ The other facts come *before* their side effects. For example, the sandbox name 
 **Job sandbox spec.**
 
 - `source`: the newest ready `base_snapshots` row for `baseProvision().hash`. If there is none, the turn ends `failed_start` with the notice "no base snapshot; run buildBaseSnapshot".
-- `networkPolicy` is an allow-list: `api.anthropic.com`, `registry.npmjs.org`, `github.com`, `codeload.github.com`.
-- `env`: `{ ANTHROPIC_API_KEY }`.
+- `networkPolicy` is an allow-list: the model proxy's host (from `FACTORY_PUBLIC_URL`), `registry.npmjs.org`, `github.com`, `codeload.github.com`.
+- `env`: `{}`. No model key enters the sandbox (architecture §8).
 - `idleTimeoutSeconds` 900; `timeoutSeconds` 30 days (`JOB_SANDBOX_TIMEOUT_SECONDS`), the most Render allows by default (`invalid_timeout_seconds` above the workspace maximum, 2592000). Later turns of the same attempt reuse the sandbox after waits at `waiting` or `pr` of any length, and a sandbox that expires takes its workspace and any unlanded `factory/` commits with it. Without an explicit value, a sandbox created from the base snapshot inherits the builder sandbox's timeout. A turn whose outcome ends the job (`OUTCOMES[o].failsJobWith`) terminates its sandbox when runTurn returns, unless the run keeps it (`keepSandbox`, which `smokeTurn` sets so `auditTurn` can read it). A turn with a PR result keeps its sandbox for the attempt's later turns until the timeout.
 - `sandboxNameOf(job, attempt)` is `fx-` plus 24 base32 characters of `sha256(job#attempt)`.
 
@@ -1071,9 +1072,9 @@ Each unit is one PR. Each ends in a check against the real platform, not a proxy
 - §3 in full.
 - `DriverHost`: `install`, `putInput`, `start`, `follow`, `control`, `reap`. `changes` is a stub until step 7.
 
-**Live check.** Run `bun packages/driver/scripts/live-turn.ts --snapshot snp-… [--record]` from a laptop with `RENDER_API_KEY` and `ANTHROPIC_API_KEY`. The snapshot id comes from the `buildBaseSnapshot` run output. The script:
+**Live check.** Run `bun packages/driver/scripts/live-turn.ts --snapshot snp-… [--record]` from a laptop with `RENDER_API_KEY`, `FACTORY_LLM_URL` and `FACTORY_LLM_TOKEN` (a model proxy and a token it admits; since S1 the script no longer puts a key in the sandbox). The snapshot id comes from the `buildBaseSnapshot` run output. The script:
 
-1. Creates a sandbox from the base snapshot under the allow-list `api.anthropic.com`, with `env { ANTHROPIC_API_KEY }`. It then runs `host.install()` and `putInput()` with the prompt "create hello.txt containing hi, report stage implementing, then call request_pr", in a scratch `/workspace/demo` set up by the script.
+1. Creates a sandbox from the base snapshot under an allow-list of the proxy's host, with no env. It then runs `host.install()` and `putInput()` with the prompt "create hello.txt containing hi, report stage implementing, then call request_pr", in a scratch `/workspace/demo` set up by the script.
 2. Runs `host.start` twice concurrently: exactly one reports `started` and the other `running` (this proves `link(2)` on the sandbox filesystem). A third `start` after the end reports `finished`.
 3. Runs `host.follow` from 0, aborts the client after the 3rd line, and reattaches from the last seq printed. Asserts:
    - lines are `seq` 1..N, dense, once each;
@@ -1097,7 +1098,7 @@ Each unit is one PR. Each ends in a check against the real platform, not a proxy
   - new files `turn-log.ts`, `turns.ts`, `stage.ts`, `jobs.ts`, `dispatch.ts`;
   - `projections.ts` (`attempts` and `turns`), `schema.ts` and `drizzle/0005_turns.sql`, and `pool.ts` (the idle timeout).
 - `apps/workflows/src`: `index.ts`, `services.ts`, `turn/*` and `ops/{smoke,audit}.ts`.
-- `render.yaml`: workflows env gets `ANTHROPIC_API_KEY` (`sync: false`), `FACTORY_DEMO_REPO`, and `FACTORY_CRASH_AT` (unset by default).
+- `render.yaml`: workflows env gets `ANTHROPIC_API_KEY` (`sync: false`; S1 later moved it to web, see architecture §8), `FACTORY_DEMO_REPO`, and `FACTORY_CRASH_AT` (unset by default).
 
 **Contract.** §4 in full, the kill matrix in §7, and the NOTIFY emission from §5. The NOTIFY ships here, because the store owns it.
 

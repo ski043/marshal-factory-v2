@@ -16,7 +16,7 @@ From Render's Sandboxes and Workflows docs (public beta, checked 2026-11-23):
 | Runtime and filesystem snapshots | Warm image per repo = a filesystem snapshot, restored per job |
 | Egress allowlist (≤ 100 hosts, HTTPS only when set) | Every host a harness or recipe needs must be listed |
 | Workflow tasks: up to 24 h per attempt, automatic retries, **no pause or signal primitive**. A `SIGKILL`ed attempt is retried about 4 s later; a cancelled run is not; a deploy leaves a running attempt on its old code to the end (measured, step 5) | One Workflow run per agent turn. "Waiting for a human" is the absence of a run, not a run that blocks. `reviveTurn` starts the next run generation for a turn whose run is gone |
-| Env vars in a sandbox are readable by any code in it | Only model credentials and the repo's own check secrets go in. GitHub write access and the DB never do |
+| Env vars in a sandbox are readable by any code in it | Only the repo's own check secrets go in. Model keys, GitHub write access and the DB never do. The agent reaches the model through the factory's proxy with a per-turn token (§8) |
 
 ## 2. Components
 
@@ -36,7 +36,7 @@ From Render's Sandboxes and Workflows docs (public beta, checked 2026-11-23):
 
 | Component | Render type | Responsibilities |
 |---|---|---|
-| **web** | Web Service (always on) | Dashboard UI; REST/server actions; webhook receivers (GitHub App, Linear, Slack); SSE live feed; Better Auth; triggering Workflow runs; reading the live sandbox for the Diff, Files and Command tabs |
+| **web** | Web Service (always on) | Dashboard UI; REST/server actions; webhook receivers (GitHub App, Linear, Slack); SSE live feed; Better Auth; triggering Workflow runs; reading the live sandbox for the Diff, Files and Command tabs; the model proxy at `/api/llm` (§8) |
 | **workflows** | Workflow service | Every pipeline task: onboarding, snapshot builds, agent turns, the PR loop, merges, reverts, write-backs, stops |
 | **reconcile** | Cron Job (every minute) | Polling backup for sources; watchdog; sweeping sandboxes no job owns; post-merge watch timeouts; retrying outbox entries that are due |
 | **db** | Render Postgres | All durable state (§4) |
@@ -86,6 +86,7 @@ The main tables only. Column-level detail lives in `packages/db/schema.ts`. Ids 
 | `jobs` | One per ticket (V1 shape) | `id` = `source:external_id`, `key`, `source`, `title`, `description`, `repo`, `writeback`, `source_state`, `stage`, `stage_at`, `stage_event_id`, `attempt`, `harness`, `model`, `connection_id`, `question`, `pr_url`, `pr_head`, `merge_assessment`, `merge_decision`, `takeover_by`, `takeover_at`, `stop`, `archived_at` |
 | `attempts` | One per attempt of a job | `job_id`, `n`, `branch`, `sandbox_id`, `session_id`, `previous_failure`, `note`, `started_at`, `ended_at`, `outcome` |
 | `turns` | One per agent turn | `id`, `attempt_id`, `n`, `kind` (`start`, `answer`, `steer`, `ci_fix`, `conflict`, `changes`, `nudge`, `handback`), `input` (message), `state` (`pending`, `running`, `done`, `cancelled`, `failed`), `run_id`, `generation`, `deadline`, `session_id`, `session_cost_usd`, `outcome`, `last_seq`, `cost_usd`. There is no log offset: the read cursor is the head of the `turn:<id>` stream |
+| `llm_calls` | One row per model call the proxy forwards (§8). Primary data, not a projection, so `db:rebuild` keeps it | `id`, `turn_id` (no foreign key: the rebuild truncates `turns`), `endpoint`, `model`, `cost_nano_usd` (the reserve while open, the measured cost once settled), `usage`, `end_reason`, `upstream_status`, `started_at`, `settled_at` |
 | `events` | Append-only per-job event log | `id` (deterministic), `job_id`, `turn_id`, `at`, `type`, `payload`. Unique on `id`, so duplicates are skipped |
 | `inbox_items` | What needs a human | `job_id`, `kind`, `state`, `resolved_by`, `resolved_at` |
 | `outbox` | External writes still to be done | `id` (deterministic), `target` (`github`, `linear` or `slack`), `op`, `payload`, `state`, `attempts`, `next_at`, `result` |
@@ -136,7 +137,7 @@ runTurn(turnId)                       loop: load the facts, nextTurnStep (pure, 
                      exec: driver follow <turn> --after <stream head> --max-ms 600000, in 10-minute segments
                      each line seq → turn:<id> at version seq, key turn:<id>#<seq>, batched per transaction,
                      with the stage effects of the rows inserted (stage report → moveStage → decideStage, at the row's DB time)
-  end_turn           turn.ended { outcome, last_seq, cost_usd }; a failing outcome moves the job to failed (turn_failed)
+  end_turn           turn.ended { outcome, last_seq, cost_usd = the proxy's ledger sum }; a failing outcome moves the job to failed (turn_failed)
   dispatch_pr        a done turn: startTask openPr under key openPr:<turn>, then pr.dispatched
   finished           return
 ```
@@ -205,7 +206,7 @@ Two bundles, `driver.mjs` and `report-mcp.mjs`, built by `bun run build:driver` 
 
 | Harness | ACP entrypoint | Known quirks ([spike 01](spikes/01-desk-research.md#r3-the-four-agents-over-acp)) |
 |---|---|---|
-| Claude Code | `@agentclientprotocol/claude-agent-acp` | Default mode is `auto`. Under root, `bypassPermissions` exists only with `IS_SANDBOX=1` and `set_mode` errors otherwise, so the driver sets `IS_SANDBOX=1` and switches mode after `session/new`. Cost is USD and cumulative per session, including across `session/load`. A cancelled turn reports 0 tokens in `usage`; the real counts are in `_meta.quota.model_usage`. The agent finds MCP tools via `ToolSearch`, so `report-mcp` tool descriptions must be clear. Runtime egress: `api.anthropic.com` only. pstack via `_meta.claudeCode.options.plugins` or `~/.claude` in the image |
+| Claude Code | `@agentclientprotocol/claude-agent-acp` | Default mode is `auto`. Under root, `bypassPermissions` exists only with `IS_SANDBOX=1` and `set_mode` errors otherwise, so the driver sets `IS_SANDBOX=1` and switches mode after `session/new`. Cost is USD and cumulative per session, including across `session/load`. A cancelled turn reports 0 tokens in `usage`; the real counts are in `_meta.quota.model_usage`. The agent finds MCP tools via `ToolSearch`, so `report-mcp` tool descriptions must be clear. Runtime egress: the factory's model proxy only (§8), never `api.anthropic.com`. pstack via `_meta.claudeCode.options.plugins` or `~/.claude` in the image |
 | Codex | `@agentclientprotocol/codex-acp` | `INITIAL_AGENT_MODE=agent-full-access`. Tokens only, so we compute cost |
 | Cursor | `agent acp` | Some tools always prompt, so the driver must answer `request_permission`. No usage reporting. API key auth only |
 | Grok Build | `grok agent --always-approve stdio` | Reports cost. Sessions in `~/.grok/sessions` |
@@ -240,7 +241,8 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 |---|---|---|
 | GitHub App private key | `github_app.secrets`, encrypted, written by the manifest callback and read by web (installation list) and workflows (tokens) | **No.** `prepare_workspace` clones `main` with a temporary **read-only** single-repo token and credential helpers off, points `origin` at the URL without credentials, then greps the workspace, the agent's home and the git configs for the token and fails the step (`TokenLeft`) if any trace is left, all before the agent starts. Without a stored App or an installation on the repo, the turn ends `failed_no_github_app` or `failed_github_not_installed` before a sandbox is created. The agent runs as an unprivileged user. Writes happen on the Workflow side (`openPr`) |
 | Database URL, KV URL | env (Blueprint `fromDatabase`) | **No** |
-| Provider API keys | `connections`, encrypted | Yes, as an env var or credential file for the duration of the job |
+| Anthropic API key | `ANTHROPIC_API_KEY` on the web service only | **No.** The agent gets the proxy's URL and a per-turn token in `input.json`, and the web service adds the key upstream (below) |
+| Other provider API keys | `connections`, encrypted | Today, as an env var or credential file for the duration of the job. They move behind the same kind of proxy when their harness lands |
 | Subscription logins | `connections`, encrypted credential files | Yes, written to `/factory/creds` and pointed to by the harness's config dir env var |
 | Repo check secrets | `repo_secrets`, encrypted | Yes, as env vars for checks |
 | Linear and Slack tokens | `settings`/`connections`, encrypted | **No** |
@@ -256,6 +258,16 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 
   Codex device auth is beta and must be enabled in the user's ChatGPT security settings. The dashboard says so.
 - **Cursor:** API key only (no headless login is documented).
+
+**The model proxy.** The agent never holds the Anthropic key. Each turn's `input.json` carries `llm: { base_url, token }`. The driver sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` from it, so Claude Code sends `Authorization: Bearer <token>` to `https://<web>/api/llm/...`. The route (`apps/web/src/llm/proxy.ts`) admits the call, forwards it to `api.anthropic.com` with the real key, meters the usage, and records it.
+
+1. **Where it runs: a route in the web service.** The web service is already internet-facing and already holds `DATABASE_URL` and the account-wide `RENDER_API_KEY`, which can read every service's env. A separate service holding only the key would not shrink what a web compromise exposes, and it would add a deploy, a URL and its own database credentials. The cost accepted is that a web deploy cuts streams in flight; the CLI retries connection errors and 5xx. `handleLlm` takes a web `Request` and returns a `Response` with no Next import, so moving it to its own service later is a small entry file. The owner gate's matcher skips `/api/llm/`, because the route authenticates by turn token and the gate must not buffer its bodies.
+2. **What passes.** Measured from the pinned `claude-agent-acp` 0.110.1 (Claude Code 2.1.330) against a recording fake upstream with a prefixed base URL: `HEAD <base>/api/hello` (a connectivity probe, no auth) and `POST <base>/v1/messages?beta=true`. The binary also names `/v1/messages/count_tokens`. The proxy answers the probe itself, forwards only those two POSTs, and returns 404 for every other path (files, batches, models, `cache_touch`). It reads the token from `Authorization: Bearer` or `x-api-key`, drops both, and sends the real key as `x-api-key`. It forwards only the request headers the CLI was seen to send (`anthropic-version`, `anthropic-beta`, `content-type`, `accept`, `user-agent`, `x-app`, `x-claude-code-session-id`, `x-stainless-*`), and returns only `content-type`, `request-id`, `retry-after`, `retry-after-ms` and `x-should-retry`. `anthropic-version` must be `2023-06-01`, and each `anthropic-beta` value must be one of the nine measured ones: an unknown beta is a 400, so a CLI bump fails loudly at its first call. The model must be in the price table (`LLM_PRICES` in `packages/core/src/llm.ts`), which is the model allow-list: a model the proxy can't price can't be held to a cap. Bodies with `mcp_servers` or `container` are refused, because those make Anthropic reach hosts or run code outside the sandbox's egress.
+3. **Streaming.** The response body is a pull stream with a high-water mark of 0, so the proxy reads the next upstream chunk only when the client asks for one. A client that goes away cancels the stream, which aborts the upstream request (the request's own abort signal does too). Limits: 32 MiB request body (Anthropic's own limit), 120 s to upstream response headers, 180 s idle between chunks, 60 minutes per call. Refusals use Anthropic's error JSON and statuses the CLI does not retry: 401 `authentication_error` for a bad, ended or expired token, 402 `billing_error` at the cap, 400 and 404 for what is not allowed. Upstream errors pass through with their status, so the CLI's own retry logic still applies.
+4. **Egress.** Job sandboxes allow the proxy's host (from `FACTORY_PUBLIC_URL` on the Workflow service), `registry.npmjs.org`, `github.com` and `codeload.github.com`; `api.anthropic.com` is gone. The sandbox env is empty. The policy is fixed at create, so a sandbox created before this change keeps the old policy, and the old key in its env, until it is terminated.
+5. **The credential: a derived token plus a ledger.** The token is `sft1.<turn id, base64url>.<HMAC-SHA256 of the turn id>`, under a key derived (HKDF) from `FACTORY_ENCRYPTION_KEY`, which web and workflows share. It is unguessable and bound to one turn. Nothing stores it, which is stronger than storing a hash: a database dump holds nothing to replay. Because it is a pure function of the turn, a `start_turn` retry uploads the same `input.json` bytes (turn contract §4.2), which a random token minted per attempt cannot do, and the Workflow side can recompute it for the push scan. Validity is not in the token. The proxy admits a call only while `turns.state = 'running'` and before `turns.deadline + HARD_DEADLINE_GRACE_MS`; `turn.ended` moves `turns.state` in its own append transaction, so recording it is the revocation, with no second write to forget. Spend lives in `llm_calls` (migration 0009), one row per call. Admission takes a per-turn advisory lock, sums the turn's rows, and inserts the new row at a worst-case reserve (the body as uncached input written to the 1 h cache, plus `max_tokens` of output), refusing when the sum would pass the cap (`FACTORY_TURN_SPEND_CAP_USD` on web, default $30). Parallel calls therefore can't jointly pass the cap. Settling replaces the reserve with the cost measured from the response (a JSON body's `usage`, or the stream's `message_start` and `message_delta` usage, each field's last value), once, guarded by `settled_at is null`. Prices are integer nano-dollars per token, so sums are exact. `end_turn` waits up to 15 s for calls still open, then writes the ledger sum as `turn.ended.cost_usd`, the trusted cost; a call still open counts at its reserve. `agent.usage` stays advisory.
+
+For redaction and leak scans, `secretValuesOf(input)` lists a turn input's secret values (the token), `llmTurnToken(key, turn)` recomputes a turn's token on the Workflow side, and `LLM_TOKEN_PATTERN` finds token-shaped strings.
 
 **Upgrade path:** the Sandbox SDK's `credentials` API (Render Credential Brokering, early access) injects API keys into outbound requests at the network layer, so they never enter the sandbox. It's kept out of the starter template and planned as a setting once it's generally available.
 
@@ -286,7 +298,7 @@ Agent text is checked before it reaches GitHub. The PR title must be one line, s
   - Back up `FACTORY_ENCRYPTION_KEY` (see §8).
   - Set a monthly spend limit on the Anthropic API key in the Anthropic Console, so a leaked key or a runaway job has a ceiling.
 - **What reaches the sandbox:**
-  - the model credentials
+  - a per-turn token for the factory's model proxy, useful only while that turn runs and up to its spend cap
   - the repo's check secrets
   - a read-only fetch token
   - the job manifest
@@ -295,7 +307,7 @@ Agent text is checked before it reaches GitHub. The PR title must be one line, s
   - a git bundle (via file download)
   - nothing else
 - **Egress:** an allowlist per sandbox, made of:
-  - the harness's hosts (from `packages/harness`)
+  - the factory's model proxy host (never a model provider directly)
   - package registries
   - `github.com` and `codeload.github.com`
   - extra hosts the recipe names
@@ -348,6 +360,8 @@ services:
         sync: false
       - key: FACTORY_OWNER_GITHUB_LOGIN
         sync: false
+      - key: ANTHROPIC_API_KEY     # only the model proxy reads it (§8)
+        sync: false
       - fromGroup: factory-shared
 
   - type: workflow
@@ -357,6 +371,8 @@ services:
     buildCommand: bun install --frozen-lockfile
     startCommand: bun apps/workflows/src/index.ts      # confirmed in spike 02 (S4)
     envVars:
+      - key: FACTORY_PUBLIC_URL    # web's public origin: the model proxy's base URL and egress host
+        sync: false
       - fromGroup: factory-shared
 
   - type: cron
@@ -420,4 +436,4 @@ Two API facts from that research shape the tasks:
 | R4 | Subscription login without stdin, per provider | A working flow, or a documented paste-token fallback, per provider |
 | R5 | Bun on Render web + workflow (+ cron); `@renderinc/sdk` under Bun | **Confirmed for Workflows:** `bun index.ts` starts the service and runs tasks on Bun 1.4.5 ([spike 02](spikes/02-live-results.md#s4-r5--r6-workflow-service-under-bun)). Web and Cron are still checked on first deploy |
 | R6 | Workflows: trigger, status and cancel from web; idempotency keys on trigger | **Confirmed:** an idempotency key dedupes, `DELETE /task-runs/{id}` cancels, and `startTask` from inside a task starts an independent root run |
-| R8 | Egress hosts per harness | **Claude: `api.anthropic.com` only at runtime.** Snapshot builds add npm and GitHub hosts (builder vs job policy) |
+| R8 | Egress hosts per harness | **Claude: `api.anthropic.com` only at runtime**, now reached through the factory's proxy, so job sandboxes list the proxy host instead. Snapshot builds add npm and GitHub hosts (builder vs job policy) |
