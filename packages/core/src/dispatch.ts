@@ -1,6 +1,7 @@
+import type { JobId } from "./ids";
 import { isTerminalTurn, type TurnState } from "./turns";
 
-export type TaskName = "runTurn" | "openPr";
+export type TaskName = "runTurn" | "openPr" | "advanceJob";
 export type RunStatus = "pending" | "running" | "succeeded" | "failed" | "canceled" | "unknown";
 
 export interface TaskStarter {
@@ -30,11 +31,12 @@ export interface RetryPolicy {
   backoffScaling: number;
 }
 
-export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800 } as const satisfies Record<TaskName, number>;
+export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900 } as const satisfies Record<TaskName, number>;
 
 export const RETRY = {
   runTurn: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 },
   openPr: { maxRetries: 4, waitDurationMs: 10_000, backoffScaling: 2 },
+  advanceJob: { maxRetries: 3, waitDurationMs: 5_000, backoffScaling: 2 },
 } as const satisfies Record<TaskName, RetryPolicy>;
 
 export interface TaskAttempt {
@@ -54,3 +56,8 @@ export const TASK_ATTEMPT_RETENTION_MS = Math.max(...(Object.keys(RETRY) as Task
 
 /** `n` counts from 1; Render runs a task 1 + maxRetries times. */
 export const taskAttempt = (task: TaskName, runId: string, n: number): TaskAttempt => ({ runId, last: n > RETRY[task].maxRetries });
+
+export type KickReason = { cause: "intent" | "turn" | "pr"; id: string };
+
+/** One advanceJob run per reason: Render returns the first run for a repeated key. */
+export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}:${r.cause}:${r.id}`;
