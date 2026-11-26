@@ -7,6 +7,7 @@ import { readStream } from "./read";
 import { events, turns } from "./schema";
 import { append, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
+import { wakeJob } from "./wakes";
 
 export interface TurnRequest {
   kind: TurnKind;
@@ -34,7 +35,11 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
   const facts = await readStream(tx, stream, 0, 10_000);
   const requested: { turn: TurnId; n: number; cause: string }[] = [];
   const outcomes = new Map<TurnId, TurnOutcome>();
-  const pr = new Map<TurnId, "in_flight" | "settled">();
+  const pr = new Map<TurnId, "in_flight" | "failed" | "opened">();
+  // openPr starts before its pr.dispatched is recorded, so a fast run's pr.opened can come first.
+  const inFlight = (turn: TurnId) => {
+    if (pr.get(turn) !== "opened") pr.set(turn, "in_flight");
+  };
   for (const fact of facts) {
     if (fact.type === turnRequested.type) {
       const { turn_id, n, cause = { kind: "start" } } = turnRequested.payload.parse(fact.payload);
@@ -42,10 +47,10 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
     } else if (fact.type === turnEnded.type) {
       const { turn_id, outcome } = turnEnded.payload.parse(fact.payload);
       outcomes.set(turn_id, outcome);
-    } else if (fact.type === prDispatched.type) pr.set(prDispatched.payload.parse(fact.payload).turn_id, "in_flight");
-    else if (fact.type === prPushing.type) pr.set(prPushing.payload.parse(fact.payload).turn_id, "in_flight");
-    else if (fact.type === prOpened.type) pr.set(prOpened.payload.parse(fact.payload).turn_id, "settled");
-    else if (fact.type === prFailed.type) pr.set(prFailed.payload.parse(fact.payload).turn_id, "settled");
+    } else if (fact.type === prDispatched.type) inFlight(prDispatched.payload.parse(fact.payload).turn_id);
+    else if (fact.type === prPushing.type) inFlight(prPushing.payload.parse(fact.payload).turn_id);
+    else if (fact.type === prOpened.type) pr.set(prOpened.payload.parse(fact.payload).turn_id, "opened");
+    else if (fact.type === prFailed.type) pr.set(prFailed.payload.parse(fact.payload).turn_id, "failed");
   }
 
   const key = causeKey(request.cause);
@@ -77,6 +82,7 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
       expectedVersion: at.attempt.version,
     });
     if (!row?.inserted) return { kind: "already", turn: turnRequested.payload.parse(row?.payload).turn_id };
+    await wakeJob(tx, job);
   } catch (error) {
     if (error instanceof VersionConflict && error.stream === stream) return { kind: "conflict" };
     throw error;

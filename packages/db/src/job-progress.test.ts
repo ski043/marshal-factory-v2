@@ -8,6 +8,7 @@ import { loadJobProgress, recordJobFact } from "./job-progress";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
+import { loadPrHandoff, recordPrResult } from "./pr";
 import { jobStream } from "./streams";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
@@ -64,5 +65,18 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
     expect(await recordJobFact(pg.db, fresh, { kind: "sandbox_released", sandboxId }), "the per-attempt key returns the first").toBe("already");
     expect((await readStream(pg.db, jobStream(c.job))).filter((e) => e.type === sandboxReleased.type)).toHaveLength(1);
     expect((await loadJobProgress(pg.db, c.job)).attempt.released).toBe(true);
+  });
+
+  test("a pr.dispatched recorded after its run's pr.opened leaves the turn opened", async () => {
+    const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Open", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_reserved", name: "fx-prog" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_attached", name: "fx-prog", sandboxId, snapshotId: SnapshotId.parse("snp-prog1") });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "workspace_prepared", path: "/workspace/p", baseSha: "c".repeat(40), mode: "clone" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_started", runId: "trn-t", sandboxId, deadline: new Date(Date.now() + 60_000) });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null });
+    const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    await recordPrResult(pg.db, handoff, { kind: "opened", number: 7, url: "https://github.com/acme/web/pull/7", headSha: "d".repeat(40) }, "trn-pr-1");
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
+    expect((await loadJobProgress(pg.db, c.job)).attempt.turns).toMatchObject([{ pr: "opened" }]);
   });
 });

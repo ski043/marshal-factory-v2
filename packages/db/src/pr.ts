@@ -2,7 +2,7 @@ import { type AttemptNumber, attemptBranch, factoryEventId, type JobId, PR_BODY_
 import { clip, type PrFailure, prFailed, prOpened, prPushing, prRequested, sandboxAttached, TITLE_MAX, turnRequested, workspacePrepared } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "./pool";
-import { type LogEvent, readStream, streamHead } from "./read";
+import { type LogEvent, readStream } from "./read";
 import { events, jobs } from "./schema";
 import { moveStage } from "./stage";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
@@ -151,7 +151,9 @@ export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult, set
   for (let tries = 1; ; tries++) {
     try {
       return await db.transaction(async (tx) => {
-        const [row] = await insertEvents(tx, stream, [fact], { expectedVersion: await streamHead(tx, stream) });
+        const facts = await readStream(tx, stream, 0, 10_000);
+        if (isSuperseded(facts, h.turn)) throw new Superseded(h.turn);
+        const [row] = await insertEvents(tx, stream, [fact], { expectedVersion: facts.at(-1)?.streamVersion ?? 0 });
         if (row?.inserted) await wakeJob(tx, h.job);
         const [job] = await tx.select({ stage: jobs.stage, now: sql<Date>`now()` }).from(jobs).where(eq(jobs.id, h.job));
         if (!job) throw new Error(`job ${h.job} has no row`);

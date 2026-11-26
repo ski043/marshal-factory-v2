@@ -15,7 +15,7 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
     case "revive_pr": {
       const revived = await revivePr(deps.db, deps.tasks, step.turn);
       deps.log("reactor retried the PR", { job: p.job.id, turn: step.turn, request: step.requestId, revived });
-      await deps.crash("after-revive-pr");
+      if (typeof revived === "object" && "dispatched" in revived) await deps.crash("after-revive-pr");
       return { ...reads, triedRetries: new Set([...reads.triedRetries, step.requestId]) };
     }
     case "release": {

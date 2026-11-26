@@ -65,4 +65,16 @@ describe("nextJobStep", () => {
     expect(nextJobStep(progress({ attempt: { turns: [turn({ pr: "opened", prDispatchSeq: 40 })] }, intents: retries }), fresh, after(1_000))).toEqual(settled);
     expect(nextJobStep(progress({ attempt: { turns: [turn({ pr: "failed", prDispatchSeq: 40 })] }, intents: retries }), { triedRetries: new Set(["r1"]) }, after(1_000))).toEqual(settled);
   });
+
+  test("a terminal job dispatches no turn and retries no PR, and a retry for an earlier turn is skipped", () => {
+    const pending = turn({ id: TurnId.parse("turn_2"), n: 2, state: "pending", dispatch: null });
+    const stopped = { stage: "failed", stageCause: "stop" } as const;
+    const released = { released: true };
+    expect(nextJobStep(progress({ job: stopped, attempt: { ...released, turns: [turn(), pending] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "turn" });
+    const retries = { prRetries: [{ requestId: "r1", turn: turnId, seq: 50 }] };
+    const failedPr = turn({ pr: "failed", prDispatchSeq: 40 });
+    expect(nextJobStep(progress({ job: stopped, attempt: { ...released, turns: [failedPr] }, intents: retries }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
+    const later = turn({ id: TurnId.parse("turn_2"), n: 2, state: "done" });
+    expect(nextJobStep(progress({ job: { stage: "waiting" }, attempt: { turns: [failedPr, later] }, intents: retries }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
+  });
 });

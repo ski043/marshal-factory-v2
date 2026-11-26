@@ -37,9 +37,14 @@ export async function openPr(deps: PrDeps, input: OpenPrInput, attempt: TaskAtte
     return { kind: "superseded" };
   };
   if (handoff.superseded) return superseded();
-  const settle = async (result: PrResult) => {
+  const settle = async (result: PrResult): Promise<OpenPrRun> => {
+    try {
+      await recordPrResult(deps.db, handoff, result, attempt.runId);
+    } catch (error) {
+      if (error instanceof Superseded) return superseded();
+      throw error;
+    }
     deps.log("openPr settled", { turn: input.turn_id, result: result.kind, ...(result.kind === "failed" ? { reason: result.reason } : {}) });
-    await recordPrResult(deps.db, handoff, result, attempt.runId);
     await kickJob(deps.tasks, input.job, { cause: "pr", id: `${input.turn_id}:${attempt.runId}` });
     return result;
   };

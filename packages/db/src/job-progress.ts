@@ -82,15 +82,19 @@ export function loadJobProgress(db: Db, job: JobId): Promise<JobProgress> {
             update(turn_id, { state: OUTCOMES[outcome].state });
             break;
           }
-          case prDispatched.type:
-            update(prDispatched.payload.parse(fact.payload).turn_id, { pr: "dispatched", prDispatchSeq: fact.seq });
+          case prDispatched.type: {
+            const { turn_id } = prDispatched.payload.parse(fact.payload);
+            update(turn_id, { pr: turns.get(turn_id)?.pr === "opened" ? "opened" : "dispatched", prDispatchSeq: fact.seq });
             break;
+          }
           case prOpened.type:
             update(prOpened.payload.parse(fact.payload).turn_id, { pr: "opened" });
             break;
-          case prFailed.type:
-            update(prFailed.payload.parse(fact.payload).turn_id, { pr: "failed" });
+          case prFailed.type: {
+            const { turn_id } = prFailed.payload.parse(fact.payload);
+            if (turns.get(turn_id)?.pr !== "opened") update(turn_id, { pr: "failed" });
             break;
+          }
         }
       }
 

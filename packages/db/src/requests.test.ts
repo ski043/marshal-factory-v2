@@ -3,13 +3,14 @@ import { type AgentEvent, type ParsedLine, prPushing, turnRequested } from "@fac
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { type Claimed, claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { loadPrHandoff, recordPrHead, recordPrResult, Superseded } from "./pr";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { requestTurn, type TurnRequest } from "./requests";
+import * as schema from "./schema";
 import { attemptStream } from "./streams";
 import { appendTurnLines } from "./turn-log";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
@@ -171,5 +172,25 @@ describeDb("requestTurn on Postgres", () => {
     const handoff = await retriableFailure(c);
     await recordPrHead(pg.db, handoff, "d".repeat(40));
     expect(await request(c.turn)).toEqual({ kind: "busy", turn: c.turn });
+  });
+
+  test("recordPrResult refuses a superseded turn's result and leaves the stage to the later turn", async () => {
+    const c = await claim();
+    const handoff = await retriableFailure(c);
+    expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+    const [before] = await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
+    await expect(recordPrResult(pg.db, handoff, { kind: "opened", number: 7, url: "https://github.com/acme/web/pull/7", headSha: "d".repeat(40) }, "trn-pr-2")).rejects.toBeInstanceOf(Superseded);
+    expect((await readStream(pg.db, attemptStream(c.job, c.attempt))).filter((e) => e.type === "pr.opened")).toEqual([]);
+    expect(await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job))).toEqual(before ? [before] : []);
+  });
+
+  test("a pr.dispatched recorded after its run's pr.opened leaves the turn settled, and a requested turn wakes the job", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1", { stage: "verifying", summary: "checks pass" });
+    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "opened", number: 7, url: "https://github.com/acme/web/pull/7", headSha: "d".repeat(40) }, "trn-pr-1");
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
+    const woken = (await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job)))[0]?.version ?? 0;
+    expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+    expect((await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job)))[0]?.version).toBe(woken + 1);
   });
 });

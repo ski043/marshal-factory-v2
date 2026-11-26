@@ -53,14 +53,19 @@ export function decideRelease(p: JobProgress, now: Date): JobStep | null {
   return now < until ? wait(until, "kept_sandbox") : { kind: "release", sandboxId: sandbox.sandboxId };
 }
 
+const isTerminal = (p: JobProgress) => p.job.stage === "failed" || p.job.stage === "merged";
+
 export function decideTurnHealth(p: JobProgress): JobStep | null {
+  if (isTerminal(p)) return null;
   return p.live?.state === "pending" && !p.live.dispatch ? { kind: "dispatch_turn", turn: p.live.id } : null;
 }
 
 export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null {
+  if (isTerminal(p)) return null;
+  const latest = p.attempt.turns.at(-1);
   for (const retry of p.intents.prRetries) {
     const turn = p.attempt.turns.find((t) => t.id === retry.turn);
-    if (!turn || turn.pr === "opened" || (turn.prDispatchSeq ?? 0) > retry.seq || reads.triedRetries.has(retry.requestId)) continue;
+    if (!turn || turn !== latest || turn.pr === "opened" || (turn.prDispatchSeq ?? 0) > retry.seq || reads.triedRetries.has(retry.requestId)) continue;
     return { kind: "revive_pr", turn: turn.id, requestId: retry.requestId };
   }
   return null;
