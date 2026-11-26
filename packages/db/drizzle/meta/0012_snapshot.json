@@ -1,5 +1,5 @@
 {
-  "id": "5f34181c-e4a5-4e9d-b687-3e0e234f5349",
+  "id": "cbcbdcbb-b732-44ab-ba41-47619a0cd1c7",
   "prevId": "7332d79e-cb83-4165-8409-58d2c391d701",
   "version": "7",
   "dialect": "postgresql",
@@ -578,30 +578,6 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true
-        },
-        "task": {
-          "name": "task",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pr_number": {
-          "name": "pr_number",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pr_url": {
-          "name": "pr_url",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "pr_head": {
-          "name": "pr_head",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {},
@@ -914,7 +890,23 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "task_attempts_last_at": {
+          "name": "task_attempts_last_at",
+          "columns": [
+            {
+              "expression": "last_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
