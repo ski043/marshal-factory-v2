@@ -65,7 +65,8 @@ export function useEventSource(stream: string, urlOf: () => string, onMessage: (
     };
 
     const online = () => {
-      if (source?.readyState !== EventSource.OPEN) connect();
+      if (source?.readyState === EventSource.OPEN) setStatus("live");
+      else connect();
     };
     const offline = () => setStatus("reconnecting");
 
