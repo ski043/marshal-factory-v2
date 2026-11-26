@@ -1,6 +1,6 @@
 {
-  "id": "67588a18-fad5-49a9-baec-31120191153a",
-  "prevId": "cbcbdcbb-b732-44ab-ba41-47619a0cd1c7",
+  "id": "11d47938-fd4d-4797-8225-4fbf3405fedc",
+  "prevId": "4cfb6155-7a25-4fcd-bb81-f0c1a1f7ac80",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -616,6 +616,30 @@
           "type": "integer",
           "primaryKey": false,
           "notNull": true
+        },
+        "task": {
+          "name": "task",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pr_number": {
+          "name": "pr_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pr_url": {
+          "name": "pr_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pr_head": {
+          "name": "pr_head",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         }
       },
       "indexes": {},

@@ -7,7 +7,6 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
 import { readJobFeed } from "./feed";
-import { listJobs } from "./job-list";
 import { claimJob, jobKeyOf } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
@@ -87,20 +86,5 @@ describeDb("the job feed on Postgres", () => {
     expect(events[3]).toMatchObject({ stream: "job", streamVersion: 2, event: { payload: { type: "job.renamed", stream, reason: expect.stringContaining("no spec") } } });
     expect(events[4]).toMatchObject({ stream: "job", streamVersion: 3, event: { payload: { type: "job.stage_changed", stream, reason: expect.stringContaining("to") } } });
     expect(cursor).toEqual({ tx: rows.at(-1)!.tx, seq: rows.at(-1)!.seq });
-  });
-
-  test("listJobs: newest first, with the stage, the last event's time and the cost so far", async () => {
-    const older = await recordedTurn();
-    const newer = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Second job\nwith detail", repo, claimedBy: "owner" });
-    const listed = await listJobs(pg.db);
-    const ids = listed.map((j) => j.id);
-    expect(ids.indexOf(newer.job)).toBeLessThan(ids.indexOf(older.job));
-    const [o, n] = [listed.find((j) => j.id === older.job)!, listed.find((j) => j.id === newer.job)!];
-    expect(n).toMatchObject({ title: "Second job", stage: "queued", costUsd: null });
-    expect(o.stage).toBe("implementing");
-    expect(o.costUsd).toBeGreaterThan(0);
-    const olderRows = await readJob(pg.db, older.job, undefined, 1_000);
-    expect(o.lastActivityAt).toEqual(olderRows.at(-1)!.createdAt);
-    expect(o.claimedAt).toEqual(olderRows[0]!.createdAt);
   });
 });

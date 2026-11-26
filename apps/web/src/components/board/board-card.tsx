@@ -1,0 +1,71 @@
+"use client";
+
+import type { BoardCard as Card } from "@factory/core";
+import { GitPullRequestIcon } from "lucide-react";
+import { motion } from "motion/react";
+import Link from "next/link";
+import { Spinner } from "@/components/ui/spinner";
+import { jobPath } from "../../jobs/paths";
+import { formatElapsed, formatUsd, outcomeText } from "../../live/format";
+
+/** How long a card that just changed stage stays highlighted. */
+const ARRIVAL_MS = 2_400;
+
+const CARD_MOVE = { type: "spring", stiffness: 500, damping: 40 } as const;
+
+function Attention({ card }: { card: Card }) {
+  if (!card.attention) return null;
+  return <p className="line-clamp-2 text-xs text-destructive">{outcomeText(card.attention.outcome, card.repo)}</p>;
+}
+
+export function BoardCard({ card, now, movedAt }: { card: Card; now: number | null; movedAt: number | undefined }) {
+  const arriving = movedAt !== undefined && now !== null && now - movedAt < ARRIVAL_MS;
+  return (
+    <motion.li
+      layout
+      layoutId={card.id}
+      initial={{ opacity: 0, scale: 0.97 }}
+      animate={{ opacity: 1, scale: 1 }}
+      exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.15 } }}
+      transition={{ layout: CARD_MOVE, default: { duration: 0.2, ease: [0.23, 1, 0.32, 1] } }}
+      data-job={card.id}
+      data-stage={card.stage}
+      className="group relative flex flex-col gap-1.5 rounded-lg border bg-card p-3 text-sm shadow-xs transition-[border-color,box-shadow] duration-200 hover:border-input hover:shadow-sm"
+    >
+      {arriving ? (
+        <motion.span
+          key={movedAt}
+          aria-hidden
+          initial={{ opacity: 1 }}
+          animate={{ opacity: 0 }}
+          transition={{ duration: ARRIVAL_MS / 1000, ease: "easeOut" }}
+          className="pointer-events-none absolute -inset-px rounded-lg ring-2 ring-foreground/20"
+        />
+      ) : null}
+      <Link href={jobPath(card.id)} aria-label={`Open ${card.title}`} className="absolute inset-0 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2" />
+      <p className="line-clamp-2 font-medium leading-snug text-pretty">{card.title}</p>
+      <p className="truncate font-mono text-xs text-muted-foreground">{card.repo}</p>
+      <Attention card={card} />
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        {card.live?.state === "running" ? <Spinner className="size-3 shrink-0" aria-label="Working" /> : null}
+        <span className="shrink-0 font-mono">{card.key}</span>
+        <span className="shrink-0 tabular-nums" title="Time in this stage">
+          {now === null ? "" : formatElapsed(now - card.stageAt.getTime())}
+        </span>
+        <span className="ms-auto flex shrink-0 items-center gap-2">
+          <span className="tabular-nums">{card.costUsd === null ? "No cost yet" : formatUsd(card.costUsd)}</span>
+          {card.pr ? (
+            <a
+              href={card.pr.url}
+              target="_blank"
+              rel="noreferrer"
+              className="relative z-10 inline-flex items-center gap-0.5 rounded-sm font-medium text-foreground underline-offset-2 hover:underline"
+            >
+              <GitPullRequestIcon className="size-3" aria-hidden />#{card.pr.number}
+            </a>
+          ) : null}
+        </span>
+      </div>
+    </motion.li>
+  );
+}
