@@ -96,7 +96,7 @@ task({ name: "advanceJob", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS
 
 export async function advanceJob(deps: JobDeps, input: AdvanceInput, runId: string): Promise<AdvanceResult> {
   const attempt = await beginTaskAttempt(deps.db, "advanceJob", runId);
-  let reads: LiveReads = { kickedAt: input.kickedAt };
+  let reads: LiveReads = { kickedAt: input.kickedAt, unknownRereads: 0 };
   for (let n = 0; n < MAX_STEPS_PER_RUN; n++) {
     const progress = await loadJobProgress(deps.db, input.job);
     const step = nextJobStep(progress, reads, deps.clock());
@@ -158,7 +158,7 @@ packages/core/src/
   job-steps.ts      NEW  JobProgress, LiveReads, JobStep, nextJobStep and its sub-deciders, JOB_LIMITS, wake schedule
   pr-view.ts        NEW  PrObservation, ChecksAtHead, Readable, classifyChecks (port of V1 checkStateOf), fingerprintOf
   effects.ts        NEW  Effect union, EffectId, EffectState, nextEffectAttempt, EFFECT_RETRY
-  merge-decision.ts      Phase 2 hard limits, mergeInputsOf, MERGE_AUTONOMY_CAP
+  merge-decision.ts      factBlockers and policyReasons (the hard limits split), mergeInputsOf, MERGE_AUTONOMY_CAP
   watch.ts          NEW  decideWatch: green, expired, red_preexisting, revert
   prompts.ts             composeTurnPrompt(cause, inputs): answer, steer, ci_fix, conflict, changes
   board.ts          NEW  BoardCard, BOARD_COLUMNS, Attention, attentionOf, jobActions, cardHash
@@ -265,22 +265,24 @@ export interface Intents {
   answers: ReadonlyMap<QuestionId, Answer>;
   controls: readonly ControlState[];    // control.requested + delivered + settled, in control-id order
   stop: ControlState | null;            // the one stop, if any
-  approvals: ReadonlyMap<Sha, { by: string; at: Date }>;
+  approvals: readonly { requestId: string; headSha: Sha; by: string; at: Date }[];   // merge.approved, one per press; each opens its own merge effect (§6.4)
   prRetries: readonly { requestId: string; turn: TurnId; seq: number }[];
   revertRetries: ReadonlySet<string>;   // merge ids
 }
 
 /** Reads made in this run and kept in memory. A fresh read is needed when it is missing or older than
- *  max(kickedAt, wake.hintedAt). Only a read whose fingerprint changed becomes a fact (pr.observed). */
+ *  max(kickedAt, wake.hintedAt). A PR read whose mergeability is unknown is also stale 5 s after it was taken,
+ *  while unknownRereads < MERGEABILITY_POLL.rereads (§5.1). Only a read whose fingerprint changed becomes a fact (pr.observed). */
 export interface LiveReads {
   kickedAt: Date;
   pr?: PrObservation;
+  unknownRereads: number;               // re-reads in this run made because mergeability read unknown; 0 at the run's start
   main?: { mergeId: string; at: MainObservation; compared: MainObservation | null };
   runs?: ReadonlyMap<string, { status: RunStatus; at: Date }>;     // by run id
 }
 
 export type JobStep =
-  | { kind: "observe_pr"; number: number }
+  | { kind: "observe_pr"; number: number; only: "mergeability" | null }   // "mergeability": the pull alone, one GET (§5.1)
   | { kind: "observe_main"; mergeId: string; sha: Sha; compared: Sha }
   | { kind: "check_run"; runId: string }
   | { kind: "request_turn"; kindOf: TurnKind; cause: TurnCause; compose: PromptInput; move: StageMove | null }   // evidence reads happen in perform
@@ -300,7 +302,7 @@ export type WaitReason = "turn" | "slot" | "ci" | "mergeability" | "owner" | "ef
 
 /**
  * Pure and total. The first sub-decider that returns a step wins. If all wait, the earliest `until` wins.
- * Order: effects in flight → stop → release → controls → turn health → PR retry → question → start turn → PR pipeline → watch.
+ * Order: effects in flight → stop → release → settle → controls → turn health → PR retry → question → start turn → PR pipeline → watch.
  * The same (progress, reads, now) always gives the same step. That is what makes every retry converge.
  */
 export function nextJobStep(p: JobProgress, reads: LiveReads, now: Date): JobStep {
@@ -310,6 +312,7 @@ export function nextJobStep(p: JobProgress, reads: LiveReads, now: Date): JobSte
 export function decideEffects(p: JobProgress, now: Date): JobStep | null { throw new Error("not implemented"); }
 export function decideStop(p: JobProgress, reads: LiveReads, now: Date): JobStep | null { throw new Error("not implemented"); }
 export function decideRelease(p: JobProgress, now: Date): JobStep | null { throw new Error("not implemented"); }
+export function decideSettle(p: JobProgress, reads: LiveReads, now: Date): JobStep | null { throw new Error("not implemented"); }
 export function decideControl(p: JobProgress, now: Date): JobStep | null { throw new Error("not implemented"); }
 export function decideTurnHealth(p: JobProgress, reads: LiveReads, now: Date): JobStep | null { throw new Error("not implemented"); }
 export function decideQuestion(p: JobProgress): JobStep | null { throw new Error("not implemented"); }
@@ -330,7 +333,7 @@ export type JobFact =
   | { kind: "effect_started"; effect: Effect; attempt: number; runId: string; leaseUntil: Date }
   | { kind: "effect_finished"; effect: Effect; attempt: number; result: EffectResult }   // + its domain facts, same transaction
   | { kind: "effect_failed"; effect: Effect; attempt: number; error: string; nextAt: Date | null }
-  | { kind: "human_merge"; observation: PrObservation }                  // merge.recorded { via: "human" } + moveStage(merged)
+  | { kind: "human_merge"; observation: PrObservation }                  // merge.recorded { via: "human" } + moveStage(merged), from any stage but merged (§5.6)
   | { kind: "watch_ended"; mergeId: string; state: WatchEnd; compared: Sha | null; detail: string; revertNumber: number | null }
   | { kind: "sandbox_released"; attempt: AttemptNumber; sandboxId: SandboxId };
 
@@ -361,8 +364,8 @@ export type IntentRefusal = "not_allowed" | "question_closed" | "already_answere
 /**
  * The only writer of human intents. Locks the jobs row, checks jobActions(row) and the intent's own precondition
  * (the open question, the current head), appends with a key derived from the intent, and wakeJob, in one transaction.
- * Keys: one answer per question, one stop per job, one approval per head, one retry per merge, steer, interrupt
- * and Retry PR per request id.
+ * Keys: one answer per question, one stop per job, one retry per merge; steer, interrupt, Retry PR and Merge per
+ * request id. A Merge is refused while an earlier approval or a merge effect for the same head is open (§6.4).
  */
 export async function recordIntent(db: Db, job: JobId, intent: Intent): Promise<{ ok: true; intent: string } | { ok: false; refusal: IntentRefusal; detail: string }> {
   throw new Error("not implemented");
@@ -436,6 +439,7 @@ export const kickKey = (job: JobId, r: KickReason): string => { throw new Error(
 - `reclaim` retires. A new attempt (Retry job) is out of scope. No code ever called `moveStage` with it.
 - `conflict → failed` goes. It was V1's "thread is gone" path. A conflict turn that cannot run ends `failed_*` and fails the job with `turn_failed`.
 - `closed` stays, and now also leaves the working stages and `pr`. It is the cause for a PR closed on GitHub. It is reached only as the stop ladder's last move (§3.4), never while a turn is live, so a live turn always ends first.
+- `merged` already leaves every non-terminal stage and `failed`. Phase 2 relies on that: a human merge settles the job wherever it sits once no turn is live, a stopped job included (§5.1, §5.6).
 - `jobStageChanged` and `jobStageRefused` parse `cause` with `StoredCause = z.enum([...CAUSES, ...RETIRED_CAUSES])`, so a stored row with a retired cause still replays under `db:rebuild`.
 
 **The stop move id becomes attempt-scoped.** `recordTurnFact` builds a failing turn's move id as `factoryEventId(failsJobWith, p.turn.id)` (`packages/db/src/turns.ts:191`). For `stop` that is `stop:<turn>`. The reactor's own stop move for a job with no live turn would carry a different id, so after a turn already moved the job to `failed`, `decideStage` would refuse `failed → failed` and write a `job.stage_refused` row (verified against `stage.ts` by the cross-judge). Phase 2 makes both producers use `stop:<job>#<attempt>`. The second producer then gets `skip: already applied`. This is the one edit to a Phase 1 line. `turn_failed:<turn>` is unchanged.
@@ -453,7 +457,7 @@ export const kickKey = (job: JobId, r: KickReason): string => { throw new Error(
 | `changes` | `changes:owner:<control_id>` or `changes:review:<review_id>` | `requestTurn`, pr → implementing | §3.1, §5.4 |
 | `ci_failed` | `ci_failed:<head_sha>` | `requestTurn`, pr → implementing | §5.2 |
 | `conflict` | `conflict:<head_sha>:<base_sha>` | `requestTurn`, pr → implementing | §5.3 |
-| `merged` | `merged:<merge_sha>` | `recordJobFact` for a finished `merge_pr` effect, or `human_merge` | §6.4, §5.6 |
+| `merged` | `merged:<merge_sha>` | `recordJobFact` for a finished `merge_pr` effect, or `human_merge` from any stage but `merged`, `failed` included | §6.4, §5.6 |
 
 ### 2. Questions and answers
 
@@ -629,7 +633,7 @@ A stop is one intent per job, key `control-stop:<job>`. An owner stop and the re
 
 The PR-closed ladder ends a live turn as `interrupted`, not `cancelled`, because `recordTurnFact` derives a turn's stage move from `OUTCOMES[outcome].failsJobWith` alone. A cancelled turn would move the job with `stop`, and the `closed` cause would be lost. An interrupted turn moves nothing, so the ladder's last row is the one move, with the right cause.
 
-A merge already in flight finishes to its result before the stop acts on the stage. If that merge succeeds, the job moves failed → merged (cause `merged`), which the table allows, and the board shows Merged.
+A merge already in flight finishes to its result before the stop acts on the stage. If that merge succeeds, the job moves failed → merged (cause `merged`), which the table allows, and the board shows Merged. A human merge on GitHub after the stop settles the same way: `decideSettle` keeps polling a stopped job's open PR (§5.1, §9.3), and `human_merge` moves failed → merged.
 
 **Freeing the slot.** The slot frees at `turn.ended`, which every row reaches. The page shows "Stopping…" from `control.requested` until `turn.ended`, then "Stopped". A steer or interrupt still queued when a stop arrives settles `superseded_by_stop`. A stopped job's open PR stays open (operator decision 7), and a `pr_comment` effect says so (§8).
 
@@ -756,13 +760,18 @@ The order is seal, then PATCH, so GitHub never holds a secret the factory lacks.
 
 #### 5.1 Where it lives
 
-In the reactor, as the sub-decider `decidePr`. There is no `prLoop` task. `decidePr` runs only when the job is at `pr`, its PR is open, no turn is live, and no stop is requested. Its first step is always a fresh read:
+In the reactor, as two sub-deciders. There is no `prLoop` task.
+
+- `decideSettle` asks whether the PR still exists. It runs for every job whose attempt has `pr.opened`, at any stage but `merged`, once no turn is live and no `openPr` run of the attempt is in flight. It never settles under a live turn: it waits for the turn's end. A loop turn that ends `done` reaches `openPr`, whose `pr_gone` result (§5.6) kicks the job with no turn live, and a turn that ends without a PR (`interrupted`, or a `waiting` report) leaves no turn live too. Either way the job sits at a working stage or `waiting`, and these rows settle it there.
+- `decidePr` runs the loop. It runs only when the job is at `pr`, its PR is open, no turn is live, and no stop is requested.
+
+Rows 1 to 3 are `decideSettle`, rows 4 to 9 are `decidePr`. `decideSettle` runs first, so the first step is always a fresh read:
 
 | Order | Condition | Step |
 |---|---|---|
-| 1 | `reads.pr` missing, or older than `kickedAt` or `wake.hintedAt` | `observe_pr`: reads only, kept in `LiveReads`; `pr.observed` recorded when its fingerprint changed |
-| 2 | merged | `record { human_merge }` (§5.6) |
-| 3 | closed, not merged | `request_stop`: `recordIntent({ kind: "stop", by: "factory", reason: "pr_closed" })` (§3.4) |
+| 1 | `reads.pr` stale (below) | `observe_pr`: reads only, kept in `LiveReads`; `pr.observed` recorded when its fingerprint changed |
+| 2 | merged | `record { human_merge }` (§5.6), at any stage but `merged`, `failed` included |
+| 3 | closed, not merged, stage not terminal | `request_stop`: `recordIntent({ kind: "stop", by: "factory", reason: "pr_closed" })` (§3.4). At `failed`, nothing: the job already ended, and the poll stops |
 | 4 | a read is `missing_permission` | `record { merge_decided: handover "The App needs Checks read" }` (§6.3) |
 | 5 | head not owned by the attempt | `record { merge_decided: handover "The branch has commits the factory did not make." }` |
 | 6 | conflicting | a conflict round left: `request_turn(conflict)`; else handover |
@@ -770,7 +779,20 @@ In the reactor, as the sub-decider `decidePr`. There is no `prLoop` task. `decid
 | 8 | a human review asks for changes and has no turn yet | a review round left: `request_turn(changes, review)`; else handover |
 | 9 | otherwise | the merge decision (§6) |
 
-Mergeability `unknown` (`mergeable: null`) sleeps 5 s in the run three times, then waits 30 s. Each read mints the narrowest grant it needs (§6.3), so one missing permission blocks only the reads behind it.
+**Freshness and the mergeability poll.** A PR read is stale when it is missing or older than `kickedAt` or `wake.hintedAt`. GitHub answers `mergeable: null` while it computes (PROVEN), so a read whose mergeability is `unknown` is also stale 5 s after it was taken, while the run has re-read it fewer than 3 times. Without that rule a read stays fresh for the whole run, and the in-run sleeps would decide again from the first `unknown`.
+
+```ts
+// packages/core/src/job-steps.ts
+export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } as const;
+export const SHORT_WAIT_MS = MERGEABILITY_POLL.everyMs;   // advanceJob sleeps a wait this short inside the run
+```
+
+- Row 1 then gives `observe_pr { only: "mergeability" }`. It re-reads the pull alone (one GET) and keeps the rest of the run's observation when the head is unchanged. A moved head makes the read full. `performJobStep` adds 1 to `LiveReads.unknownRereads`.
+- While `unknownRereads` is under 3, the wait the reactor reaches for an open PR whose read says `unknown` is `pr.at + 5 s`, which `advanceJob` sleeps in the run.
+- After the third re-read still says `unknown`, the step is `wait { until: now + 60 s, on: "mergeability" }`, and the run exits. The next run starts the count at 0 again.
+- The poll is bounded by the merge decision. `unknown` keeps it `pending` (V1's `waitingOn`), and `CHECKS_TIMEOUT_MS`, 60 min after the head was first seen, turns it into a handover: "GitHub's mergeability check didn't finish within 60 minutes."
+
+Each read mints the narrowest grant it needs (§6.3), so one missing permission blocks only the reads behind it.
 
 ```ts
 // packages/core/src/pr-view.ts: domain types; GitHub's wire types stay in packages/github/src/reader.ts
@@ -874,7 +896,7 @@ Everything else in `pushChanges` holds: no force, no rebase, the `.github/**` re
 
 **Stage.** pr → implementing, cause `changes`, id `changes:review:<id>`. The owner's "Send back to the agent" (§3.1) is the same turn kind with `from: "owner"`.
 
-A changes turn does not clear the review. A `changes_requested` review that still stands at the head is a hard limit on merging (§6.2) until the reviewer approves or dismisses it.
+A changes turn does not clear the review. A `changes_requested` review that still stands at the head is a fact blocker on merging (§6.2), for the factory and the owner alike, until the reviewer approves or dismisses it.
 
 #### 5.5 Round limits
 
@@ -888,19 +910,19 @@ export const JOB_LIMITS = {
 } as const;
 ```
 
-A loop that hits a limit does not fail the job. It records a handover decision with the reason ("CI still fails after 3 fix rounds: test"). The owner sees the PR, the evidence and the actions: Send back with guidance, Merge (blocked while checks fail, §6.4), or Stop. Owner messages are bounded only by the job spend cap, because the owner chose to spend them. Each turn keeps its own proxy cap (`FACTORY_TURN_SPEND_CAP_USD`).
+A loop that hits a limit does not fail the job. It records a handover decision with the reason ("CI still fails after 3 fix rounds: test"). The owner sees the PR, the evidence and the actions: Send back with guidance, Merge, or Stop. A cap is a policy reason, so Merge overrules it. A failing check is a fact blocker, so Merge stays hidden while it fails (§6.2). Owner messages are bounded only by the job spend cap, because the owner chose to spend them. Each turn keeps its own proxy cap (`FACTORY_TURN_SPEND_CAP_USD`).
 
 #### 5.6 How it ends
 
 | End | Detected by | Result |
 |---|---|---|
 | The factory merges | the `merge_pr` effect | `merge.recorded`, stage `merged` (`merged:<sha>`), the watch starts (§7) |
-| A human merges on GitHub | `state === "merged"` and no `merge.recorded` for that sha | `record { human_merge }`: `merge.recorded { via: "human" }`, stage `merged`. Not watched: only factory merges are reverted |
-| A human closes the PR | `state === "closed"`, not merged | `control.requested { kind: "stop", reason: "pr_closed" }` through `recordIntent` with `by: "factory"`, key `control-stop:<job>`, then the ladder (§3.4) ends at `closed` |
-| The owner stops | §3.4 | `failed`, cause `stop` |
+| A human merges on GitHub | `decideSettle` reads `state === "merged"` with no `merge.recorded` for the attempt, at any stage but `merged`, once no turn is live | `record { human_merge }`: `merge.recorded { via: "human" }`, stage `merged` from wherever the job is, `failed` included. Not watched: only factory merges are reverted |
+| A human closes the PR | `decideSettle` reads `state === "closed"`, not merged, at a non-terminal stage, once no turn is live | `control.requested { kind: "stop", reason: "pr_closed" }` through `recordIntent` with `by: "factory"`, key `control-stop:<job>`, then the ladder (§3.4) ends at `closed`. At `failed` it changes nothing |
+| The owner stops | §3.4 | `failed`, cause `stop`. The PR stays open and is still polled (§9.3), so a later human merge moves the job to `merged` |
 | A limit is hit | §5.5 | handover; the job stays at `pr` until the owner acts |
 
-**A follow-up turn never reopens a gone PR.** `findOrOpen` opens a new PR when no open one exists for the head (`packages/github/src/pulls.ts`), and `pushChanges` pushes first. A loop turn that ends `done` after a human merged or closed its PR would therefore push and open a second PR. So `openPr`, for an attempt that already has `pr.opened`, reads that PR with the `prRead` grant before pushing. When it is not open, it records `pr.failed { reason: "pr_gone" }`, which moves no stage, and kicks the job. The reactor then observes the merge or the close and settles the job as above.
+**A follow-up turn never reopens a gone PR.** `findOrOpen` opens a new PR when no open one exists for the head (`packages/github/src/pulls.ts`), and `pushChanges` pushes first. A loop turn that ends `done` after a human merged or closed its PR would therefore push and open a second PR. So `openPr`, for an attempt that already has `pr.opened`, reads that PR with the `prRead` grant before pushing. When it is not open, it records `pr.failed { reason: "pr_gone" }`, which moves no stage, and kicks the job. The job is still at `implementing` with no turn live, so `decideSettle` reads the PR and settles it there: `merged` straight from `implementing`, or the `pr_closed` stop, whose ladder ends at `closed`.
 
 ### 6. The merge decision
 
@@ -932,21 +954,37 @@ export interface Phase2Facts {
 | `evidence` | CI at the head: `success` with at least one run is `verified`; `none` is `no_checks`. Runner verification is not in Phase 2, so `runner: "unavailable"` and `browser: false` |
 | labels | none for dashboard jobs |
 
-#### 6.2 Hard limits at the head
+#### 6.2 Fact blockers and policy reasons at the head
 
-`hardLimits` gains these reasons from `Phase2Facts`. Each is a handover with its own text. The agent's assessment and confidence stay soft reasons the owner can overrule.
+V1's `hardLimits` splits in two, because an owner approval overrules some reasons and never others. A **fact blocker** makes any merge of this head wrong, whoever asks. A **policy reason** says only that the factory may not merge on its own.
 
-| Hard limit | Reason shown |
-|---|---|
-| head not owned | "The branch has commits the factory did not make." |
-| PR not authored by the App, base not `main`, or draft | "The PR is not the factory's own PR against main." / "The PR is a draft." |
-| a factory file or a trusted edit | the existing `trustedEdits` reasons |
-| a human `changes_requested` review still standing | "A reviewer requested changes: <login>." |
-| checks `none` | "No CI ran on this repo. A human must review." (operator decision 3) |
-| a read `missing_permission` | "The App needs Checks read." (§6.3) |
-| a round or turn limit reached, or job spend over the cap | "The CI fix loop gave up after 3 rounds." / "This job has spent $60." |
+```ts
+// packages/core/src/merge-decision.ts
+/** V1's approvalBlockers plus Phase 2's facts. Every merge, automatic or approved, needs it empty. */
+export function factBlockers(pr: PrFacts, f: Phase2Facts): string[] { throw new Error("not implemented"); }
+/** V1's agent, evidence, screenshot, Bugbot and label reasons plus Phase 2's policy. The owner overrules every one. */
+export function policyReasons(input: DecisionInput & { phase2: Phase2Facts }, autonomy: Autonomy): string[] { throw new Error("not implemented"); }
+```
 
-The limits are computed twice, once in the decision and again inside the merge effect from a read taken immediately before the PUT, at the exact head GitHub then pins (§6.4).
+| Kind | Reason | Shown |
+|---|---|---|
+| fact | head not the attempt's recorded owned head | "The branch has commits the factory did not make." |
+| fact | PR not authored by the App, or base not `main` | "The PR is not the factory's own PR against main." |
+| fact | mergeability `conflicting` or `unknown` | V1's `approvalBlockers` text |
+| fact | checks failing or pending, or a checks read `missing_permission` | V1's `approvalBlockers` text; "The App needs Checks read." (§6.3) |
+| fact | a human `changes_requested` review still standing | "A reviewer requested changes: <login>." |
+| fact | a trusted-check edit: `.factory/setup.json`, `.github/**`, or a `trustedEdits` hit | the existing `trustedEdits` reasons |
+| policy | checks `none` | "No CI ran on this repo. A human must review." (operator decision 3) |
+| policy | the agent not confident, or no assessment | V1's `agentReasons` |
+| policy | V1's evidence, screenshot, Bugbot and label reasons | V1's text |
+| policy | draft | "The PR is a draft." An owner Merge on a draft goes to GitHub, which refuses it with 405 (ASSUMED), and the page shows GitHub's message |
+| policy | a round or turn limit reached, or job spend over the cap | "The CI fix loop gave up after 3 rounds." / "This job has spent $60." |
+| policy | effective autonomy `off` or `trial` (§6.6) | handover, or `would_merge` |
+| policy | the factory's own merge of this head came back `blocked` or `refused` (§6.4) | "The factory's merge was refused: <reasons or GitHub's message>." |
+
+An automatic merge needs both lists empty. An owner approval needs only the fact blockers empty, as V1's `approvalBlockers` did. So the owner may merge a no-CI PR, a PR at a round or spend cap, or one the agent is unsure of, but never a failing or pending check, a conflict, a head the factory did not make, a standing changes request, or an edit to what the checks trust. `decideMerge` keeps its outcomes, and `merge.decided` records the two lists apart (§6.5), so the page knows whether Merge can work.
+
+Both lists are computed twice: once in the decision, and again inside the merge effect from a read taken immediately before the PUT, at the exact head GitHub then pins. The effect checks the set its trigger needs (§6.4).
 
 #### 6.3 Split grants and named handovers
 
@@ -974,28 +1012,41 @@ export class GrantMissing extends Error { constructor(readonly grant: Grant, rea
 
 #### 6.4 The merge is an effect
 
-There is no `merge` task. `decideMerge` returning `merge` under effective autonomy `auto` gives `perform_effect` with:
+There is no `merge` task. A merge is the `merge_pr` effect, and its id names its trigger:
 
 ```ts
-{ op: "merge_pr", id: `merge:${job}:${headSha}`, number, headSha, method, via: "auto" | "owner" }
+// decideMerge returned merge under effective autonomy auto
+{ op: "merge_pr", id: `merge:${job}:${headSha}:auto`, number, headSha, method, via: "auto", approval: null }
+// one merge.approved for the current head
+{ op: "merge_pr", id: `merge:${job}:${headSha}:${requestId}`, number, headSha, method, via: "owner", approval: requestId }
 ```
 
-The id depends only on the head, so an automatic decision and an owner approval for the same head are one effect, and **a head merges at most once by construction**.
+An effect id still finishes once, so each trigger gets one try. A `blocked` or `refused` result therefore never strands the head. The automatic trigger does not retry that head (V1). The owner's next press is a new approval with a new request id, so it opens a new effect. Three rules keep a merge single:
 
-**Owner approval.** `approveMerge` records `merge.approved { head_sha, by }`, key `approve:<job>:<head_sha>`. The reactor checks V1's `approvalBlockers` (facts only: checks failing or pending, conflicting or unknown), Phase 2's head ownership and factory-file limits, a standing `changes_requested` review, and that the approved head is still the head. The owner overrules the agent's confidence and the soft reasons, never a failing check. A blocked approval settles as `merge.decided handover` with the blocker, and the page shows it. The owner may merge under `trial`, because trial caps only what the factory does on its own.
+- `merge.recorded` stays keyed per attempt: key `merge-recorded:<job>#<attempt>`, and its `merge_id` is `<job>#<attempt>`. One attempt records one merge, whichever effect or human made it.
+- `decideEffects` skips every merge effect of an attempt that already has `merge.recorded`, and starts a merge effect only while no other merge effect of the job is in flight or in retry.
+- A PR merges once on GitHub. Step 1 below reads first and never sends a PUT for a merged PR, the PUT is pinned with `sha` so a moved head gets 409 (PROVEN), and a zombie's late PUT finds the PR already merged and is refused (ASSUMED: 405).
+
+**Owner approval.** `approveMerge` records `merge.approved { head_sha, by, request_id }`, key `approve:<job>:<request_id>`. `recordIntent` accepts it only when `jobActions` offers Merge under the row lock: the head is still the PR's head, the last decision for it has no fact blockers, and no approval or merge effect for the head is open (§10.4). An approval is open until its effect is `done` or `gave_up`, or the attempt has `merge.recorded`. So a double click or two tabs record one approval, and the second gets `not_allowed`. The reactor turns the approval into its effect without a check of its own: the effect re-reads and checks the fact blockers, so there is one check, and its result is what the page shows. The owner overrules every policy reason (no CI, the agent's confidence, the caps, a draft, which GitHub then judges, and autonomy), never a fact blocker. The owner may merge under `trial`, because trial caps only what the factory does on its own.
 
 **The perform function** (`EFFECTS.merge_pr` in `apps/workflows/src/job/effects.ts`), with the `merge` grant:
 
 1. Re-read the PR. Merged at `headSha` by the App's bot: return `merged` (the replay path, no second PUT). Not open, or the head moved: return `head_moved`.
-2. Re-read checks and reviews at `headSha`, and recompute `hardLimits` from the fresh facts. Any reason: return `refused { reasons }`.
+2. Re-read checks and reviews at `headSha`, and compute `factBlockers` from the fresh facts. For `via: "auto"`, also compute `policyReasons` under the effective autonomy. Any reason: return `refused { reasons }`. So an owner merge of a no-CI head at a round cap merges, and an automatic one is refused.
 3. Read main's head sha and keep it as `mainBefore` (the rebase caveat, §7).
 4. `PUT /pulls/{n}/merge { sha: headSha, merge_method, commit_title, commit_message }`. `sha` pins the head, and GitHub answers 409 if it moved (PROVEN). `commit_title` is `prTitle(title) + " (#n)"`, through `neutralize` and the secret scan. `commit_message` is factory text only: "Merged by Marshal Factory after <checks> passed at <sha>." No agent text reaches main. The method is the first one the repo allows of squash, merge and rebase (the demo repo allows all three, PROVEN).
 5. 200: `merged { mergeSha, method, mainBefore, at }`. 409: `head_moved`. 405: re-read; merged at our head is `merged`; otherwise `blocked { message }` with GitHub's message verbatim. 405 covers conflicts, failing required checks, missing approvals, a branch that is behind, and draft, and only the text tells them apart (ASSUMED). 403 and 404: `blocked`. 5xx, 429 and timeouts throw `transient`.
 
-`merged` commits, in one `recordJobFact` transaction, `effect.finished`, `merge.recorded` and `moveStage(merged, "merged:<mergeSha>")`. `head_moved` and `refused` finish the effect and send the reactor back to `observe_pr`. `blocked` records `merge.decided handover` with GitHub's message, and the reactor does not retry that head (V1). P2-16 records the real 405 bodies it meets in Implementation reconciliation.
+`merged` commits, in one `recordJobFact` transaction, `effect.finished`, `merge.recorded` and `moveStage(merged, "merged:<mergeSha>")`. `head_moved` finishes the effect and sends the reactor back to `observe_pr`. `blocked` and `refused` finish the effect with their reasons, GitHub's message verbatim for `blocked`, and the reactor observes again and records a fresh decision:
+
+- After an automatic trigger, that decision is a handover carrying the policy reason "The factory's merge was refused: …", so the factory never retries that head on its own (V1).
+- After an owner trigger, the page shows the result beside the button. Merge is offered again as soon as the fresh decision has no fact blockers, and the next press opens a new effect.
+
+P2-16 records the real 405 bodies it meets in Implementation reconciliation.
 
 ```ts
 const iso = z.iso.datetime({ offset: true });            // a new helper beside name, id and sha in factory.ts
+// key merge-recorded:<job>#<attempt>; merge_id is <job>#<attempt>, so an attempt records one merge
 export const mergeRecorded = defineEvent("job", "merge.recorded", 1, z.strictObject({
   merge_id: id, number: z.number().int().positive(), head_sha: sha, merge_sha: sha, method: z.enum(MERGE_METHODS),
   main_before: sha.nullable(), via: z.enum(["auto", "owner", "human"]), by: name.nullable(), at: iso, watch_until: iso.nullable(),   // null for human merges
@@ -1009,12 +1060,14 @@ export const mergeRecorded = defineEvent("job", "merge.recorded", 1, z.strictObj
 ```ts
 // job stream; key merge-decided:<job>:<head_sha>:<fingerprint>, so an unchanged decision is recorded once
 export const mergeDecided = defineEvent("job", "merge.decided", 1, z.strictObject({
-  head_sha: sha, outcome: z.enum([...MERGE_OUTCOMES, "would_merge"]), reasons: z.array(z.string().max(TITLE_MAX)).max(20),
+  head_sha: sha, outcome: z.enum([...MERGE_OUTCOMES, "would_merge"]),
+  blockers: z.array(z.string().max(TITLE_MAX)).max(20),   // factBlockers (§6.2): Merge is offered only when this is empty
+  reasons: z.array(z.string().max(TITLE_MAX)).max(20),    // policyReasons (§6.2): the owner's Merge overrules them
   waiting_on: z.array(name).max(10), autonomy: z.enum(AUTONOMY_LEVELS), fingerprint: z.string().length(16), at: iso,
 }));
 ```
 
-`would_merge` is what `trial` records for a `merge` outcome. It is recorded and never performed. `pending` is recorded once per head, so the board can say "Waiting for CI". The fingerprint covers the reasons and the observation's fingerprint.
+`would_merge` is what `trial` records for a `merge` outcome. It is recorded and never performed. `pending` is recorded once per head, so the board can say "Waiting for CI". The fingerprint covers both lists and the observation's fingerprint.
 
 #### 6.6 Autonomy is capped at `trial` until a revert is proven
 
@@ -1080,12 +1133,13 @@ Architecture §5.4's `outbox` table is replaced by facts on the job stream. An e
 ```ts
 // packages/core/src/effects.ts
 export type Effect =
-  | { op: "merge_pr"; id: EffectId; number: number; headSha: Sha; method: MergeMethod; via: "auto" | "owner" }
+  | { op: "merge_pr"; id: EffectId; number: number; headSha: Sha; method: MergeMethod; via: "auto" | "owner"; approval: string | null }   // approval: the merge.approved request id
   | { op: "revert_pr"; id: EffectId; mergeId: string; number: number; failed: string[] }
   | { op: "merge_revert"; id: EffectId; mergeId: string; revertNumber: number; method: MergeMethod }
   | { op: "pr_comment"; id: EffectId; number: number; event: "handover" | "merged" | "stopped" | "closed" | "reverted" | "revert_failed"; cause: string };
 export type EffectOp = Effect["op"];
-/** Derived from the cause, never random: merge:<job>:<head>, revert:<merge_id>, revert-merge:<merge_id>, comment:<job>:<number>:<cause>. */
+/** Derived from the cause, never random: merge:<job>:<head>:auto or merge:<job>:<head>:<approval request id>, revert:<merge_id>,
+ *  revert-merge:<merge_id>, comment:<job>:<number>:<cause>. */
 export type EffectId = string & { readonly __brand: "EffectId" };
 
 export type EffectState =
@@ -1114,7 +1168,7 @@ The state machine is `none → in_flight(1) → done | retry(1) → in_flight(2)
 
 **Flush, retry and backoff.** There is no `flushOutbox` task. `perform_effect` is a reactor step, chosen whenever an effect is wanted and `nextEffectAttempt` says `perform`. Its wait times become the job's wake time, so the cron's due-wake scan is the retry timer: 30 s, 1, 2, 4, 8 and 15 min, then give up. Classification reuses `classify` in `apps/workflows/src/failure.ts`: `transient` retries, `repeatable` gives up at once, and the answers GitHub returns as results (409, 405) are results, not failures.
 
-**Every perform function is idempotent against GitHub.** `merge_pr` reads first and returns `merged` for our own merge at our head. `revert_pr` finds the marked PR first. `merge_revert` reads first. `pr_comment` finds its comment by marker. One window is left: a zombie whose lease expired while it was still calling GitHub. For `merge_pr` it is harmless, because GitHub merges a head once. For `revert_pr` it can open a second revert PR, which nothing merges, because `merge_revert` merges only the number in `effect.finished`. The lease (5 min) is ten times GitHub's call timeout (30 s), so this needs a run that hangs for minutes and is then superseded.
+**Every perform function is idempotent against GitHub.** `merge_pr` reads first and returns `merged` for our own merge at our head. `revert_pr` finds the marked PR first. `merge_revert` reads first. `pr_comment` finds its comment by marker. One window is left: a zombie whose lease expired while it was still calling GitHub. For `merge_pr` it is harmless, because a PR merges once on GitHub and an attempt records one `merge.recorded` (§6.4). For `revert_pr` it can open a second revert PR, which nothing merges, because `merge_revert` merges only the number in `effect.finished`. The lease (5 min) is ten times GitHub's call timeout (30 s), so this needs a run that hangs for minutes and is then superseded.
 
 **The `pr_comment` effect.** One status comment per job PR, which the factory edits as the job moves. The perform function:
 
@@ -1186,14 +1240,17 @@ The `until` of each `wait`, chosen in `nextJobStep`:
 | A turn is live and its stream advanced in the last 2 min | none; `runTurn` kicks at its end |
 | A turn is live and silent for 2 min | now + 2 min, to check its run (§9.4) |
 | Waiting for a slot | now + 30 s |
-| PR open, checks pending, mergeability unknown, or the head under 15 min old | now + 60 s |
+| PR read says mergeability `unknown`, fewer than 3 re-reads in this run | `pr.at + 5 s`, slept in the run (§5.1) |
+| PR open, checks pending, mergeability unknown after the run's 3 re-reads, or the head under 15 min old | now + 60 s |
 | PR open and quiet: checks settled, the head over 15 min old, waiting on the owner | now + 10 min, to see a human merge, close or review |
+| PR open by the last read, no turn live, stage not `pr` and not terminal (after an interrupt, or `waiting` on an answer) | now + 10 min, so `decideSettle` sees a human merge or close (§5.1) |
+| `failed`, and the last read says its PR is open (a stop, a turn failure) | now + 10 min, until `stage_at + 30 days`, to see a human merge (§5.6) |
 | An effect in retry or in flight | its `next_at` or `lease_until` |
 | A merge watched | now + 60 s, until `watch_until` |
 | A failed job with a kept sandbox | `stage_at + 3 days`, to release it |
-| `waiting` on an answer, `merged` and settled, `failed` and released | none |
+| `waiting` on an answer with no PR, `merged` and settled, `failed` and released with no open PR or past its 30 days | none |
 
-**Budget.** Each kick is a root task run, and Hobby allows 50 root-run starts per minute per workspace, with 429s not queued (PROVEN). The cost per minute is one reconcile run, plus one reactor run per busy PR or watch, plus 0.1 per quiet PR. With `FACTORY_MAX_RUNNING_JOBS = 3`, the steady state is under 10 starts a minute. Twenty busy PRs plus a hundred quiet ones would be about 31. `KICKS_PER_TICK` is 40, which leaves 10 starts for web kicks and webhook hints. A 429 from `startTask` leaves the wake due for the next tick. If the cron falls back to `*/2`, the 60 s rows become 2 min, and the board says so in its footer.
+**Budget.** Each kick is a root task run, and Hobby allows 50 root-run starts per minute per workspace, with 429s not queued (PROVEN). The cost per minute is one reconcile run, plus one reactor run per busy PR or watch, plus 0.1 per quiet PR. A stopped or failed job's open PR counts as a quiet PR for its 30 days. The mergeability re-reads sleep inside a run and start no task. With `FACTORY_MAX_RUNNING_JOBS = 3`, the steady state is under 10 starts a minute. Twenty busy PRs plus a hundred quiet ones would be about 31. `KICKS_PER_TICK` is 40, which leaves 10 starts for web kicks and webhook hints. A 429 from `startTask` leaves the wake due for the next tick. If the cron falls back to `*/2`, the 60 s rows become 2 min, and the board says so in its footer.
 
 #### 9.4 Turn health: liveness, not progress
 
@@ -1217,7 +1274,7 @@ A turn that is alive but silent is neither nudged nor failed. The 3 h deadline a
 - or the attempt that names it is not its job's current attempt;
 - or its name is `base_…` and its row is not `building`.
 
-The reactor's `decideRelease` releases the sandboxes of live jobs, never the sweeper. Terminate ignores 404. Thresholds: 2 min of silence before a run check, 5 turn generations, 3 PR generations, failed sandboxes kept 3 days, stop escalation at 90 s and 5 min, effect lease 5 min.
+The reactor's `decideRelease` releases the sandboxes of live jobs, never the sweeper. Terminate ignores 404. Thresholds: 2 min of silence before a run check, 5 turn generations, 3 PR generations, failed sandboxes kept 3 days, a failed job's open PR polled for 30 days, stop escalation at 90 s and 5 min, effect lease 5 min, mergeability re-read 3 times 5 s apart.
 
 **The cron is idempotent.** Kicks dedupe by key. Marking a stale build failed is a compare-and-set on `status = 'building' and heartbeat_at < …`. Terminate ignores 404. The prune is a bounded delete.
 
@@ -1233,7 +1290,7 @@ The reactor's `decideRelease` releases the sandboxes of live jobs, never the swe
 | `question jsonb` | `stage.reported { waiting }`, `pr.failed`, `job.stage_changed` | P2-9 |
 | `stop jsonb`, `controls jsonb` | `control.*` | P2-11 |
 | `checks jsonb`, `pr_state`, `rounds jsonb` | `pr.observed`, `turn.requested.cause` | P2-12, P2-14 |
-| `decision jsonb` | `merge.decided` | P2-16 |
+| `decision jsonb`, `merging jsonb` | `merge.decided` (with its `blockers`); `merge.approved` and the `merge_pr` effect facts, the open approval or merge effect per head | P2-16 |
 
 ```ts
 // packages/core/src/board.ts
@@ -1288,7 +1345,7 @@ On connect it sends `snapshot`. On an `onAny` wake, coalesced to at most one rea
 | **Interrupt** | a turn is running | recorded, delivered, then "Interrupted; the job stays in Implementing" |
 | **Stop**, behind a confirm dialog ("Ends the job and frees its slot. The PR stays open.") | not terminal, no stop yet | "Stopping…", then "Stopped, slot freed" (`turn.ended`) |
 | **Retry PR** | the last `done` turn has a retriable `pr.failed` (`open_failed`, `not_installed`, `no_github_app`, `head_unknown`) and its `openPr` run is over | "Retrying" (`pr.dispatched`), then "PR #12 opened" or the new reason |
-| **Merge**, behind a confirm dialog that names the head sha | `pr` with a handover or `would_merge` decision and no approval blockers | "Merge requested", then "Merged as 3f2a…" or the blocker |
+| **Merge**, behind a confirm dialog that names the head sha | `pr` with a handover or `would_merge` decision for the current head whose fact blockers are empty, and no approval or merge effect for this head open (`jobs.merging`) | "Merge requested", then "Merged as 3f2a…", or `refused` with its reasons, or GitHub's 405 message. The button returns once the fresh decision has no fact blockers, and the next press is a new try |
 | **Retry revert** | `revert_failed`, not yet retried | recorded, then `watch.ended reverted` or a final `revert_failed` |
 
 A refused PR whose reason a retry cannot fix (`github_files`, `secret_in_changes`, `truncated`, `no_changes`, `base_not_merged`, `unresolved_markers`, `scratch_workspace`) shows no Retry PR. It shows `PR_FAILURE_HINTS[reason]`, and from P2-9 the factory's question offers the answer box, which sends the agent back with the refusal in its prompt. No state leaves the owner without a next action. The new dialogs need shadcn `alert-dialog` and `dialog`, added through `shadcn add`.
@@ -1349,9 +1406,10 @@ New:
 9. **One performer per effect attempt, and one result per effect.** `effect.started` is keyed by `<id>#<attempt>` and fenced on the job version. `effect.finished` is keyed by the effect id.
 10. **Workflow tasks are the only outside writer.** Web records intents and starts tasks. Every GitHub write after the PR is an effect, `openPr`, or the `configureWebhook` ops task. Web reads GitHub only on the setup page.
 11. **Webhooks never decide.** A delivery appends only to its own delivery stream and wakes jobs. No job stream row comes from a payload.
-12. **Every GitHub decision is read fresh at the head.** A decision uses a read newer than the run's kick and the job's last hint. The merge re-reads and recomputes the hard limits immediately before a PUT pinned with `sha`.
+12. **Every GitHub decision is read fresh at the head.** A decision uses a read newer than the run's kick and the job's last hint, and an `unknown` mergeability is read again 5 s later, three times per run. The merge re-reads immediately before a PUT pinned with `sha` and recomputes what its trigger needs: the fact blockers always, the policy reasons too for an automatic merge.
 13. **A fact and its wake commit together.** Every writer that should move a job writes the wake in its own transaction, and `scheduleWake` compares and sets on the wake row's version.
-14. **A head merges at most once, and a merge reverts at most once (plus one owner retry).** Both are effect ids derived from the head or the merge.
+14. **An attempt merges at most once, and a merge reverts at most once (plus one owner retry).** `merge.recorded` is keyed per attempt, no merge effect starts once it exists, one merge effect runs at a time, and the `sha`-pinned PUT never merges a merged PR. Each merge trigger (the automatic decision, each owner approval) has its own effect id, so a refused try never strands the head. The revert ids derive from the merge.
+15. **A PR on record always settles.** Once no turn is live, `decideSettle` reads the attempt's PR at every stage but `merged` (a `failed` job for 30 days), so a human merge or close is seen wherever the job sits, and a human merge moves even a `failed` job to `merged`.
 
 ## Kill matrix
 
@@ -1404,9 +1462,15 @@ New:
 | An intent recorded but the kick lost | the wake row from the same transaction; the cron kicks within a minute |
 | A stop while a merge is in flight | the merge finishes to its result; no new effect starts; the stage reflects what happened |
 | A stop clicked twice, or a stop and a PR close | one `control-stop:<job>` key; the first reason wins |
-| A human merges or closes the PR during a loop turn | the turn finishes; `openPr` reads the PR first and records `pr_gone` without pushing; the reactor settles `merged` or `closed` |
+| A human merges or closes the PR during a loop turn | the turn finishes; `openPr` reads the PR first and records `pr_gone` without pushing; the job is at `implementing` with no turn live, and `decideSettle` moves it to `merged`, or raises the `pr_closed` stop whose ladder ends at `closed` |
+| A loop turn ends without a PR (interrupted, or a `waiting` report) after a human merge or close | no turn is live, so `decideSettle` settles it the same way, at most 10 min later with no webhook |
+| A human merges a stopped job's open PR | the failed job's 10-minute poll reads it; `human_merge` moves failed → merged |
+| Mergeability stays `unknown` | three re-reads of the pull 5 s apart in the run, then a wake 60 s out; after 60 min at the head the decision hands over |
+| The owner presses Merge again after a `blocked` or `refused` result | a new approval and a new effect `merge:<job>:<head>:<request_id>`, which reads fresh and sends a `sha`-pinned PUT |
+| Merge pressed twice, or in two tabs | the jobs row lock serializes the two `recordIntent` calls; the second sees an open approval and gets `not_allowed` |
+| An owner approval and an automatic merge for one head | one merge effect runs at a time; once one records `merge.recorded`, the other is skipped |
 | The head moves between the decision and the merge | the `PUT` pinned with `sha` gets 409, so `head_moved`, and the reactor observes again |
-| A human pushes to the factory branch | the head is not owned: a hard limit and a handover; `openPr`'s next push is refused `head_unknown`, as today |
+| A human pushes to the factory branch | the head is not owned: a fact blocker and a handover that Merge cannot overrule; `openPr`'s next push is refused `head_unknown`, as today |
 | Main is red before the merge | `red_preexisting`, no revert |
 | The revert's own merge would turn main red again | never watched, never reverted |
 | A deploy mid-reactor | the old run finishes on old code (PROVEN for Workflows in Phase 1, step 5); the next kick runs new code; both read the same facts |
@@ -1433,7 +1497,7 @@ Three runners designed Phase 2 from the same task: runner 1 (opus), runner 2 (th
 
 **Grafts.**
 
-- From runner 1: `configureWebhook` as a Workflow ops task (§4); the `base_not_merged` refusal (§5.3); the hard limit on a standing human `changes_requested` review (§6.2).
+- From runner 1: `configureWebhook` as a Workflow ops task (§4); the `base_not_merged` refusal (§5.3); the fact blocker on a standing human `changes_requested` review (§6.2).
 - From runner 3: the attempt-scoped stop id `stop:<job>#<attempt>` (§1); `unresolved_markers` in `PR_FAILURES` (§5.3); autonomy capped at `trial` until the revert spike passes, with the spike first in its unit (§6.6, P2-17); the `session/load` proof with `breakResume` before the reactor (P2-5); the board's `onAny` wake on the existing channel with runner 2's frame shape (§10.2); the `pr_comment` effect with marker upsert and perform-time revalidation (§8); `REQUIRED_APP_CONFIG` (§4).
 - From the judge, fixes no runner supplied: the compare-and-set on the `job_wakes` row (§9.2); `claimJob` keeps turn 1 through `requestTurn` (§3.5); split grants with named handovers (§6.3); the App permissions as P2-12's hard prerequisite; no-CI hands over, stated as the effective merge default on the demo repo (operator decision 3); a polling budget against Render's start limit (§9.3); the two-parent tree from the new base with `known` extended (§5.3); a merge 405 hands over with GitHub's message (§6.4).
 
@@ -1456,7 +1520,8 @@ Three runners designed Phase 2 from the same task: runner 1 (opus), runner 2 (th
 - We accept self-contained prompts that repeat context a loaded session already has, in exchange for one prompt path whether `session/load` works or not.
 - We accept that the reactor and ingest contend on the job stream version during a live turn, in exchange for every intent invalidating a decision made without it. P2-14 measures it.
 - We accept merging a revert PR without waiting for its CI (V1), in exchange for restoring main within the watch.
-- We accept that no-CI repos never merge on their own, in exchange for never calling an unverified change green.
+- We accept that no-CI repos never merge on their own, in exchange for never calling an unverified change green. The owner's Merge still merges them, because no CI is a policy reason.
+- We accept polling a stopped or failed job's open PR every 10 minutes for 30 days, in exchange for a human merge always reaching Merged.
 - Things that look like oversights but are not:
   - The webhook route never appends to a job stream. Hints are not facts.
   - `pr.observed` is written only on change, so the timeline does not fill with identical polls.
@@ -1545,10 +1610,10 @@ One linear stack: each PR depends on the one before it. P2-0 is this document. E
 - Live check, from the dashboard: steer mid-turn, and the timeline shows recorded, delivered and applied within 5 s. Interrupt: the turn ends `interrupted` and the card stays in Implementing. Send a message: a steer turn starts in the same session. Stop: the card shows Stopping, then Failed, a queued job starts, the sandbox is terminated, and the `runTurn` run is cancelled.
 
 **P2-12: GitHub reads and PR observation.** Review-gated. **Operator prerequisite:** add Commit statuses read and Actions read (and Checks read if the checklist shows it missing) to the App and approve them on the demo installation (decision 1), and add a minimal `ci.yml` to the demo repo (decision 2).
-- Files: `packages/github/src/{app,config,reader,manifest}.ts`, `packages/core/src/{pr-view,job-steps,stages}.ts` (`decidePr` rows 1 to 5, `closed` transitions), `packages/events/src/factory.ts` (`pr.observed`, `merge.recorded`, `pr_gone`), `packages/db/drizzle/0018_pr_view.sql`, `packages/db/src/projections.ts` (`merges`, `jobs.checks`, `pr_state`), `apps/workflows/src/job/observe.ts`, `apps/workflows/src/ops/observe-pr.ts`, `apps/workflows/src/pr/open-pr.ts` (`pr_gone`), `apps/web/src/app/setup/github-app/*` (the checklist), `packages/testing/src/github.ts` (PR by number, check runs, statuses, annotations, reviews, files, rules, job logs, a refused grant).
-- Contract: §4 (`REQUIRED_APP_CONFIG`), §5.1, §5.2 (classification), §5.6, §6.3.
-- Unit tests: `packages/core/src/pr-view.test.ts` "12 empty foreign suites and zero runs read pending within the grace and none after it", "statuses with total_count 0 are ignored", "an identical observation keeps its fingerprint"; `packages/github/src/reader.test.ts` "a refused checksRead mint reads missing_permission while the PR still reads" (fails today: one bundled grant), "the rules 403 'Upgrade to GitHub Pro' reads none required, another 403 is an error"; `packages/github/src/manifest.test.ts` "the manifest's permissions and events equal REQUIRED_APP_CONFIG"; `apps/workflows/src/pr/open-pr.test.ts` "a follow-up turn whose PR was merged records pr_gone and pushes nothing".
-- Live check: before the operator step, run `observePr` on a demo PR and record how the `checksRead` mint fails; the setup page lists the missing permissions. After it, the page is green. A dashboard job opens a PR, and the card shows "CI running", then "CI passed", within 2 minutes of the check completing, with no webhook. `gh pr close` the PR: within the poll interval the card shows "Closed on GitHub" and the job is `failed` with cause `closed`. On a second job, `gh pr merge` by hand: the card moves to Merged.
+- Files: `packages/github/src/{app,config,reader,manifest}.ts`, `packages/core/src/{pr-view,job-steps,stages}.ts` (`decideSettle` rows 1 to 3 with the freshness rule and `MERGEABILITY_POLL`, `decidePr` rows 4 and 5, the settle and mergeability wake rows, `closed` transitions), `packages/events/src/factory.ts` (`pr.observed`, `merge.recorded`, `pr_gone`), `packages/db/drizzle/0018_pr_view.sql`, `packages/db/src/projections.ts` (`merges`, `jobs.checks`, `pr_state`), `apps/workflows/src/job/observe.ts`, `apps/workflows/src/ops/observe-pr.ts`, `apps/workflows/src/pr/open-pr.ts` (`pr_gone`), `apps/web/src/app/setup/github-app/*` (the checklist), `packages/testing/src/github.ts` (PR by number, check runs, statuses, annotations, reviews, files, rules, job logs, a refused grant).
+- Contract: §4 (`REQUIRED_APP_CONFIG`), §5.1, §5.2 (classification), §5.6, §6.3, §9.3 (the settle and mergeability rows).
+- Unit tests: `packages/core/src/pr-view.test.ts` "12 empty foreign suites and zero runs read pending within the grace and none after it", "statuses with total_count 0 are ignored", "an identical observation keeps its fingerprint"; `packages/core/src/job-steps.test.ts` "a PR merged during a loop turn settles merged from implementing once the turn ends, and a PR closed then raises the pr_closed stop" and "a stopped job at failed moves to merged after a human merge, and wakes every 10 minutes while its PR is open" (both fail while settlement runs only at stage pr), "a read whose mergeability is unknown is re-read 5 s later, three times in one run, then the job waits 60 s" (fails while a read stays fresh for the whole run); `packages/github/src/reader.test.ts` "a refused checksRead mint reads missing_permission while the PR still reads" (fails today: one bundled grant), "the rules 403 'Upgrade to GitHub Pro' reads none required, another 403 is an error"; `packages/github/src/manifest.test.ts` "the manifest's permissions and events equal REQUIRED_APP_CONFIG"; `apps/workflows/src/pr/open-pr.test.ts` "a follow-up turn whose PR was merged records pr_gone and pushes nothing".
+- Live check: before the operator step, run `observePr` on a demo PR and record how the `checksRead` mint fails; the setup page lists the missing permissions. After it, the page is green. A dashboard job opens a PR, and the card shows "CI running", then "CI passed", within 2 minutes of the check completing, with no webhook. `gh pr close` the PR: within the poll interval the card shows "Closed on GitHub" and the job is `failed` with cause `closed`. On a second job, `gh pr merge` by hand: the card moves to Merged. On a third, stop the job from the page, then `gh pr merge` its open PR: within 10 minutes the card moves from Failed to Merged.
 
 **P2-13: the webhook receiver.** Review-gated.
 - Files: `packages/github/src/{webhook,manifest}.ts` (`hook_attributes`, `default_events`), `packages/db/src/{deliveries,github-app}.ts`, `packages/events/src/factory.ts` (`delivery.recorded.jobs`), `apps/web/src/github/webhook.ts`, `apps/web/src/app/api/github/webhook/route.ts`, `apps/web/src/proxy.ts`, `apps/workflows/src/ops/configure-webhook.ts`, the setup page's Configure webhook button, `packages/testing/src/github.ts` (a signer).
@@ -1569,10 +1634,10 @@ One linear stack: each PR depends on the one before it. P2-0 is this document. E
 - Live check: while a factory PR is open, push a conflicting commit to the demo repo's main with `gh`. Within the poll interval a conflict turn starts, the agent merges `origin/main`, the PR shows a merge commit with two parents, GitHub reports `mergeable: true`, and CI runs again. One more run with `crashAt: "after-refresh-fetch"`: the retry records the sha the checkout holds.
 
 **P2-16: the merge decision and the merge.** Review-gated.
-- Files: `packages/core/src/{effects,merge-decision,job-steps}.ts` (`MERGE_AUTONOMY_CAP`), `packages/events/src/{factory,agent}.ts` (`effect.*`, `merge.decided`, `merge.approved`, the assessment), `packages/driver/src/report-mcp/main.ts`, `packages/github/src/{merge,comments}.ts`, `apps/workflows/src/job/effects.ts`, `packages/db/drizzle/0019_merges.sql`, `packages/db/src/projections.ts` (`jobs.decision`, factory merges), the Merge button and the `would_merge` attention.
-- Contract: §6, §8.
-- Unit tests: `apps/workflows/src/job/effects.test.ts` "a crash after the GitHub merge records one merge.recorded and makes no second PUT" (FakeGitHub counts calls), "pr_comment refuses a number that is not the job's PR, and edits the comment it finds by marker"; `packages/core/src/merge-decision.test.ts` "an unowned head, a standing changes_requested review and checks none each hand over"; `packages/core/src/job-steps.test.ts` "an owner approval and an auto decision for one head are one effect", "under MERGE_AUTONOMY_CAP a confident green PR records would_merge and performs nothing".
-- Live check: a confident PR with green CI shows "Would merge". Press Merge: the card moves to Merged, and the status comment appears on the PR (which settles the `comment` grant). A PR whose agent is not confident shows the handover reason; press Merge and it merges. Push a human commit to a factory branch: the decision hands over "commits the factory did not make". Record every 405 body met.
+- Files: `packages/core/src/{effects,merge-decision,job-steps}.ts` (`MERGE_AUTONOMY_CAP`), `packages/events/src/{factory,agent}.ts` (`effect.*`, `merge.decided`, `merge.approved`, the assessment), `packages/driver/src/report-mcp/main.ts`, `packages/github/src/{merge,comments}.ts`, `apps/workflows/src/job/effects.ts`, `packages/db/drizzle/0019_merges.sql`, `packages/db/src/projections.ts` (`jobs.decision` with `blockers`, `jobs.merging`, factory merges), `packages/db/src/intents.ts` (`approve_merge` per request id), `packages/core/src/board.ts` (`jobActions` for Merge), the Merge button and the `would_merge` attention.
+- Contract: §6, §8, §10.4 (the Merge row).
+- Unit tests: `apps/workflows/src/job/effects.test.ts` "a crash after the GitHub merge records one merge.recorded and makes no second PUT" (FakeGitHub counts calls), "an owner merge_pr on a no-CI head at a round cap merges, and an auto merge_pr on it returns refused" (fails while the effect recomputes every hard limit), "pr_comment refuses a number that is not the job's PR, and edits the comment it finds by marker"; `packages/core/src/merge-decision.test.ts` "an unowned head, a standing changes_requested review and a pending check are fact blockers, and checks none, a round cap and no assessment are policy reasons only"; `packages/core/src/job-steps.test.ts` "an owner approval after a blocked merge opens merge:<job>:<head>:<request_id>, and no merge effect starts once the attempt has merge.recorded" (fails while the id is merge:<job>:<head>), "an auto merge refused at a head starts no second auto effect for it", "under MERGE_AUTONOMY_CAP a confident green PR records would_merge and performs nothing"; `packages/core/src/board.test.ts` "jobActions offers Merge only when the decision has no fact blockers and no approval or merge effect for the head is open"; `packages/db/src/intents.test.ts` "a second approval while the first is open returns not_allowed".
+- Live check: a confident PR with green CI shows "Would merge". Press Merge: the card moves to Merged, and the status comment appears on the PR (which settles the `comment` grant). A PR whose agent is not confident shows the handover reason; press Merge and it merges. A PR on a repo with no CI hands over "No CI ran on this repo" with Merge offered. Push a human commit to a factory branch: the decision hands over "commits the factory did not make", with no Merge. Press Merge on a draft PR: GitHub's 405 message shows, then mark it ready and press Merge again, and a new effect merges it once. Record every 405 body met.
 
 **P2-17: post-merge watch and revert.** Review-gated. **The spike runs first:** the ops task `spikeRevert { number }` calls `revertPullRequest` with the `revert` grant on a throwaway merged PR in the demo repo, for each merge method the repo allows, and records the answers. If the token is refused, record GitHub's message, keep `MERGE_AUTONOMY_CAP`, and stop the unit for the operator.
 - Files: `apps/workflows/src/ops/spike-revert.ts`, `packages/core/src/{watch,job-steps}.ts`, `packages/github/src/revert.ts`, `apps/workflows/src/job/effects.ts` (`revert_pr`, `merge_revert`), `packages/core/src/merge-decision.ts` (delete `MERGE_AUTONOMY_CAP`), Retry revert in `actions.ts` and `controls.tsx`.
@@ -1605,6 +1670,7 @@ PROVEN means quoted from official docs or observed read-only, as recorded in `ex
 | No webhook fires when mergeability is computed | absence from the action list | ASSUMED | not relied on (polled) |
 | Merging needs Contents write; `sha` pins the head and a moved head is 409 | GitHub docs, permissions and pulls | PROVEN | |
 | A 405 body's message distinguishes its causes | memory | ASSUMED | P2-16 records the bodies |
+| A merge PUT on a draft PR, or on a PR already merged, answers 405 | memory | ASSUMED | P2-16 live check (draft); not relied on for a merged PR, which step 1 reads first |
 | The sync merge endpoint does not support merge queues | GitHub docs | PROVEN | the demo repo has none |
 | For Actions, the check run id is the job id | observed on `cli/cli` | PROVEN (one repo) | P2-14 |
 | Job logs answer 302 to a plain-text URL valid one minute; Actions read | GitHub docs and observed | PROVEN | |
@@ -1645,17 +1711,17 @@ Each has the default this contract builds and the alternative the operator can c
 
 1. **The existing App's read permissions.** Default: before P2-12, add Commit statuses read and Actions read in the App's settings (and Checks read if P2-12's checklist shows it missing) and approve them on the demo installation. Without them every PR hands over with "The App needs Checks read". Alternative: recreate the App from the updated manifest, which needs no UI step but changes the App id, key and installation.
 2. **CI on the demo repo.** It has no workflows, and the factory cannot add one, because it refuses `.github/**`. Default: the operator adds a minimal `ci.yml` (`bun test` on `pull_request` and on `push` to `main`, no secrets), and before P2-17 a main-only job that fails when a marker file exists.
-3. **Merging on a repo with no CI.** Default: hand over with "No CI ran on this repo". This means **"merge when confident" never merges on the demo repo until the operator adds CI.** That is the effective default, not a footnote. Alternative: merge on the agent's confidence alone. V1 required evidence.
+3. **Merging on a repo with no CI.** Default: hand over with "No CI ran on this repo". This means **"merge when confident" never merges on the demo repo until the operator adds CI.** That is the effective default, not a footnote. The owner's Merge button still merges such a PR: no CI is a policy reason, not a fact blocker (§6.2). Alternative: merge on the agent's confidence alone. V1 required evidence.
 4. **`requireBugbot`.** Default: false, because the demo repo has no Bugbot and `true` holds every PR for 60 minutes. Alternative: true for repos that show a Bugbot check run.
 5. **Autonomy.** Default: `auto` (settled), capped at `trial` from P2-16 until P2-17 proves the revert permission. Alternative: `trial` for longer, which records "Would merge" without merging.
 6. **Revert.** Default: auto-revert a factory merge when main turns red at it and the failure is attributable, merge the revert PR without waiting for its CI, one revert per merge, and one owner Retry revert. Alternative: open the revert PR and hand it to the owner.
-7. **A stopped job's open PR.** Default: leave it open with a status comment. A human can merge it (the job then shows Merged) or close it. Alternative: close it with the comment.
-8. **Limits.** Defaults: 3 CI-fix, 3 conflict and 5 review rounds per attempt, 15 turns per attempt, $60 of loop spend per job, 3 concurrent jobs, failed sandboxes kept 3 days.
+7. **A stopped job's open PR.** Default: leave it open with a status comment. A human can merge it or close it. The reactor reads the open PR every 10 minutes for 30 days after the stop, so a human merge moves the job from Failed to Merged. Alternative: close it with the comment.
+8. **Limits.** Defaults: 3 CI-fix, 3 conflict and 5 review rounds per attempt, 15 turns per attempt, $60 of loop spend per job, 3 concurrent jobs, failed sandboxes kept 3 days, a failed job's open PR polled for 30 days.
 9. **Webhook.** Default: after `configureWebhook`, the operator ticks Active and subscribes the six events in the App's settings. It is optional: polling is the baseline, and the webhook only cuts latency from about a minute to seconds.
 10. **Cron schedule.** Default: every minute if Render accepts it. Alternative, forced if it refuses: every 2 minutes, with the poll intervals doubled.
 11. **Forks.** Default: not in Phase 2 (§11). Alternative later: a per-repo opt-in for repos the factory may not write to.
 12. **The Resume button.** Default: removed in P2-8, once reconcile revives dead runs on its own.
-13. **A merge refused because the branch is behind or a rule blocks it.** Default: hand over with GitHub's message verbatim. Alternative: start a conflict turn that merges main.
+13. **A merge refused because the branch is behind or a rule blocks it.** Default: hand over with GitHub's message verbatim. The factory does not retry that head on its own, and the owner's Merge stays offered, each press a new try. Alternative: start a conflict turn that merges main.
 
 ## Risks
 
@@ -1663,7 +1729,7 @@ Each has the default this contract builds and the alternative the operator can c
 - **An installation token may not be allowed to revert.** Then autonomy stays at `trial` and the operator chooses: add a permission, accept handover-only merging, or design another revert. The fallback is never a silent no-op.
 - **Reactor and ingest contention during a live turn.** Ingest retries a batch 3 times on `VersionConflict`, then the task retries. The reactor writes only on change, so few conflicts are expected (a guess). P2-14 counts them. If they matter, reactor facts move to a stream of their own (`flow:<job>`), a change contained in `recordJobFact` and `loadJobProgress`.
 - **The polling bill.** Every poll is a billed task run. The budget in §9.3 fits Phase 2 by a wide margin. A workspace with many busy PRs needs the webhook or longer intervals.
-- **Bad conflict resolutions.** CI and the hard limits catch what CI covers, and `base_not_merged` and `unresolved_markers` catch the silent cases. A semantically wrong merge that passes CI is the same risk as any agent change.
+- **Bad conflict resolutions.** CI and the fact blockers catch what CI covers, and `base_not_merged` and `unresolved_markers` catch the silent cases. A semantically wrong merge that passes CI is the same risk as any agent change.
 - **A sandbox may not survive a long wait.** Its timeout is 30 days. An answer after that fails the job with `failed_sandbox`, and a new attempt is out of scope.
 - **Branch protection on other repos.** "Require approving reviews" or "require up to date" arrive as a 405 and hand over. A repo with a merge queue would need `merge-async`, which Phase 2 does not use.
 
