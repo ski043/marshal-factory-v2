@@ -5,6 +5,7 @@ import {
   attemptStarted,
   jobClaimed,
   jobStageChanged,
+  prOpened,
   sandboxAttached,
   sandboxReserved,
   sessionReady,
@@ -41,9 +42,9 @@ const jobsProjection: Projection = {
     };
     switch (event.type) {
       case jobClaimed.type: {
-        const { key, title, repo } = jobClaimed.payload.parse(event.payload);
+        const { key, title, repo, task } = jobClaimed.payload.parse(event.payload);
         const id = JobId.parse(event.job);
-        await tx.insert(jobs).values({ id, source: sourceOf(id), key, title, repo, stage: "queued", stageAt: event.createdAt, stageEventId: null, attempt: 0 });
+        await tx.insert(jobs).values({ id, source: sourceOf(id), key, title, repo, stage: "queued", stageAt: event.createdAt, stageEventId: null, attempt: 0, task: task ?? null });
         return;
       }
       case jobStageChanged.type: {
@@ -61,6 +62,11 @@ const jobsProjection: Projection = {
         const key = parseStream(event.stream);
         if (key.kind !== "attempt") throw new ProjectionError(`${event.type} belongs on an attempt stream, not ${event.stream}`);
         await updated(tx.update(jobs).set({ attempt: key.attempt }).where(eq(jobs.id, key.job)).returning({ id: jobs.id }));
+        return;
+      }
+      case prOpened.type: {
+        const { number, url, head_sha } = prOpened.payload.parse(event.payload);
+        await updated(tx.update(jobs).set({ prNumber: number, prUrl: url, prHead: head_sha }).where(eq(jobs.id, attemptKey(event).job)).returning({ id: jobs.id }));
         return;
       }
     }

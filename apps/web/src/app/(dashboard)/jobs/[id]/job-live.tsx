@@ -11,7 +11,8 @@ import { cn } from "@/lib/utils";
 import { canResume, resumeTurn } from "../../../../jobs/actions";
 import { formatUsd, outcomeText, STATE_TEXT } from "../../../../live/format";
 import { jobCost, type JobView, latestTurn, type TurnSummary } from "../../../../live/timeline";
-import { type FeedStatus, useJobFeed } from "../../../../live/use-job-feed";
+import type { FeedStatus } from "../../../../live/use-event-source";
+import { useJobFeed } from "../../../../live/use-job-feed";
 import { TimelineRow } from "./timeline-row";
 
 const RESUME_CHECK_MS = 15_000;

@@ -65,4 +65,3 @@ export async function startJob(deps: StartJobDeps, owner: { githubLogin: string 
   return { kind: "claimed", claimed };
 }
 
-export const jobPath = (job: string) => `/jobs/${encodeURIComponent(job)}`;

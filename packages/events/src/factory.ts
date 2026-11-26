@@ -9,12 +9,12 @@ const id = z.string().min(1).max(ID_MAX);
 
 export const HttpsUrl = z.url({ protocol: /^https$/ }).max(500);
 
-/** A job enters the factory, at queued. Its stream is `job:<id>`. */
+/** A job enters the factory, at queued. Its stream is `job:<id>`. Claims stored before P2-1 carry no task. */
 export const jobClaimed = defineEvent(
   "job",
   "job.claimed",
   1,
-  z.strictObject({ key: z.string().min(1).max(64), title: z.string().min(1).max(500), repo: RepoFullName }),
+  z.strictObject({ key: z.string().min(1).max(64), title: z.string().min(1).max(500), repo: RepoFullName, task: z.string().min(1).max(TEXT_MAX).optional() }),
 );
 
 /** A stage move decideStage applied. `move_id` is the move's own id, which decideStage dedupes on. */
