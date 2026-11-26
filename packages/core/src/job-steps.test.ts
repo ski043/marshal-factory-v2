@@ -22,7 +22,7 @@ function progress(over: Over = {}): JobProgress {
     attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, ...over.attempt, turns },
     live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
     intents: over.intents ?? { prRetries: [] },
-    capacity: over.capacity ?? { otherLiveJobs: 0, max: 3 },
+    capacity: over.capacity ?? { ahead: 0, max: 3 },
   };
 }
 
@@ -120,12 +120,19 @@ describe("nextJobStep", () => {
   test("a queued job with no turn requests the start turn when a slot is free, and polls every 30 s while none is", () => {
     const queued = { job: { stage: "queued", stageCause: null }, attempt: { sandbox: { state: "none", name: "fx-a" }, turns: [] } } as const;
     const start: JobStep = { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: "Create hello.txt" };
-    expect(nextJobStep(progress({ ...queued, capacity: { otherLiveJobs: 2, max: 3 } }), fresh, after(1_000))).toEqual(start);
-    expect(nextJobStep(progress({ ...queued, capacity: { otherLiveJobs: 3, max: 3 } }), fresh, after(1_000))).toEqual({ kind: "wait", until: after(1_000 + JOB_LIMITS.slotPollMs), on: "slot" });
+    expect(nextJobStep(progress({ ...queued, capacity: { ahead: 2, max: 3 } }), fresh, after(1_000))).toEqual(start);
+    expect(nextJobStep(progress({ ...queued, capacity: { ahead: 3, max: 3 } }), fresh, after(1_000))).toEqual({ kind: "wait", until: after(1_000 + JOB_LIMITS.slotPollMs), on: "slot" });
     expect(nextJobStep(progress({ job: { stage: "queued", stageCause: null }, attempt: { turns: [turn({ state: "running" })] } }), fresh, after(1_000)), "a queued job with a turn is not waiting for a slot").toEqual({
       kind: "wait",
       until: after(JOB_LIMITS.silentTurnMs),
       on: "turn",
     });
+  });
+
+  test("many retry_pr intents give one revive_pr for the newest, and none once this run tried it", () => {
+    const retries = { prRetries: Array.from({ length: 21 }, (_, i) => ({ requestId: `r${i}`, turn: turnId, seq: 50 + i })) };
+    const failed = progress({ job: { stage: "waiting" }, attempt: { turns: [turn({ pr: "failed", prDispatchSeq: 40 })] }, intents: retries });
+    expect(nextJobStep(failed, fresh, after(1_000))).toEqual({ kind: "revive_pr", turn: turnId, requestId: "r20" });
+    expect(nextJobStep(failed, { ...fresh, triedRetries: new Set(["r20"]) }, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
   });
 });

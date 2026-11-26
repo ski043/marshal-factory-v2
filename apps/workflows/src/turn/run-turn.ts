@@ -1,5 +1,5 @@
 import { nextTurnStep, openPrKey, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
-import { closeLlmAccess, endTurnUnlessDecided as endTurn, jobsWaitingForSlot, kickJob, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
+import { closeLlmAccess, endTurnUnlessDecided as endTurn, kickJob, kickWaitingJobs, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
 import { driverHost, type TurnInputFields, turnInputIssue } from "@factory/driver/host";
 import { classify, type Failure } from "../failure";
 import type { OpenPrInput } from "../pr/open-pr";
@@ -20,7 +20,7 @@ export async function runTurn(deps: TurnDeps, turnId: TurnId, attempt: TaskAttem
     const step = nextTurnStep(progress);
     if (step.kind === "finished") {
       await kickJob(deps.tasks, progress.job.id, { cause: "turn", id: turnId });
-      for (const waiting of await jobsWaitingForSlot(deps.db, deps.maxRunning)) await kickJob(deps.tasks, waiting, { cause: "slot", id: turnId });
+      await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, turnId);
       return { turnId, outcome: step.outcome };
     }
     deps.log("turn step", { turn: turnId, run: attempt.runId, step: step.kind, head: progress.turn.ingestedSeq, attemptVersion: progress.attemptVersion });

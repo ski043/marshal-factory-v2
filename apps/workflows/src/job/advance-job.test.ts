@@ -180,4 +180,30 @@ describeDb("advanceJob against Postgres", () => {
     expect(await otherLiveJobs(pg.db, null)).toBe(live - 1);
     expect(tasks.starts.map((s) => s.key).filter((k) => k.startsWith("runTurn:")), "a failed job's turn is not revived").toEqual([`runTurn:${c.turn}:1`]);
   });
+
+  async function retryingPr(c: Started<Claimed>) {
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
+    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "failed", reason: "not_installed", detail: "install" }, "trn-pr-1");
+    expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: "r0" })).toMatchObject({ ok: true });
+    const tasks = fakeRender((runId) => (runId === "trn-1" ? "running" : "failed"));
+    expect(await advanceJob(deps(tasks).deps, { job: c.job })).toMatchObject({ waiting: "settled" });
+    for (let i = 1; i <= 20; i++) expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: `r${i}` })).toMatchObject({ ok: true });
+    return tasks;
+  }
+
+  test("twenty retry presses during a live retry cost one step and advanceJob waits", async () => {
+    const c = await claim();
+    const tasks = await retryingPr(c);
+    expect(await advanceJob(deps(tasks).deps, { job: c.job })).toEqual({ job: c.job, waiting: "settled", steps: 1 });
+    expect(tasks.starts.map((s) => s.key)).toEqual([`openPr:${c.turn}:2`]);
+  });
+
+  test("retry presses left behind by a retry that failed for a reason a retry cannot fix leave the job waiting", async () => {
+    const c = await claim();
+    const tasks = await retryingPr(c);
+    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "failed", reason: "secret_in_changes", detail: "leak" }, "trn-1");
+    for (let kick = 0; kick < 2; kick++) expect(await advanceJob(deps(fakeRender()).deps, { job: c.job })).toEqual({ job: c.job, waiting: "settled", steps: 1 });
+    expect(tasks.starts.map((s) => s.key)).toEqual([`openPr:${c.turn}:2`]);
+    expect(await attemptFacts(c, "pr.dispatched")).toHaveLength(2);
+  });
 });
