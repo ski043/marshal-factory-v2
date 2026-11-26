@@ -92,7 +92,7 @@ describeDb("starting a job from the New job form", () => {
     expect(turn?.state).toBe("pending");
   });
 
-  test("a new job at the limit is claimed with no turn and kicks the reactor; a resubmit claims it once; the next job after a turn ends gets a slot", async () => {
+  test("a new job at the limit is claimed with no turn and kicks the reactor; a resubmit claims it once; a freed slot goes to it before a newer job", async () => {
     const tasks = renderLike();
     const base = { db: pg.db, tasks: async () => tasks, repo: RepoFullName.parse("ski043/marshal-factory-demo") };
     const live = async () => (await pg.db.select({ job: schema.turns.job }).from(schema.turns).where(inArray(schema.turns.state, ["pending", "running"]))).length;
@@ -109,7 +109,8 @@ describeDb("starting a job from the New job form", () => {
     expect(await start(deps, owner, third)).toEqual(queued);
 
     await pg.db.update(schema.turns).set({ state: "done" }).where(eq(schema.turns.id, a.turn));
-    expect((await start(deps, owner, NewJobForm.parse({ submissionId: randomUUID(), task: "four" }))).turn).not.toBeNull();
+    expect((await start(deps, owner, NewJobForm.parse({ submissionId: randomUUID(), task: "four" }))).turn, "the older queued job owns the freed slot").toBeNull();
+    expect((await start(deps, owner, third)).turn).not.toBeNull();
   });
 
   test("the running-jobs limit defaults to 3 and takes a positive integer from FACTORY_MAX_RUNNING_JOBS", () => {

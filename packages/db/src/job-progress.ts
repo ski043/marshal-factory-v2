@@ -16,7 +16,7 @@ import { sandboxNameOf } from "./jobs";
 import { type PrState, prStateOf } from "./pr";
 import type { Db } from "./pool";
 import { readStream } from "./read";
-import { otherLiveJobs } from "./requests";
+import { jobsAhead } from "./requests";
 import { jobs, jobWakes } from "./schema";
 import { insertEvents, VersionConflict } from "./store";
 import { attemptStream, jobStream } from "./streams";
@@ -98,7 +98,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
         attempt: { n: attempt, version: attemptVersion, sandbox, released, turns: views },
         live: views.find((t) => t.state === "pending" || t.state === "running") ?? null,
         intents: { prRetries },
-        capacity: { otherLiveJobs: await otherLiveJobs(tx, job), max: maxRunning },
+        capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
