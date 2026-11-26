@@ -6,7 +6,8 @@ import { motion } from "motion/react";
 import Link from "next/link";
 import { Spinner } from "@/components/ui/spinner";
 import { jobPath } from "../../jobs/paths";
-import { formatElapsed, formatUsd, outcomeText } from "../../live/format";
+import { StoredPrFailure } from "@factory/events";
+import { formatElapsed, formatUsd, outcomeText, PR_FAILURE_HINTS } from "../../live/format";
 
 /** How long a card that just changed stage stays highlighted. */
 const ARRIVAL_MS = 2_400;
@@ -14,8 +15,11 @@ const ARRIVAL_MS = 2_400;
 const CARD_MOVE = { type: "spring", stiffness: 500, damping: 40 } as const;
 
 function Attention({ card }: { card: Card }) {
-  if (!card.attention) return null;
-  return <p className="line-clamp-2 text-xs text-destructive">{outcomeText(card.attention.outcome, card.repo)}</p>;
+  const attention = card.attention;
+  if (!attention) return null;
+  if (attention.kind === "failed") return <p className="line-clamp-2 text-xs text-destructive">{outcomeText(attention.outcome, card.repo)}</p>;
+  const reason = StoredPrFailure.safeParse(attention.reason);
+  return <p className="line-clamp-2 text-xs text-warning">{reason.success ? PR_FAILURE_HINTS[reason.data] : "The PR could not be opened."}</p>;
 }
 
 export function BoardCard({ card, now, movedAt }: { card: Card; now: number | null; movedAt: number | undefined }) {

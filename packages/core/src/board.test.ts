@@ -14,6 +14,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   costUsd: 0.12,
   pr: null,
   turn: null,
+  prFailure: null,
   ...over,
 });
 
@@ -34,6 +35,13 @@ describe("the board", () => {
     expect(boardCard(row({ stage: "failed", turn: { kind: "start", state: "failed", outcome: "failed_sandbox", since } })).attention).toEqual({ kind: "failed", outcome: "failed_sandbox" });
     expect(boardCard(row({ stage: "failed", turn: { kind: "start", state: "done", outcome: "done", since } })).attention).toBeNull();
     expect(boardCard(row({ stage: "implementing", turn: { kind: "start", state: "failed", outcome: "failed_agent", since } })).attention).toBeNull();
+  });
+
+  test("a waiting job whose latest turn's PR failed needs attention with the reason; the same failure at another stage needs none", () => {
+    const done = { kind: "start", state: "done", outcome: "done", since } as const;
+    expect(boardCard(row({ stage: "waiting", turn: done, prFailure: "not_installed" })).attention).toEqual({ kind: "pr_failed", reason: "not_installed" });
+    expect(boardCard(row({ stage: "pr", turn: done, prFailure: "not_installed" })).attention).toBeNull();
+    expect(boardCard(row({ stage: "waiting", turn: done })).attention).toBeNull();
   });
 
   test("the card carries no turn row, only live and attention", () => {

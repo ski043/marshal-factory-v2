@@ -1,4 +1,5 @@
 import type { BoardRow, JobId, RepoFullName, Stage, TurnKind, TurnOutcome, TurnState } from "@factory/core";
+import { prDispatched, prFailed, prOpened, StoredPrFailure } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 
@@ -19,17 +20,23 @@ interface Raw extends Record<string, unknown> {
   turn_state: TurnState | null;
   turn_outcome: TurnOutcome | null;
   turn_since: Date | string | null;
+  pr_failure: string | null;
 }
 
-/** Every job, newest stage move first: its cost summed over all its turns, and the latest turn of its current attempt. */
+/** Every job, newest stage move first: its cost summed over all its turns, the latest turn of its current attempt, and that turn's PR failure while it is the turn's latest PR fact. */
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
     select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.attempt, j.pr_number, j.pr_url,
       cost.usd as cost_usd, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
-      coalesce(t.started_at, t.requested_at) as turn_since
+      coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure
     from jobs j
-    left join lateral (select kind, state, outcome, started_at, requested_at from turns where job = j.id and attempt = j.attempt order by n desc limit 1) t on true
+    left join lateral (select id, kind, state, outcome, started_at, requested_at from turns where job = j.id and attempt = j.attempt order by n desc limit 1) t on true
     left join lateral (select sum(coalesce(cost_usd, session_cost_usd)) as usd from turns where job = j.id) cost on true
+    left join lateral (
+      select e.type, e.payload->>'reason' as reason from events e
+      where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${prDispatched.type}, ${prFailed.type}, ${prOpened.type}) and e.payload->>'turn_id' = t.id
+      order by e.stream_version desc limit 1
+    ) pr on true
     order by j.stage_at desc, j.id
     limit ${limit}`);
   return result.rows.map((r) => ({
@@ -43,5 +50,6 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
     costUsd: r.cost_usd === null ? null : Number(r.cost_usd),
     pr: r.pr_number !== null && r.pr_url !== null ? { number: r.pr_number, url: r.pr_url } : null,
     turn: r.turn_kind && r.turn_state && r.turn_since ? { kind: r.turn_kind, state: r.turn_state, outcome: r.turn_outcome, since: new Date(r.turn_since) } : null,
+    prFailure: r.pr_failure === null ? null : StoredPrFailure.parse(r.pr_failure),
   }));
 }

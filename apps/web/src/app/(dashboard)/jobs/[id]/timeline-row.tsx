@@ -30,7 +30,7 @@ import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { formatUsd } from "../../../../live/format";
+import { formatUsd, PR_FAILURE_HINTS, PR_FAILURE_TEXT } from "../../../../live/format";
 import type { TimelineItem } from "../../../../live/timeline";
 
 type Of<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
@@ -245,6 +245,15 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
               #{item.number}
             </a>
           </span>
+        </Row>
+      );
+    case "pr_failed":
+      return (
+        <Row icon={XCircleIcon} tone="destructive" at={item.at}>
+          <span className="text-destructive">
+            {PR_FAILURE_TEXT[item.reason]}. {item.detail}
+          </span>
+          <span className="text-muted-foreground">{PR_FAILURE_HINTS[item.reason]}</span>
         </Row>
       );
     case "notice":

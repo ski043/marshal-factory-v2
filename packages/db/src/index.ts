@@ -15,6 +15,6 @@ export * as schema from "./schema";
 export * from "./streams";
 export { append, type Appended, type AppendOptions, MAX_PAYLOAD_BYTES, type NewEvent, VersionConflict } from "./store";
 export * from "./github-app";
-export { BASE_BRANCH, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult } from "./pr";
+export { BASE_BRANCH, latestPrResult, loadPrHandoff, type PrHandoff, type PrRecorded, type PrResult, type PrSettled, recordPrHead, recordPrResult } from "./pr";
 export { needsReseal, type SealingKeys, sealingKeysFrom, seal, unseal } from "./sealed";
 export { beginTaskAttempt } from "./task-attempts";

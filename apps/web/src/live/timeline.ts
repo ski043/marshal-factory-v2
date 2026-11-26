@@ -1,7 +1,7 @@
 import { type Cause, isAfter, JOB_START, type JobCursor, OUTCOMES, parseCursor, type Stage, type TurnId, type TurnOutcome, type TurnState } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
-import { clip, type PrRequest, type StageReport } from "@factory/events";
-import { outcomeText, PR_FAILURE_TEXT } from "./format";
+import { clip, isRetriablePrFailure, type PrRequest, type StageReport, type StoredPrFailure } from "@factory/events";
+import { outcomeText } from "./format";
 
 export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started" } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; costUsd: number | null };
 
@@ -18,8 +18,12 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "report"; turn: TurnId; report: StageReport }
   | { kind: "pr"; turn: TurnId; request: PrRequest | null }
   | { kind: "pr_opened"; turn: TurnId; number: number; url: string }
+  | { kind: "pr_failed"; turn: TurnId; reason: StoredPrFailure; detail: string }
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string }
 );
+
+/** The turn's latest PR fact: a run started, or the result a run recorded. */
+export type TurnPr = { phase: "dispatched"; generation: number } | { phase: "failed"; reason: StoredPrFailure } | { phase: "opened" };
 
 export interface TurnSummary {
   id: TurnId;
@@ -27,6 +31,7 @@ export interface TurnSummary {
   state: TurnState;
   outcome: TurnOutcome | null;
   costUsd: number | null;
+  pr: TurnPr | null;
 }
 
 export interface JobView {
@@ -64,6 +69,12 @@ export interface OlderRows {
 const cursorOf = (wire: string): JobCursor => parseCursor(wire) ?? JOB_START;
 
 export const latestTurn = (view: JobView): TurnSummary | null => view.turns.at(-1) ?? null;
+
+/** The turn Retry PR may revive: the latest turn ended done, and its last openPr run recorded a reason a retry can fix. */
+export function retriablePrTurn(view: JobView): TurnId | null {
+  const turn = latestTurn(view);
+  return turn?.outcome === "done" && turn.pr?.phase === "failed" && isRetriablePrFailure(turn.pr.reason) ? turn.id : null;
+}
 
 export function jobCost(view: JobView): number | null {
   const known = view.turns.map((t) => t.costUsd).filter((c): c is number => c !== null);
@@ -132,6 +143,10 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
   const summary = (id: TurnId | null) => (id ? view.turns.find((t) => t.id === id) : undefined);
   const nOf = (id: TurnId) => summary(id)?.n ?? 0;
   const notice = (level: "info" | "warn" | "error", text: string) => add({ key, at, kind: "notice", turn, level, text });
+  const setPr = (id: TurnId, pr: TurnPr) => {
+    const t = summary(id);
+    if (t) t.pr = pr;
+  };
 
   switch (event.type) {
     case "job.claimed":
@@ -146,7 +161,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "stage_refused", from: event.payload.from, to: event.payload.to, reason: event.payload.reason });
     case "turn.requested":
       view.prompt ??= event.payload.prompt;
-      view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null });
+      view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, pr: null });
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: event.payload.n, mark: { phase: "requested", prompt: event.payload.prompt } });
     case "turn.dispatched":
       if (event.payload.generation === 1) return;
@@ -162,16 +177,25 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       if (t) Object.assign(t, { state: OUTCOMES[outcome].state, outcome, costUsd: cost_usd ?? t.costUsd });
       return add({ key, at, kind: "turn", turn: turn_id, n: nOf(turn_id), mark: { phase: "ended", outcome, text: outcomeText(outcome, view.repo), costUsd: cost_usd } });
     }
-    case "pr.dispatched":
+    case "pr.dispatched": {
+      const { turn_id, generation = 1 } = event.payload;
+      setPr(turn_id, { phase: "dispatched", generation });
+      if (generation === 1) return;
+      return add({ key, at, kind: "notice", turn: turn_id, level: "info", text: "Retrying the PR." });
+    }
     case "pr.pushing":
       return;
     case "pr.opened": {
       const { turn_id, number, url } = event.payload;
       view.pr = { number, url };
+      setPr(turn_id, { phase: "opened" });
       return add({ key, at, kind: "pr_opened", turn: turn_id, number, url });
     }
-    case "pr.failed":
-      return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "error", text: `${PR_FAILURE_TEXT[event.payload.reason]}. ${event.payload.detail}` });
+    case "pr.failed": {
+      const { turn_id, reason, detail } = event.payload;
+      setPr(turn_id, { phase: "failed", reason });
+      return add({ key, at, kind: "pr_failed", turn: turn_id, reason, detail });
+    }
     case "agent.message": {
       if (!turn) return;
       const { message_id, role, text } = event.payload;
