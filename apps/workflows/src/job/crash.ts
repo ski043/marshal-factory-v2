@@ -5,7 +5,6 @@ export type JobCrashHook = (point: JobCrashPoint) => void | Promise<void>;
 
 export const noJobCrash: JobCrashHook = () => {};
 
-/** Each point follows its step's fact, so the retry that reloads never reaches it again and a self-kill fires once. */
 export function jobCrashAt(spec: string): JobCrashHook {
   const point = JOB_CRASH_POINTS.find((p) => p === spec);
   if (!point) throw new Error(`crashAt ${JSON.stringify(spec)} must be one of ${JOB_CRASH_POINTS.join(", ")}`);

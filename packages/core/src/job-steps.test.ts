@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
-import { JOB_LIMITS, type JobProgress, type JobStep, type LiveReads, nextJobStep, type TurnView } from "./job-steps";
+import { JOB_LIMITS, type JobProgress, type JobStep, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
 
 const sandboxId = SandboxId.parse("sbx-job");
 const turnId = TurnId.parse("turn_1");
 const stageAt = new Date("2026-11-26T10:00:00Z");
-const fresh: LiveReads = { triedRetries: new Set() };
+const fresh: RunMemory = { triedRetries: new Set() };
 
 function turn(over: Partial<TurnView> = {}): TurnView {
   return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, pr: "none", prDispatchSeq: null, ...over };

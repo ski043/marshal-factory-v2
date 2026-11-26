@@ -10,7 +10,6 @@ export interface TurnView {
   state: TurnState;
   dispatch: { generation: number; runId: string } | null;
   pr: "none" | "dispatched" | "opened" | "failed";
-  /** The event seq of the turn's latest pr.dispatched, which orders it against a Retry PR intent. */
   prDispatchSeq: number | null;
 }
 
@@ -20,7 +19,6 @@ export interface PrRetry {
   seq: number;
 }
 
-/** Everything advanceJob decides from, folded by loadJobProgress from job:<id>, the current attempt and the job's wake row. */
 export interface JobProgress {
   job: { id: JobId; stage: Stage; stageAt: Date; stageCause: Cause | null; version: number };
   wake: { version: number };
@@ -29,8 +27,7 @@ export interface JobProgress {
   intents: { prRetries: readonly PrRetry[] };
 }
 
-/** What this run already did that left no fact: a Retry PR that revivePr declined is not tried again in the same run. */
-export interface LiveReads {
+export interface RunMemory {
   triedRetries: ReadonlySet<string>;
 }
 
@@ -60,8 +57,7 @@ export function decideTurnHealth(p: JobProgress): JobStep | null {
   return p.live?.state === "pending" && !p.live.dispatch ? { kind: "dispatch_turn", turn: p.live.id } : null;
 }
 
-/** A Retry PR is acted on once a pr.dispatched for its turn is newer than the intent. */
-export function decidePrRetry(p: JobProgress, reads: LiveReads): JobStep | null {
+export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null {
   for (const retry of p.intents.prRetries) {
     const turn = p.attempt.turns.find((t) => t.id === retry.turn);
     if (!turn || turn.pr === "opened" || (turn.prDispatchSeq ?? 0) > retry.seq || reads.triedRetries.has(retry.requestId)) continue;
@@ -70,11 +66,7 @@ export function decidePrRetry(p: JobProgress, reads: LiveReads): JobStep | null 
   return null;
 }
 
-/**
- * Pure and total. The first sub-decider that returns a step other than a wait wins. If all wait, the earliest `until` wins.
- * The same (progress, reads, now) always gives the same step, which is what makes every retry converge.
- */
-export function nextJobStep(p: JobProgress, reads: LiveReads, now: Date): JobStep {
+export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobStep {
   const waits: Wait[] = [];
   for (const step of [decideRelease(p, now), decideTurnHealth(p), decidePrRetry(p, reads)]) {
     if (!step) continue;

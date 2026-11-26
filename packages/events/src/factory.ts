@@ -129,8 +129,6 @@ export const prPushing = defineEvent("attempt", "pr.pushing", 1, z.strictObject(
 
 export const prFailed = defineEvent("attempt", "pr.failed", 1, z.strictObject({ turn_id: TurnId, reason: StoredPrFailure, detail: z.string().max(TITLE_MAX) }));
 
-/** The owner pressed Retry PR. Written by recordIntent; the reactor's revive_pr acts on it. */
 export const prRetryRequested = defineEvent("job", "pr_retry.requested", 1, z.strictObject({ turn_id: TurnId, by: name, request_id: id }));
 
-/** The reactor terminated an attempt's sandbox. Keyed per attempt. */
 export const sandboxReleased = defineEvent("job", "sandbox.released", 1, z.strictObject({ attempt: AttemptNumber, sandbox_id: SandboxId }));

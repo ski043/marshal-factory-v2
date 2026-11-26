@@ -28,7 +28,6 @@ function blockText(block: PrRetryBlock): string {
   }
 }
 
-/** Records the owner's Retry PR and kicks the reactor, whose revive_pr step starts the openPr run. */
 export async function retryPr(deps: RetryPrDeps, turn: TurnId, by: string): Promise<RetryPrResult> {
   const home = await turnHome(deps.db, turn).catch((error: unknown) => (error instanceof UnknownTurn ? null : Promise.reject(error)));
   if (!home) return refused("This job has no such turn.");

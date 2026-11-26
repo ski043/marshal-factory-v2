@@ -15,7 +15,6 @@ export type IntentResult = { ok: true; intent: string } | ({ ok: false } & Inten
 
 export type IntentState = { ok: true; intent: string; kicked: boolean } | ({ ok: false } & IntentRefusal);
 
-/** The only writer of human intents: checks the intent's precondition, then appends it keyed by its request id and wakes the job. */
 export async function recordIntent(db: Db, job: JobId, intent: Intent): Promise<IntentResult> {
   const home = await turnHome(db, intent.turn).catch((error: unknown) => (error instanceof UnknownTurn ? null : Promise.reject(error)));
   if (home?.job !== job) return { ok: false, refusal: "job_unknown" };
@@ -37,7 +36,6 @@ export async function recordIntent(db: Db, job: JobId, intent: Intent): Promise<
   }
 }
 
-/** recordIntent, then kick the job. A failed kick still returns ok: the wake row stays due. */
 export async function submitIntent(db: Db, tasks: () => Promise<TaskStarter>, job: JobId, intent: Intent): Promise<IntentState> {
   const recorded = await recordIntent(db, job, intent);
   if (!recorded.ok) return recorded;

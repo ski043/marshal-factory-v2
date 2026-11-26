@@ -107,10 +107,6 @@ export function loadJobProgress(db: Db, job: JobId): Promise<JobProgress> {
   );
 }
 
-/**
- * The only writer of reactor facts. One transaction: append on the job stream at the loaded head (else "conflict"),
- * keyed so a repeat returns "already", and wake the job. The caller reloads on "conflict".
- */
 export async function recordJobFact(db: Db, p: JobProgress, fact: JobFact): Promise<"recorded" | "already" | "conflict"> {
   const stream = jobStream(p.job.id);
   const event = {

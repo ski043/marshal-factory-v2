@@ -8,8 +8,7 @@ export const FollowUpInput = z.strictObject({
   turn: TurnId,
   prompt: z.string().min(1).max(4_000),
   breakResume: z.boolean().optional(),
-  /** "reactor" leaves the turn undispatched and kicks the job, so advanceJob's dispatch_turn starts it. */
-  via: z.enum(["dispatch", "reactor"]).optional(),
+  dispatchBy: z.enum(["ops", "reactor"]).optional(),
 });
 
 const MAX_CONFLICTS = 3;
@@ -29,7 +28,7 @@ export async function smokeFollowUp(db: Db, tasks: TaskStarter, input: z.infer<t
     );
     if (result.kind === "conflict" && tries < MAX_CONFLICTS) continue;
     if (result.kind !== "requested" && !(result.kind === "already" && (await loadTurnProgress(db, result.turn)).turn.life.phase === "pending")) return { after: input.turn, ...result };
-    if (input.via === "reactor") return { after: input.turn, ...result, kicked: await kickJob(tasks, p.job.id, { cause: "intent", id: `follow-up:${result.turn}` }) };
+    if (input.dispatchBy === "reactor") return { after: input.turn, ...result, kicked: await kickJob(tasks, p.job.id, { cause: "intent", id: `follow-up:${result.turn}` }) };
     const { runId } = await dispatchTurn(db, tasks, result.turn);
     return { after: input.turn, ...result, runId };
   }

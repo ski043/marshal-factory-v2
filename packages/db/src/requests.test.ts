@@ -148,7 +148,6 @@ describeDb("requestTurn on Postgres", () => {
     expect((await requestedTurns(c)).map((t) => t.n)).toEqual([1, 2]);
   });
 
-  /** Turn 1 is done with a retriable pr.failed, so turn 2 may start while a retried openPr for turn 1 is about to push. */
   async function retriableFailure(c: Claimed) {
     await finish(c.turn, "sess-1", { stage: "verifying", summary: "checks pass" });
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });

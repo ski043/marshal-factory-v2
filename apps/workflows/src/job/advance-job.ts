@@ -1,4 +1,4 @@
-import { JobId, type LiveReads, nextJobStep, type WaitReason } from "@factory/core";
+import { JobId, type RunMemory, nextJobStep, type WaitReason } from "@factory/core";
 import { loadJobProgress, scheduleWake } from "@factory/db";
 import { z } from "zod";
 import type { JobDeps } from "./deps";
@@ -15,9 +15,8 @@ export interface AdvanceResult {
 
 export const MAX_STEPS_PER_RUN = 20;
 
-/** Loads the job, asks nextJobStep for one step, performs it, and loops until the step is a wait the wake row accepts. */
 export async function advanceJob(deps: JobDeps, input: AdvanceInput): Promise<AdvanceResult> {
-  let reads: LiveReads = { triedRetries: new Set() };
+  let reads: RunMemory = { triedRetries: new Set() };
   for (let n = 0; n < MAX_STEPS_PER_RUN; n++) {
     const progress = await loadJobProgress(deps.db, input.job);
     const step = nextJobStep(progress, reads, deps.clock());

@@ -26,7 +26,6 @@ export interface PrHandoff {
   text: { title: string; body: string };
   ownedHeads: string[];
   settled: PrSettled | null;
-  /** A later turn of the attempt was requested, so this turn's changes are no longer what the sandbox holds. */
   superseded: boolean;
 }
 

@@ -1,11 +1,10 @@
-import type { JobProgress, JobStep, LiveReads } from "@factory/core";
+import type { JobProgress, JobStep, RunMemory } from "@factory/core";
 import { dispatchTurn, recordJobFact, revivePr } from "@factory/db";
 import type { JobDeps } from "./deps";
 
 type ActiveStep = Exclude<JobStep, { kind: "wait" }>;
 
-/** Performs one step and records at most one fact. Returns the run's reads for the next decision. */
-export async function performJobStep(deps: JobDeps, p: JobProgress, step: ActiveStep, reads: LiveReads): Promise<LiveReads> {
+export async function performJobStep(deps: JobDeps, p: JobProgress, step: ActiveStep, reads: RunMemory): Promise<RunMemory> {
   switch (step.kind) {
     case "dispatch_turn": {
       const { runId } = await dispatchTurn(deps.db, deps.tasks, step.turn);

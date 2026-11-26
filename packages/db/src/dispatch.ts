@@ -67,7 +67,6 @@ function prFactsOf(facts: readonly LogEvent[], turn: TurnId) {
   return { lastDispatch, opened, failure, superseded };
 }
 
-/** Why a Retry PR cannot help this turn, from facts alone. */
 export type PrRetryBlock = "not_done" | "waiting" | "superseded" | "done" | { refused: StoredPrFailure };
 
 function retryBlock(p: TurnProgress, facts: ReturnType<typeof prFactsOf>): PrRetryBlock | null {
@@ -102,7 +101,6 @@ export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promis
   // The run it just started may record its first fact at the same version.
   for (let p = progress, tries = 1; (await recordTurnFact(db, p, fact)) === "conflict"; tries++) {
     if (tries >= 3) throw new Error(`could not record pr.dispatched generation ${generation} for turn ${turn} (run ${runId}): the attempt stream moved ${tries} times`);
-    // A turn requested since the read: the started openPr refuses to push for this turn, and its dispatch is not recorded.
     if (prFactsOf(await readStream(db, stream, 0, 10_000), turn).superseded) return "superseded";
     p = await loadTurnProgress(db, turn);
   }
