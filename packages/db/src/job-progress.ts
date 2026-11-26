@@ -32,7 +32,7 @@ import { type PrState, prStateOf } from "./pr";
 import type { Db } from "./pool";
 import { questionOf } from "./question";
 import { readStream } from "./read";
-import { otherLiveJobs } from "./requests";
+import { jobsAhead } from "./requests";
 import { events, jobs, jobWakes } from "./schema";
 import { insertEvents, VersionConflict } from "./store";
 import { attemptStream, jobStream, turnStream } from "./streams";
@@ -129,7 +129,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
         live,
         question: row.stage === "waiting" ? questionOf(row.question) : null,
         intents: { prRetries, answers },
-        capacity: { otherLiveJobs: await otherLiveJobs(tx, job), max: maxRunning },
+        capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },

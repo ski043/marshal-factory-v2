@@ -3,8 +3,8 @@ import { describeDb, freshDatabase, NO_LIMIT, type TestDatabase } from "@factory
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { claimJob, JobDraft } from "./jobs";
-import { otherLiveJobs } from "./requests";
+import { type Claimed, claimJob, JobDraft } from "./jobs";
+import { jobsWaitingForSlot, otherLiveJobs, requestTurn } from "./requests";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
@@ -60,5 +60,32 @@ describeDb("claimJob on Postgres", () => {
     expect(await otherLiveJobs(pg.db, null), "nothing will start an undispatched turn on a failed job").toBe(before);
     await pg.db.update(turns).set({ runId: "trn-follow", generation: 1 }).where(eq(turns.job, c.job));
     expect(await otherLiveJobs(pg.db, null), "a dispatched run will start it").toBe(before + 1);
+  });
+
+  const requestStart = (c: Claimed, max: number) =>
+    pg.db.transaction((tx) => requestTurn(tx, { job: { id: c.job }, attempt: { n: c.attempt, version: 1 } }, { kind: "start", cause: { kind: "start" }, prompt: "Wait for a slot", model: null, resume: "previous" }, max));
+  const olderWaitingThenNewerClaim = async () => {
+    const older = await claimJob(pg.db, draft("Wait for a slot"), await otherLiveJobs(pg.db, null));
+    expect(older.turn, "every slot was taken").toBeNull();
+    const max = (await otherLiveJobs(pg.db, null)) + 1;
+    const newer = await claimJob(pg.db, draft("Wait for a slot"), max);
+    return { older, newer, max };
+  };
+
+  test("a new claim with a free slot stays queued while an older job waits for a slot", async () => {
+    const { older, newer, max } = await olderWaitingThenNewerClaim();
+    expect(newer.turn, "the free slot belongs to the older job").toBeNull();
+    expect(await otherLiveJobs(pg.db, null)).toBe(max - 1);
+    expect(await requestStart(newer, max), "the reactor's request queues behind the older job too").toEqual({ kind: "no_slot" });
+    expect(await requestStart(older, max)).toMatchObject({ kind: "requested", n: 1 });
+    expect(await requestStart(newer, max + 1)).toMatchObject({ kind: "requested", n: 1 });
+  });
+
+  test("the oldest waiting job gets the freed slot, then the next freed slot goes to the newer job", async () => {
+    const { older, newer, max } = await olderWaitingThenNewerClaim();
+    expect(await jobsWaitingForSlot(pg.db, max), "the turn-end kick wakes the older job").toEqual([older.job]);
+    expect(await requestStart(older, max)).toMatchObject({ kind: "requested", n: 1 });
+    expect(await jobsWaitingForSlot(pg.db, max + 1)).toEqual([newer.job]);
+    expect(await requestStart(newer, max + 1)).toMatchObject({ kind: "requested", n: 1 });
   });
 });

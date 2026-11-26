@@ -31,7 +31,7 @@ export interface JobProgress {
   live: TurnView | null;
   question: Question | null;
   intents: { prRetries: readonly PrRetry[]; answers: ReadonlyMap<QuestionId, Answer> };
-  capacity: { otherLiveJobs: number; max: number };
+  capacity: { ahead: number; max: number };
 }
 
 export interface RunMemory {
@@ -103,17 +103,15 @@ export function decidePrDispatch(p: JobProgress, reads: RunMemory): JobStep | nu
 export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null {
   if (isTerminal(p)) return null;
   const latest = p.attempt.turns.at(-1);
-  for (const retry of p.intents.prRetries) {
-    const turn = p.attempt.turns.find((t) => t.id === retry.turn);
-    if (!turn || turn !== latest || turn.pr === "opened" || (turn.prDispatchSeq ?? 0) > retry.seq || reads.triedRetries.has(retry.requestId)) continue;
-    return { kind: "revive_pr", turn: turn.id, requestId: retry.requestId };
-  }
-  return null;
+  if (!latest || latest.pr === "opened") return null;
+  const newest = p.intents.prRetries.findLast((r) => r.turn === latest.id);
+  if (!newest || (latest.prDispatchSeq ?? 0) > newest.seq || reads.triedRetries.has(newest.requestId)) return null;
+  return { kind: "revive_pr", turn: latest.id, requestId: newest.requestId };
 }
 
 export function decideStart(p: JobProgress, now: Date): JobStep | null {
   if (p.job.stage !== "queued" || p.attempt.turns.length > 0) return null;
-  if (p.capacity.otherLiveJobs >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
+  if (p.capacity.ahead >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
   return { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: p.job.task, move: null };
 }
 
@@ -122,7 +120,7 @@ export function decideQuestion(p: JobProgress, now: Date): JobStep | null {
   if (!question || hasStartedTurn(p)) return null;
   const answer = p.intents.answers.get(question.id);
   if (!answer) return wait(null, "answer");
-  if (p.capacity.otherLiveJobs >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
+  if (p.capacity.ahead >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
   return {
     kind: "request_turn",
     kindOf: "answer",
