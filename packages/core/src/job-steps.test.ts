@@ -56,13 +56,16 @@ describe("nextJobStep", () => {
     expect(nextJobStep(reported, { ...fresh, runs: new Map([["trn-1", "canceled"]]) }, hourLater)).toEqual({ kind: "end_lost_turn", turn: turnId });
   });
 
-  test("the latest done turn with no PR dispatch is checked once per run, and an earlier one is not", () => {
+  test("the latest done turn of a live job with no PR dispatch is checked once per run, and an earlier turn or a terminal job is not", () => {
     const undispatched = turn({ pr: "none" });
     const p = progress({ job: { stage: "pr", stageCause: "report" }, attempt: { turns: [undispatched] } });
     expect(nextJobStep(p, fresh, after(1_000))).toEqual({ kind: "dispatch_pr", turn: turnId });
     expect(nextJobStep(p, { ...fresh, checkedPrDispatch: new Set([turnId]) }, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
     const later = turn({ id: TurnId.parse("turn_2"), n: 2, state: "failed" });
     expect(nextJobStep(progress({ attempt: { turns: [undispatched, later] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
+    const stopped = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { released: true, turns: [undispatched] } });
+    expect(nextJobStep(stopped, fresh, after(1_000)), "a terminal job opens no PR, after its sandbox is released or before").toEqual({ kind: "wait", until: null, on: "settled" });
+    expect(nextJobStep({ ...stopped, attempt: { ...stopped.attempt, released: false } }, fresh, after(1_000))).toEqual({ kind: "release", sandboxId });
   });
 
   test("a pending turn with no dispatch dispatches", () => {

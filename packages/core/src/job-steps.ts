@@ -88,7 +88,7 @@ export function decideTurnHealth(p: JobProgress, reads: RunMemory, now: Date): J
 
 export function decidePrDispatch(p: JobProgress, reads: RunMemory): JobStep | null {
   const latest = p.attempt.turns.at(-1);
-  if (!latest || latest.state !== "done" || latest.pr !== "none" || reads.checkedPrDispatch.has(latest.id)) return null;
+  if (isTerminal(p) || !latest || latest.state !== "done" || latest.pr !== "none" || reads.checkedPrDispatch.has(latest.id)) return null;
   return { kind: "dispatch_pr", turn: latest.id };
 }
 
