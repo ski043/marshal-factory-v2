@@ -1,5 +1,5 @@
 import type { JobProgress, JobStep, RunMemory } from "@factory/core";
-import { dispatchTurn, endTurnUnlessDecided, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
+import { dispatchTurn, endLostTurn, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import type { JobDeps } from "./deps";
 
 type ActiveStep = Exclude<JobStep, { kind: "wait" }>;
@@ -29,7 +29,7 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       return reads;
     }
     case "end_lost_turn":
-      await endTurnUnlessDecided(deps.db, step.turn, "failed_lost", { settleMs: deps.llmSettleMs });
+      await endLostTurn(deps.db, step.turn, { settleMs: deps.llmSettleMs });
       deps.log("reactor failed a turn whose last generation was lost", { job: p.job.id, turn: step.turn });
       return reads;
     case "revive_pr": {

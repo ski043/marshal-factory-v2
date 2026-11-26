@@ -4,6 +4,7 @@ import {
   factoryEventId,
   JobId,
   OUTCOMES,
+  outcomeOf,
   RepoFullName,
   type SandboxId,
   type SandboxSlot,
@@ -205,9 +206,20 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
   }
 }
 
+async function recordEnd(db: Db, p: TurnProgress, outcome: TurnOutcome, settleMs: number): Promise<void> {
+  const costUsd = p.turn.life.phase === "pending" ? null : await closeLlmAccess(db, p.turn.id, { settleMs });
+  await recordTurnFact(db, p, { kind: "turn_ended", outcome, lastSeq: p.turn.ingestedSeq, costUsd });
+}
+
 export async function endTurnUnlessDecided(db: Db, turn: TurnId, outcome: TurnOutcome, { settleMs }: { settleMs: number }): Promise<void> {
   const fresh = await loadTurnProgress(db, turn);
   if (fresh.turn.life.phase === "ended" || fresh.turn.finished) return;
-  const costUsd = fresh.turn.life.phase === "pending" ? null : await closeLlmAccess(db, turn, { settleMs });
-  await recordTurnFact(db, fresh, { kind: "turn_ended", outcome, lastSeq: fresh.turn.ingestedSeq, costUsd });
+  await recordEnd(db, fresh, outcome, settleMs);
+}
+
+/** No run is left to end the turn, so a turn whose driver already finished ends with what the driver reported. */
+export async function endLostTurn(db: Db, turn: TurnId, { settleMs }: { settleMs: number }): Promise<void> {
+  const fresh = await loadTurnProgress(db, turn);
+  if (fresh.turn.life.phase === "ended") return;
+  await recordEnd(db, fresh, fresh.turn.finished ? outcomeOf(fresh.turn.finished) : "failed_lost", settleMs);
 }
