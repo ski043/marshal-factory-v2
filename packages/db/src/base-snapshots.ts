@@ -1,7 +1,7 @@
 import { BaseSnapshotBuildId, type ProvisionHash, type SandboxGroupId, type SandboxId, type SnapshotId } from "@factory/core";
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
+import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { randomUUID } from "node:crypto";
-import pg from "pg";
 import type { Database, Queryable } from "./pool";
 import { baseSnapshots } from "./schema";
 
@@ -12,7 +12,7 @@ interface BuildBase {
 }
 
 export type BaseSnapshotBuild =
-  | (BuildBase & { status: "building"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId | null })
+  | (BuildBase & { status: "building"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId; leaseOwner: string; heartbeatAt: Date })
   | (BuildBase & { status: "ready"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId; snapshotId: SnapshotId; finishedAt: Date })
   | (BuildBase & { status: "failed"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId | null; error: string; finishedAt: Date })
   | (BuildBase & { status: "gone"; sandboxId: SandboxId | null; sandboxGroupId: SandboxGroupId; snapshotId: SnapshotId; finishedAt: Date; retiredAt: Date });
@@ -27,7 +27,8 @@ function toBuild(row: Row): BaseSnapshotBuild {
   const base = { id: row.id, provisionHash: row.provisionHash, startedAt: row.startedAt, sandboxId: row.sandboxId };
   switch (row.status) {
     case "building":
-      return { ...base, status: "building", sandboxGroupId: row.sandboxGroupId };
+      if (!row.sandboxGroupId || row.leaseOwner === null || !row.heartbeatAt) throw new Error(`base snapshot ${row.id} is building without a lease`);
+      return { ...base, status: "building", sandboxGroupId: row.sandboxGroupId, leaseOwner: row.leaseOwner, heartbeatAt: row.heartbeatAt };
     case "ready":
       if (!row.snapshotId || !row.sandboxGroupId || !row.finishedAt) throw new Error(`base snapshot ${row.id} is ready without a snapshot`);
       return { ...base, status: "ready", sandboxGroupId: row.sandboxGroupId, snapshotId: row.snapshotId, finishedAt: row.finishedAt };
@@ -38,11 +39,6 @@ function toBuild(row: Row): BaseSnapshotBuild {
       if (!row.snapshotId || !row.sandboxGroupId || !row.finishedAt || !row.retiredAt) throw new Error(`base snapshot ${row.id} is gone without its snapshot`);
       return { ...base, status: "gone", sandboxGroupId: row.sandboxGroupId, snapshotId: row.snapshotId, finishedAt: row.finishedAt, retiredAt: row.retiredAt };
   }
-}
-
-function settled(row: Row | undefined, id: BaseSnapshotBuildId): BaseSnapshotBuild {
-  if (!row) throw new Error(`base snapshot build ${id} is not building`);
-  return toBuild(row);
 }
 
 export async function getBaseSnapshotBuild(db: Queryable, id: BaseSnapshotBuildId): Promise<BaseSnapshotBuild | null> {
@@ -62,71 +58,82 @@ export async function readyBaseSnapshot(db: Queryable, provisionHash: ProvisionH
   return build.status === "ready" ? build : null;
 }
 
-export interface BaseSnapshotBuildLock {
-  reserve(): Promise<{ id: BaseSnapshotBuildId; abandoned: BaseSnapshotBuildId[] }>;
-  release(): Promise<void>;
+/** The right to settle one building row, held by the task run whose id is `owner` while its heartbeat stays fresh. */
+export interface BuildLease {
+  id: BaseSnapshotBuildId;
+  owner: string;
 }
 
-const ABANDONED_BUILD_ERROR = "abandoned: the attempt that reserved this build died before it settled";
+export type BuildClaim =
+  | { kind: "claimed"; lease: BuildLease; adopted: boolean }
+  | { kind: "busy"; build: Extract<BaseSnapshotBuild, { status: "building" }> };
 
-async function reserveUnderLock(db: Queryable, provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId) {
-  return db.transaction(async (tx) => {
-    const abandoned = await tx
-      .update(baseSnapshots)
-      .set({ status: "failed", error: ABANDONED_BUILD_ERROR, finishedAt: sql`now()` })
-      .where(
-        and(
-          eq(baseSnapshots.provisionHash, provisionHash),
-          eq(baseSnapshots.status, "building"),
-          or(eq(baseSnapshots.sandboxGroupId, sandboxGroupId), isNull(baseSnapshots.sandboxGroupId)),
-        ),
-      )
-      .returning({ id: baseSnapshots.id });
-    const id = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
-    await tx.insert(baseSnapshots).values({ id, provisionHash, sandboxGroupId });
-    return { id, abandoned: abandoned.map((row) => row.id) };
-  });
+export class LeaseLost extends Error {
+  constructor(readonly id: BaseSnapshotBuildId) {
+    super(`base snapshot build ${id} lost its lease`);
+  }
 }
+
+const buildingFor = (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId) =>
+  and(eq(baseSnapshots.provisionHash, provisionHash), eq(baseSnapshots.sandboxGroupId, sandboxGroupId), eq(baseSnapshots.status, "building"));
 
 /**
- * Builds for one provision hash and group run one at a time under a session advisory lock held on its own connection.
- * Postgres drops the lock with its holder's connection, so a building row found under the lock belongs to a dead attempt
- * whatever its age, and a retry 4 s after a SIGKILL takes it over at once.
+ * Inserts the one building row for this hash and group, or adopts it when an earlier attempt of the same run left it.
+ * The unique index `base_snapshots_one_building` makes any other run's claim come back busy.
  */
-export async function lockBaseSnapshotBuilds(database: Database, provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId): Promise<BaseSnapshotBuildLock> {
-  const client = new pg.Client({ connectionString: database.pool.options.connectionString });
-  client.on("error", (error) => console.error(JSON.stringify({ level: "warn", msg: "base snapshot build lock connection failed", provisionHash, sandboxGroupId, error: error.message })));
-  await client.connect();
-  try {
-    await client.query("select pg_advisory_lock(hashtextextended($1, 0))", [`base_snapshot:${provisionHash}:${sandboxGroupId}`]);
-  } catch (error) {
-    await client.end().catch(() => {});
-    throw error;
+export async function claimBaseSnapshotBuild(db: Queryable, provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId, owner: string): Promise<BuildClaim> {
+  for (;;) {
+    const id = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
+    const [inserted] = await db
+      .insert(baseSnapshots)
+      .values({ id, provisionHash, sandboxGroupId, leaseOwner: owner, heartbeatAt: sql`now()` })
+      .onConflictDoNothing({ target: [baseSnapshots.provisionHash, baseSnapshots.sandboxGroupId], where: sql`${baseSnapshots.status} = 'building'` })
+      .returning({ id: baseSnapshots.id });
+    if (inserted) return { kind: "claimed", lease: { id: inserted.id, owner }, adopted: false };
+    const [held] = await db.select().from(baseSnapshots).where(buildingFor(provisionHash, sandboxGroupId));
+    if (!held) continue;
+    const build = toBuild(held);
+    if (build.status !== "building") continue;
+    if (build.leaseOwner === owner) return { kind: "claimed", lease: { id: build.id, owner }, adopted: true };
+    return { kind: "busy", build };
   }
-  return { reserve: () => reserveUnderLock(database.db, provisionHash, sandboxGroupId), release: () => client.end() };
 }
 
-const building = (id: BaseSnapshotBuildId) => and(eq(baseSnapshots.id, id), eq(baseSnapshots.status, "building"));
+const leased = (lease: BuildLease) => and(eq(baseSnapshots.id, lease.id), eq(baseSnapshots.status, "building"), eq(baseSnapshots.leaseOwner, lease.owner));
 
-export async function recordBuilderSandbox(db: Queryable, id: BaseSnapshotBuildId, sandbox: { id: SandboxId; groupId: SandboxGroupId }): Promise<void> {
-  const [row] = await db.update(baseSnapshots).set({ sandboxId: sandbox.id, sandboxGroupId: sandbox.groupId }).where(building(id)).returning();
-  settled(row, id);
+export async function heartbeatBaseSnapshotBuild(db: Queryable, lease: BuildLease): Promise<"held" | "lost"> {
+  const rows = await db.update(baseSnapshots).set({ heartbeatAt: sql`now()` }).where(leased(lease)).returning({ id: baseSnapshots.id });
+  return rows.length === 1 ? "held" : "lost";
 }
 
-export async function markBaseSnapshotReady(db: Queryable, id: BaseSnapshotBuildId, snapshotId: SnapshotId): Promise<ReadyBaseSnapshot> {
-  const [row] = await db.update(baseSnapshots).set({ status: "ready", snapshotId, finishedAt: sql`now()` }).where(building(id)).returning();
-  const build = settled(row, id);
-  if (build.status !== "ready") throw new Error(`base snapshot build ${id} is ${build.status}`);
+/** Fails the building row for this hash and group when its heartbeat is older than `staleMs`, judged by the database clock. */
+export async function abandonStaleBaseSnapshotBuild(db: Queryable, provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId, staleMs: number): Promise<BaseSnapshotBuild | null> {
+  const [row] = await db
+    .update(baseSnapshots)
+    .set({ status: "failed", error: `abandoned stale: no heartbeat for ${staleMs} ms`, finishedAt: sql`now()` })
+    .where(and(buildingFor(provisionHash, sandboxGroupId), sql`${baseSnapshots.heartbeatAt} < now() - make_interval(secs => ${staleMs / 1_000})`))
+    .returning();
+  return row ? toBuild(row) : null;
+}
+
+async function writeLeased(db: Queryable, lease: BuildLease, set: PgUpdateSetSource<typeof baseSnapshots>): Promise<BaseSnapshotBuild> {
+  const [row] = await db.update(baseSnapshots).set(set).where(leased(lease)).returning();
+  if (!row) throw new LeaseLost(lease.id);
+  return toBuild(row);
+}
+
+export async function recordBuilderSandbox(db: Queryable, lease: BuildLease, sandbox: { id: SandboxId; groupId: SandboxGroupId }): Promise<void> {
+  await writeLeased(db, lease, { sandboxId: sandbox.id, sandboxGroupId: sandbox.groupId });
+}
+
+export async function markBaseSnapshotReady(db: Queryable, lease: BuildLease, snapshotId: SnapshotId): Promise<ReadyBaseSnapshot> {
+  const build = await writeLeased(db, lease, { status: "ready", snapshotId, finishedAt: sql`now()` });
+  if (build.status !== "ready") throw new Error(`base snapshot build ${lease.id} is ${build.status}`);
   return build;
 }
 
-export async function markBaseSnapshotFailed(db: Queryable, id: BaseSnapshotBuildId, error: string): Promise<void> {
-  const [row] = await db
-    .update(baseSnapshots)
-    .set({ status: "failed", error: error.slice(0, ERROR_MAX), finishedAt: sql`now()` })
-    .where(building(id))
-    .returning();
-  settled(row, id);
+export async function markBaseSnapshotFailed(db: Queryable, lease: BuildLease, error: string): Promise<void> {
+  await writeLeased(db, lease, { status: "failed", error: error.slice(0, ERROR_MAX), finishedAt: sql`now()` });
 }
 
 /** False when the row was no longer ready, for example because another run retired it first. */
@@ -143,10 +150,12 @@ export function baseSnapshotStore(database: Database) {
   const { db } = database;
   return {
     findReady: (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId) => readyBaseSnapshot(db, provisionHash, sandboxGroupId),
-    lock: (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId) => lockBaseSnapshotBuilds(database, provisionHash, sandboxGroupId),
-    recordSandbox: (id: BaseSnapshotBuildId, sandbox: { id: SandboxId; groupId: SandboxGroupId }) => recordBuilderSandbox(db, id, sandbox),
-    markReady: (id: BaseSnapshotBuildId, snapshotId: SnapshotId) => markBaseSnapshotReady(db, id, snapshotId),
-    markFailed: (id: BaseSnapshotBuildId, error: string) => markBaseSnapshotFailed(db, id, error),
+    claim: (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId, owner: string) => claimBaseSnapshotBuild(db, provisionHash, sandboxGroupId, owner),
+    heartbeat: (lease: BuildLease) => heartbeatBaseSnapshotBuild(db, lease),
+    abandonStale: (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId, staleMs: number) => abandonStaleBaseSnapshotBuild(db, provisionHash, sandboxGroupId, staleMs),
+    recordSandbox: (lease: BuildLease, sandbox: { id: SandboxId; groupId: SandboxGroupId }) => recordBuilderSandbox(db, lease, sandbox),
+    markReady: (lease: BuildLease, snapshotId: SnapshotId) => markBaseSnapshotReady(db, lease, snapshotId),
+    markFailed: (lease: BuildLease, error: string) => markBaseSnapshotFailed(db, lease, error),
     retire: (id: BaseSnapshotBuildId) => retireBaseSnapshot(db, id),
   };
 }

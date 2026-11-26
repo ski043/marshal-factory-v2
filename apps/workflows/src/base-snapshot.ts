@@ -3,7 +3,7 @@ import { buildBaseSnapshot, renderSandboxApi, resolveSandboxGroupId, resolveWork
 
 type Env = Record<string, string | undefined>;
 
-export async function runBuildBaseSnapshot(env: Env = process.env) {
+export async function runBuildBaseSnapshot(owner: string, env: Env = process.env) {
   const { RENDER_API_KEY: apiKey, DATABASE_URL: databaseUrl } = env;
   if (!apiKey || !databaseUrl) {
     const missing = [apiKey ? null : "RENDER_API_KEY", databaseUrl ? null : "DATABASE_URL"].filter((name) => name !== null);
@@ -14,7 +14,7 @@ export async function runBuildBaseSnapshot(env: Env = process.env) {
   const groupId = await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID);
   const database = createDatabase(databaseUrl, 2);
   try {
-    const result = await buildBaseSnapshot({ sandboxes, store: baseSnapshotStore(database), groupId });
+    const result = await buildBaseSnapshot({ sandboxes, store: baseSnapshotStore(database), groupId, owner });
     const { id, provisionHash, snapshotId, sandboxGroupId } = result.snapshot;
     return { outcome: result.outcome, buildId: id, provisionHash, snapshotId, sandboxGroupId, ...(result.outcome === "built" ? { versions: result.versions } : {}) };
   } finally {

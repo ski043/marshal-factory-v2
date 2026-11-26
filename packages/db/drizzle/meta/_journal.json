@@ -85,6 +85,13 @@
       "when": 1795630500052,
       "tag": "0011_llm_closed_turns",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1795696319793,
+      "tag": "0013_base_snapshot_lease",
+      "breakpoints": true
     }
   ]
 }

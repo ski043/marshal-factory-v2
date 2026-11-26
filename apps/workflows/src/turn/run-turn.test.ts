@@ -1,5 +1,5 @@
-import { RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, readyBaseSnapshot, lockBaseSnapshotBuilds, markBaseSnapshotReady, readStream, recordBuilderSandbox, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
+import { RepoFullName, type RunStatus, SandboxGroupId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
+import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, readyBaseSnapshot, readStream, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
@@ -14,6 +14,7 @@ import { auditTurn } from "../ops/audit";
 import { CRASH_POINTS, type CrashHook, type CrashPoint, noCrash } from "./crash";
 import type { TurnDeps } from "./deps";
 import { runTurn, type TurnResult } from "./run-turn";
+import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
@@ -66,11 +67,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     pg = createDatabase(database.url, 8);
     api = new LocalSandboxApi();
     mkdirSync(`${api.root}/workspace`, { recursive: true });
-    const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, GROUP);
-    const { id: build1 } = await lock.reserve();
-    await lock.release();
-    await recordBuilderSandbox(pg.db, build1, { id: SandboxId.parse("sbx-builder"), groupId: GROUP });
-    await markBaseSnapshotReady(pg.db, build1, SnapshotId.parse("snp-local"));
+    await seedReadyBaseSnapshot(pg, baseProvision().hash, GROUP, "snp-local");
   });
   afterAll(async () => {
     api?.dispose();
@@ -607,11 +604,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     "a ready base snapshot Render no longer has ends the turn failed_start at once and retires the row",
     async () => {
       const group = SandboxGroupId.parse("sbg-deleted0000000000000");
-      const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, group);
-      const { id } = await lock.reserve();
-      await lock.release();
-      await recordBuilderSandbox(pg.db, id, { id: SandboxId.parse("sbx-builder"), groupId: group });
-      await markBaseSnapshotReady(pg.db, id, SnapshotId.parse("snp-deleted"));
+      await seedReadyBaseSnapshot(pg, baseProvision().hash, group, "snp-deleted");
       const deleted = refusing({ create: async () => Promise.reject(status(400)), snapshots: { create: async () => ({}), get: async () => Promise.reject(status(404)) } });
       const s = await scenario({ groupId: group }, { sandboxApi: deleted });
       expect(await runTurn(s.deps, s.claimed.turn, run("trn-deleted"))).toEqual({ turnId: s.claimed.turn, outcome: "failed_start" });
@@ -624,11 +617,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     "a ready base snapshot Render reports failed ends the turn failed_start at once and retires the row",
     async () => {
       const group = SandboxGroupId.parse("sbg-failedsnap0000000000");
-      const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, group);
-      const { id } = await lock.reserve();
-      await lock.release();
-      await recordBuilderSandbox(pg.db, id, { id: SandboxId.parse("sbx-builder"), groupId: group });
-      await markBaseSnapshotReady(pg.db, id, SnapshotId.parse("snp-failed"));
+      await seedReadyBaseSnapshot(pg, baseProvision().hash, group, "snp-failed");
       const failed = refusing({
         create: async () => Promise.reject(status(400)),
         snapshots: { create: async () => ({}), get: async () => ({ id: "snp-failed", sandboxGroupId: group, status: "failed" }) },
@@ -645,11 +634,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     async () => {
       const group = SandboxGroupId.parse("sbg-fallthrough000000000");
       const ready = async (snapshotId: string) => {
-        const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, group);
-        const { id } = await lock.reserve();
-        await lock.release();
-        await recordBuilderSandbox(pg.db, id, { id: SandboxId.parse("sbx-builder"), groupId: group });
-        return markBaseSnapshotReady(pg.db, id, SnapshotId.parse(snapshotId));
+        return seedReadyBaseSnapshot(pg, baseProvision().hash, group, snapshotId);
       };
       const older = await ready("snp-local");
       const newest = await ready("snp-gonenewest");
@@ -671,11 +656,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     "a ready base snapshot Render still reports creating stays ready, and the create error goes back to Render to retry",
     async () => {
       const group = SandboxGroupId.parse("sbg-creatingsnap00000000");
-      const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, group);
-      const { id } = await lock.reserve();
-      await lock.release();
-      await recordBuilderSandbox(pg.db, id, { id: SandboxId.parse("sbx-builder"), groupId: group });
-      await markBaseSnapshotReady(pg.db, id, SnapshotId.parse("snp-creating"));
+      const { id } = await seedReadyBaseSnapshot(pg, baseProvision().hash, group, "snp-creating");
       const creating = refusing({
         create: async () => Promise.reject(status(400)),
         snapshots: { create: async () => ({}), get: async () => ({ id: "snp-creating", sandboxGroupId: group, status: "creating" }) },

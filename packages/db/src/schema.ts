@@ -1,7 +1,7 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
 import type { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
 import { sql } from "drizzle-orm";
-import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique } from "drizzle-orm/pg-core";
+import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core";
 
 /** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
@@ -187,12 +187,16 @@ export const baseSnapshots = pgTable(
     startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
     retiredAt: timestamp("retired_at", { withTimezone: true }),
+    leaseOwner: text("lease_owner"),
+    heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }),
   },
   (t) => [
     check("base_snapshots_finished_iff_settled", sql`(${t.status} = 'building') = (${t.finishedAt} is null)`),
     check("base_snapshots_ready_has_snapshot", sql`${t.status} not in ('ready', 'gone') or (${t.snapshotId} is not null and ${t.sandboxGroupId} is not null)`),
     check("base_snapshots_retired_iff_gone", sql`(${t.status} = 'gone') = (${t.retiredAt} is not null)`),
     check("base_snapshots_failed_has_error", sql`${t.status} <> 'failed' or ${t.error} is not null`),
+    check("base_snapshots_building_has_lease", sql`${t.status} <> 'building' or (${t.leaseOwner} is not null and ${t.heartbeatAt} is not null and ${t.sandboxGroupId} is not null)`),
+    uniqueIndex("base_snapshots_one_building").on(t.provisionHash, t.sandboxGroupId).where(sql`${t.status} = 'building'`),
     index("base_snapshots_ready").on(t.provisionHash, t.sandboxGroupId, t.finishedAt.desc()).where(sql`${t.status} = 'ready'`),
   ],
 );

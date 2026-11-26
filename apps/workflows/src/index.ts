@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { RETRY, TASK_TIMEOUT_SECONDS, TurnId } from "@factory/core";
 import { beginTaskAttempt, revivePr, reviveTurn } from "@factory/db";
 import { task } from "@renderinc/sdk/workflows";
@@ -13,7 +14,7 @@ import { runTurn } from "./turn/run-turn";
 
 task({ name: "ping", plan: "starter" }, () => ({ ok: true, runtime: `bun ${Bun.version}` }));
 
-task({ name: "buildBaseSnapshot", plan: "starter", timeoutSeconds: 3_600 }, () => runBuildBaseSnapshot());
+task({ name: "buildBaseSnapshot", plan: "starter", timeoutSeconds: 3_600 }, (ctx) => runBuildBaseSnapshot(ctx.metadata.taskRunId ?? `local:${randomUUID()}`));
 
 const RunOps = z.strictObject({ crashAt: z.string(), workspace: z.literal("scratch"), keepSandbox: z.literal(true) }).partial().optional();
 
