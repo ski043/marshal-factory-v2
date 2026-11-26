@@ -161,6 +161,16 @@ describeDb("base snapshot builds on Postgres", () => {
     expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID()), "a retired snapshot frees the claim").toMatchObject({ kind: "claimed", adopted: false });
   });
 
+  test("a retry that adopts its own row refreshes the heartbeat, so a waiter cannot abandon it as stale", async () => {
+    const provisionHash = hash();
+    const lease = await reserve(provisionHash);
+    await ageHeartbeat(lease.id, STALE_MS + 1_000);
+
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, lease.owner)).toEqual({ kind: "claimed", lease, adopted: true });
+    expect(await abandonStaleBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, STALE_MS)).toBeNull();
+    expect(await heartbeatBaseSnapshotBuild(pg.db, lease)).toBe("held");
+  });
+
   test("markReady after a lost heartbeat throws LeaseLost", async () => {
     const provisionHash = hash();
     const lease = await reserve(provisionHash);

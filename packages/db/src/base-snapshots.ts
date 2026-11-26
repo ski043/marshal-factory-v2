@@ -89,7 +89,10 @@ export async function claimBaseSnapshotBuild(db: Queryable, provisionHash: Provi
   const [held] = await db.select().from(baseSnapshots).where(buildingFor(provisionHash, sandboxGroupId));
   const build = held ? toBuild(held) : null;
   if (build?.status !== "building") return { kind: "settled" };
-  if (build.leaseOwner === owner) return { kind: "claimed", lease: { id: build.id, owner }, adopted: true };
+  if (build.leaseOwner === owner) {
+    const lease = { id: build.id, owner };
+    return (await heartbeatBaseSnapshotBuild(db, lease)) === "held" ? { kind: "claimed", lease, adopted: true } : { kind: "settled" };
+  }
   return { kind: "busy", build };
 }
 
