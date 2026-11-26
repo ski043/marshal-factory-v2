@@ -1,5 +1,5 @@
-import { AttemptNumber, JobId, type TaskAttempt, TurnId } from "@factory/core";
-import { type Db, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult, Superseded } from "@factory/db";
+import { AttemptNumber, JobId, type TaskAttempt, type TaskStarter, TurnId } from "@factory/core";
+import { type Db, kickJob, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult, Superseded } from "@factory/db";
 import { driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { GitHubError, type PrOutcome, type PullRequests } from "@factory/github";
 import type { SandboxClient } from "@factory/sandbox";
@@ -19,6 +19,7 @@ export type PrCrashPoint = (typeof PR_CRASH_POINTS)[number];
 
 export interface PrDeps {
   db: Db;
+  tasks: TaskStarter;
   sandboxes: SandboxClient;
   driver: DriverHostOptions;
   pullRequests: (turn: TurnId) => Promise<PullRequests | null>;
@@ -39,6 +40,7 @@ export async function openPr(deps: PrDeps, input: OpenPrInput, attempt: TaskAtte
   const settle = async (result: PrResult) => {
     deps.log("openPr settled", { turn: input.turn_id, result: result.kind, ...(result.kind === "failed" ? { reason: result.reason } : {}) });
     await recordPrResult(deps.db, handoff, result, attempt.runId);
+    await kickJob(deps.tasks, input.job, { cause: "pr", id: `${input.turn_id}:${attempt.runId}` });
     return result;
   };
   let result: PrResult;
