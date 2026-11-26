@@ -61,6 +61,12 @@ describeDb("Retry PR", () => {
     expect(await dispatches(claimed.job)).toEqual([1]);
   });
 
+  test("retryPr refuses a turn id that was never requested instead of throwing", async () => {
+    const tasks = renderLike();
+    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, TurnId.parse(`turn_${"f".repeat(24)}`))).toEqual({ kind: "refused", reason: "This job has no such turn." });
+    expect(tasks.keys).toEqual([]);
+  });
+
   test("retryPr refuses a turn that a later turn of the attempt replaced", async () => {
     const claimed = await failedPr("not_installed");
     await pg.db.insert(schema.turns).values({ id: TurnId.parse(`turn_${"e".repeat(24)}`), job: claimed.job, attempt: 1, n: 2, kind: "answer", prompt: "go on", state: "pending", requestedAt: new Date() });

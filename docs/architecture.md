@@ -139,7 +139,7 @@ runTurn(turnId)                       loop: load the facts, nextTurnStep (pure, 
                      each line seq → turn:<id> at version seq, key turn:<id>#<seq>, batched per transaction,
                      with the stage effects of the rows inserted (stage report → moveStage → decideStage, at the row's DB time)
   end_turn           turn.ended { outcome, last_seq, cost_usd = the proxy's ledger sum }; a failing outcome moves the job to failed (turn_failed)
-  dispatch_pr        a done turn: startTask openPr under key openPr:<turn>, then pr.dispatched
+  dispatch_pr        a done turn whose last report is not waiting: startTask openPr under key openPr:<turn>, then pr.dispatched
   finished           return
 ```
 
