@@ -44,7 +44,7 @@ describeDb("reconcile against Postgres", () => {
     await pg.db.delete(schema.jobWakes);
   });
 
-  function world(clock: () => Date, maxRunning = NO_LIMIT) {
+  function world(clock: () => Date, maxRunning = NO_LIMIT, reactorsStart: Promise<void> = Promise.resolve()) {
     const runs = new Map<string, Promise<unknown>>();
     const starts: { task: TaskName; key: string }[] = [];
     const terminated: SandboxId[] = [];
@@ -52,7 +52,7 @@ describeDb("reconcile against Postgres", () => {
     const tasks: TaskStarter = {
       async start(task, args, key) {
         starts.push({ task, key });
-        if (!runs.has(key)) runs.set(key, task === "advanceJob" ? advanceJob(job, args[0] as { job: never }) : Promise.resolve());
+        if (!runs.has(key)) runs.set(key, task === "advanceJob" ? reactorsStart.then(() => advanceJob(job, args[0] as { job: never })) : Promise.resolve());
         await runs.get(key);
         return { runId: `trn-${[...runs.keys()].indexOf(key) + 1}` };
       },
@@ -140,8 +140,12 @@ describeDb("reconcile against Postgres", () => {
     const c = await claim().then(started);
     await record(c.turn, [...attached, { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null }]);
     const at = OFF_MINUTE(new Date()).toISOString();
-    const w = world(() => new Date());
-    await Promise.all([reconcile(w.deps, { at }), reconcile(w.deps, { at })]);
+    const hold = Promise.withResolvers<void>();
+    const w = world(() => new Date(), NO_LIMIT, hold.promise);
+    const ticks = Promise.all([reconcile(w.deps, { at }), reconcile(w.deps, { at })]);
+    for (let i = 0; i < 400 && kicks(w.starts).length < 2; i++) await Bun.sleep(5);
+    hold.resolve();
+    await ticks;
     const keys = kicks(w.starts);
     expect(keys).toHaveLength(2);
     expect(new Set(keys).size).toBe(1);
