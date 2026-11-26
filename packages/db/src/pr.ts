@@ -1,5 +1,5 @@
 import { type AttemptNumber, attemptBranch, factoryEventId, type JobId, PR_BODY_MAX, PR_TITLE_MAX, RepoFullName, type SandboxId, type Stage, type TurnId } from "@factory/core";
-import { clip, type PrFailure, prFailed, prOpened, prPushing, prRequested, sandboxAttached, type StoredPrFailure, TITLE_MAX, turnRequested, workspacePrepared } from "@factory/events";
+import { clip, type PrFailure, prFailed, prOpened, prPushing, prRequested, sandboxAttached, TITLE_MAX, turnRequested, workspacePrepared } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "./pool";
 import { readStream, streamHead } from "./read";
@@ -94,20 +94,6 @@ async function requestAt(db: Db, turn: TurnId, seq: number) {
     .where(and(eq(events.stream, turnStream(turn)), eq(events.streamVersion, seq), eq(events.type, prRequested.type)));
   if (!row) throw new Error(`turn ${turn} has no pr.requested at seq ${seq}`);
   return prRequested.payload.parse(row.payload);
-}
-
-export type PrRecorded = { kind: "opened" } | { kind: "failed"; reason: StoredPrFailure };
-
-export async function latestPrResult(db: Db, turn: TurnId): Promise<PrRecorded | null> {
-  const { job, attempt } = await turnHome(db, turn);
-  let latest: PrRecorded | null = null;
-  for (const fact of await readStream(db, attemptStream(job, attempt), 0, 10_000)) {
-    if (fact.type === prOpened.type && prOpened.payload.parse(fact.payload).turn_id === turn) latest = { kind: "opened" };
-    if (fact.type !== prFailed.type) continue;
-    const failed = prFailed.payload.parse(fact.payload);
-    if (failed.turn_id === turn) latest = { kind: "failed", reason: failed.reason };
-  }
-  return latest;
 }
 
 export type PrResult = { kind: "opened"; number: number; url: string; headSha: string } | { kind: "empty" } | { kind: "failed"; reason: PrFailure; detail: string };

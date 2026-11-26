@@ -485,7 +485,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       expect(revived).toMatchObject({ dispatched: 2 });
       const dispatched = (await facts(claimed.job, "pr.dispatched")).map((e) => e.payload as { generation?: number; run_id: string });
       expect(dispatched.map((d) => d.generation ?? 1)).toEqual([1, 2]);
-      expect(dispatched.at(-1)?.run_id).toBe(typeof revived === "object" ? revived.runId : "");
+      expect(dispatched.at(-1)?.run_id).toBe(typeof revived === "object" && "runId" in revived ? revived.runId : "");
     },
     TIMEOUT,
   );

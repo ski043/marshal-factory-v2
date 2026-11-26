@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import pgDriver from "pg";
-import { dispatchTurn, reviveTurn } from "./dispatch";
+import { dispatchTurn, revivePr, reviveTurn } from "./dispatch";
 import { type Claimed, claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
@@ -334,6 +334,47 @@ describeDb("turn storage on Postgres", () => {
       expect(await prFacts(c)).toEqual([{ type: "pr.failed", reason: "no_changes" }]);
       expect(await stageOf(c)).toBe("waiting");
       expect((await loadTurnProgress(pg.db, c.turn)).turn.prSettled).toBe(true);
+    });
+
+    async function endedTurn() {
+      const c = await doneTurn();
+      for (const fact of [
+        { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date("2026-11-26T18:00:00Z") },
+        { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null },
+      ] satisfies TurnFact[]) {
+        expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
+      }
+      return c;
+    }
+    const dispatchPr = async (c: Claimed, generation: number) =>
+      expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: `trn-pr-${generation}`, generation })).toBe("recorded");
+    const starter = (status: (runId: string) => Promise<RunStatus>): TaskStarter & { keys: string[] } => {
+      const keys: string[] = [];
+      return { keys, start: async (_task, _args, key) => (keys.push(key), { runId: `trn-${key}` }), status };
+    };
+
+    test("revivePr refuses when the run it waited on recorded a reason a retry cannot fix, and starts no generation 3", async () => {
+      const c = await endedTurn();
+      const h = await handoff(c);
+      await dispatchPr(c, 1);
+      await recordPrResult(pg.db, h, { kind: "failed", reason: "not_installed", detail: "install the App" }, "trn-pr-1");
+      await dispatchPr(c, 2);
+      const tasks = starter(async (runId) => {
+        if (runId === "trn-pr-2") await recordPrResult(pg.db, h, { kind: "failed", reason: "github_files", detail: ".github/workflows/ci.yml" }, "trn-pr-2");
+        return "succeeded";
+      });
+      expect(await revivePr(pg.db, tasks, c.turn)).toEqual({ refused: "github_files" });
+      expect(tasks.keys).toEqual([]);
+      expect((await prFacts(c)).filter((f) => f.type === "pr.dispatched")).toHaveLength(2);
+    });
+
+    test("revivePr never opens a PR for a done turn whose last report is waiting", async () => {
+      const c = await endedTurn();
+      await ingest(c, [line(1, report("waiting"))]);
+      const tasks = starter(async () => "succeeded");
+      expect(await revivePr(pg.db, tasks, c.turn)).toBe("waiting");
+      expect(tasks.keys).toEqual([]);
+      expect(await prFacts(c)).toEqual([]);
     });
 
     test("a Retry PR run that fails for the same reason records its own pr.failed, and a run that opens the PR moves the job to pr", async () => {

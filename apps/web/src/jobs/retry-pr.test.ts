@@ -1,5 +1,5 @@
-import { RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter } from "@factory/core";
-import { claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, readStream, recordPrResult, recordTurnFact, type TurnFact } from "@factory/db";
+import { RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, TurnId } from "@factory/core";
+import { claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, readStream, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { PrFailure } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
@@ -35,7 +35,7 @@ describeDb("Retry PR", () => {
   });
 
   const sandboxId = SandboxId.parse("sbx-retry");
-  async function failedPr(reason: PrFailure | null) {
+  async function failedPr(reason: PrFailure) {
     const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-retry" },
@@ -47,10 +47,8 @@ describeDb("Retry PR", () => {
     ] satisfies TurnFact[]) {
       expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, claimed.turn), fact)).toBe("recorded");
     }
-    if (reason) {
-      const handoff = await loadPrHandoff(pg.db, { job: claimed.job, attempt: claimed.attempt, turn: claimed.turn, requestSeq: null });
-      await recordPrResult(pg.db, handoff, { kind: "failed", reason, detail: "from the test" }, "trn-pr-1");
-    }
+    const handoff = await loadPrHandoff(pg.db, { job: claimed.job, attempt: claimed.attempt, turn: claimed.turn, requestSeq: null });
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason, detail: "from the test" }, "trn-pr-1");
     return claimed;
   }
   const dispatches = async (job: string) => (await readStream(pg.db, `attempt:${job}#1`)).filter((e) => e.type === "pr.dispatched").map((e) => (e.payload as { generation?: number }).generation ?? 1);
@@ -63,10 +61,11 @@ describeDb("Retry PR", () => {
     expect(await dispatches(claimed.job)).toEqual([1]);
   });
 
-  test("retryPr refuses a turn whose openPr run has recorded no result", async () => {
-    const claimed = await failedPr(null);
+  test("retryPr refuses a turn that a later turn of the attempt replaced", async () => {
+    const claimed = await failedPr("not_installed");
+    await pg.db.insert(schema.turns).values({ id: TurnId.parse(`turn_${"e".repeat(24)}`), job: claimed.job, attempt: 1, n: 2, kind: "answer", prompt: "go on", state: "pending", requestedAt: new Date() });
     const tasks = renderLike();
-    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, claimed.turn)).toEqual({ kind: "refused", reason: "This turn has no failed PR to retry." });
+    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, claimed.turn)).toMatchObject({ kind: "refused" });
     expect(tasks.keys).toEqual([]);
   });
 
