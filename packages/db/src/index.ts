@@ -2,7 +2,6 @@ export * from "./base-snapshots";
 export { dispatchTurn, revivalDecision, revivePr, reviveTurn } from "./dispatch";
 export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
 export { BOARD_LIMIT, listBoard } from "./board";
-export { type JobSummary, listJobs } from "./job-list";
 export { claimJob, type Claimed, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";
 export { migrationCount } from "./migrations";
 export { createDatabase, type Database, type Db, type Queryable, type Tx } from "./pool";
