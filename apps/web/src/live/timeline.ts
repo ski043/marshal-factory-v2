@@ -22,7 +22,12 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string }
 );
 
-export type TurnPr = { phase: "dispatched"; generation: number } | { phase: "failed"; reason: StoredPrFailure } | { phase: "opened" };
+export type TurnPrResult = { kind: "failed"; reason: StoredPrFailure } | { kind: "opened" };
+
+export interface TurnPr {
+  result: TurnPrResult | null;
+  retrying: boolean;
+}
 
 export interface TurnSummary {
   id: TurnId;
@@ -71,7 +76,8 @@ export const latestTurn = (view: JobView): TurnSummary | null => view.turns.at(-
 
 export function retriablePrTurn(view: JobView): TurnId | null {
   const turn = latestTurn(view);
-  return turn?.outcome === "done" && turn.pr?.phase === "failed" && isRetriablePrFailure(turn.pr.reason) ? turn.id : null;
+  const result = turn?.pr?.result;
+  return turn?.outcome === "done" && result?.kind === "failed" && isRetriablePrFailure(result.reason) ? turn.id : null;
 }
 
 export function jobCost(view: JobView): number | null {
@@ -141,9 +147,9 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
   const summary = (id: TurnId | null) => (id ? view.turns.find((t) => t.id === id) : undefined);
   const nOf = (id: TurnId) => summary(id)?.n ?? 0;
   const notice = (level: "info" | "warn" | "error", text: string) => add({ key, at, kind: "notice", turn, level, text });
-  const setPr = (id: TurnId, pr: TurnPr) => {
+  const setPr = (id: TurnId, change: Partial<TurnPr>) => {
     const t = summary(id);
-    if (t) t.pr = pr;
+    if (t) t.pr = { result: null, retrying: false, ...t.pr, ...change };
   };
 
   switch (event.type) {
@@ -177,8 +183,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     }
     case "pr.dispatched": {
       const { turn_id, generation = 1 } = event.payload;
-      setPr(turn_id, { phase: "dispatched", generation });
       if (generation === 1) return;
+      setPr(turn_id, { retrying: true });
       return add({ key, at, kind: "notice", turn: turn_id, level: "info", text: "Retrying the PR." });
     }
     case "pr.pushing":
@@ -186,12 +192,12 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "pr.opened": {
       const { turn_id, number, url } = event.payload;
       view.pr = { number, url };
-      setPr(turn_id, { phase: "opened" });
+      setPr(turn_id, { result: { kind: "opened" }, retrying: false });
       return add({ key, at, kind: "pr_opened", turn: turn_id, number, url });
     }
     case "pr.failed": {
       const { turn_id, reason, detail } = event.payload;
-      setPr(turn_id, { phase: "failed", reason });
+      setPr(turn_id, { result: { kind: "failed", reason }, retrying: false });
       return add({ key, at, kind: "pr_failed", turn: turn_id, reason, detail });
     }
     case "agent.message": {

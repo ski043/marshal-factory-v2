@@ -112,11 +112,13 @@ export type TurnStep =
   | { kind: "dispatch_pr"; requestSeq: number | null }
   | { kind: "finished"; outcome: TurnOutcome };
 
+export const turnOpensPr = (turn: Pick<TurnProgress["turn"], "lastReport">) => turn.lastReport !== "waiting";
+
 export function nextTurnStep(p: TurnProgress): TurnStep {
   const { turn, sandbox } = p;
   if (turn.life.phase === "ended") {
     const { outcome } = turn.life;
-    const wantsPr = outcome === "done" && !turn.prSettled && turn.lastReport !== "waiting";
+    const wantsPr = outcome === "done" && !turn.prSettled && turnOpensPr(turn);
     return wantsPr ? { kind: "dispatch_pr", requestSeq: turn.prRequestSeq } : { kind: "finished", outcome };
   }
   if (turn.finished) return { kind: "end_turn", outcome: outcomeOf(turn.finished) };

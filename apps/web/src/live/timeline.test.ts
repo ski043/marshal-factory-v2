@@ -115,19 +115,20 @@ describe("foldTimeline", () => {
     const dispatched = (generation?: number) => at({ type: "pr.dispatched", payload: { turn_id: TURN, request_seq: null, run_id: `trn-${generation ?? 1}`, ...(generation ? { generation } : {}) } }, "attempt");
     const failed = (reason: "not_installed" | "github_files" | "no_changes") => at({ type: "pr.failed", payload: { turn_id: TURN, reason, detail: "d" } }, "attempt");
 
-    test("a done turn whose PR failed not_installed offers Retry PR until generation 2 is dispatched, and again when it fails", () => {
+    test("a done turn whose PR failed not_installed keeps Retry PR while generation 2 runs, so a run that dies without a result can be replaced", () => {
       const view = foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("not_installed")]);
       expect(retriablePrTurn(view)).toBe(TURN);
+      expect(latestTurn(view)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: false });
       const retrying = foldFeed(view, [dispatched(2)]);
-      expect(retriablePrTurn(retrying)).toBeNull();
-      expect(latestTurn(retrying)?.pr).toEqual({ phase: "dispatched", generation: 2 });
+      expect(retriablePrTurn(retrying)).toBe(TURN);
+      expect(latestTurn(retrying)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: true });
       expect(retrying.items.at(-1)).toMatchObject({ kind: "notice", level: "info", text: "Retrying the PR." });
-      expect(retriablePrTurn(foldFeed(retrying, [failed("not_installed")]))).toBe(TURN);
+      expect(latestTurn(foldFeed(retrying, [failed("not_installed")]))?.pr?.retrying).toBe(false);
     });
 
     test("a PR that opened, a reason a retry cannot fix, and a turn that is not done offer no Retry PR", () => {
-      const opened = at({ type: "pr.opened", payload: { turn_id: TURN, number: 3, url: "https://github.com/acme/web/pull/3", head_sha: "b".repeat(40) } }, "attempt");
-      expect(retriablePrTurn(foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("not_installed"), dispatched(2), opened]))).toBeNull();
+      const opened = () => at({ type: "pr.opened", payload: { turn_id: TURN, number: 3, url: "https://github.com/acme/web/pull/3", head_sha: "b".repeat(40) } }, "attempt");
+      expect(retriablePrTurn(foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("not_installed"), dispatched(2), opened()]))).toBeNull();
       expect(retriablePrTurn(foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("github_files")]))).toBeNull();
       expect(retriablePrTurn(foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("no_changes")]))).toBeNull();
       expect(retriablePrTurn(foldFeed(EMPTY_VIEW, [...claimed(), failed("not_installed")]))).toBeNull();

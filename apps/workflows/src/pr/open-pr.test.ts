@@ -456,6 +456,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       expect(await openPr(prDeps(), OpenPrInput.parse(starts.at(-1)?.[0]), attempt)).toMatchObject({ kind: "opened", number: 1 });
       expect((await jobRow(claimed.job))?.stage).toBe("pr");
       expect(await revivePr(pg.db, revival, claimed.turn), "an open PR is done").toBe("done");
+      expect((await auditTurn(prDeps(), claimed.turn)).failures, "a retried PR still passes the audit").toEqual([]);
     },
     TIMEOUT,
   );

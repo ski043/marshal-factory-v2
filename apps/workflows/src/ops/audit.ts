@@ -1,4 +1,4 @@
-import { factoryEventId, type TurnId, turnStateOf } from "@factory/core";
+import { factoryEventId, type TurnId, turnOpensPr, turnStateOf } from "@factory/core";
 import { type Db, loadTurnProgress, readStream, schema } from "@factory/db";
 import { driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { lineRejected, parseLine, stageReported, type TurnEvent } from "@factory/events";
@@ -36,7 +36,11 @@ export async function auditTurn(deps: { db: Db; sandboxes: SandboxClient; driver
   const count = (type: string) => facts.filter((e) => e.type === type).length;
   check(count("turn.ended") === 1, `${count("turn.ended")} turn.ended facts`);
   const outcome = p.turn.life.phase === "ended" ? p.turn.life.outcome : null;
-  if (outcome === "done") check(count("pr.dispatched") === 1, `${count("pr.dispatched")} pr.dispatched facts`);
+  if (outcome === "done") {
+    const automatic = facts.filter((e) => e.type === "pr.dispatched" && ((e.payload as { generation?: number }).generation ?? 1) === 1).length;
+    const expected = turnOpensPr(p.turn) ? 1 : 0;
+    check(automatic === expected, `${automatic} generation 1 pr.dispatched facts, expected ${expected}`);
+  }
 
   const reports = rows.filter((row) => row.type === stageReported.type).map((row) => ({ seq: row.streamVersion, stage: (row.payload as { stage: string }).stage }));
   const jobFacts = await readStream(deps.db, `job:${p.job.id}`, 0, 10_000);

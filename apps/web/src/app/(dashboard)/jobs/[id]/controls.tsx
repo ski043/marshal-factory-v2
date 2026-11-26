@@ -24,19 +24,18 @@ function RetryPr({ turn }: { turn: string }) {
 
 export function PrControls({ view }: { view: JobView }) {
   const pr = latestTurn(view)?.pr;
-  if (pr?.phase === "dispatched" && pr.generation > 1) {
-    return (
-      <p className="flex items-center gap-2 text-sm text-muted-foreground" aria-live="polite">
-        <Spinner className="size-3.5" />
-        Retrying the PR
-      </p>
-    );
-  }
-  if (pr?.phase !== "failed") return null;
+  if (pr?.result?.kind !== "failed") return null;
   const retriable = retriablePrTurn(view);
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2.5 text-sm sm:flex-row sm:items-center sm:justify-between">
-      <p className="text-pretty">{PR_FAILURE_HINTS[pr.reason]}</p>
+      {pr.retrying ? (
+        <p className="flex items-center gap-2 text-muted-foreground" aria-live="polite">
+          <Spinner className="size-3.5" />
+          Retrying the PR
+        </p>
+      ) : (
+        <p className="text-pretty">{PR_FAILURE_HINTS[pr.result.reason]}</p>
+      )}
       {retriable ? <RetryPr key={retriable} turn={retriable} /> : null}
     </div>
   );
