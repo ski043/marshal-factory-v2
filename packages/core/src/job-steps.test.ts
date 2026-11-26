@@ -78,4 +78,11 @@ describe("nextJobStep", () => {
     const later = turn({ id: TurnId.parse("turn_2"), n: 2, state: "done" });
     expect(nextJobStep(progress({ job: { stage: "waiting" }, attempt: { turns: [failedPr, later] }, intents: retries }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
   });
+
+  test("many retry_pr intents give one revive_pr for the newest, and none once this run tried it", () => {
+    const retries = { prRetries: Array.from({ length: 21 }, (_, i) => ({ requestId: `r${i}`, turn: turnId, seq: 50 + i })) };
+    const failed = progress({ job: { stage: "waiting" }, attempt: { turns: [turn({ pr: "failed", prDispatchSeq: 40 })] }, intents: retries });
+    expect(nextJobStep(failed, fresh, after(1_000))).toEqual({ kind: "revive_pr", turn: turnId, requestId: "r20" });
+    expect(nextJobStep(failed, { triedRetries: new Set(["r20"]) }, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
+  });
 });
