@@ -1,4 +1,4 @@
-import { type AttemptNumber, causeKey, type JobId, type Stage, type TurnCause, type TurnId, type TurnKind, type TurnOutcome, turnOpensPr } from "@factory/core";
+import { type AttemptNumber, causeKey, type JobId, type Stage, type TaskStarter, type TurnCause, type TurnId, type TurnKind, type TurnOutcome, turnOpensPr } from "@factory/core";
 import { stageReported, turnEnded, turnRequested } from "@factory/events";
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
@@ -8,7 +8,7 @@ import { readStream } from "./read";
 import { events, turns } from "./schema";
 import { insertEvents, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
-import { wakeJob } from "./wakes";
+import { kickJob, wakeJob } from "./wakes";
 
 export interface TurnRequest {
   kind: TurnKind;
@@ -58,6 +58,10 @@ export async function jobsWaitingForSlot(db: Queryable, max: number): Promise<Jo
   return rows.map((r) => r.id);
 }
 
+export async function kickWaitingJobs(db: Queryable, tasks: TaskStarter, max: number, slotFreedOrRefused: TurnId | JobId): Promise<void> {
+  for (const waiting of await jobsWaitingForSlot(db, max)) await kickJob(tasks, waiting, { cause: "slot", id: slotFreedOrRefused });
+}
+
 /** origin/main's turn.requested schema is strict and has neither field, so a start turn with no resume leaves both out. */
 const phaseOneReadable = (cause: TurnCause, resume: { sessionId: string } | null) => ({
   ...(cause.kind === "start" ? {} : { cause }),
@@ -95,7 +99,10 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, m
   };
   const latest = requested.at(-1);
   if (latest && (await blocksNextTurn(latest.turn))) return { kind: "busy", turn: latest.turn };
-  if ((await jobsAhead(tx, job)) >= max) return { kind: "no_slot" };
+  if ((await jobsAhead(tx, job)) >= max) {
+    await wakeJob(tx, job);
+    return { kind: "no_slot" };
+  }
   if ((facts.at(-1)?.streamVersion ?? 0) !== at.attempt.version) return { kind: "conflict" };
 
   const n = Math.max(0, ...requested.map((t) => t.n)) + 1;

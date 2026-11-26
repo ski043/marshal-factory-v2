@@ -1,5 +1,5 @@
 import { DEFAULT_MAX_RUNNING, maxRunningJobs, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, schema } from "@factory/db";
+import { claimJob, createDatabase, type Database, schema } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { TASK_MAX } from "@factory/events";
 import { describeDb, freshDatabase, started, type TestDatabase } from "@factory/testing";
@@ -125,5 +125,34 @@ describeDb("starting a job from the New job form", () => {
     expect(NewJobForm.safeParse({ submissionId: randomUUID(), task: "x".repeat(TASK_MAX + 1) }).error?.issues[0]?.message).toContain("characters or fewer");
     expect(NewJobForm.safeParse({ submissionId: randomUUID(), task: "x".repeat(TASK_MAX) }).success).toBe(true);
     expect(NewJobForm.safeParse({ submissionId: null, task: "t" }).success).toBe(false);
+  });
+});
+
+describeDb("a lost kick to the oldest waiting job", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 4);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  test("a new job refused for an older waiter kicks that waiter, so one lost kick cannot stall the queue", async () => {
+    const tasks = renderLike();
+    const deps = { db: pg.db, tasks: async () => tasks, repo: RepoFullName.parse("ski043/marshal-factory-demo"), maxRunning: 1 };
+    const owner = { githubLogin: "octocat" };
+    const a = await startJob(deps, owner, NewJobForm.parse({ submissionId: randomUUID(), task: "A" }));
+    const b = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "B", repo: deps.repo, claimedBy: "octocat" }, deps.maxRunning);
+    expect(b.turn).toBeNull();
+    expect(await pg.db.select({ job: schema.jobWakes.job }).from(schema.jobWakes).where(eq(schema.jobWakes.job, b.job)), "the cron can find a job that got no slot").toEqual([{ job: b.job }]);
+
+    await pg.db.update(schema.turns).set({ state: "done" }).where(eq(schema.turns.id, a.turn));
+    tasks.starts.length = 0;
+    const d = await start(deps, owner, NewJobForm.parse({ submissionId: randomUUID(), task: "D" }));
+    expect(d.turn, "the free slot belongs to B").toBeNull();
+    expect(tasks.starts).toEqual([`advanceJob:${d.job}:claim:${d.job}`, `advanceJob:${b.job}:slot:${d.job}`]);
   });
 });

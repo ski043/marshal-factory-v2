@@ -1,5 +1,5 @@
 import { RepoFullName, type TaskStarter } from "@factory/core";
-import { claimJob, type Db, dispatchTurn, kickJob } from "@factory/db";
+import { claimJob, type Db, dispatchTurn, kickJob, kickWaitingJobs } from "@factory/db";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { parseSelfKill } from "../turn/crash";
@@ -23,7 +23,11 @@ export const SmokeInput = z.strictObject({
 export async function smokeTurn(db: Db, tasks: TaskStarter, input: z.infer<typeof SmokeInput>, maxRunning: number) {
   const draft = { source: "dashboard", externalId: randomUUID(), task: input.prompt, repo: input.repo ?? RepoFullName.parse(DEMO_REPO), claimedBy: "ops", model: input.model ?? null } as const;
   const claimed = await claimJob(db, draft, maxRunning);
-  if (!claimed.turn) return { ...claimed, runId: null, kicked: await kickJob(tasks, claimed.job, { cause: "claim", id: claimed.job }) };
+  if (!claimed.turn) {
+    const kicked = await kickJob(tasks, claimed.job, { cause: "claim", id: claimed.job });
+    await kickWaitingJobs(db, tasks, maxRunning, claimed.job);
+    return { ...claimed, runId: null, kicked };
+  }
   const ops = { ...(input.crashAt ? { crashAt: input.crashAt } : {}), ...(input.workspace ? { workspace: input.workspace } : {}) };
   const { runId } = await dispatchTurn(db, tasks, claimed.turn, { ops });
   return { ...claimed, runId };
