@@ -13,8 +13,7 @@ export const ControlInput = z.discriminatedUnion("action", [
   z.strictObject({ turn: TurnId, action: z.literal("steer"), message: z.string().min(1).max(TEXT_MAX), requestId: z.string().min(1).max(200).optional(), waitMs }),
 ]);
 
-/** Render retries a run under the same task run id, so a retry finds the file its earlier attempt wrote and the driver reads the control once. */
-export function controlFileId(kind: "steer" | "interrupt", key: string, existing: readonly string[], now: Date): ControlId {
+export function reuseOrMintControlId(kind: "steer" | "interrupt", key: string, existing: readonly string[], now: Date): ControlId {
   const fresh = controlIdOf(kind, now, key);
   const tail = `${fresh.slice(fresh.indexOf("-"))}.json`;
   const prior = existing.find((name) => name.endsWith(tail));
@@ -40,7 +39,7 @@ export async function controlTurn(deps: { db: Db; sandboxes: SandboxClient; driv
     else {
       const dir = turnPaths(deps.driver.root ?? FACTORY_ROOT, input.turn).control;
       const existing = (await deps.sandboxes.exec(sandboxId, `ls -1 ${shellQuote(dir)} 2>/dev/null || true`)).stdout.split("\n").filter(Boolean);
-      acted = controlFileId(input.action, `${input.turn}:${input.requestId ?? runId ?? randomUUID()}`, existing, new Date());
+      acted = reuseOrMintControlId(input.action, `${input.turn}:${input.requestId ?? runId ?? randomUUID()}`, existing, new Date());
     }
     const message: ControlMessage =
       input.action === "stop"
