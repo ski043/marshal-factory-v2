@@ -1,5 +1,5 @@
-import { AttemptNumber, factoryEventId, type JobId, jobId, type StageMove } from "@factory/core";
-import { attemptStarted, jobClaimed, jobStageChanged } from "@factory/events";
+import { AttemptNumber, factoryEventId, type JobId, jobId, type StageMove, TurnId } from "@factory/core";
+import { attemptStarted, jobClaimed, jobStageChanged, prOpened } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -55,6 +55,10 @@ describeDb("jobs projection", () => {
       stageAt: claimed.createdAt,
       stageEventId: null,
       attempt: 1,
+      task: null,
+      prNumber: null,
+      prUrl: null,
+      prHead: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);
@@ -130,5 +134,23 @@ describeDb("jobs projection", () => {
 
     expect(await rebuild(pg.db), "every event is replayed").toBe(counted[0]!.n);
     expect(await pg.db.select().from(jobs).orderBy(asc(jobs.id))).toEqual(snapshot);
+  });
+
+  test("pr.opened sets pr_number, pr_url and pr_head, and db:rebuild reproduces them", async () => {
+    const id = newJob();
+    const head = "a".repeat(40);
+    await pg.db.transaction(async (tx) => {
+      await append(tx, jobStream(id), [{ type: jobClaimed, source, payload: { key: "FAC-9", title: "Sort the list", repo: "acme/web", task: "Sort the list\nby date" } }], { expectedVersion: 0 });
+      await startAttempt(tx, id, 1);
+      await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [
+        { type: prOpened, source, payload: { turn_id: TurnId.parse(`turn_${"b".repeat(24)}`), number: 12, url: "https://github.com/acme/web/pull/12", head_sha: head } },
+      ]);
+    });
+    const opened = { task: "Sort the list\nby date", prNumber: 12, prUrl: "https://github.com/acme/web/pull/12", prHead: head };
+    expect(await row(id)).toMatchObject(opened);
+
+    await pg.db.update(jobs).set({ task: null, prNumber: null, prUrl: null, prHead: null }).where(eq(jobs.id, id));
+    await rebuild(pg.db);
+    expect(await row(id)).toMatchObject(opened);
   });
 });

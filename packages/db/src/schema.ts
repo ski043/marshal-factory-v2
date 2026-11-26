@@ -36,6 +36,11 @@ export const jobs = pgTable("jobs", {
   stageEventId: text("stage_event_id"),
   /** 0 until the first attempt starts. */
   attempt: integer("attempt").notNull(),
+  /** Null for jobs claimed before job.claimed carried the task. */
+  task: text("task"),
+  prNumber: integer("pr_number"),
+  prUrl: text("pr_url"),
+  prHead: text("pr_head"),
 });
 
 export const attempts = pgTable(
