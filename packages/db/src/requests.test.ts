@@ -113,14 +113,21 @@ describeDb("requestTurn on Postgres", () => {
     await finish(c.turn, "sess-1");
     const loaded = await at(c.turn);
     const { promise: released, resolve: release } = Promise.withResolvers<void>();
+    const { promise: inserted, resolve: firstInserted } = Promise.withResolvers<void>();
     const first = pg.db.transaction(async (tx) => {
       const result = await requestTurn(tx, loaded, followUp(c.turn));
+      firstInserted();
       await released;
       return result;
     });
+    await inserted;
     const sameCause = pg.db.transaction((tx) => requestTurn(tx, loaded, followUp(c.turn)));
     const otherCause = pg.db.transaction((tx) => requestTurn(tx, loaded, { ...followUp(c.turn), cause: { kind: "follow_up", after: TurnId.parse("turn_other") } }));
-    while ((await pg.db.execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]?.n !== 2) await Bun.sleep(5);
+    const waiting = async () => (await pg.db.execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]?.n ?? 0;
+    for (let polls = 0; (await waiting()) < 2; polls++) {
+      if (polls > 400) throw new Error("the two later callers never waited on the first insert");
+      await Bun.sleep(5);
+    }
     release();
     const [won, same, other] = await Promise.all([first, sameCause, otherCause]);
     expect(won).toMatchObject({ kind: "requested", n: 2 });
