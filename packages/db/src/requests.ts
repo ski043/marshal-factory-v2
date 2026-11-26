@@ -30,7 +30,7 @@ export type TurnRequestResult =
   | { kind: "no_slot" }
   | { kind: "conflict" };
 
-const pendingTurnCanStart = sql`j.stage not in ('failed', 'merged')`;
+const pendingTurnCanStart = sql`(t.run_id is not null or j.stage not in ('failed', 'merged'))`;
 
 export async function otherLiveJobs(db: Queryable, except: JobId | null): Promise<number> {
   const { rows } = await db.execute<{ n: number }>(sql`

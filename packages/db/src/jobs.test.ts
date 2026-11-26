@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { claimJob, JobDraft } from "./jobs";
+import { otherLiveJobs } from "./requests";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
@@ -49,5 +50,15 @@ describeDb("claimJob on Postgres", () => {
     const claimed = await claimJob(pg.db, draft("Say hi"), NO_LIMIT);
     const [requested] = (await readStream(pg.db, attemptStream(claimed.job, claimed.attempt))).filter((e) => e.type === "turn.requested");
     expect(requested?.payload).toEqual({ turn_id: claimed.turn, n: 1, kind: "start", prompt: "Say hi", model: null });
+  });
+
+  test("a pending turn holds a slot unless its job is terminal and no run was dispatched for it", async () => {
+    const before = await otherLiveJobs(pg.db, null);
+    const c = await claimJob(pg.db, draft("Hold a slot"), NO_LIMIT);
+    expect(await otherLiveJobs(pg.db, null)).toBe(before + 1);
+    await pg.db.update(jobs).set({ stage: "failed" }).where(eq(jobs.id, c.job));
+    expect(await otherLiveJobs(pg.db, null), "nothing will start an undispatched turn on a failed job").toBe(before);
+    await pg.db.update(turns).set({ runId: "trn-follow", generation: 1 }).where(eq(turns.job, c.job));
+    expect(await otherLiveJobs(pg.db, null), "a dispatched run will start it").toBe(before + 1);
   });
 });
