@@ -140,7 +140,7 @@ async function usableReady({ sandboxes, store, groupId }: BuildBaseSnapshotDeps,
   return null;
 }
 
-async function terminateBuilder(sandboxes: SandboxClient, buildId: BaseSnapshotBuildId, log: Log): Promise<void> {
+export async function terminateBuilder(sandboxes: Pick<SandboxClient, "listFirstPage" | "terminate">, buildId: BaseSnapshotBuildId, log: Log): Promise<void> {
   try {
     for (const sandbox of await sandboxes.listFirstPage({ name: buildId })) {
       if (sandbox.status !== "terminated") await sandboxes.terminate(sandbox.id);

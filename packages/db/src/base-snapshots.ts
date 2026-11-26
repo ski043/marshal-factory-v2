@@ -112,6 +112,16 @@ export async function abandonStaleBaseSnapshotBuild(db: Queryable, provisionHash
   return row ? toBuild(row) : null;
 }
 
+/** Every build, in any group, whose builder stopped beating. Reconcile runs it each tick. */
+export async function abandonStaleBaseSnapshotBuilds(db: Queryable, staleMs: number): Promise<BaseSnapshotBuildId[]> {
+  const rows = await db
+    .update(baseSnapshots)
+    .set({ status: "failed", error: `abandoned stale: no heartbeat for ${staleMs} ms`, finishedAt: sql`now()` })
+    .where(and(eq(baseSnapshots.status, "building"), sql`${baseSnapshots.heartbeatAt} < now() - make_interval(secs => ${staleMs / 1_000})`))
+    .returning({ id: baseSnapshots.id });
+  return rows.map((row) => row.id);
+}
+
 async function writeLeased(db: Queryable, lease: BuildLease, set: PgUpdateSetSource<typeof baseSnapshots>): Promise<BaseSnapshotBuild> {
   const [row] = await db.update(baseSnapshots).set(set).where(leased(lease)).returning();
   if (!row) throw new LeaseLost(lease.id);

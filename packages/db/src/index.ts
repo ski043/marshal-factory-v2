@@ -21,4 +21,5 @@ export { append, type Appended, type AppendOptions, insertEvents, MAX_PAYLOAD_BY
 export * from "./github-app";
 export { BASE_BRANCH, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult, Superseded } from "./pr";
 export { needsReseal, type SealingKeys, sealingKeysFrom, seal, unseal } from "./sealed";
-export { beginTaskAttempt } from "./task-attempts";
+export { beginTaskAttempt, pruneTaskAttempts } from "./task-attempts";
+export { sandboxOwners } from "./sweep";

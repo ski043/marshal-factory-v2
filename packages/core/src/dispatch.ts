@@ -63,6 +63,17 @@ export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot" | 
 /** One advanceJob run per reason: Render returns the first run for a repeated key. */
 export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}:${r.cause}:${r.id}`;
 
+export const WAKE_REKICK_MS = 15 * 60_000;
+
+/**
+ * One reactor per wake time, so overlapping ticks start one run. A wake still due 15 min on means that run
+ * ended without moving it (it failed for good, or Render refused the start), and a repeated key would only return it again.
+ */
+export function wakeKick(wakeAt: Date, now: Date): KickReason {
+  const late = Math.floor((now.getTime() - wakeAt.getTime()) / WAKE_REKICK_MS);
+  return { cause: "wake", id: late > 0 ? `${wakeAt.getTime()}+${late}` : String(wakeAt.getTime()) };
+}
+
 const MAX_RUNNING_SETTING = "FACTORY_MAX_RUNNING_JOBS";
 export const DEFAULT_MAX_RUNNING = 3;
 
