@@ -3,7 +3,8 @@
 import { TurnId } from "@factory/core";
 import { revivalDecision, reviveTurn, turnHome } from "@factory/db";
 import { redirect } from "next/navigation";
-import { capacityError, capacityFor, jobPath, maxRunningJobs, NewJobForm, startJob } from "./start-job";
+import { jobPath } from "./paths";
+import { capacityError, capacityFor, maxRunningJobs, NewJobForm, startJob } from "./start-job";
 import { requireOwner } from "../owner";
 import { db, demoRepo, tasks } from "../services";
 
