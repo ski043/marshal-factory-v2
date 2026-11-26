@@ -76,7 +76,6 @@ export interface FollowOptions {
 
 export interface DriverHost {
   install(): Promise<void>;
-  /** Resolves to the sha256 of the bytes it uploaded. */
   putInput(turn: TurnId, input: TurnInputFields): Promise<{ sha256: string }>;
   /** Idempotent: one driver per turn, ever. Only the driver's own answer is a result; a failed exec throws. */
   start(turn: TurnId): Promise<HostStart>;

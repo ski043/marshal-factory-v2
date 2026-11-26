@@ -13,11 +13,9 @@ export interface TurnRequest {
   cause: TurnCause;
   prompt: string;
   model: string | null;
-  /** "previous" freezes the latest earlier session of the attempt. An explicit id is only for the breakResume check. */
   resume: "previous" | { sessionId: string };
 }
 
-/** The attempt as the caller loaded it. `version` is the attempt stream head the request is fenced on. */
 export interface AttemptAt {
   job: { id: JobId };
   attempt: { n: AttemptNumber; version: number };
@@ -29,14 +27,6 @@ export type TurnRequestResult =
   | { kind: "busy"; turn: TurnId }
   | { kind: "conflict" };
 
-/**
- * The only writer of turn.requested after turn 1. In the caller's transaction:
- *   the cause already produced a turn on this attempt → "already"
- *   a turn is pending or running, or its openPr is    → "busy"
- *   dispatched and unsettled (it reads the workspace)
- *   the attempt stream moved past `version`           → "conflict"; reload and ask again
- * Otherwise it appends turn n + 1, keyed by cause, with the resumed session frozen into the fact.
- */
 export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): Promise<TurnRequestResult> {
   const job = at.job.id;
   const attempt = at.attempt.n;
@@ -58,7 +48,8 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
   const key = causeKey(request.cause);
   const prior = requested.find((t) => t.cause === key);
   if (prior) return { kind: "already", turn: prior.turn };
-  const live = requested.find((t) => !ended.has(t.turn) || prInFlight.has(t.turn));
+  const blocksNextTurn = (turn: TurnId) => !ended.has(turn) || prInFlight.has(turn);
+  const live = requested.find((t) => blocksNextTurn(t.turn));
   if (live) return { kind: "busy", turn: live.turn };
   if ((facts.at(-1)?.streamVersion ?? 0) !== at.attempt.version) return { kind: "conflict" };
 

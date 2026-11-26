@@ -12,7 +12,6 @@ export const FollowUpInput = z.strictObject({
 
 const MAX_CONFLICTS = 3;
 
-/** Requests the turn after `turn` on its attempt and dispatches it. With breakResume, the turn resumes a session the agent cannot load. */
 export async function smokeFollowUp(db: Db, tasks: TaskStarter, input: z.infer<typeof FollowUpInput>) {
   for (let tries = 1; ; tries++) {
     const p = await loadTurnProgress(db, input.turn);

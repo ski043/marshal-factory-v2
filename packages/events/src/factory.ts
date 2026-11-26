@@ -50,7 +50,6 @@ const count = z.number().int().nonnegative();
 
 export const TASK_MAX = TEXT_MAX - Math.max(...TURN_KINDS.map((kind) => turnPrompt(kind, "").length));
 
-/** Only requestTurn writes a turn after the first. `resume` is the session the turn loads, frozen when it was requested. */
 export const turnRequested = defineEvent(
   "attempt",
   "turn.requested",

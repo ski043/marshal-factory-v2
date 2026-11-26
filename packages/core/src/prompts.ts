@@ -31,7 +31,6 @@ export interface TurnOrigin {
 
 export type PromptInput = { kind: "steer"; message: string; job: TurnOrigin };
 
-/** The body of a later turn. It ends with the job's origin, so an agent whose session could not be loaded still has what it needs. */
 export function composeTurnPrompt(input: PromptInput): string {
   return `${input.message}\n\n${originBlock(input.job)}`;
 }

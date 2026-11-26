@@ -1,5 +1,5 @@
 import { BaseSnapshotBuildId, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, readyBaseSnapshot, readStream, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
+import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadPrHandoff, loadTurnProgress, readyBaseSnapshot, recordPrResult, readStream, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
@@ -138,6 +138,11 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     ];
   }
 
+  async function settleScratchPr(c: Claimed) {
+    const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "scratch_workspace", detail: "the base exists only in the sandbox" }, "trn-pr-scratch");
+  }
+
   const audit = (s: Scenario) => auditTurn({ db: pg.db, sandboxes: s.deps.sandboxes, driver: s.deps.driver }, s.claimed.turn);
   const spawns = (s: Scenario) => (existsSync(s.marker) ? readFileSync(s.marker, "utf8").trim().split("\n").length : 0);
   const liveSandboxes = async (s: Scenario) => s.deps.sandboxes.listFirstPage({ name: (await loadTurnProgress(pg.db, s.claimed.turn)).sandbox.name });
@@ -181,6 +186,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const logged: unknown[] = [];
       const s = await scenario({ log: (what, fields) => void (what === "turn input" && logged.push(fields)) });
       expect((await runTurn(s.deps, s.claimed.turn, run("trn-t1"))).outcome).toBe("done");
+      await settleScratchPr(s.claimed);
       const [first] = await pg.db.select({ sessionId: schema.turns.sessionId }).from(schema.turns).where(eq(schema.turns.id, s.claimed.turn));
       expect(first?.sessionId).toBeString();
       const p = await loadTurnProgress(pg.db, s.claimed.turn);
@@ -211,6 +217,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     async () => {
       const s = await scenario();
       expect((await runTurn(s.deps, s.claimed.turn, run("trn-f1"))).outcome).toBe("done");
+      await settleScratchPr(s.claimed);
       const input = { turn: s.claimed.turn, prompt: "what was the word?" };
       const [first, second] = await Promise.all([smokeFollowUp(pg.db, s.deps.tasks, input), smokeFollowUp(pg.db, s.deps.tasks, input)]);
       const requested = [first, second].find((r) => r.kind === "requested");

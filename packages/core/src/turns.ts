@@ -6,7 +6,6 @@ export const TURN_KINDS = ["start", "answer", "steer", "ci_fix", "conflict", "ch
 export const TurnKind = z.enum(TURN_KINDS);
 export type TurnKind = z.infer<typeof TurnKind>;
 
-/** Why a turn exists. One cause produces at most one turn per attempt. A turn.requested stored before P2-5 carries none and is a start. */
 export const TurnCause = z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("start") }), z.strictObject({ kind: z.literal("follow_up"), after: TurnId })]);
 export type TurnCause = z.infer<typeof TurnCause>;
 
