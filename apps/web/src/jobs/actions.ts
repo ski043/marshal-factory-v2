@@ -73,6 +73,8 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
       }
       case "question_closed":
         return { kind: "closed" };
+      case "not_an_option":
+        return { kind: "error", message: "The question did not offer that option." };
       case "job_unknown":
       case "not_allowed":
         return { kind: "error", message: "This job has no open question." };

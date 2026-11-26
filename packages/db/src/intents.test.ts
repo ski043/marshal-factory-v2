@@ -1,5 +1,5 @@
-import { agentQuestionId, type JobId, RepoFullName, reportMoveId, SandboxId, SnapshotId, type TurnId } from "@factory/core";
-import type { ParsedLine } from "@factory/events";
+import { agentQuestionId, factoryEventId, factoryQuestionId, type JobId, RepoFullName, reportMoveId, SandboxId, SnapshotId, type TurnId } from "@factory/core";
+import { type ParsedLine, prFailed } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -11,7 +11,8 @@ import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { jobs } from "./schema";
 import { moveStage } from "./stage";
-import { jobStream } from "./streams";
+import { insertEvents } from "./store";
+import { attemptStream, jobStream } from "./streams";
 import { appendTurnLines } from "./turn-log";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
@@ -85,5 +86,20 @@ describeDb("recordIntent answers on Postgres", () => {
     expect(row?.stage).toBe("waiting");
     const stale = agentQuestionId(other.turn as TurnId, 1);
     expect(await recordIntent(pg.db, other.job, { ...answer(0, ""), questionId: stale }), "a question that is not the open one is closed").toEqual({ ok: false, refusal: "question_closed" });
+  });
+
+  test("an option the question never offered is refused as not_an_option and records nothing", async () => {
+    const w = await waitingJob();
+    expect(await recordIntent(pg.db, w.job, { ...answer(2, ""), questionId: w.question })).toEqual({ ok: false, refusal: "not_an_option" });
+    expect(await answers(w.job)).toEqual([]);
+    expect(await recordIntent(pg.db, w.job, { ...answer(1, ""), questionId: w.question }), "the question stays open for a real option").toMatchObject({ ok: true });
+
+    const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Explain", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
+    await pg.db.transaction(async (tx) => {
+      const [row] = await insertEvents(tx, attemptStream(c.job, c.attempt), [{ type: prFailed, source: "test", payload: { turn_id: c.turn, reason: "no_changes", detail: "none" } }]);
+      await moveStage(tx, c.job, { stage: "waiting", at: row!.createdAt, eventId: factoryEventId("pr_result", "waiting", c.turn) });
+    });
+    const refusal = { ...answer(0, ""), questionId: factoryQuestionId(c.turn) };
+    expect(await recordIntent(pg.db, c.job, refusal), "the factory's question offers no options").toEqual({ ok: false, refusal: "not_an_option" });
   });
 });

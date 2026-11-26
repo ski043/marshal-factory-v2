@@ -18,6 +18,7 @@ export type IntentRefusal =
   | { refusal: "job_unknown" }
   | { refusal: "not_allowed"; block: PrRetryBlock }
   | { refusal: "question_closed" }
+  | { refusal: "not_an_option" }
   | { refusal: "already_answered"; answer: Answer };
 
 export type IntentResult = { ok: true; intent: string } | ({ ok: false } & IntentRefusal);
@@ -66,6 +67,7 @@ async function recordAnswer(db: Db, job: JobId, intent: Extract<Intent, { kind: 
       }
       const open = row.stage === "waiting" ? questionOf(row.question) : null;
       if (open?.id !== intent.questionId) return { ok: false, refusal: "question_closed" };
+      if (intent.option !== null && intent.option >= open.options.length) return { ok: false, refusal: "not_an_option" };
       await insertEvents(tx, jobStream(job), [event]);
       await wakeJob(tx, job);
       return { ok: true, intent: key };
