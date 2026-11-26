@@ -61,7 +61,10 @@ export interface BuildLease {
   owner: string;
 }
 
-export type BuildClaim = { kind: "claimed"; lease: BuildLease; adopted: boolean } | { kind: "busy"; build: { id: BaseSnapshotBuildId; heartbeatAt: Date } };
+export type BuildClaim =
+  | { kind: "claimed"; lease: BuildLease; adopted: boolean }
+  | { kind: "busy"; build: { id: BaseSnapshotBuildId; heartbeatAt: Date } }
+  | { kind: "settled" };
 
 export interface BaseSnapshotStore {
   findReady(hash: ProvisionHash, groupId: SandboxGroupId): Promise<ReadyBaseSnapshot | null>;
@@ -107,6 +110,7 @@ export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<Ba
     const existing = await usableReady(deps, hash, log);
     if (existing) return { outcome: "existing", snapshot: existing };
     const claim = await store.claim(hash, groupId, owner);
+    if (claim.kind === "settled") continue;
     if (claim.kind === "claimed") {
       if (claim.adopted) await terminateBuilder(sandboxes, claim.lease.id, log);
       return buildUnderLease(deps, claim.lease, provisioned, timings, log);

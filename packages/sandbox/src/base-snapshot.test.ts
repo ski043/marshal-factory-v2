@@ -163,6 +163,19 @@ describeDb("buildBaseSnapshot", () => {
     expect(api.calls.filter((call) => call === "create")).toHaveLength(1);
   });
 
+  test("a run that missed a build finishing between its ready lookup and its claim returns that snapshot instead of building again", async () => {
+    const { api, deps } = setup();
+    const first = await buildBaseSnapshot(deps);
+    const creates = api.calls.filter((call) => call === "create").length;
+    let lookups = 0;
+    const store = { ...deps.store, findReady: (...args: Parameters<typeof deps.store.findReady>) => (lookups++ === 0 ? Promise.resolve(null) : deps.store.findReady(...args)) };
+
+    const second = await buildBaseSnapshot({ ...deps, store, owner: "trn-late" });
+
+    expect(second).toEqual({ outcome: "existing", snapshot: first.snapshot });
+    expect(api.calls.filter((call) => call === "create")).toHaveLength(creates);
+  });
+
   test("a lost lease aborts the build before the snapshot", async () => {
     const { api, deps } = setup();
     const logged: string[] = [];
