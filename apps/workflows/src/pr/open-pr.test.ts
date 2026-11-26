@@ -264,12 +264,13 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
-    "a done turn that changed nothing opens nothing and moves the job to waiting",
+    "a done turn that changed nothing opens nothing, records pr.failed no_changes and moves the job to waiting",
     async () => {
       const { claimed, input, github, prDeps } = await openPrInputAfterTurn("true");
       expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "empty" });
       expect(github.calls).toEqual([]);
       expect(await facts(claimed.job, "pr.opened")).toEqual([]);
+      expect((await facts(claimed.job, "pr.failed")).map((e) => (e.payload as { reason: string }).reason)).toEqual(["no_changes"]);
       expect(await jobRow(claimed.job)).toMatchObject({ stage: "waiting", stageEventId: `pr_result:waiting:${claimed.turn}` });
     },
     TIMEOUT,

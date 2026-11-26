@@ -18,6 +18,7 @@ import { moveStage } from "./stage";
 import { VersionConflict } from "./store";
 import { jobStream, turnStream } from "./streams";
 import { appendTurnLines, turnHead } from "./turn-log";
+import { loadPrHandoff, recordPrResult } from "./pr";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
 const repo = RepoFullName.parse("acme/web");
@@ -291,6 +292,64 @@ describeDb("turn storage on Postgres", () => {
       }
       expect(seen.length).toBeGreaterThan(1);
       expect(seen.filter((s) => s.finished !== (s.head === 3))).toEqual([]);
+    });
+  });
+
+  describe("the end of a turn and its PR result", () => {
+    const report = (stage: "waiting" | "implementing"): AgentEvent =>
+      stage === "waiting"
+        ? { type: "stage.reported", payload: { stage, summary: "edited hello.txt", question: { text: "Which greeting?", options: ["hi", "hello"] } } }
+        : { type: "stage.reported", payload: { stage, summary: "back at it" } };
+
+    async function doneTurn() {
+      const c = await claim();
+      for (const fact of [
+        { kind: "sandbox_reserved", name: "fx-pr" },
+        { kind: "sandbox_attached", name: "fx-pr", sandboxId, snapshotId },
+        { kind: "workspace_prepared", path: "/workspace/pr", baseSha: "c".repeat(40), mode: "clone" },
+      ] satisfies TurnFact[]) {
+        expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
+      }
+      return c;
+    }
+    const handoff = (c: Claimed) => loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    const prFacts = async (c: Claimed) =>
+      (await readStream(pg.db, `attempt:${c.job}#1`)).filter((e) => e.type.startsWith("pr.")).map((e) => ({ type: e.type, reason: (e.payload as { reason?: string }).reason }));
+    const stageOf = async (c: Claimed) => (await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage;
+
+    test("loadTurnProgress folds the stage of the turn's last stage.reported line", async () => {
+      const c = await doneTurn();
+      expect((await loadTurnProgress(pg.db, c.turn)).turn.lastReport).toBeNull();
+      await ingest(c, [line(1, report("waiting"))]);
+      expect((await loadTurnProgress(pg.db, c.turn)).turn.lastReport).toBe("waiting");
+      await ingest(c, [line(2, report("implementing"))]);
+      expect((await loadTurnProgress(pg.db, c.turn)).turn.lastReport).toBe("implementing");
+    });
+
+    test("an empty change set records pr.failed no_changes and moves to waiting", async () => {
+      const c = await doneTurn();
+      const h = await handoff(c);
+      await recordPrResult(pg.db, h, { kind: "empty" }, "trn-pr-1");
+      await recordPrResult(pg.db, h, { kind: "empty" }, "trn-pr-1");
+      expect(await prFacts(c)).toEqual([{ type: "pr.failed", reason: "no_changes" }]);
+      expect(await stageOf(c)).toBe("waiting");
+      expect((await loadTurnProgress(pg.db, c.turn)).turn.prSettled).toBe(true);
+    });
+
+    test("a Retry PR run that fails for the same reason records its own pr.failed, and a run that opens the PR moves the job to pr", async () => {
+      const c = await doneTurn();
+      const h = await handoff(c);
+      const notInstalled = { kind: "failed", reason: "not_installed", detail: "install the App on acme/web" } as const;
+      await recordPrResult(pg.db, h, notInstalled, "trn-pr-1");
+      await recordPrResult(pg.db, h, notInstalled, "trn-pr-1");
+      await recordPrResult(pg.db, h, notInstalled, "trn-pr-2");
+      await recordPrResult(pg.db, h, { kind: "opened", number: 7, url: "https://github.com/acme/web/pull/7", headSha: "d".repeat(40) }, "trn-pr-3");
+      expect(await prFacts(c)).toEqual([
+        { type: "pr.failed", reason: "not_installed" },
+        { type: "pr.failed", reason: "not_installed" },
+        { type: "pr.opened", reason: undefined },
+      ]);
+      expect(await stageOf(c)).toBe("pr");
     });
   });
 });

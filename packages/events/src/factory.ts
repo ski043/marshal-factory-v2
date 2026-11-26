@@ -91,12 +91,25 @@ export const prDispatched = defineEvent(
   z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId, generation: z.number().int().min(2).optional() }),
 );
 
-export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed"] as const;
+export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed", "no_changes"] as const;
 export type PrFailure = (typeof PR_FAILURES)[number];
+/** Whether Retry PR can fix the reason: the cause sits outside the change set, in the App setup, GitHub or the network. */
+export const PR_FAILURE_RETRIABLE = {
+  no_github_app: true,
+  not_installed: true,
+  head_unknown: true,
+  open_failed: true,
+  scratch_workspace: false,
+  truncated: false,
+  github_files: false,
+  secret_in_changes: false,
+  no_changes: false,
+} as const satisfies Record<PrFailure, boolean>;
 /** Reasons no build writes any more, which stored rows still carry. */
 export const RETIRED_PR_FAILURES = ["workflow_files"] as const;
 export const StoredPrFailure = z.enum([...PR_FAILURES, ...RETIRED_PR_FAILURES]);
 export type StoredPrFailure = z.infer<typeof StoredPrFailure>;
+export const isRetriablePrFailure = (reason: StoredPrFailure) => reason !== "workflow_files" && PR_FAILURE_RETRIABLE[reason];
 
 export const prOpened = defineEvent(
   "attempt",

@@ -33,7 +33,7 @@ export async function openPr(deps: PrDeps, input: OpenPrInput, attempt: TaskAtte
   if (handoff.settled) return { kind: "already", settled: handoff.settled };
   const settle = async (result: PrResult) => {
     deps.log("openPr settled", { turn: input.turn_id, result: result.kind, ...(result.kind === "failed" ? { reason: result.reason } : {}) });
-    await recordPrResult(deps.db, handoff, result);
+    await recordPrResult(deps.db, handoff, result, attempt.runId);
     return result;
   };
   let result: PrResult;
