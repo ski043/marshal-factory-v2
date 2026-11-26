@@ -27,4 +27,11 @@ describe("composeTurnPrompt", () => {
     expect(prompt.length).toBeLessThan(ORIGIN_TASK_MAX + 600);
     expect(prompt).toContain("x…");
   });
+
+  test("a cut that would split a surrogate pair drops the whole character", () => {
+    const task = `${"x".repeat(ORIGIN_TASK_MAX - 2)}😀tail`;
+    const prompt = composeTurnPrompt({ kind: "steer", message: "go on", job: { ...job, task } });
+    expect(prompt).toContain(`${"x".repeat(ORIGIN_TASK_MAX - 2)}…`);
+    expect(prompt).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
 });

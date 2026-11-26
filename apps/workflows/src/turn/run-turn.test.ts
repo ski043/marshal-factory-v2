@@ -223,7 +223,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const requested = [first, second].find((r) => r.kind === "requested");
       if (!requested || requested.kind !== "requested") throw new Error("expected one requested follow-up");
       expect([first, second].find((r) => r !== requested)).toMatchObject({ kind: "already", turn: requested.turn });
-      expect(s.deps.tasks.starts.filter((st) => st.task === "runTurn")).toEqual([{ task: "runTurn", key: `runTurn:${requested.turn}:1` }]);
+      expect(new Set(s.deps.tasks.starts.filter((st) => st.task === "runTurn").map((st) => st.key))).toEqual(new Set([`runTurn:${requested.turn}:1`]));
       const { hook } = throwOnNthHit("after-turn-started", 1);
       await expect(runTurn({ ...s.deps, crash: hook }, requested.turn, run("trn-f2"))).rejects.toBeInstanceOf(Crash);
       const facts = await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt));
@@ -232,6 +232,22 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const started = facts.filter((e) => e.type === "turn.started").map((e) => e.payload as { turn_id: string; sandbox_id: string });
       expect(started.map((e) => e.turn_id)).toEqual([s.claimed.turn, requested.turn]);
       expect(started[1]?.sandbox_id).toBe(started[0]!.sandbox_id);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "smokeFollowUp dispatches a follow-up an earlier call requested but never dispatched",
+    async () => {
+      const s = await scenario();
+      expect((await runTurn(s.deps, s.claimed.turn, run("trn-r1"))).outcome).toBe("done");
+      await settleScratchPr(s.claimed);
+      const p = await loadTurnProgress(pg.db, s.claimed.turn);
+      const request = { kind: "steer", cause: { kind: "follow_up", after: s.claimed.turn }, prompt: "what was the word?", model: null, resume: "previous" } as const;
+      const stranded = await pg.db.transaction((tx) => requestTurn(tx, { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } }, request));
+      if (stranded.kind !== "requested") throw new Error(`expected requested, got ${stranded.kind}`);
+      expect(await smokeFollowUp(pg.db, s.deps.tasks, { turn: s.claimed.turn, prompt: "what was the word?" })).toMatchObject({ kind: "already", turn: stranded.turn, runId: expect.any(String) });
+      expect(s.deps.tasks.starts.filter((st) => st.task === "runTurn")).toEqual([{ task: "runTurn", key: `runTurn:${stranded.turn}:1` }]);
     },
     TIMEOUT,
   );

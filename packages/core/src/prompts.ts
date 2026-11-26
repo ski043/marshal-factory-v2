@@ -36,7 +36,7 @@ export function composeTurnPrompt(input: PromptInput): string {
 }
 
 function originBlock(job: TurnOrigin): string {
-  const task = job.task.length > ORIGIN_TASK_MAX ? `${job.task.slice(0, ORIGIN_TASK_MAX - 1)}…` : job.task;
+  const task = job.task.length > ORIGIN_TASK_MAX ? `${job.task.slice(0, ORIGIN_TASK_MAX - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : job.task;
   return [
     "This continues an earlier turn of the same job. If you do not remember that turn, here is where the job stands.",
     "The job's task was:",

@@ -1,5 +1,5 @@
 import { RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { turnRequested } from "@factory/events";
+import { type AgentEvent, type ParsedLine, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -31,7 +31,11 @@ describeDb("requestTurn on Postgres", () => {
 
   const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Say the word", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
 
-  async function finish(turn: TurnId, sessionId: string) {
+  type Report = Extract<AgentEvent, { type: "stage.reported" }>["payload"];
+  const WAITING: Report = { stage: "waiting", summary: "said the word", question: { text: "Anything else?", options: ["no", "yes"] } };
+
+  /** Ends the turn done. By default it reported waiting, so it opens no PR and the next turn may start. */
+  async function finish(turn: TurnId, sessionId: string, report: Report | null = WAITING) {
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-req" },
       { kind: "sandbox_attached", name: "fx-req", sandboxId, snapshotId: SnapshotId.parse("snp-req1") },
@@ -43,8 +47,10 @@ describeDb("requestTurn on Postgres", () => {
     await recordTurnFact(pg.db, started, { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date(Date.now() + 60_000) });
     const job = started.job.id;
     const ready = { type: "session.ready", payload: { harness: "claude", harness_version: "1", session_id: sessionId, resumed: false, mode: "m" } } as const;
-    await pg.db.transaction((tx) => appendTurnLines(tx, { job, turn }, [{ kind: "event", seq: 1, event: ready }]));
-    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, turn), { kind: "turn_ended", outcome: "done", lastSeq: 1, costUsd: null });
+    const lines: ParsedLine[] = [{ kind: "event", seq: 1, event: ready }];
+    if (report) lines.push({ kind: "event", seq: 2, event: { type: "stage.reported", payload: report } });
+    await pg.db.transaction((tx) => appendTurnLines(tx, { job, turn }, lines));
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, turn), { kind: "turn_ended", outcome: "done", lastSeq: lines.length, costUsd: null });
   }
 
   async function at(turn: TurnId) {
@@ -81,6 +87,12 @@ describeDb("requestTurn on Postgres", () => {
     const c = await claim();
     expect(await request(c.turn)).toEqual({ kind: "busy", turn: c.turn });
     expect(await requestedTurns(c)).toHaveLength(1);
+  });
+
+  test("a done turn that will open a PR returns busy until runTurn dispatches its openPr", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1", { stage: "verifying", summary: "checks pass" });
+    expect(await request(c.turn)).toEqual({ kind: "busy", turn: c.turn });
   });
 
   test("a done turn whose openPr is dispatched and unsettled returns busy, and a settled one does not", async () => {

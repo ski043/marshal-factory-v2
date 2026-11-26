@@ -1,12 +1,12 @@
-import { type AttemptNumber, causeKey, type JobId, type TurnCause, type TurnId, type TurnKind } from "@factory/core";
-import { prDispatched, prFailed, prOpened, turnEnded, turnRequested } from "@factory/events";
+import { type AttemptNumber, causeKey, type JobId, type Stage, type TurnCause, type TurnId, type TurnKind, type TurnOutcome, turnOpensPr } from "@factory/core";
+import { prDispatched, prFailed, prOpened, stageReported, turnEnded, turnRequested } from "@factory/events";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
 import type { Tx } from "./pool";
 import { readStream } from "./read";
-import { turns } from "./schema";
+import { events, turns } from "./schema";
 import { append, VersionConflict } from "./store";
-import { attemptStream } from "./streams";
+import { attemptStream, turnStream } from "./streams";
 
 export interface TurnRequest {
   kind: TurnKind;
@@ -33,24 +33,29 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
   const stream = attemptStream(job, attempt);
   const facts = await readStream(tx, stream, 0, 10_000);
   const requested: { turn: TurnId; n: number; cause: string }[] = [];
-  const ended = new Set<TurnId>();
-  const prInFlight = new Set<TurnId>();
+  const outcomes = new Map<TurnId, TurnOutcome>();
+  const pr = new Map<TurnId, "in_flight" | "settled">();
   for (const fact of facts) {
     if (fact.type === turnRequested.type) {
       const { turn_id, n, cause = { kind: "start" } } = turnRequested.payload.parse(fact.payload);
       requested.push({ turn: turn_id, n, cause: causeKey(cause) });
-    } else if (fact.type === turnEnded.type) ended.add(turnEnded.payload.parse(fact.payload).turn_id);
-    else if (fact.type === prDispatched.type) prInFlight.add(prDispatched.payload.parse(fact.payload).turn_id);
-    else if (fact.type === prOpened.type) prInFlight.delete(prOpened.payload.parse(fact.payload).turn_id);
-    else if (fact.type === prFailed.type) prInFlight.delete(prFailed.payload.parse(fact.payload).turn_id);
+    } else if (fact.type === turnEnded.type) {
+      const { turn_id, outcome } = turnEnded.payload.parse(fact.payload);
+      outcomes.set(turn_id, outcome);
+    } else if (fact.type === prDispatched.type) pr.set(prDispatched.payload.parse(fact.payload).turn_id, "in_flight");
+    else if (fact.type === prOpened.type) pr.set(prOpened.payload.parse(fact.payload).turn_id, "settled");
+    else if (fact.type === prFailed.type) pr.set(prFailed.payload.parse(fact.payload).turn_id, "settled");
   }
 
   const key = causeKey(request.cause);
   const prior = requested.find((t) => t.cause === key);
   if (prior) return { kind: "already", turn: prior.turn };
-  const blocksNextTurn = (turn: TurnId) => !ended.has(turn) || prInFlight.has(turn);
-  const live = requested.find((t) => blocksNextTurn(t.turn));
-  if (live) return { kind: "busy", turn: live.turn };
+  const blocksNextTurn = async (turn: TurnId) => {
+    const outcome = outcomes.get(turn);
+    if (!outcome || pr.get(turn) === "in_flight") return true;
+    return outcome === "done" && !pr.has(turn) && turnOpensPr({ lastReport: await lastReport(tx, turn) });
+  };
+  for (const t of requested) if (await blocksNextTurn(t.turn)) return { kind: "busy", turn: t.turn };
   if ((facts.at(-1)?.streamVersion ?? 0) !== at.attempt.version) return { kind: "conflict" };
 
   const n = Math.max(0, ...requested.map((t) => t.n)) + 1;
@@ -75,6 +80,16 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
     throw error;
   }
   return { kind: "requested", turn, n, resume };
+}
+
+async function lastReport(tx: Tx, turn: TurnId): Promise<Stage | null> {
+  const [row] = await tx
+    .select({ payload: events.payload })
+    .from(events)
+    .where(and(eq(events.stream, turnStream(turn)), eq(events.type, stageReported.type)))
+    .orderBy(desc(events.streamVersion))
+    .limit(1);
+  return row ? stageReported.payload.parse(row.payload).stage : null;
 }
 
 async function latestSession(tx: Tx, job: JobId, attempt: AttemptNumber): Promise<{ sessionId: string } | null> {

@@ -26,7 +26,7 @@ export async function smokeFollowUp(db: Db, tasks: TaskStarter, input: z.infer<t
       ),
     );
     if (result.kind === "conflict" && tries < MAX_CONFLICTS) continue;
-    if (result.kind !== "requested") return { after: input.turn, ...result };
+    if (result.kind !== "requested" && !(result.kind === "already" && (await loadTurnProgress(db, result.turn)).turn.life.phase === "pending")) return { after: input.turn, ...result };
     const { runId } = await dispatchTurn(db, tasks, result.turn, { ops: { keepSandbox: true } });
     return { after: input.turn, ...result, runId };
   }
