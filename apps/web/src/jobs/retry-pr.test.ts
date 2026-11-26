@@ -56,14 +56,14 @@ describeDb("Retry PR", () => {
   test.each<PrFailure>(["github_files", "secret_in_changes", "truncated", "scratch_workspace", "no_changes"])("retryPr refuses a non-retriable reason: %s", async (reason) => {
     const claimed = await failedPr(reason);
     const tasks = renderLike();
-    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, claimed.turn)).toMatchObject({ kind: "refused", reason: expect.stringMatching(/^A retry cannot fix this\./) });
+    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, claimed.turn, "owner")).toMatchObject({ kind: "refused", reason: expect.stringMatching(/^A retry cannot fix this\./) });
     expect(tasks.keys).toEqual([]);
     expect(await dispatches(claimed.job)).toEqual([1]);
   });
 
   test("retryPr refuses a turn id that was never requested instead of throwing", async () => {
     const tasks = renderLike();
-    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, TurnId.parse(`turn_${"f".repeat(24)}`))).toEqual({ kind: "refused", reason: "This job has no such turn." });
+    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, TurnId.parse(`turn_${"f".repeat(24)}`), "owner")).toEqual({ kind: "refused", reason: "This job has no such turn." });
     expect(tasks.keys).toEqual([]);
   });
 
@@ -71,17 +71,27 @@ describeDb("Retry PR", () => {
     const claimed = await failedPr("not_installed");
     await pg.db.insert(schema.turns).values({ id: TurnId.parse(`turn_${"e".repeat(24)}`), job: claimed.job, attempt: 1, n: 2, kind: "answer", prompt: "go on", state: "pending", requestedAt: new Date() });
     const tasks = renderLike();
-    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, claimed.turn)).toMatchObject({ kind: "refused" });
+    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, claimed.turn, "owner")).toMatchObject({ kind: "refused" });
     expect(tasks.keys).toEqual([]);
   });
 
-  test("a double press of Retry PR on not_installed starts one openPr run, generation 2", async () => {
+  test("Retry PR records one intent per press and kicks the reactor, starting no openPr itself", async () => {
     const claimed = await failedPr("not_installed");
     const tasks = renderLike();
     const deps = { db: pg.db, tasks: async () => tasks };
-    expect(await Promise.all([retryPr(deps, claimed.turn), retryPr(deps, claimed.turn)])).toEqual([{ kind: "retrying" }, { kind: "retrying" }]);
-    expect(await retryPr(deps, claimed.turn), "a press while the run is alive").toEqual({ kind: "retrying" });
-    expect(new Set(tasks.keys)).toEqual(new Set([`openPr:${claimed.turn}:2`]));
-    expect(await dispatches(claimed.job)).toEqual([1, 2]);
+    expect(await Promise.all([retryPr(deps, claimed.turn, "owner"), retryPr(deps, claimed.turn, "owner")])).toEqual([{ kind: "retrying" }, { kind: "retrying" }]);
+    const intents = (await readStream(pg.db, `job:${claimed.job}`)).filter((e) => e.type === "pr_retry.requested").map((e) => e.payload as { turn_id: string; by: string; request_id: string });
+    expect(intents.map(({ turn_id, by }) => ({ turn_id, by }))).toEqual([
+      { turn_id: claimed.turn, by: "owner" },
+      { turn_id: claimed.turn, by: "owner" },
+    ]);
+    expect(new Set(tasks.keys)).toEqual(new Set(intents.map((i) => `advanceJob:${claimed.job}:intent:${i.request_id}`)));
+    expect(await dispatches(claimed.job)).toEqual([1]);
+  });
+
+  test("Retry PR still records the intent when Render is unreachable, so the wake row carries it", async () => {
+    const claimed = await failedPr("not_installed");
+    expect(await retryPr({ db: pg.db, tasks: () => Promise.reject(new Error("Render down")) }, claimed.turn, "owner")).toEqual({ kind: "retrying" });
+    expect((await readStream(pg.db, `job:${claimed.job}`)).filter((e) => e.type === "pr_retry.requested")).toHaveLength(1);
   });
 });
