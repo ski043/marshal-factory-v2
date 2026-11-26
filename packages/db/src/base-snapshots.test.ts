@@ -69,11 +69,10 @@ describeDb("base snapshot builds on Postgres", () => {
 
   test("the current ready snapshot is the newest ready one for that hash; failed and other hashes don't count", async () => {
     const provisionHash = hash();
-    await markBaseSnapshotReady(pg.db, await reserve(provisionHash), snapshot(1));
-    await markBaseSnapshotReady(pg.db, await reserve(provisionHash), snapshot(2));
     const failed = await reserve(provisionHash);
     await markBaseSnapshotFailed(pg.db, failed, "install exited 1");
-    await reserve(provisionHash);
+    await markBaseSnapshotReady(pg.db, await reserve(provisionHash), snapshot(1));
+    await pg.db.insert(baseSnapshots).values({ id: BaseSnapshotBuildId.parse(`base_${randomUUID()}`), provisionHash, sandboxGroupId: sandbox.groupId, status: "ready", snapshotId: snapshot(2), finishedAt: sql`now() + interval '1 second'` });
 
     expect((await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId))?.snapshotId).toBe(snapshot(2));
     expect(await readyBaseSnapshot(pg.db, hash(), sandbox.groupId)).toBeNull();
@@ -150,6 +149,16 @@ describeDb("base snapshot builds on Postgres", () => {
     expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, first.owner), "a retry of the same run adopts its row").toEqual({ kind: "claimed", lease: first, adopted: true });
     await markBaseSnapshotFailed(pg.db, first, "install exited 1");
     expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID()), "a settled row frees the claim").toMatchObject({ kind: "claimed", adopted: false });
+  });
+
+  test("a claim once the hash and group have a ready snapshot is settled and starts no build", async () => {
+    const provisionHash = hash();
+    const ready = await markBaseSnapshotReady(pg.db, await reserve(provisionHash), snapshot(0));
+
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID())).toEqual({ kind: "settled" });
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, otherGroup, randomUUID()), "another group has no ready snapshot").toMatchObject({ kind: "claimed" });
+    expect(await retireBaseSnapshot(pg.db, ready.id)).toBe(true);
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID()), "a retired snapshot frees the claim").toMatchObject({ kind: "claimed", adopted: false });
   });
 
   test("markReady after a lost heartbeat throws LeaseLost", async () => {

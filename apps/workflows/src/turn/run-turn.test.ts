@@ -1,4 +1,4 @@
-import { RepoFullName, type RunStatus, SandboxGroupId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
+import { BaseSnapshotBuildId, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
 import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, readyBaseSnapshot, readStream, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { auditTurn } from "../ops/audit";
 import { CRASH_POINTS, type CrashHook, type CrashPoint, noCrash } from "./crash";
 import type { TurnDeps } from "./deps";
@@ -633,11 +633,16 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     "a turn whose newest ready base snapshot Render no longer has retires it and attaches from the next ready one",
     async () => {
       const group = SandboxGroupId.parse("sbg-fallthrough000000000");
-      const ready = async (snapshotId: string) => {
-        return seedReadyBaseSnapshot(pg, baseProvision().hash, group, snapshotId);
-      };
-      const older = await ready("snp-local");
-      const newest = await ready("snp-gonenewest");
+      const older = await seedReadyBaseSnapshot(pg, baseProvision().hash, group, "snp-local");
+      const newest = { snapshotId: SnapshotId.parse("snp-gonenewest") };
+      await pg.db.insert(schema.baseSnapshots).values({
+        id: BaseSnapshotBuildId.parse(`base_${randomUUID()}`),
+        provisionHash: baseProvision().hash,
+        sandboxGroupId: group,
+        status: "ready",
+        snapshotId: newest.snapshotId,
+        finishedAt: sql`now() + interval '1 second'`,
+      });
       const gone = refusing({
         create: async (input: Parameters<SandboxApi["create"]>[0]) => (input.snapshotId === newest.snapshotId ? Promise.reject(status(400)) : api.create(input)),
         snapshots: { create: async () => ({}), get: async () => Promise.reject(status(404)) },

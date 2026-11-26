@@ -65,7 +65,8 @@ export interface BuildLease {
 
 export type BuildClaim =
   | { kind: "claimed"; lease: BuildLease; adopted: boolean }
-  | { kind: "busy"; build: Extract<BaseSnapshotBuild, { status: "building" }> };
+  | { kind: "busy"; build: Extract<BaseSnapshotBuild, { status: "building" }> }
+  | { kind: "settled" };
 
 export class LeaseLost extends Error {
   constructor(readonly id: BaseSnapshotBuildId) {
@@ -77,21 +78,19 @@ const buildingFor = (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupI
   and(eq(baseSnapshots.provisionHash, provisionHash), eq(baseSnapshots.sandboxGroupId, sandboxGroupId), eq(baseSnapshots.status, "building"));
 
 export async function claimBaseSnapshotBuild(db: Queryable, provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId, owner: string): Promise<BuildClaim> {
-  for (;;) {
-    const id = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
-    const [inserted] = await db
-      .insert(baseSnapshots)
-      .values({ id, provisionHash, sandboxGroupId, leaseOwner: owner, heartbeatAt: sql`now()` })
-      .onConflictDoNothing({ target: [baseSnapshots.provisionHash, baseSnapshots.sandboxGroupId], where: sql`${baseSnapshots.status} = 'building'` })
-      .returning({ id: baseSnapshots.id });
-    if (inserted) return { kind: "claimed", lease: { id: inserted.id, owner }, adopted: false };
-    const [held] = await db.select().from(baseSnapshots).where(buildingFor(provisionHash, sandboxGroupId));
-    if (!held) continue;
-    const build = toBuild(held);
-    if (build.status !== "building") continue;
-    if (build.leaseOwner === owner) return { kind: "claimed", lease: { id: build.id, owner }, adopted: true };
-    return { kind: "busy", build };
-  }
+  const id = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
+  const { rows } = await db.execute(sql`
+    insert into base_snapshots (id, provision_hash, sandbox_group_id, lease_owner, heartbeat_at)
+    select ${id}, ${provisionHash}, ${sandboxGroupId}, ${owner}, now()
+    where not exists (select 1 from base_snapshots where provision_hash = ${provisionHash} and sandbox_group_id = ${sandboxGroupId} and status = 'ready')
+    on conflict (provision_hash, sandbox_group_id) where status = 'building' do nothing
+    returning id`);
+  if (rows.length === 1) return { kind: "claimed", lease: { id, owner }, adopted: false };
+  const [held] = await db.select().from(baseSnapshots).where(buildingFor(provisionHash, sandboxGroupId));
+  const build = held ? toBuild(held) : null;
+  if (build?.status !== "building") return { kind: "settled" };
+  if (build.leaseOwner === owner) return { kind: "claimed", lease: { id: build.id, owner }, adopted: true };
+  return { kind: "busy", build };
 }
 
 const leased = (lease: BuildLease) => and(eq(baseSnapshots.id, lease.id), eq(baseSnapshots.status, "building"), eq(baseSnapshots.leaseOwner, lease.owner));
