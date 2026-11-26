@@ -58,7 +58,6 @@ export async function readyBaseSnapshot(db: Queryable, provisionHash: ProvisionH
   return build.status === "ready" ? build : null;
 }
 
-/** The right to settle one building row, held by the task run whose id is `owner` while its heartbeat stays fresh. */
 export interface BuildLease {
   id: BaseSnapshotBuildId;
   owner: string;
@@ -77,10 +76,6 @@ export class LeaseLost extends Error {
 const buildingFor = (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId) =>
   and(eq(baseSnapshots.provisionHash, provisionHash), eq(baseSnapshots.sandboxGroupId, sandboxGroupId), eq(baseSnapshots.status, "building"));
 
-/**
- * Inserts the one building row for this hash and group, or adopts it when an earlier attempt of the same run left it.
- * The unique index `base_snapshots_one_building` makes any other run's claim come back busy.
- */
 export async function claimBaseSnapshotBuild(db: Queryable, provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId, owner: string): Promise<BuildClaim> {
   for (;;) {
     const id = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
@@ -106,7 +101,6 @@ export async function heartbeatBaseSnapshotBuild(db: Queryable, lease: BuildLeas
   return rows.length === 1 ? "held" : "lost";
 }
 
-/** Fails the building row for this hash and group when its heartbeat is older than `staleMs`, judged by the database clock. */
 export async function abandonStaleBaseSnapshotBuild(db: Queryable, provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId, staleMs: number): Promise<BaseSnapshotBuild | null> {
   const [row] = await db
     .update(baseSnapshots)

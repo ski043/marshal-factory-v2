@@ -85,7 +85,6 @@ export interface BuildBaseSnapshotDeps {
   store: BaseSnapshotStore;
   /** Render restores a snapshot only inside the group it was captured in, so this is where job sandboxes will run. */
   groupId: SandboxGroupId;
-  /** The task run that builds. A retry of the same run adopts the building row its dead attempt left. */
   owner: string;
   provision?: Provision;
   log?: Log;
@@ -147,7 +146,6 @@ async function terminateBuilder(sandboxes: SandboxClient, buildId: BaseSnapshotB
   }
 }
 
-/** Beats every `heartbeatMs` until stopped; the signal aborts once a beat finds the lease lost. */
 function keepLease(store: BaseSnapshotStore, lease: BuildLease, hash: ProvisionHash, heartbeatMs: number, log: Log) {
   const lost = new AbortController();
   let stopped = false;
@@ -163,11 +161,11 @@ function keepLease(store: BaseSnapshotStore, lease: BuildLease, hash: ProvisionH
     if (!stopped) timer = setTimeout(beat, heartbeatMs);
   };
   timer = setTimeout(beat, heartbeatMs);
-  return { signal: lost.signal, stop: () => {
-      stopped = true;
-      clearTimeout(timer);
-    },
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
   };
+  return { signal: lost.signal, stop };
 }
 
 async function buildUnderLease(deps: BuildBaseSnapshotDeps, lease: BuildLease, { script, hash }: Provision, timings: typeof BUILD_LEASE, log: Log): Promise<BaseSnapshotResult> {

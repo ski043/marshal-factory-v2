@@ -1,4 +1,3 @@
--- A building row from before the lease has no heartbeat to prove it alive, and two of them would break the unique index.
 UPDATE "base_snapshots" SET "status" = 'failed', "error" = 'abandoned at migration 0013: the build predates the heartbeat lease', "finished_at" = now() WHERE "status" = 'building';--> statement-breakpoint
 ALTER TABLE "base_snapshots" ADD COLUMN "lease_owner" text;--> statement-breakpoint
 ALTER TABLE "base_snapshots" ADD COLUMN "heartbeat_at" timestamp with time zone;--> statement-breakpoint
