@@ -1,4 +1,4 @@
-import { StopReason } from "@factory/core";
+import { CONTROL_FILE_TYPE, controlKindOf, StopReason } from "@factory/core";
 import { type AgentEvent, clip, codePointCut, ID_MAX, MESSAGE_PART_MAX, PATH_MAX, PREVIEW_MAX, SUMMARY_MAX, TEXT_MAX, TITLE_MAX } from "@factory/events";
 import { z } from "zod";
 import type { ControlMessage, ReportRequest, TurnInput } from "../protocol";
@@ -24,8 +24,13 @@ type Phase =
   | { kind: "creating"; request: RequestId }
   | { kind: "setting_mode"; sessionId: string; request: RequestId }
   | { kind: "prompting"; sessionId: string; request: RequestId }
-  | { kind: "cancelling"; sessionId: string; request: RequestId; controlId: string; killAt: number }
+  | { kind: "cancelling"; sessionId: string; request: RequestId; after: AfterCancel; killAt: number }
   | { kind: "ended" };
+
+type Steer = { controlId: string; text: string };
+
+/** What the turn does once the cancelled prompt resolves. A stop always wins; steers queue, FIFO, and merge into one prompt. */
+type AfterCancel = { kind: "end"; control: "stop" | "cancel"; controlId: string } | { kind: "prompt"; steers: readonly Steer[] };
 
 type Diff = { path: string; added: number; removed: number };
 type Tool = { title: string; kind: string; input: unknown; started: boolean; finished: boolean; diffs: readonly Diff[] };
@@ -44,6 +49,10 @@ export type DriverState = {
   lastCost: number | null;
   unknownKinds: ReadonlySet<string>;
   reports: number;
+  /** Steers that arrived before the first prompt. */
+  earlySteers: readonly Steer[];
+  /** Tokens of the turn's earlier prompts, which a steer cancelled. */
+  spent: Tokens;
 };
 
 export const initialDriverState: DriverState = {
@@ -58,6 +67,8 @@ export const initialDriverState: DriverState = {
   lastCost: null,
   unknownKinds: new Set(),
   reports: 0,
+  earlySteers: [],
+  spent: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
 };
 
 export type DriverInput =
@@ -209,9 +220,13 @@ class Step {
       case "cancelling": {
         const prompt = PromptResult.safeParse(result);
         const stop = StopReason.safeParse(prompt.data?.stopReason);
-        const tokens = prompt.success ? tokensOf(prompt.data) : NO_TOKENS;
+        const tokens = addTokens(this.state.spent, prompt.success ? tokensOf(prompt.data) : NO_TOKENS);
         if (!stop.success || !ACP_STOPS.has(stop.data)) return this.finish("error", null, tokens, `unknown stop reason ${JSON.stringify(prompt.data?.stopReason ?? null)}`);
-        if (phase.kind === "cancelling" && stop.data === "cancelled") return this.finish("stopped", phase.controlId, tokens, null);
+        if (phase.kind === "cancelling" && phase.after.kind === "prompt" && (stop.data === "cancelled" || stop.data === "end_turn")) {
+          this.state = { ...this.state, spent: tokens };
+          return this.steerPrompt(phase.sessionId, phase.after.steers);
+        }
+        if (phase.kind === "cancelling" && stop.data === "cancelled") return this.finish("stopped", stoppedBy(phase.after), tokens, null);
         return this.finish(stop.data, null, tokens, null);
       }
     }
@@ -231,7 +246,7 @@ class Step {
         return this.fail(`${phase.kind === "initializing" ? "initialize" : "session_new"}_failed`, message);
       case "prompting":
       case "cancelling":
-        return this.finish("error", null, NO_TOKENS, message);
+        return this.finish("error", null, this.state.spent, message);
     }
   }
 
@@ -249,6 +264,25 @@ class Step {
     this.emit({ type: "prompt.sent", payload: { input_id: input.input_id, source: "turn", text: clip(input.prompt, TEXT_MAX) } });
     const request = this.request("session/prompt", { sessionId, prompt: [{ type: "text", text: input.prompt }] });
     this.setPhase({ kind: "prompting", sessionId, request });
+  }
+
+  private steerPrompt(sessionId: string, steers: readonly Steer[]) {
+    const text = steers.map((s) => s.text).join("\n\n");
+    const last = steers.at(-1) as Steer;
+    this.endMessage();
+    this.emit({ type: "prompt.sent", payload: { input_id: clip(last.controlId, ID_MAX), source: "steer", text: clip(text, TEXT_MAX) } });
+    const request = this.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] });
+    this.setPhase({ kind: "prompting", sessionId, request });
+  }
+
+  /** Sends session/cancel from `prompting`, or retargets a cancel already sent. The kill timer runs from the first cancel. */
+  private cancel(after: AfterCancel, now: number) {
+    const { phase } = this.state;
+    if (phase.kind === "prompting") {
+      this.out.push({ kind: "acp.notify", method: "session/cancel", params: { sessionId: phase.sessionId } });
+      return this.setPhase({ kind: "cancelling", sessionId: phase.sessionId, request: phase.request, after, killAt: now + this.turn.profile.cancelGraceMs });
+    }
+    if (phase.kind === "cancelling") this.setPhase({ ...phase, after });
   }
 
   private finish(stop: StopReason, stoppedBy: string | null, tokens: Tokens, error: string | null) {
@@ -292,16 +326,21 @@ class Step {
 
   private agentExit(code: number | null, signal: string | null) {
     const { phase } = this.state;
-    if (phase.kind === "cancelling") return this.finish("stopped", phase.controlId, NO_TOKENS, null);
-    this.finish("agent_exited", null, NO_TOKENS, `agent exited (${signal ? `signal ${signal}` : `code ${code}`})`);
+    if (phase.kind === "cancelling") return this.finish("stopped", stoppedBy(phase.after), this.state.spent, null);
+    this.finish("agent_exited", null, this.state.spent, `agent exited (${signal ? `signal ${signal}` : `code ${code}`})`);
   }
 
   private tick(now: number) {
     const { open, phase } = this.state;
     if (open && open.unflushed !== "" && now - open.since >= FLUSH_AFTER_MS) this.flushPart();
+    if (phase.kind === "prompting" && this.state.earlySteers.length > 0) {
+      const steers = this.state.earlySteers;
+      this.state = { ...this.state, earlySteers: [] };
+      return this.cancel({ kind: "prompt", steers }, now);
+    }
     if (phase.kind === "cancelling" && now >= phase.killAt) {
       this.out.push({ kind: "killAgent" });
-      this.finish("stopped", phase.controlId, NO_TOKENS, `the agent did not stop within ${this.turn.profile.cancelGraceMs / 1000} s of session/cancel`);
+      this.finish("stopped", stoppedBy(phase.after), this.state.spent, `the agent did not stop within ${this.turn.profile.cancelGraceMs / 1000} s of session/cancel`);
     }
   }
 
@@ -419,7 +458,7 @@ class Step {
   private limit(reason: string) {
     this.notice("error", "limit_reached", reason);
     this.out.push({ kind: "killAgent" });
-    this.finish("error", null, NO_TOKENS, reason);
+    this.finish("error", null, this.state.spent, reason);
   }
 
   private report(request: ReportRequest, replyTo: ReportConnectionId) {
@@ -433,24 +472,34 @@ class Step {
   }
 
   private control(message: ControlMessage, now: number) {
+    const kind = controlKindOf(message.control_id);
+    const expected = kind === "deadline" ? "stop" : CONTROL_FILE_TYPE[kind];
+    if (message.type !== expected) return this.notice("warn", "control_mismatch", `control ${message.control_id} holds a ${message.type}, not a ${expected}; ignored`);
     this.emit({ type: "control.received", payload: { control_id: message.control_id, control: message.type } });
-    switch (message.type) {
-      case "stop": {
-        const { phase } = this.state;
-        if (phase.kind === "cancelling") return;
-        if (phase.kind !== "prompting") {
-          this.out.push({ kind: "killAgent" });
-          return this.finish("stopped", message.control_id, NO_TOKENS, null);
-        }
-        this.out.push({ kind: "acp.notify", method: "session/cancel", params: { sessionId: phase.sessionId } });
-        return this.setPhase({ kind: "cancelling", sessionId: phase.sessionId, request: phase.request, controlId: message.control_id, killAt: now + this.turn.profile.cancelGraceMs });
-      }
-      case "cancel":
-      case "steer":
-        return this.notice("warn", "control_unsupported", `${message.type} is not supported in Phase 1`);
+    const { phase } = this.state;
+    const prompted = phase.kind === "prompting" || phase.kind === "cancelling";
+    if (message.type === "steer") {
+      const steer = { controlId: message.control_id, text: message.message };
+      if (!prompted) return void (this.state = { ...this.state, earlySteers: [...this.state.earlySteers, steer] });
+      if (phase.kind === "prompting") return this.cancel({ kind: "prompt", steers: [steer] }, now);
+      if (phase.after.kind === "prompt") return this.cancel({ kind: "prompt", steers: [...phase.after.steers, steer] }, now);
+      return this.notice("info", "steer_unapplied", `steer ${message.control_id} arrived after ${phase.after.controlId}; the turn is ending`);
     }
+    if (!prompted) {
+      this.out.push({ kind: "killAgent" });
+      return this.finish("stopped", message.control_id, NO_TOKENS, null);
+    }
+    if (phase.kind === "cancelling" && phase.after.kind === "end" && phase.after.control === "stop") return;
+    if (phase.kind === "cancelling" && phase.after.kind === "prompt") {
+      this.notice("info", "steer_unapplied", `${message.type} ${message.control_id} supersedes steer ${phase.after.steers.map((s) => s.controlId).join(", ")}`);
+    }
+    this.cancel({ kind: "end", control: message.type, controlId: message.control_id }, now);
   }
 }
+
+const stoppedBy = (after: AfterCancel) => (after.kind === "end" ? after.controlId : (after.steers.at(-1) as Steer).controlId);
+
+const addTokens = (a: Tokens, b: Tokens): Tokens => ({ input: a.input + b.input, output: a.output + b.output, cache_read: a.cache_read + b.cache_read, cache_write: a.cache_write + b.cache_write });
 
 const ACP_STOPS = new Set<StopReason>(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal"]);
 const PLAN_STATUS = new Set(["pending", "in_progress", "completed"]);

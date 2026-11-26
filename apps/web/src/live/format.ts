@@ -13,6 +13,7 @@ export const OUTCOME_TEXT: Record<TurnOutcome, string> = {
   stopped_deadline: "stopped at the deadline",
   failed_no_github_app: "no GitHub App is set up",
   failed_github_not_installed: "GitHub App not installed",
+  interrupted: "interrupted",
 };
 
 export function outcomeText(outcome: TurnOutcome, repo: string | null): string {
