@@ -1,15 +1,17 @@
-import { TurnId } from "@factory/core";
+import { controlIdOf, TurnId } from "@factory/core";
 import { type Db, loadTurnProgress } from "@factory/db";
-import { driverHost, type DriverHostOptions, FACTORY_ROOT, turnPaths } from "@factory/driver/host";
+import { type ControlMessage, driverHost, type DriverHostOptions, FACTORY_ROOT, turnPaths } from "@factory/driver/host";
+import { TEXT_MAX } from "@factory/events";
+import { randomUUID } from "node:crypto";
 import type { SandboxClient } from "@factory/sandbox";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 
-export const ControlInput = z.strictObject({
-  turn: TurnId,
-  action: z.enum(["kill_driver", "stop"]),
-  waitMs: z.number().int().positive().max(600_000).default(300_000),
-});
+const waitMs = z.number().int().positive().max(600_000).default(300_000);
+export const ControlInput = z.discriminatedUnion("action", [
+  z.strictObject({ turn: TurnId, action: z.enum(["kill_driver", "stop", "interrupt"]), waitMs }),
+  z.strictObject({ turn: TurnId, action: z.literal("steer"), message: z.string().min(1).max(TEXT_MAX), waitMs }),
+]);
 
 const POLL_MS = 250;
 
@@ -26,8 +28,14 @@ export async function controlTurn(deps: { db: Db; sandboxes: SandboxClient; driv
     const owner = turnPaths(deps.driver.root ?? FACTORY_ROOT, input.turn).owner;
     acted = (await deps.sandboxes.execOrThrow(sandboxId, `pid=$(grep -o '"pid":[0-9]*' '${owner}' | cut -d: -f2); kill -KILL "$pid"; echo "$pid"`)).trim();
   } else {
-    acted = `ops-stop-${Date.now()}`;
-    await driverHost(deps.sandboxes, sandboxId, deps.driver).control(input.turn, { type: "stop", control_id: acted, reason: "job_stopped" });
+    acted = input.action === "stop" ? `ops-stop-${Date.now()}` : controlIdOf(input.action, new Date(), randomUUID());
+    const message: ControlMessage =
+      input.action === "stop"
+        ? { type: "stop", control_id: acted, reason: "job_stopped" }
+        : input.action === "steer"
+          ? { type: "steer", control_id: acted, message: input.message }
+          : { type: "cancel", control_id: acted };
+    await driverHost(deps.sandboxes, sandboxId, deps.driver).control(input.turn, message);
   }
 
   const started = Date.now();
@@ -41,5 +49,5 @@ export async function controlTurn(deps: { db: Db; sandboxes: SandboxClient; driv
       seen.push({ what: "turn.ended", afterMs: Date.now() - started, runner: await runner() });
     } else await sleep(POLL_MS);
   }
-  return { turn: input.turn, sandboxId, action: input.action, acted, runnerBefore: before, seen, outcome };
+  return { turn: input.turn, sandboxId, action: input.action, acted, writtenAt: new Date(started).toISOString(), runnerBefore: before, seen, outcome };
 }
