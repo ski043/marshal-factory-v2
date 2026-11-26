@@ -33,10 +33,11 @@ export interface JobProgress {
 
 export interface RunMemory {
   triedRetries: ReadonlySet<string>;
+  checkedPrDispatch: ReadonlySet<TurnId>;
   runs: ReadonlyMap<string, RunStatus>;
 }
 
-export const freshRunMemory = (): RunMemory => ({ triedRetries: new Set(), runs: new Map() });
+export const freshRunMemory = (): RunMemory => ({ triedRetries: new Set(), checkedPrDispatch: new Set(), runs: new Map() });
 
 export type WaitReason = "turn" | "slot" | "kept_sandbox" | "settled";
 
@@ -46,6 +47,7 @@ export type JobStep =
   | { kind: "check_run"; runId: string }
   | { kind: "revive_turn"; turn: TurnId }
   | { kind: "end_lost_turn"; turn: TurnId }
+  | { kind: "dispatch_pr"; turn: TurnId }
   | { kind: "revive_pr"; turn: TurnId; requestId: string }
   | { kind: "release"; sandboxId: SandboxId }
   | { kind: "wait"; until: Date | null; on: WaitReason };
@@ -73,14 +75,21 @@ const RUN_IS_OVER: Readonly<Record<RunStatus, boolean>> = { pending: false, runn
 
 export function decideTurnHealth(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const live = p.live;
-  if (isTerminal(p) || !live) return null;
-  if (!live.dispatch) return live.state === "pending" ? { kind: "dispatch_turn", turn: live.id } : null;
+  if (!live) return null;
+  if (!live.dispatch) return live.state === "pending" && !isTerminal(p) ? { kind: "dispatch_turn", turn: live.id } : null;
   const silentAt = new Date(live.lastFactAt.getTime() + JOB_LIMITS.silentTurnMs);
   if (now < silentAt) return wait(silentAt, "turn");
   const run = reads.runs.get(live.dispatch.runId);
   if (run === undefined) return { kind: "check_run", runId: live.dispatch.runId };
   if (!RUN_IS_OVER[run]) return wait(new Date(now.getTime() + JOB_LIMITS.silentTurnMs), "turn");
-  return live.dispatch.generation < JOB_LIMITS.turnGenerations ? { kind: "revive_turn", turn: live.id } : { kind: "end_lost_turn", turn: live.id };
+  const revive = !isTerminal(p) && live.dispatch.generation < JOB_LIMITS.turnGenerations;
+  return revive ? { kind: "revive_turn", turn: live.id } : { kind: "end_lost_turn", turn: live.id };
+}
+
+export function decidePrDispatch(p: JobProgress, reads: RunMemory): JobStep | null {
+  const latest = p.attempt.turns.at(-1);
+  if (!latest || latest.state !== "done" || latest.pr !== "none" || reads.checkedPrDispatch.has(latest.id)) return null;
+  return { kind: "dispatch_pr", turn: latest.id };
 }
 
 export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null {
@@ -102,7 +111,7 @@ export function decideStart(p: JobProgress, now: Date): JobStep | null {
 
 export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobStep {
   const waits: Wait[] = [];
-  for (const step of [decideRelease(p, now), decideTurnHealth(p, reads, now), decidePrRetry(p, reads), decideStart(p, now)]) {
+  for (const step of [decideRelease(p, now), decideTurnHealth(p, reads, now), decidePrDispatch(p, reads), decidePrRetry(p, reads), decideStart(p, now)]) {
     if (!step) continue;
     if (step.kind !== "wait") return step;
     waits.push(step);

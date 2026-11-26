@@ -1,4 +1,4 @@
-import { decidePrRevive, decideRevive, type LastDispatch, type Revive, type TaskStarter, type TurnId, turnOpensPr, type TurnProgress, turnStateOf } from "@factory/core";
+import { decidePrRevive, decideRevive, type LastDispatch, nextTurnStep, openPrKey, type Revive, type TaskStarter, type TurnId, turnOpensPr, type TurnProgress, turnStateOf } from "@factory/core";
 import { isRetriablePrFailure, prDispatched, prFailed, prOpened, type StoredPrFailure, turnDispatched, turnRequested } from "@factory/events";
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "./pool";
@@ -39,6 +39,19 @@ export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Prom
   if (decision.kind !== "dispatch") return decision.kind;
   const { runId } = await dispatchTurn(db, tasks, turn, { generation: decision.generation });
   return { dispatched: decision.generation, runId };
+}
+
+export async function dispatchFirstPr(db: Db, tasks: TaskStarter, turn: TurnId): Promise<"not_wanted" | { runId: string }> {
+  for (let tries = 1; ; tries++) {
+    const progress = await loadTurnProgress(db, turn);
+    const step = nextTurnStep(progress);
+    if (step.kind !== "dispatch_pr") return "not_wanted";
+    const input = { job: progress.job.id, attempt: progress.attempt, turn_id: turn, request_seq: step.requestSeq };
+    const { runId } = await tasks.start("openPr", [input], openPrKey(turn));
+    const recorded = await recordTurnFact(db, progress, { kind: "pr_dispatched", requestSeq: step.requestSeq, runId, generation: 1 });
+    if (recorded !== "conflict") return { runId };
+    if (tries >= 3) throw new Error(`could not record pr.dispatched for turn ${turn} (run ${runId}): the attempt stream moved ${tries} times`);
+  }
 }
 
 export type PrRevival = PrRetryBlock | "alive" | { dispatched: number; runId: string };
@@ -96,7 +109,7 @@ export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promis
   if (decision.kind !== "dispatch") return decision.kind;
   const generation = decision.generation;
   const input = { job: progress.job.id, attempt: progress.attempt, turn_id: turn, request_seq: progress.turn.prRequestSeq };
-  const { runId } = await tasks.start("openPr", [input], `openPr:${turn}:${generation}`);
+  const { runId } = await tasks.start("openPr", [input], openPrKey(turn, generation));
   const fact = { kind: "pr_dispatched", requestSeq: progress.turn.prRequestSeq, runId, generation } as const;
   // The run it just started may record its first fact at the same version.
   for (let p = progress, tries = 1; (await recordTurnFact(db, p, fact)) === "conflict"; tries++) {

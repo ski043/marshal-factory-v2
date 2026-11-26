@@ -1,5 +1,5 @@
 export * from "./base-snapshots";
-export { dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";
+export { dispatchFirstPr, dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";
 export { type Intent, type IntentRefusal, type IntentResult, type IntentState, recordIntent, submitIntent } from "./intents";
 export { type JobFact, loadJobProgress, recordJobFact } from "./job-progress";
 export { dueWakes, kickJob, scheduleWake, wakeJob } from "./wakes";

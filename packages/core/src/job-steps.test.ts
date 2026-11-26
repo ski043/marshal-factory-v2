@@ -9,7 +9,7 @@ const stageAt = new Date("2026-11-26T10:00:00Z");
 const fresh: RunMemory = freshRunMemory();
 
 function turn(over: Partial<TurnView> = {}): TurnView {
-  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, lastFactAt: stageAt, pr: "none", prDispatchSeq: null, ...over };
+  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, lastFactAt: stageAt, pr: "opened", prDispatchSeq: null, ...over };
 }
 
 type Over = { job?: Partial<JobProgress["job"]>; attempt?: Partial<JobProgress["attempt"]>; intents?: JobProgress["intents"]; capacity?: JobProgress["capacity"] };
@@ -45,7 +45,24 @@ describe("nextJobStep", () => {
   test("a job that is not terminal keeps its sandbox, and a terminal job with a live turn waits for it", () => {
     expect(nextJobStep(progress({ job: { stage: "pr", stageCause: "pr_result" } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
     const live = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { turns: [turn({ state: "running" })] } });
-    expect(nextJobStep(live, fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "turn" });
+    expect(nextJobStep(live, fresh, after(1_000))).toEqual({ kind: "wait", until: after(JOB_LIMITS.silentTurnMs), on: "turn" });
+  });
+
+  test("a job the agent reported failed while its turn ran ends the turn once its run is over, and revives nothing", () => {
+    const reported = progress({ job: { stage: "failed", stageCause: "report" }, attempt: { turns: [turn({ state: "running" })] } });
+    const hourLater = after(3_600_000);
+    expect(nextJobStep(reported, fresh, hourLater)).toEqual({ kind: "check_run", runId: "trn-1" });
+    expect(nextJobStep(reported, { ...fresh, runs: new Map([["trn-1", "running"]]) }, hourLater)).toEqual({ kind: "wait", until: new Date(hourLater.getTime() + JOB_LIMITS.silentTurnMs), on: "turn" });
+    expect(nextJobStep(reported, { ...fresh, runs: new Map([["trn-1", "canceled"]]) }, hourLater)).toEqual({ kind: "end_lost_turn", turn: turnId });
+  });
+
+  test("the latest done turn with no PR dispatch is checked once per run, and an earlier one is not", () => {
+    const undispatched = turn({ pr: "none" });
+    const p = progress({ job: { stage: "pr", stageCause: "report" }, attempt: { turns: [undispatched] } });
+    expect(nextJobStep(p, fresh, after(1_000))).toEqual({ kind: "dispatch_pr", turn: turnId });
+    expect(nextJobStep(p, { ...fresh, checkedPrDispatch: new Set([turnId]) }, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
+    const later = turn({ id: TurnId.parse("turn_2"), n: 2, state: "failed" });
+    expect(nextJobStep(progress({ attempt: { turns: [undispatched, later] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
   });
 
   test("a pending turn with no dispatch dispatches", () => {

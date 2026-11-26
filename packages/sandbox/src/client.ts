@@ -35,7 +35,7 @@ const SandboxRecord = z
     sandboxGroupId: SandboxGroupId,
     status: z.enum(SANDBOX_STATUSES),
     networkPolicy: ApiPolicy,
-    createdAt: z.iso.datetime({ offset: true }).nullish(),
+    createdAt: z.iso.datetime({ offset: true }).nullish().catch(null),
   })
   .transform((s) => ({
     id: s.id,

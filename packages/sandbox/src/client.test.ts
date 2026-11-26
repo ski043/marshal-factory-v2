@@ -177,3 +177,13 @@ test("listAll pages through every sandbox past the first page and reads when eac
   expect(await client.listFirstPage()).toHaveLength(100);
   expect(api.calls.filter((c) => c === "list")).toHaveLength(4);
 });
+
+test("a sandbox record whose createdAt is missing or malformed still parses, with no age", async () => {
+  const { api, client } = setup();
+  const created = await client.create({ groupId, name: "fx-age", source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const get = api.get.bind(api);
+  for (const createdAt of ["not a date", null, undefined]) {
+    api.get = async (id) => ({ ...(await get(id)), createdAt }) as never;
+    expect((await client.get(created.id)).createdAt).toBeNull();
+  }
+});

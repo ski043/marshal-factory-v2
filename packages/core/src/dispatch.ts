@@ -1,4 +1,4 @@
-import type { JobId } from "./ids";
+import type { JobId, TurnId } from "./ids";
 import { isTerminalTurn, type TurnState } from "./turns";
 
 export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile";
@@ -62,6 +62,8 @@ export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot" | 
 
 /** One advanceJob run per reason: Render returns the first run for a repeated key. */
 export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}:${r.cause}:${r.id}`;
+
+export const openPrKey = (turn: TurnId, generation = 1): string => (generation === 1 ? `openPr:${turn}` : `openPr:${turn}:${generation}`);
 
 export const WAKE_REKICK_MS = 15 * 60_000;
 
