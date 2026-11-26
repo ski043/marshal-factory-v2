@@ -275,6 +275,12 @@ class Step {
     this.setPhase({ kind: "prompting", sessionId, request });
   }
 
+  private takeEarlySteers(): readonly Steer[] {
+    const steers = this.state.earlySteers;
+    if (steers.length > 0) this.state = { ...this.state, earlySteers: [] };
+    return steers;
+  }
+
   /** Sends session/cancel from `prompting`, or retargets a cancel already sent. The kill timer runs from the first cancel. */
   private cancel(after: AfterCancel, now: number) {
     const { phase } = this.state;
@@ -333,11 +339,7 @@ class Step {
   private tick(now: number) {
     const { open, phase } = this.state;
     if (open && open.unflushed !== "" && now - open.since >= FLUSH_AFTER_MS) this.flushPart();
-    if (phase.kind === "prompting" && this.state.earlySteers.length > 0) {
-      const steers = this.state.earlySteers;
-      this.state = { ...this.state, earlySteers: [] };
-      return this.cancel({ kind: "prompt", steers }, now);
-    }
+    if (phase.kind === "prompting" && this.state.earlySteers.length > 0) return this.cancel({ kind: "prompt", steers: this.takeEarlySteers() }, now);
     if (phase.kind === "cancelling" && now >= phase.killAt) {
       this.out.push({ kind: "killAgent" });
       this.finish("stopped", stoppedBy(phase.after), this.state.spent, `the agent did not stop within ${this.turn.profile.cancelGraceMs / 1000} s of session/cancel`);
@@ -481,7 +483,7 @@ class Step {
     if (message.type === "steer") {
       const steer = { controlId: message.control_id, text: message.message };
       if (!prompted) return void (this.state = { ...this.state, earlySteers: [...this.state.earlySteers, steer] });
-      if (phase.kind === "prompting") return this.cancel({ kind: "prompt", steers: [steer] }, now);
+      if (phase.kind === "prompting") return this.cancel({ kind: "prompt", steers: [...this.takeEarlySteers(), steer] }, now);
       if (phase.after.kind === "prompt") return this.cancel({ kind: "prompt", steers: [...phase.after.steers, steer] }, now);
       return this.notice("info", "steer_unapplied", `steer ${message.control_id} arrived after ${phase.after.controlId}; the turn is ending`);
     }
@@ -490,9 +492,8 @@ class Step {
       return this.finish("stopped", message.control_id, NO_TOKENS, null);
     }
     if (phase.kind === "cancelling" && phase.after.kind === "end" && phase.after.control === "stop") return;
-    if (phase.kind === "cancelling" && phase.after.kind === "prompt") {
-      this.notice("info", "steer_unapplied", `${message.type} ${message.control_id} supersedes steer ${phase.after.steers.map((s) => s.controlId).join(", ")}`);
-    }
+    const superseded = phase.kind === "cancelling" && phase.after.kind === "prompt" ? phase.after.steers : this.takeEarlySteers();
+    if (superseded.length > 0) this.notice("info", "steer_unapplied", `${message.type} ${message.control_id} supersedes steer ${superseded.map((s) => s.controlId).join(", ")}`);
     this.cancel({ kind: "end", control: message.type, controlId: message.control_id }, now);
   }
 }

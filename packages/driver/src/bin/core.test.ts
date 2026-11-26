@@ -388,6 +388,25 @@ describe("driverStep steer and interrupt", () => {
     expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ text: "steer 1\n\nsteer 2" }] } });
   });
 
+  test("an interrupt after the first prompt but before the early steers went out supersedes them with a notice", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1));
+    h.feed({ kind: "acp.response", request: 0, result: {} }, { kind: "acp.response", request: 1, result: { sessionId: "s1" } }, { kind: "acp.response", request: 2, result: {} });
+    h.feed(interrupt(), { kind: "tick", now: 250 }, cancelled(3));
+    expect(sources(h)).toEqual(["turn"]);
+    expect(h.events.filter((e) => e.type === "driver.notice").map((e) => e.payload.code)).toEqual(["steer_unapplied"]);
+    expect(h.events.at(-1)).toMatchObject({ payload: { stop: "stopped", stopped_by: interruptId } });
+  });
+
+  test("a steer after the first prompt joins the early steers in one steer prompt", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1));
+    h.feed({ kind: "acp.response", request: 0, result: {} }, { kind: "acp.response", request: 1, result: { sessionId: "s1" } }, { kind: "acp.response", request: 2, result: {} });
+    h.feed(steer(2), { kind: "tick", now: 250 }, cancelled(3));
+    expect(sources(h)).toEqual(["turn", "steer"]);
+    expect(lastPrompt(h)).toMatchObject({ params: { prompt: [{ text: "steer 1\n\nsteer 2" }] } });
+  });
+
   test("a cancel finishes stopped with the interrupt id", () => {
     const h = new Harness().prompting();
     const out = h.feed(interrupt(1_000));
