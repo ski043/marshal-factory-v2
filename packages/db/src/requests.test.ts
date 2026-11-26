@@ -1,0 +1,113 @@
+import { RepoFullName, SandboxId, TurnId } from "@factory/core";
+import { turnRequested } from "@factory/events";
+import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { type Claimed, claimJob } from "./jobs";
+import { migrate } from "./migrate";
+import { createDatabase, type Database } from "./pool";
+import { readStream } from "./read";
+import { requestTurn, type TurnRequest } from "./requests";
+import { attemptStream } from "./streams";
+import { appendTurnLines } from "./turn-log";
+import { loadTurnProgress, recordTurnFact } from "./turns";
+
+const sandboxId = SandboxId.parse("sbx-req1");
+
+describeDb("requestTurn on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 6);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Say the word", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
+
+  async function finish(turn: TurnId, sessionId: string) {
+    const started = await loadTurnProgress(pg.db, turn);
+    await recordTurnFact(pg.db, started, { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date(Date.now() + 60_000) });
+    const job = started.job.id;
+    const ready = { type: "session.ready", payload: { harness: "claude", harness_version: "1", session_id: sessionId, resumed: false, mode: "m" } } as const;
+    await pg.db.transaction((tx) => appendTurnLines(tx, { job, turn }, [{ kind: "event", seq: 1, event: ready }]));
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, turn), { kind: "turn_ended", outcome: "done", lastSeq: 1, costUsd: null });
+  }
+
+  async function at(turn: TurnId) {
+    const p = await loadTurnProgress(pg.db, turn);
+    return { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } };
+  }
+
+  const followUp = (after: TurnId): TurnRequest => ({ kind: "steer", cause: { kind: "follow_up", after }, prompt: "what was the word?", model: null, resume: "previous" });
+  const request = async (after: TurnId) => pg.db.transaction(async (tx) => requestTurn(tx, await at(after), followUp(after)));
+  const requestedTurns = async (c: Claimed) => (await readStream(pg.db, attemptStream(c.job, c.attempt))).filter((e) => e.type === turnRequested.type).map((e) => turnRequested.payload.parse(e.payload));
+
+  test("a new cause creates turn n + 1, resuming the latest earlier session", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1");
+    const result = await request(c.turn);
+    expect(result).toMatchObject({ kind: "requested", n: 2, resume: { sessionId: "sess-1" } });
+    expect((await requestedTurns(c)).map(({ n, cause, resume }) => ({ n, cause, resume }))).toEqual([
+      { n: 1, cause: undefined, resume: undefined },
+      { n: 2, cause: { kind: "follow_up", after: c.turn }, resume: { session_id: "sess-1" } },
+    ]);
+  });
+
+  test("the same cause returns already, with the turn it produced", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1");
+    const first = await request(c.turn);
+    if (first.kind !== "requested") throw new Error(`expected requested, got ${first.kind}`);
+    await finish(first.turn, "sess-2");
+    expect(await request(c.turn)).toEqual({ kind: "already", turn: first.turn });
+    expect(await requestedTurns(c)).toHaveLength(2);
+  });
+
+  test("a live turn returns busy", async () => {
+    const c = await claim();
+    expect(await request(c.turn)).toEqual({ kind: "busy", turn: c.turn });
+    expect(await requestedTurns(c)).toHaveLength(1);
+  });
+
+  test("a stale attempt version returns conflict and writes nothing", async () => {
+    const c = await claim();
+    const stale = await at(c.turn);
+    await finish(c.turn, "sess-1");
+    expect(await pg.db.transaction((tx) => requestTurn(tx, stale, followUp(c.turn)))).toEqual({ kind: "conflict" });
+    expect(await requestedTurns(c)).toHaveLength(1);
+  });
+
+  test("an explicit session id is frozen as given", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1");
+    const result = await pg.db.transaction(async (tx) => requestTurn(tx, await at(c.turn), { ...followUp(c.turn), resume: { sessionId: "not-a-session" } }));
+    expect(result).toMatchObject({ kind: "requested", resume: { sessionId: "not-a-session" } });
+  });
+
+  test("two concurrent callers get one turn", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1");
+    const loaded = await at(c.turn);
+    const { promise: released, resolve: release } = Promise.withResolvers<void>();
+    const first = pg.db.transaction(async (tx) => {
+      const result = await requestTurn(tx, loaded, followUp(c.turn));
+      await released;
+      return result;
+    });
+    const sameCause = pg.db.transaction((tx) => requestTurn(tx, loaded, followUp(c.turn)));
+    const otherCause = pg.db.transaction((tx) => requestTurn(tx, loaded, { ...followUp(c.turn), cause: { kind: "follow_up", after: TurnId.parse("turn_other") } }));
+    while ((await pg.db.execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]?.n !== 2) await Bun.sleep(5);
+    release();
+    const [won, same, other] = await Promise.all([first, sameCause, otherCause]);
+    expect(won).toMatchObject({ kind: "requested", n: 2 });
+    expect(same).toEqual({ kind: "already", turn: won.kind === "requested" ? won.turn : c.turn });
+    expect(other).toEqual({ kind: "conflict" });
+    expect((await requestedTurns(c)).map((t) => t.n)).toEqual([1, 2]);
+  });
+});

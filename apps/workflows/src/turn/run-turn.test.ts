@@ -1,5 +1,5 @@
 import { BaseSnapshotBuildId, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, readyBaseSnapshot, readStream, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
+import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadTurnProgress, readyBaseSnapshot, readStream, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { asc, eq, sql } from "drizzle-orm";
 import { auditTurn } from "../ops/audit";
+import { smokeFollowUp } from "../ops/follow-up";
 import { CRASH_POINTS, type CrashHook, type CrashPoint, noCrash } from "./crash";
 import type { TurnDeps } from "./deps";
 import { runTurn, type TurnResult } from "./run-turn";
@@ -170,6 +171,60 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         "attempt 7 turn.ended",
         "attempt 8 pr.dispatched",
       ]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "inputOf for turn 2 carries turn 1's session id, with equal bytes across calls after attempts.session_id changed",
+    async () => {
+      const logged: unknown[] = [];
+      const s = await scenario({ log: (what, fields) => void (what === "turn input" && logged.push(fields)) });
+      expect((await runTurn(s.deps, s.claimed.turn, run("trn-t1"))).outcome).toBe("done");
+      const [first] = await pg.db.select({ sessionId: schema.turns.sessionId }).from(schema.turns).where(eq(schema.turns.id, s.claimed.turn));
+      expect(first?.sessionId).toBeString();
+      const p = await loadTurnProgress(pg.db, s.claimed.turn);
+      const followUp = { kind: "steer", cause: { kind: "follow_up", after: s.claimed.turn }, prompt: "what was the word?", model: null, resume: "previous" } as const;
+      const requested = await pg.db.transaction((tx) => requestTurn(tx, { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } }, followUp));
+      if (requested.kind !== "requested") throw new Error(`expected requested, got ${requested.kind}`);
+      const inputFile = turnPaths(`${api.root}/factory`, requested.turn).input;
+      const overwriteAttemptSession = (id: string) => pg.db.update(schema.attempts).set({ sessionId: id }).where(eq(schema.attempts.job, s.claimed.job));
+
+      const bytes: string[] = [];
+      for (const session of ["sess-overwritten-1", "sess-overwritten-2"]) {
+        await overwriteAttemptSession(session);
+        const { hook, fired } = throwOnNthHit("after-input", 1);
+        await expect(runTurn({ ...s.deps, crash: hook }, requested.turn, run(`trn-t2-${session}`))).rejects.toBeInstanceOf(Crash);
+        expect(fired()).toBe(true);
+        bytes.push(readFileSync(inputFile, "utf8"));
+      }
+      expect(TurnInput.parse(JSON.parse(bytes[0]!)).resume).toEqual({ session_id: first!.sessionId! });
+      expect(bytes[1]).toBe(bytes[0]!);
+      const hashes = logged.slice(1).map((fields) => (fields as Record<string, unknown>)["input.sha256"]);
+      expect(hashes).toEqual([new Bun.CryptoHasher("sha256").update(bytes[0]!).digest("hex"), new Bun.CryptoHasher("sha256").update(bytes[0]!).digest("hex")]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "smokeFollowUp requests turn 2 once, dispatches it, and turn 2 starts in turn 1's sandbox and workspace",
+    async () => {
+      const s = await scenario();
+      expect((await runTurn(s.deps, s.claimed.turn, run("trn-f1"))).outcome).toBe("done");
+      const input = { turn: s.claimed.turn, prompt: "what was the word?" };
+      const [first, second] = await Promise.all([smokeFollowUp(pg.db, s.deps.tasks, input), smokeFollowUp(pg.db, s.deps.tasks, input)]);
+      const requested = [first, second].find((r) => r.kind === "requested");
+      if (!requested || requested.kind !== "requested") throw new Error("expected one requested follow-up");
+      expect([first, second].find((r) => r !== requested)).toMatchObject({ kind: "already", turn: requested.turn });
+      expect(s.deps.tasks.starts.filter((st) => st.task === "runTurn")).toEqual([{ task: "runTurn", key: `runTurn:${requested.turn}:1` }]);
+      const { hook } = throwOnNthHit("after-turn-started", 1);
+      await expect(runTurn({ ...s.deps, crash: hook }, requested.turn, run("trn-f2"))).rejects.toBeInstanceOf(Crash);
+      const facts = await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt));
+      const sandboxFacts = facts.filter((e) => ["sandbox.reserved", "sandbox.attached", "workspace.prepared"].includes(e.type));
+      expect(sandboxFacts.map((e) => e.type)).toEqual(["sandbox.reserved", "sandbox.attached", "workspace.prepared"]);
+      const started = facts.filter((e) => e.type === "turn.started").map((e) => e.payload as { turn_id: string; sandbox_id: string });
+      expect(started.map((e) => e.turn_id)).toEqual([s.claimed.turn, requested.turn]);
+      expect(started[1]?.sandbox_id).toBe(started[0]!.sandbox_id);
     },
     TIMEOUT,
   );
