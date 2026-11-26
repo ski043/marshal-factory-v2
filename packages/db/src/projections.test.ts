@@ -82,7 +82,7 @@ describeDb("jobs projection", () => {
     const id = newJob();
     await pg.db.transaction((tx) => claim(tx, id));
     const at = new Date(Date.now() + 1_000);
-    expect(await moveStage(id, { stage: "failed", at, eventId: factoryEventId("watchdog", id, 1) })).toEqual({ outcome: "apply", cause: "watchdog" });
+    expect(await moveStage(id, { stage: "failed", at, eventId: factoryEventId("turn_failed", id, 1) })).toEqual({ outcome: "apply", cause: "turn_failed" });
     expect(await row(id)).toMatchObject({ stage: "failed" });
   });
 

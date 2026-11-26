@@ -23,7 +23,7 @@ export async function dispatchTurn(db: Db, tasks: TaskStarter, turn: TurnId, { g
   }
 }
 
-export async function revivalDecision(db: Db, tasks: TaskStarter, turn: TurnId): Promise<Revive> {
+async function revivalDecision(db: Db, tasks: TaskStarter, turn: TurnId): Promise<Revive> {
   const progress = await loadTurnProgress(db, turn);
   let lastDispatch: { generation: number; runId: string } | null = null;
   for (const fact of await readStream(db, attemptStream(progress.job.id, progress.attempt), 0, 10_000)) {

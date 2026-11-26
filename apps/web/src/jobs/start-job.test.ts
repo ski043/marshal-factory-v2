@@ -78,7 +78,7 @@ describeDb("starting a job from the New job form", () => {
     expect(new Set(tasks.starts)).toEqual(new Set([`runTurn:${first.turn}:1`, `runTurn:${again.turn}:1`]));
   });
 
-  test("a start that fails leaves the claimed turn pending with no run, for Resume to repair", async () => {
+  test("a start that fails leaves the claimed turn pending with no run, for the reactor to dispatch", async () => {
     const form = NewJobForm.parse({ submissionId: randomUUID(), task: "t" });
     const errors: string[] = [];
     const claimed = await startJob(

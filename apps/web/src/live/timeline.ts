@@ -1,4 +1,4 @@
-import { type Cause, isAfter, JOB_START, type JobCursor, OUTCOMES, parseCursor, type Stage, type TurnId, type TurnOutcome, type TurnState } from "@factory/core";
+import { isAfter, JOB_START, type JobCursor, OUTCOMES, parseCursor, type Stage, type StoredCause, type TurnId, type TurnOutcome, type TurnState } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { clip, isRetriablePrFailure, type PrRequest, type StageReport, type StoredPrFailure } from "@factory/events";
 import { outcomeText } from "./format";
@@ -9,7 +9,7 @@ export type Diff = { path: string; added: number; removed: number };
 
 export type TimelineItem = { key: string; at: string } & (
   | { kind: "queued"; title: string; repo: string }
-  | { kind: "stage"; from: Stage; to: Stage; cause: Cause }
+  | { kind: "stage"; from: Stage; to: Stage; cause: StoredCause }
   | { kind: "stage_refused"; from: Stage; to: Stage; reason: string }
   | { kind: "turn"; turn: TurnId; n: number; mark: TurnMark }
   | { kind: "message"; turn: TurnId; messageId: string; role: "assistant" | "thought"; text: string; clipped: boolean }

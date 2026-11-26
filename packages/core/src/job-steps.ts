@@ -1,5 +1,5 @@
 import type { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
-import type { Cause, Stage } from "./stages";
+import type { Stage, StoredCause } from "./stages";
 import type { SandboxSlot, TurnCause, TurnKind, TurnState } from "./turns";
 
 export const JOB_LIMITS = { keptSandboxMs: 3 * 24 * 3_600_000, slotPollMs: 30_000 } as const;
@@ -20,7 +20,7 @@ export interface PrRetry {
 }
 
 export interface JobProgress {
-  job: { id: JobId; task: string; stage: Stage; stageAt: Date; stageCause: Cause | null; version: number };
+  job: { id: JobId; task: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
   wake: { version: number };
   attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; turns: readonly TurnView[] };
   live: TurnView | null;

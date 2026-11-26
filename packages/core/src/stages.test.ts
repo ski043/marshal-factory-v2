@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canTransition, CAUSES, causeOf, decideStage, FACTORY_CAUSES, factoryEventId, reportMoveId, type Cause, type Stage, STAGES } from "./stages";
+import { canTransition, CAUSES, causeOf, decideStage, FACTORY_CAUSES, factoryEventId, RETIRED_CAUSES, reportMoveId, type Cause, type Stage, STAGES, STAGE_TRANSITIONS, StoredCause } from "./stages";
 
 const WORKING: Stage[] = ["queued", "triage", "investigating", "implementing", "verifying"];
 const NON_TERMINAL = STAGES.filter((stage) => stage !== "merged" && stage !== "failed");
@@ -19,7 +19,6 @@ const allowed: [Stage, Stage, Cause][] = [
   ["verifying", "pr", "report"],
   ["pr", "pr", "report"],
   ["pr", "implementing", "conflict"],
-  ["pr", "failed", "conflict"],
   ["pr", "implementing", "changes"],
   ["pr", "implementing", "ci_failed"],
   ["pr", "merged", "merged"],
@@ -28,10 +27,8 @@ const allowed: [Stage, Stage, Cause][] = [
   ["waiting", "failed", "closed"],
   ["waiting", "failed", "stop"],
   ["waiting", "triage", "report"],
-  ["failed", "queued", "reclaim"],
   ["failed", "merged", "merged"],
   ...WORKING.flatMap((from): [Stage, Stage, Cause][] => [
-    [from, "failed", "watchdog"],
     [from, "failed", "turn_failed"],
     [from, "failed", "stop"],
     [from, "merged", "merged"],
@@ -45,21 +42,19 @@ const allowed: [Stage, Stage, Cause][] = [
 const forbidden: [Stage, Stage, Cause][] = [
   ...STAGES.flatMap((to) => CAUSES.map((cause): [Stage, Stage, Cause] => ["merged", to, cause])),
   ...STAGES.flatMap((to) =>
-    CAUSES.filter((c) => !(c === "reclaim" && to === "queued") && !(c === "merged" && to === "merged")).map((cause): [Stage, Stage, Cause] => ["failed", to, cause]),
+    CAUSES.filter((c) => !(c === "merged" && to === "merged")).map((cause): [Stage, Stage, Cause] => ["failed", to, cause]),
   ),
   ...STAGES.flatMap((from): [Stage, Stage, Cause][] => [
     [from, "queued", "report"],
     [from, "merged", "report"],
   ]),
-  ...STAGES.filter((s) => s !== "failed").map((from): [Stage, Stage, Cause] => [from, "queued", "reclaim"]),
   ...STAGES.filter((s) => s !== "waiting").map((from): [Stage, Stage, Cause] => [from, "queued", "resume"]),
   ...STAGES.filter((s) => s !== "pr").map((from): [Stage, Stage, Cause] => [from, "implementing", "conflict"]),
   ...STAGES.filter((s) => s !== "pr").map((from): [Stage, Stage, Cause] => [from, "implementing", "changes"]),
   ...STAGES.filter((s) => s !== "pr").map((from): [Stage, Stage, Cause] => [from, "implementing", "ci_failed"]),
   ...STAGES.filter((s) => s !== "implementing").map((to): [Stage, Stage, Cause] => ["pr", to, "changes"]),
   ...STAGES.filter((s) => s !== "implementing").map((to): [Stage, Stage, Cause] => ["pr", to, "ci_failed"]),
-  ["waiting", "failed", "watchdog"],
-  ["pr", "failed", "watchdog"],
+  ["pr", "failed", "conflict"],
   ["waiting", "failed", "turn_failed"],
   ["pr", "failed", "turn_failed"],
   ...WORKING.flatMap((from) => STAGES.filter((to) => to !== "failed").map((to): [Stage, Stage, Cause] => [from, to, "turn_failed"])),
@@ -80,6 +75,24 @@ describe("STAGE_TRANSITIONS", () => {
   test("V1's budget cause is gone", () => {
     expect(CAUSES).not.toContain("budget" as Cause);
     expect(causeOf("budget:FAC-1:2")).toBe("report");
+  });
+});
+
+describe("retired causes", () => {
+  test("a stored watchdog move still parses, and no transition accepts it", () => {
+    expect(StoredCause.parse("watchdog")).toBe("watchdog");
+    expect(CAUSES).not.toContain("watchdog" as Cause);
+    for (const cause of RETIRED_CAUSES) {
+      expect(STAGES.filter((from) => cause in STAGE_TRANSITIONS[from])).toEqual([]);
+      expect(causeOf(`${cause}:FAC-7:1`)).toBe(cause);
+    }
+    const row = { key: "FAC-7", stage: "implementing" as Stage, stageAt: new Date(1_000), attempt: 1, stageEventId: null };
+    expect(decideStage(row, { stage: "failed", at: new Date(2_000), eventId: "watchdog:FAC-7:1" })).toEqual({
+      outcome: "refuse",
+      cause: "watchdog",
+      reason: "implementing -> failed (watchdog) is not in STAGE_TRANSITIONS",
+    });
+    expect(decideStage({ ...row, stage: "failed" }, { stage: "queued", at: new Date(2_000), eventId: "reclaim:FAC-7:2" })).toMatchObject({ outcome: "refuse", cause: "reclaim" });
   });
 });
 
@@ -121,7 +134,7 @@ describe("decideStage", () => {
     expect(move({ stage: "merged" })).toEqual({ outcome: "refuse", cause: "report", reason: "implementing -> merged (report) is not in STAGE_TRANSITIONS" });
   });
 
-  test("a stage after failed without a reclaim is refused", () => {
+  test("a report after failed is refused", () => {
     expect(decideStage({ ...row, stage: "failed" }, { stage: "pr", at: new Date(2_000), eventId: "e-3", branch: "factory/FAC-7-a2" })).toEqual({
       outcome: "refuse",
       cause: "report",

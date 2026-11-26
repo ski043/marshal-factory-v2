@@ -5,23 +5,28 @@ export const STAGES = ["queued", "triage", "investigating", "implementing", "ver
 export const Stage = z.enum(STAGES);
 export type Stage = z.infer<typeof Stage>;
 
-export const FACTORY_CAUSES = ["resume", "conflict", "merged", "watchdog", "stop", "closed", "reclaim", "pr_result", "changes", "ci_failed", "turn_failed"] as const;
+export const FACTORY_CAUSES = ["resume", "conflict", "merged", "stop", "closed", "pr_result", "changes", "ci_failed", "turn_failed"] as const;
 export type FactoryCause = (typeof FACTORY_CAUSES)[number];
 export const CAUSES = ["report", ...FACTORY_CAUSES] as const;
 export const Cause = z.enum(CAUSES);
 export type Cause = z.infer<typeof Cause>;
 
+/** Causes no build writes any more. Stored rows still parse with them, and no transition accepts them. */
+export const RETIRED_CAUSES = ["watchdog", "reclaim"] as const;
+export const StoredCause = z.enum([...CAUSES, ...RETIRED_CAUSES]);
+export type StoredCause = z.infer<typeof StoredCause>;
+
 /** A factory move's id carries its cause as a prefix, so causeOf reads it back from the id alone. */
 export const factoryEventId = (cause: FactoryCause, ...parts: (string | number)[]) => [cause, ...parts].join(":");
 
-export function causeOf(eventId: string): Cause {
-  const prefix = eventId.slice(0, eventId.indexOf(":"));
-  return (FACTORY_CAUSES as readonly string[]).includes(prefix) ? (prefix as FactoryCause) : "report";
+export function causeOf(eventId: string): StoredCause {
+  const prefix = StoredCause.safeParse(eventId.slice(0, eventId.indexOf(":")));
+  return prefix.success && prefix.data !== "report" ? prefix.data : "report";
 }
 
 export const REPORTED_STAGES = ["triage", "investigating", "implementing", "verifying", "pr", "waiting", "failed"] as const;
 const PR_RESULT = ["pr", "waiting"] as const;
-const FROM_WORKING = { report: REPORTED_STAGES, watchdog: ["failed"], turn_failed: ["failed"], stop: ["failed"], merged: ["merged"], pr_result: PR_RESULT } as const;
+const FROM_WORKING = { report: REPORTED_STAGES, turn_failed: ["failed"], stop: ["failed"], merged: ["merged"], pr_result: PR_RESULT } as const;
 
 export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cause]?: readonly Stage[] } } = {
   queued: FROM_WORKING,
@@ -31,7 +36,7 @@ export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cau
   verifying: FROM_WORKING,
   pr: {
     report: REPORTED_STAGES,
-    conflict: ["implementing", "failed"],
+    conflict: ["implementing"],
     changes: ["implementing"],
     ci_failed: ["implementing"],
     stop: ["failed"],
@@ -40,7 +45,7 @@ export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cau
   },
   waiting: { report: REPORTED_STAGES, resume: ["queued"], closed: ["failed"], stop: ["failed"], merged: ["merged"], pr_result: PR_RESULT },
   merged: {},
-  failed: { reclaim: ["queued"], merged: ["merged"] },
+  failed: { merged: ["merged"] },
 };
 
 export const canTransition = (from: Stage, to: Stage, cause: Cause) => STAGE_TRANSITIONS[from][cause]?.includes(to) ?? false;
@@ -68,16 +73,17 @@ export type StageMove = { stage: Stage; at: Date; eventId: string; branch?: stri
  */
 export type StageVerdict =
   | { outcome: "apply"; cause: Cause }
-  | { outcome: "skip"; cause: Cause; reason: "already applied" | "stale" | "earlier attempt" }
-  | { outcome: "refuse"; cause: Cause; reason: string };
+  | { outcome: "skip"; cause: StoredCause; reason: "already applied" | "stale" | "earlier attempt" }
+  | { outcome: "refuse"; cause: StoredCause; reason: string };
 
 export function decideStage(row: StageRow, move: StageMove): StageVerdict {
   const cause = causeOf(move.eventId);
   if (row.stageEventId === move.eventId) return { outcome: "skip", cause, reason: "already applied" };
   if (isStale(row, move)) return { outcome: "skip", cause, reason: "stale" };
   if (move.branch && move.branch !== attemptBranch(row.key, row.attempt)) return { outcome: "skip", cause, reason: "earlier attempt" };
-  if (!canTransition(row.stage, move.stage, cause)) {
+  const live = Cause.safeParse(cause);
+  if (!live.success || !canTransition(row.stage, move.stage, live.data)) {
     return { outcome: "refuse", cause, reason: `${row.stage} -> ${move.stage} (${cause}) is not in STAGE_TRANSITIONS` };
   }
-  return { outcome: "apply", cause };
+  return { outcome: "apply", cause: live.data };
 }

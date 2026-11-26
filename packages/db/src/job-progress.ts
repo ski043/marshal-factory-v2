@@ -1,4 +1,4 @@
-import { AttemptNumber, type Cause, type JobId, type JobProgress, OUTCOMES, type PrRetry, type SandboxId, type SandboxSlot, type TurnId, type TurnView } from "@factory/core";
+import { AttemptNumber, type JobId, type JobProgress, OUTCOMES, type PrRetry, type SandboxId, type SandboxSlot, type StoredCause, type TurnId, type TurnView } from "@factory/core";
 import {
   jobStageChanged,
   prDispatched,
@@ -35,7 +35,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
       const [wake] = await tx.select({ version: jobWakes.version }).from(jobWakes).where(eq(jobWakes.job, job));
 
       let jobVersion = 0;
-      let stageCause: Cause | null = null;
+      let stageCause: StoredCause | null = null;
       let released = false;
       const prRetries: PrRetry[] = [];
       for (const fact of await readStream(tx, jobStream(job), 0, 10_000)) {

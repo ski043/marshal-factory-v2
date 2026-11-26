@@ -31,7 +31,7 @@ export async function startJob(deps: StartJobDeps, owner: { githubLogin: string 
     if (claimed.turn) await reviveTurn(deps.db, tasks, claimed.turn);
     else await kickJob(tasks, claimed.job, { cause: "claim", id: claimed.job });
   } catch (error) {
-    (deps.log ?? console.error)("the first run did not start; the job page offers Resume", { job: claimed.job, error: String(error) });
+    (deps.log ?? console.error)("the first run did not start; the reconcile cron dispatches it", { job: claimed.job, error: String(error) });
   }
   return claimed;
 }
