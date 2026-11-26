@@ -288,7 +288,6 @@ const cancelled = (request: number): DriverInput => ({ kind: "acp.response", req
 const sources = (h: Harness) => h.events.flatMap((e) => (e.type === "prompt.sent" ? [e.payload.source] : []));
 const lastPrompt = (h: Harness) => h.requests("session/prompt").at(-1) as Extract<DriverOutput, { kind: "acp.request" }>;
 
-/** The recorded turn, with a steer after the agent's third update. The agent answers session/cancel at once, as Claude does (spike 02 S3), and the rest of the recording answers the steer prompt. */
 function replaySteered() {
   const records = readAcpFixture(`${FIXTURES}claude-0.110.1-turn.acp.jsonl`);
   const sent = records.filter((r) => r.dir === "out").map((r) => r.frame);

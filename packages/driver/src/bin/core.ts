@@ -29,7 +29,6 @@ type Phase =
 
 type Steer = { controlId: string; text: string };
 
-/** What the turn does once the cancelled prompt resolves. A stop always wins; steers queue, FIFO, and merge into one prompt. */
 type AfterCancel = { kind: "end"; control: "stop" | "cancel"; controlId: string } | { kind: "prompt"; steers: readonly Steer[] };
 
 type Diff = { path: string; added: number; removed: number };
@@ -49,10 +48,8 @@ export type DriverState = {
   lastCost: number | null;
   unknownKinds: ReadonlySet<string>;
   reports: number;
-  /** Steers that arrived before the first prompt. */
   earlySteers: readonly Steer[];
-  /** Tokens of the turn's earlier prompts, which a steer cancelled. */
-  spent: Tokens;
+  earlierPromptTokens: Tokens;
 };
 
 export const initialDriverState: DriverState = {
@@ -68,7 +65,7 @@ export const initialDriverState: DriverState = {
   unknownKinds: new Set(),
   reports: 0,
   earlySteers: [],
-  spent: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
+  earlierPromptTokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
 };
 
 export type DriverInput =
@@ -220,10 +217,10 @@ class Step {
       case "cancelling": {
         const prompt = PromptResult.safeParse(result);
         const stop = StopReason.safeParse(prompt.data?.stopReason);
-        const tokens = addTokens(this.state.spent, prompt.success ? tokensOf(prompt.data) : NO_TOKENS);
+        const tokens = addTokens(this.state.earlierPromptTokens, prompt.success ? tokensOf(prompt.data) : NO_TOKENS);
         if (!stop.success || !ACP_STOPS.has(stop.data)) return this.finish("error", null, tokens, `unknown stop reason ${JSON.stringify(prompt.data?.stopReason ?? null)}`);
         if (phase.kind === "cancelling" && phase.after.kind === "prompt" && (stop.data === "cancelled" || stop.data === "end_turn")) {
-          this.state = { ...this.state, spent: tokens };
+          this.state = { ...this.state, earlierPromptTokens: tokens };
           return this.steerPrompt(phase.sessionId, phase.after.steers);
         }
         if (phase.kind === "cancelling" && stop.data === "cancelled") return this.finish("stopped", stoppedBy(phase.after), tokens, null);
@@ -246,7 +243,7 @@ class Step {
         return this.fail(`${phase.kind === "initializing" ? "initialize" : "session_new"}_failed`, message);
       case "prompting":
       case "cancelling":
-        return this.finish("error", null, this.state.spent, message);
+        return this.finish("error", null, this.state.earlierPromptTokens, message);
     }
   }
 
@@ -281,7 +278,6 @@ class Step {
     return steers;
   }
 
-  /** Sends session/cancel from `prompting`, or retargets a cancel already sent. The kill timer runs from the first cancel. */
   private cancel(after: AfterCancel, now: number) {
     const { phase } = this.state;
     if (phase.kind === "prompting") {
@@ -332,8 +328,8 @@ class Step {
 
   private agentExit(code: number | null, signal: string | null) {
     const { phase } = this.state;
-    if (phase.kind === "cancelling") return this.finish("stopped", stoppedBy(phase.after), this.state.spent, null);
-    this.finish("agent_exited", null, this.state.spent, `agent exited (${signal ? `signal ${signal}` : `code ${code}`})`);
+    if (phase.kind === "cancelling") return this.finish("stopped", stoppedBy(phase.after), this.state.earlierPromptTokens, null);
+    this.finish("agent_exited", null, this.state.earlierPromptTokens, `agent exited (${signal ? `signal ${signal}` : `code ${code}`})`);
   }
 
   private tick(now: number) {
@@ -342,7 +338,7 @@ class Step {
     if (phase.kind === "prompting" && this.state.earlySteers.length > 0) return this.cancel({ kind: "prompt", steers: this.takeEarlySteers() }, now);
     if (phase.kind === "cancelling" && now >= phase.killAt) {
       this.out.push({ kind: "killAgent" });
-      this.finish("stopped", stoppedBy(phase.after), this.state.spent, `the agent did not stop within ${this.turn.profile.cancelGraceMs / 1000} s of session/cancel`);
+      this.finish("stopped", stoppedBy(phase.after), this.state.earlierPromptTokens, `the agent did not stop within ${this.turn.profile.cancelGraceMs / 1000} s of session/cancel`);
     }
   }
 
@@ -460,7 +456,7 @@ class Step {
   private limit(reason: string) {
     this.notice("error", "limit_reached", reason);
     this.out.push({ kind: "killAgent" });
-    this.finish("error", null, this.state.spent, reason);
+    this.finish("error", null, this.state.earlierPromptTokens, reason);
   }
 
   private report(request: ReportRequest, replyTo: ReportConnectionId) {

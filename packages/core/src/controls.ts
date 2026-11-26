@@ -12,7 +12,6 @@ export type ControlId = z.infer<typeof ControlId>;
 
 export const DEADLINE_CONTROL_ID = "deadline";
 
-/** The `type` a control file of each kind holds. */
 export const CONTROL_FILE_TYPE = { steer: "steer", interrupt: "cancel", stop: "stop" } as const satisfies { [K in ControlKind]: string };
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
@@ -30,7 +29,6 @@ export function controlIdOf(kind: ControlKind, at: Date, requestId: string): Con
   return ControlId.parse(`${String(at.getTime()).padStart(13, "0")}-${kind}-${suffix}`);
 }
 
-/** "deadline" stays the deadline. Phase 1's "ops-stop-<ms>" and any unknown id read as stop. */
 export function controlKindOf(stoppedBy: string): ControlKind | "deadline" {
   if (stoppedBy === DEADLINE_CONTROL_ID) return "deadline";
   return ControlId.safeParse(stoppedBy).success ? (stoppedBy.split("-")[1] as ControlKind) : "stop";

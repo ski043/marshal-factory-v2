@@ -1,4 +1,4 @@
-import { controlIdOf, type ControlKind, outcomeOf, SandboxGroupId, type SandboxId, SnapshotId, TurnId, turnPrompt } from "@factory/core";
+import { controlIdOf, type ControlKind, outcomeOf, SandboxGroupId, type SandboxId, SnapshotId, SWEEP, TurnId, turnPrompt } from "@factory/core";
 import { type AgentEvent, parseLine } from "@factory/events";
 import { renderSandboxApi, resolveWorkspaceId, SandboxClient } from "@factory/sandbox";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -89,10 +89,8 @@ async function followAll(host: DriverHost, turn: TurnId, collected: Collected[],
 const dense = (lines: Collected[]) => lines.every((line, i) => line.seq === i + 1);
 const countTypes = (lines: Collected[]) => lines.reduce<Record<string, number>>((acc, l) => ({ ...acc, [l.event.type]: (acc[l.event.type] ?? 0) + 1 }), {});
 
-/** The reconcile sweeper terminates an fx- sandbox it does not know once it is 10 minutes old; this run ends first. */
-const SANDBOX_TIMEOUT_SECONDS = 540;
+const SANDBOX_TIMEOUT_SECONDS = SWEEP.unownedGraceMs / 1000 - 60;
 
-/** A turn with room for controls: a 20 s tool call first, so a steer at a low seq lands while the agent works. */
 async function controlledTurn(host: DriverHost, id: SandboxId) {
   const turn = TurnId.parse(`turn_ctl_${Date.now().toString(36)}`);
   const task = "First run this shell command and wait for it to finish: sleep 20. Then create a file hello.txt containing the single line hi. Report the stage implementing, then call request_pr with a short title and body.";
@@ -106,7 +104,6 @@ async function controlledTurn(host: DriverHost, id: SandboxId) {
   const controls: Sent[] = [];
   let lastAt = 0;
   let writes = Promise.resolve();
-  /** Names sort by time, so each id takes a later millisecond than the one before. */
   const send = (c: PlannedControl) => {
     lastAt = Math.max(Date.now(), lastAt + 1);
     const controlId = controlIdOf(c.kind, new Date(lastAt), `${turn}-${controls.length}`);
