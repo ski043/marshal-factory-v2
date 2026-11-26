@@ -1,5 +1,5 @@
 import { agentQuestionId, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, jobsWaitingForSlot, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -239,6 +239,30 @@ describeDb("advanceJob against Postgres", () => {
     expect(await turnsOf(w.job)).toHaveLength(1);
     expect(tasks.starts.filter((s) => s.key.startsWith("runTurn:"))).toEqual([]);
     expect(await jobsWaitingForSlot(pg.db, Number.MAX_SAFE_INTEGER), "a freed slot kicks the answered job, not only queued ones").toContain(w.job);
+  });
+
+  test("an answered job takes a freed slot ahead of an older queued new job, since it already ran in this attempt", async () => {
+    const older = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Queue before the answer", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, await otherLiveJobs(pg.db, null));
+    expect(older.turn).toBeNull();
+    const w = await waitingJob();
+    const holder = await claim();
+    const queue = await jobsWaitingForSlot(pg.db, Number.MAX_SAFE_INTEGER);
+    expect(queue).toContain(older.job);
+    expect(queue.indexOf(w.job), "the answered job queues ahead of the older new job").toBeLessThan(queue.indexOf(older.job));
+    expect(queue.indexOf(w.job)).toBeGreaterThanOrEqual(0);
+
+    await record(holder.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
+    const max = (await otherLiveJobs(pg.db, null)) + queue.indexOf(w.job) + 1;
+    const { deps: d, tasks } = deps();
+    await kickWaitingJobs(pg.db, tasks, max, holder.turn);
+    const kicked = tasks.starts.map((s) => s.key);
+    expect(kicked).toContain(`advanceJob:${w.job}:slot:${holder.turn}`);
+    expect(kicked).not.toContain(`advanceJob:${older.job}:slot:${holder.turn}`);
+
+    expect(await advanceJob({ ...d, maxRunning: max }, { job: older.job }), "the older new job's own poll leaves the slot to the answered job").toMatchObject({ waiting: "slot" });
+    expect(await advanceJob({ ...d, maxRunning: max }, { job: w.job })).toMatchObject({ waiting: "turn" });
+    expect((await turnsOf(w.job)).map((t) => t.n).sort()).toEqual([1, 2]);
+    expect(await turnsOf(older.job)).toEqual([]);
   });
 
   test("a lost turn the reactor ends hands its slot to the oldest waiting job", async () => {

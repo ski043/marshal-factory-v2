@@ -41,14 +41,17 @@ export async function otherLiveJobs(db: Queryable, except: JobId | null): Promis
   return rows[0]?.n ?? 0;
 }
 
+/** An answered job already ran in this attempt, so like any follow-up it queues ahead of every new job (rank 0 before 1). */
 const waitingForSlot = sql`waiting as (
-  select j.id, j.stage_at from jobs j
-  where j.stage = 'queued' and j.attempt > 0 and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt))`;
+  select j.id, j.stage_at, (j.stage = 'queued')::int as rank from jobs j
+  where (j.stage = 'queued' and j.attempt > 0 and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt))
+     or (j.stage = 'waiting' and exists (select 1 from events e where e.idempotency_key = 'answer:' || j.id || ':' || (j.question->>'id'))
+         and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt and t.state in ('pending', 'running'))))`;
 
 export async function jobsAhead(db: Queryable, job: JobId): Promise<number> {
   const { rows } = await db.execute<{ n: number }>(sql`
-    with ${waitingForSlot}, me_waiting as (select stage_at, id from waiting where id = ${job})
-    select count(*)::int as n from waiting older join me_waiting me on (older.stage_at, older.id) < (me.stage_at, me.id)`);
+    with ${waitingForSlot}, me_waiting as (select rank, stage_at, id from waiting where id = ${job})
+    select count(*)::int as n from waiting older join me_waiting me on (older.rank, older.stage_at, older.id) < (me.rank, me.stage_at, me.id)`);
   const olderWaiters = rows[0]?.n ?? 0;
   return (await otherLiveJobs(db, job)) + olderWaiters;
 }
@@ -56,12 +59,7 @@ export async function jobsAhead(db: Queryable, job: JobId): Promise<number> {
 export async function jobsWaitingForSlot(db: Queryable, max: number): Promise<JobId[]> {
   const free = max - (await otherLiveJobs(db, null));
   if (free <= 0) return [];
-  const { rows } = await db.execute<{ id: JobId }>(sql`
-    select j.id from jobs j
-    where (j.stage = 'queued' and j.attempt > 0 and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt))
-       or (j.stage = 'waiting' and exists (select 1 from events e where e.idempotency_key = 'answer:' || j.id || ':' || (j.question->>'id'))
-           and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt and t.state in ('pending', 'running')))
-    order by j.stage_at, j.id limit ${free}`);
+  const { rows } = await db.execute<{ id: JobId }>(sql`with ${waitingForSlot} select id from waiting order by rank, stage_at, id limit ${free}`);
   return rows.map((r) => r.id);
 }
 
