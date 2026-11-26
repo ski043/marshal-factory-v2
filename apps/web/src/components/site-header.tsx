@@ -6,7 +6,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 export function SiteHeader({ login }: { login: string }) {
   return (
     <header className="border-b">
-      <div className="mx-auto flex h-12 max-w-3xl items-center justify-between gap-4 px-4">
+      <div className="flex h-12 items-center justify-between gap-4 px-4">
         <Link href="/" className="flex items-center gap-2 text-sm font-semibold tracking-tight">
           <span aria-hidden className="size-2 rounded-full bg-foreground" />
           Marshal Factory
