@@ -1,4 +1,4 @@
-UPDATE "base_snapshots" SET "status" = 'failed', "error" = 'abandoned at migration 0013: the build predates the heartbeat lease', "finished_at" = now() WHERE "status" = 'building';--> statement-breakpoint
+UPDATE "base_snapshots" SET "status" = 'failed', "error" = 'abandoned at migration 0014: the build predates the heartbeat lease', "finished_at" = now() WHERE "status" = 'building';--> statement-breakpoint
 ALTER TABLE "base_snapshots" ADD COLUMN "lease_owner" text;--> statement-breakpoint
 ALTER TABLE "base_snapshots" ADD COLUMN "heartbeat_at" timestamp with time zone;--> statement-breakpoint
 CREATE UNIQUE INDEX "base_snapshots_one_building" ON "base_snapshots" USING btree ("provision_hash","sandbox_group_id") WHERE "base_snapshots"."status" = 'building';--> statement-breakpoint

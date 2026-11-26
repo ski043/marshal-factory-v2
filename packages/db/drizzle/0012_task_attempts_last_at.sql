@@ -1,0 +1,1 @@
+CREATE INDEX "task_attempts_last_at" ON "task_attempts" USING btree ("last_at");

@@ -63,7 +63,7 @@ describeDb("migrations one deploy at a time", () => {
     }
   });
 
-  test("0013 fails the building rows a pre-lease builder left, so the one-building index applies", async () => {
+  test("0014 fails the building rows a pre-lease builder left, so the one-building index applies", async () => {
     const database = await freshDatabase({});
     const source = fileURLToPath(new URL("../drizzle", import.meta.url));
     const staged = mkdtempSync(join(tmpdir(), "factory-migrations-"));
@@ -75,7 +75,7 @@ describeDb("migrations one deploy at a time", () => {
     const client = new pg.Client({ connectionString: database.url });
     await client.connect();
     try {
-      const lease = journal.entries.findIndex((entry) => entry.tag === "0013_base_snapshot_lease");
+      const lease = journal.entries.findIndex((entry) => entry.tag === "0014_base_snapshot_lease");
       stage(journal.entries.slice(0, lease));
       await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
       const hash = "a".repeat(64);
@@ -88,7 +88,7 @@ describeDb("migrations one deploy at a time", () => {
       await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
 
       const { rows } = await client.query("select status, error from base_snapshots order by id");
-      expect(rows).toEqual([1, 2, 3].map(() => ({ status: "failed", error: expect.stringContaining("abandoned at migration 0013") })));
+      expect(rows).toEqual([1, 2, 3].map(() => ({ status: "failed", error: expect.stringContaining("abandoned at migration 0014") })));
     } finally {
       await client.end();
       rmSync(staged, { recursive: true, force: true });

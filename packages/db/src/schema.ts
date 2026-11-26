@@ -234,9 +234,13 @@ export const llmClosedTurns = pgTable("llm_closed_turns", {
 export const authTables = { user: users, session: sessions, account: accounts, verification: verifications };
 
 /** One row per Workflow task run: how many attempts of it have started, since a plain Render task is not told its attempt number. */
-export const taskAttempts = pgTable("task_attempts", {
-  runId: text("run_id").primaryKey(),
-  attempts: integer("attempts").notNull().default(1),
-  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
-  lastAt: timestamp("last_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const taskAttempts = pgTable(
+  "task_attempts",
+  {
+    runId: text("run_id").primaryKey(),
+    attempts: integer("attempts").notNull().default(1),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    lastAt: timestamp("last_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("task_attempts_last_at").on(t.lastAt)],
+);

@@ -1,5 +1,5 @@
 {
-  "id": "9b297c08-2cbe-4da7-93af-adaa2cb3a8ae",
+  "id": "cbcbdcbb-b732-44ab-ba41-47619a0cd1c7",
   "prevId": "7332d79e-cb83-4165-8409-58d2c391d701",
   "version": "7",
   "dialect": "postgresql",
@@ -271,43 +271,9 @@
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
-        },
-        "lease_owner": {
-          "name": "lease_owner",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "heartbeat_at": {
-          "name": "heartbeat_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": false
         }
       },
       "indexes": {
-        "base_snapshots_one_building": {
-          "name": "base_snapshots_one_building",
-          "columns": [
-            {
-              "expression": "provision_hash",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "sandbox_group_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"base_snapshots\".\"status\" = 'building'",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
         "base_snapshots_ready": {
           "name": "base_snapshots_ready",
           "columns": [
@@ -357,10 +323,6 @@
         "base_snapshots_failed_has_error": {
           "name": "base_snapshots_failed_has_error",
           "value": "\"base_snapshots\".\"status\" <> 'failed' or \"base_snapshots\".\"error\" is not null"
-        },
-        "base_snapshots_building_has_lease": {
-          "name": "base_snapshots_building_has_lease",
-          "value": "\"base_snapshots\".\"status\" <> 'building' or (\"base_snapshots\".\"lease_owner\" is not null and \"base_snapshots\".\"heartbeat_at\" is not null and \"base_snapshots\".\"sandbox_group_id\" is not null)"
         }
       },
       "isRLSEnabled": false
@@ -928,7 +890,23 @@
           "default": "now()"
         }
       },
-      "indexes": {},
+      "indexes": {
+        "task_attempts_last_at": {
+          "name": "task_attempts_last_at",
+          "columns": [
+            {
+              "expression": "last_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
