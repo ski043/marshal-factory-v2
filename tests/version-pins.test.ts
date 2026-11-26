@@ -16,3 +16,10 @@ describe("runtime version pins in the setup script", () => {
     expect(matches(versionIs(prefix, pin), line), `${pin} vs ${line}`).toBe(expected);
   });
 });
+
+describe("dependency pins", () => {
+  test("the web app pins motion at exactly 14.12.0, the release the board's motion was checked against", async () => {
+    const pkg = (await Bun.file(new URL("../apps/web/package.json", import.meta.url)).json()) as { dependencies: Record<string, string> };
+    expect(pkg.dependencies.motion).toBe("14.12.0");
+  });
+});
