@@ -1,5 +1,5 @@
-import { SandboxGroupId, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { createDatabase, lockBaseSnapshotBuilds, markBaseSnapshotReady, readyBaseSnapshot, recordBuilderSandbox, reviveTurn, beginTaskAttempt, llmTurnToken, sealingKeysFrom } from "@factory/db";
+import { SandboxGroupId, TurnId } from "@factory/core";
+import { baseSnapshotStore, createDatabase, reviveTurn, beginTaskAttempt, llmTurnToken, sealingKeysFrom } from "@factory/db";
 import { loadDriverBundle } from "@factory/driver/host";
 import { baseProvision, renderTasks, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { FAKE_ACP_AGENT, LocalSandboxApi } from "@factory/testing";
@@ -7,6 +7,7 @@ import { task } from "@renderinc/sdk/workflows";
 import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { noCrash } from "../turn/crash";
+import { seedReadyBaseSnapshot } from "./seed-base-snapshot";
 import { TURN_TIMINGS, type TurnDeps } from "../turn/deps";
 import { runTurn } from "../turn/run-turn";
 
@@ -26,13 +27,7 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
   mkdirSync(`${api.root}/workspace`, { recursive: true });
   try {
     const hash = baseProvision().hash;
-    if (!(await readyBaseSnapshot(database.db, hash, GROUP))) {
-      const lock = await lockBaseSnapshotBuilds(database, hash, GROUP);
-      const { id: build } = await lock.reserve();
-      await lock.release();
-      await recordBuilderSandbox(database.db, build, { id: SandboxId.parse("sbx-localbuilder"), groupId: GROUP });
-      await markBaseSnapshotReady(database.db, build, SnapshotId.parse("snp-local"));
-    }
+    if (!(await baseSnapshotStore(database).findReady(hash, GROUP))) await seedReadyBaseSnapshot(database, hash, GROUP, "snp-local");
     return await run({
       db: database.db,
       sandboxes: new SandboxClient(api as unknown as SandboxApi, { pollMs: 50 }),

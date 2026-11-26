@@ -1,4 +1,4 @@
-import { AttemptNumber, attemptBranch, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskStarter, type TurnId } from "@factory/core";
+import { AttemptNumber, attemptBranch, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, type TaskStarter, type TurnId } from "@factory/core";
 import {
   append,
   appendTurnLines,
@@ -7,11 +7,11 @@ import {
   type Database,
   llmTurnToken,
   loadPrHandoff,
-  lockBaseSnapshotBuilds,
-  markBaseSnapshotReady,
+ 
+ 
   moveStage,
   readStream,
-  recordBuilderSandbox,
+ 
   revivePr,
   schema,
   sealingKeysFrom,
@@ -43,6 +43,7 @@ const credentialFree = (cloneUrl: string) => {
 import { runTurn } from "../turn/run-turn";
 import { prSecrets } from "../services";
 import { openPr, OpenPrInput, PR_CRASH_POINTS, type PrCrashPoint, type PrDeps } from "./open-pr";
+import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
 
 const LLM_KEY = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "k".repeat(32) });
 
@@ -74,11 +75,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     api = new LocalSandboxApi();
     mkdirSync(`${api.root}/workspace`, { recursive: true });
     origin = new GitHttpRepo("marshal-factory-demo", FILES);
-    const lock = await lockBaseSnapshotBuilds(pg, baseProvision().hash, GROUP);
-    const { id: build1 } = await lock.reserve();
-    await lock.release();
-    await recordBuilderSandbox(pg.db, build1, { id: SandboxId.parse("sbx-builder"), groupId: GROUP });
-    await markBaseSnapshotReady(pg.db, build1, SnapshotId.parse("snp-local"));
+    await seedReadyBaseSnapshot(pg, baseProvision().hash, GROUP, "snp-local");
   });
   afterAll(async () => {
     api?.dispose();

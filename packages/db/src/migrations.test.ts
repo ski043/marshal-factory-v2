@@ -62,4 +62,37 @@ describeDb("migrations one deploy at a time", () => {
       await database.drop();
     }
   });
+
+  test("0014 fails the building rows a pre-lease builder left, so the one-building index applies", async () => {
+    const database = await freshDatabase({});
+    const source = fileURLToPath(new URL("../drizzle", import.meta.url));
+    const staged = mkdtempSync(join(tmpdir(), "factory-migrations-"));
+    mkdirSync(join(staged, "meta"));
+    const stage = (entries: typeof journal.entries) => {
+      for (const entry of entries) copyFileSync(join(source, `${entry.tag}.sql`), join(staged, `${entry.tag}.sql`));
+      writeFileSync(join(staged, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
+    };
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      const lease = journal.entries.findIndex((entry) => entry.tag === "0014_base_snapshot_lease");
+      stage(journal.entries.slice(0, lease));
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+      const hash = "a".repeat(64);
+      await client.query(
+        `insert into base_snapshots (id, provision_hash, sandbox_group_id) values ('base_00000000-0000-0000-0000-000000000001', $1, 'sbg-1'), ('base_00000000-0000-0000-0000-000000000002', $1, 'sbg-1'), ('base_00000000-0000-0000-0000-000000000003', $1, null)`,
+        [hash],
+      );
+
+      stage(journal.entries);
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+
+      const { rows } = await client.query("select status, error from base_snapshots order by id");
+      expect(rows).toEqual([1, 2, 3].map(() => ({ status: "failed", error: expect.stringContaining("abandoned at migration 0014") })));
+    } finally {
+      await client.end();
+      rmSync(staged, { recursive: true, force: true });
+      await database.drop();
+    }
+  });
 });

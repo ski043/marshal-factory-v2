@@ -2,13 +2,18 @@ import { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId, SandboxId, Snapshot
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
+import { eq, sql } from "drizzle-orm";
 import {
+  abandonStaleBaseSnapshotBuild,
+  type BuildLease,
+  claimBaseSnapshotBuild,
   getBaseSnapshotBuild,
+  heartbeatBaseSnapshotBuild,
+  LeaseLost,
   markBaseSnapshotFailed,
   markBaseSnapshotReady,
   readyBaseSnapshot,
   recordBuilderSandbox,
-  lockBaseSnapshotBuilds,
   retireBaseSnapshot,
 } from "./base-snapshots";
 import { migrate } from "./migrate";
@@ -32,62 +37,63 @@ describeDb("base snapshot builds on Postgres", () => {
     await database?.drop();
   });
 
-  const reserve = async (provisionHash: ProvisionHash) => {
-    const lock = await lockBaseSnapshotBuilds(pg, provisionHash, sandbox.groupId);
-    try {
-      return (await lock.reserve()).id;
-    } finally {
-      await lock.release();
-    }
+  const STALE_MS = 3 * 60_000;
+  const otherGroup = SandboxGroupId.parse("sbg-dc2crkm7bikc7389905g");
+  const claimed = async (provisionHash: ProvisionHash, group = sandbox.groupId, owner: string = randomUUID()): Promise<BuildLease> => {
+    const claim = await claimBaseSnapshotBuild(pg.db, provisionHash, group, owner);
+    if (claim.kind !== "claimed") throw new Error(`expected a claim, got ${claim.kind}`);
+    return claim.lease;
   };
+  const reserve = async (provisionHash: ProvisionHash, group = sandbox.groupId) => {
+    const lease = await claimed(provisionHash, group);
+    await recordBuilderSandbox(pg.db, lease, { ...sandbox, groupId: group });
+    return lease;
+  };
+  const ageHeartbeat = (id: BaseSnapshotBuildId, ms: number) =>
+    pg.db.update(baseSnapshots).set({ heartbeatAt: sql`now() - make_interval(secs => ${ms / 1_000})` }).where(eq(baseSnapshots.id, id));
 
-  test("a reserved build is building, then holds its sandbox, then is ready with its snapshot", async () => {
+  test("a claimed build is building under its lease, then holds its sandbox, then is ready with its snapshot", async () => {
     const provisionHash = hash();
-    const id = await reserve(provisionHash);
-    expect(await getBaseSnapshotBuild(pg.db, id)).toMatchObject({ status: "building", provisionHash, sandboxId: null });
+    const lease = await claimed(provisionHash);
+    const { id } = lease;
+    expect(await getBaseSnapshotBuild(pg.db, id)).toMatchObject({ status: "building", provisionHash, sandboxId: null, leaseOwner: lease.owner, heartbeatAt: expect.any(Date) });
 
-    await recordBuilderSandbox(pg.db, id, sandbox);
+    await recordBuilderSandbox(pg.db, lease, sandbox);
     expect(await getBaseSnapshotBuild(pg.db, id)).toMatchObject({ status: "building", sandboxId: sandbox.id, sandboxGroupId: sandbox.groupId });
     expect(await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId)).toBeNull();
 
-    const ready = await markBaseSnapshotReady(pg.db, id, snapshot(0));
+    const ready = await markBaseSnapshotReady(pg.db, lease, snapshot(0));
     expect(ready).toMatchObject({ id, status: "ready", snapshotId: snapshot(0), sandboxGroupId: sandbox.groupId });
     expect(await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId)).toEqual(ready);
   });
 
   test("the current ready snapshot is the newest ready one for that hash; failed and other hashes don't count", async () => {
     const provisionHash = hash();
-    const older = await reserve(provisionHash);
-    await recordBuilderSandbox(pg.db, older, sandbox);
-    await markBaseSnapshotReady(pg.db, older, snapshot(1));
-    const newer = await reserve(provisionHash);
-    await recordBuilderSandbox(pg.db, newer, sandbox);
-    await markBaseSnapshotReady(pg.db, newer, snapshot(2));
     const failed = await reserve(provisionHash);
     await markBaseSnapshotFailed(pg.db, failed, "install exited 1");
-    await reserve(provisionHash);
+    await markBaseSnapshotReady(pg.db, await reserve(provisionHash), snapshot(1));
+    await pg.db.insert(baseSnapshots).values({ id: BaseSnapshotBuildId.parse(`base_${randomUUID()}`), provisionHash, sandboxGroupId: sandbox.groupId, status: "ready", snapshotId: snapshot(2), finishedAt: sql`now() + interval '1 second'` });
 
     expect((await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId))?.snapshotId).toBe(snapshot(2));
     expect(await readyBaseSnapshot(pg.db, hash(), sandbox.groupId)).toBeNull();
-    expect(await getBaseSnapshotBuild(pg.db, failed)).toMatchObject({ status: "failed", error: "install exited 1" });
+    expect(await getBaseSnapshotBuild(pg.db, failed.id)).toMatchObject({ status: "failed", error: "install exited 1" });
   });
 
   test("a ready snapshot counts only for the sandbox group it was captured in", async () => {
     const provisionHash = hash();
-    const id = await reserve(provisionHash);
-    await recordBuilderSandbox(pg.db, id, sandbox);
-    await markBaseSnapshotReady(pg.db, id, snapshot(4));
+    const lease = await reserve(provisionHash);
+    await markBaseSnapshotReady(pg.db, lease, snapshot(4));
 
-    expect(await readyBaseSnapshot(pg.db, provisionHash, SandboxGroupId.parse("sbg-dc2crkm7bikc7389905g"))).toBeNull();
-    expect((await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId))?.id).toBe(id);
+    expect(await readyBaseSnapshot(pg.db, provisionHash, otherGroup)).toBeNull();
+    expect((await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId))?.id).toBe(lease.id);
   });
 
   test("retiring moves only a ready row to gone, keeps its snapshot, and drops it from the ready lookup", async () => {
     const provisionHash = hash();
-    const id = await reserve(provisionHash);
+    const lease = await reserve(provisionHash);
+    const { id } = lease;
     expect(await retireBaseSnapshot(pg.db, id)).toBe(false);
-    await recordBuilderSandbox(pg.db, id, sandbox);
-    await markBaseSnapshotReady(pg.db, id, snapshot(5));
+    await markBaseSnapshotReady(pg.db, lease, snapshot(5));
 
     expect(await retireBaseSnapshot(pg.db, id)).toBe(true);
     const gone = await getBaseSnapshotBuild(pg.db, id);
@@ -96,16 +102,17 @@ describeDb("base snapshot builds on Postgres", () => {
 
     expect(await retireBaseSnapshot(pg.db, id)).toBe(false);
     expect(await getBaseSnapshotBuild(pg.db, id)).toEqual(gone);
-    await expect(markBaseSnapshotReady(pg.db, id, snapshot(6))).rejects.toThrow("is not building");
+    await expect(markBaseSnapshotReady(pg.db, lease, snapshot(6))).rejects.toBeInstanceOf(LeaseLost);
   });
 
   test("only a building row moves; a settled build stays settled", async () => {
-    const id = await reserve(hash());
-    await markBaseSnapshotFailed(pg.db, id, "boom");
-    await expect(markBaseSnapshotReady(pg.db, id, snapshot(3))).rejects.toThrow("is not building");
-    await expect(recordBuilderSandbox(pg.db, id, sandbox)).rejects.toThrow("is not building");
-    await expect(markBaseSnapshotFailed(pg.db, id, "again")).rejects.toThrow("is not building");
-    expect(await getBaseSnapshotBuild(pg.db, id)).toMatchObject({ status: "failed", error: "boom" });
+    const lease = await reserve(hash());
+    await markBaseSnapshotFailed(pg.db, lease, "boom");
+    await expect(markBaseSnapshotReady(pg.db, lease, snapshot(3))).rejects.toBeInstanceOf(LeaseLost);
+    await expect(recordBuilderSandbox(pg.db, lease, sandbox)).rejects.toBeInstanceOf(LeaseLost);
+    await expect(markBaseSnapshotFailed(pg.db, lease, "again")).rejects.toBeInstanceOf(LeaseLost);
+    expect(await heartbeatBaseSnapshotBuild(pg.db, lease)).toBe("lost");
+    expect(await getBaseSnapshotBuild(pg.db, lease.id)).toMatchObject({ status: "failed", error: "boom" });
   });
 
   test("the table refuses rows whose status and columns disagree", async () => {
@@ -116,7 +123,7 @@ describeDb("base snapshot builds on Postgres", () => {
     await expect(pg.db.insert(baseSnapshots).values({ ...base, id: "base_00000000-0000-0000-0000-000000000002" as never, status: "failed" }).execute()).rejects.toMatchObject({
       cause: { constraint: "base_snapshots_failed_has_error" },
     });
-    await expect(pg.db.insert(baseSnapshots).values({ ...base, id: "base_00000000-0000-0000-0000-000000000003" as never }).execute()).rejects.toMatchObject({
+    await expect(pg.db.insert(baseSnapshots).values({ ...base, id: "base_00000000-0000-0000-0000-000000000003" as never, sandboxGroupId: sandbox.groupId, leaseOwner: "a", heartbeatAt: new Date() }).execute()).rejects.toMatchObject({
       cause: { constraint: "base_snapshots_finished_iff_settled" },
     });
     const ready = { ...base, status: "ready" as const, snapshotId: snapshot(7), sandboxGroupId: sandbox.groupId };
@@ -131,44 +138,85 @@ describeDb("base snapshot builds on Postgres", () => {
     });
   });
 
-  test("a second lock on the same hash and group waits for the first; another group does not", async () => {
+  test("a second claim under a fresh lease is busy", async () => {
     const provisionHash = hash();
-    const otherGroup = SandboxGroupId.parse("sbg-dc2crkm7bikc7389905g");
-    const first = await lockBaseSnapshotBuilds(pg, provisionHash, sandbox.groupId);
-    const other = await lockBaseSnapshotBuilds(pg, provisionHash, otherGroup);
-    let acquired = false;
-    const second = lockBaseSnapshotBuilds(pg, provisionHash, sandbox.groupId).then((lock) => {
-      acquired = true;
-      return lock;
-    });
-    await Bun.sleep(200);
-    expect(acquired).toBe(false);
+    const first = await claimed(provisionHash);
 
-    await first.release();
-    await (await second).release();
-    expect(acquired).toBe(true);
-    await other.release();
+    const second = await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID());
+
+    expect(second).toMatchObject({ kind: "busy", build: { id: first.id, status: "building", leaseOwner: first.owner, heartbeatAt: expect.any(Date) } });
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, otherGroup, randomUUID()), "another group builds on its own").toMatchObject({ kind: "claimed" });
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, first.owner), "a retry of the same run adopts its row").toEqual({ kind: "claimed", lease: first, adopted: true });
+    await markBaseSnapshotFailed(pg.db, first, "install exited 1");
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID()), "a settled row frees the claim").toMatchObject({ kind: "claimed", adopted: false });
   });
 
-  test("reserving under the lock fails the building rows a dead holder left in that group, and only those", async () => {
+  test("a claim once the hash and group have a ready snapshot is settled and starts no build", async () => {
     const provisionHash = hash();
-    const otherGroup = SandboxGroupId.parse("sbg-dc2crkm7bikc7389905g");
-    const dead = await reserve(provisionHash);
-    await recordBuilderSandbox(pg.db, dead, sandbox);
-    const elsewhere = await lockBaseSnapshotBuilds(pg, provisionHash, otherGroup);
-    const { id: inOtherGroup } = await elsewhere.reserve();
-    await elsewhere.release();
-    const legacy = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
-    await pg.db.insert(baseSnapshots).values({ id: legacy, provisionHash });
+    const ready = await markBaseSnapshotReady(pg.db, await reserve(provisionHash), snapshot(0));
 
-    const lock = await lockBaseSnapshotBuilds(pg, provisionHash, sandbox.groupId);
-    const reserved = await lock.reserve();
-    await lock.release();
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID())).toEqual({ kind: "settled" });
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, otherGroup, randomUUID()), "another group has no ready snapshot").toMatchObject({ kind: "claimed" });
+    expect(await retireBaseSnapshot(pg.db, ready.id)).toBe(true);
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID()), "a retired snapshot frees the claim").toMatchObject({ kind: "claimed", adopted: false });
+  });
 
-    expect(reserved.abandoned.sort()).toEqual([dead, legacy].sort());
-    expect(await getBaseSnapshotBuild(pg.db, dead)).toMatchObject({ status: "failed", sandboxId: sandbox.id, error: expect.stringContaining("abandoned") });
-    expect(await getBaseSnapshotBuild(pg.db, legacy)).toMatchObject({ status: "failed" });
-    expect(await getBaseSnapshotBuild(pg.db, inOtherGroup)).toMatchObject({ status: "building" });
-    expect(await getBaseSnapshotBuild(pg.db, reserved.id)).toMatchObject({ status: "building", sandboxGroupId: sandbox.groupId, sandboxId: null });
+  test("a retry that adopts its own row refreshes the heartbeat, so a waiter cannot abandon it as stale", async () => {
+    const provisionHash = hash();
+    const lease = await reserve(provisionHash);
+    await ageHeartbeat(lease.id, STALE_MS + 1_000);
+
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, lease.owner)).toEqual({ kind: "claimed", lease, adopted: true });
+    expect(await abandonStaleBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, STALE_MS)).toBeNull();
+    expect(await heartbeatBaseSnapshotBuild(pg.db, lease)).toBe("held");
+  });
+
+  test("markReady after a lost heartbeat throws LeaseLost", async () => {
+    const provisionHash = hash();
+    const lease = await reserve(provisionHash);
+    expect(await heartbeatBaseSnapshotBuild(pg.db, lease)).toBe("held");
+    await ageHeartbeat(lease.id, STALE_MS + 1_000);
+    expect(await abandonStaleBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, STALE_MS)).toMatchObject({ id: lease.id, status: "failed" });
+
+    expect(await heartbeatBaseSnapshotBuild(pg.db, lease)).toBe("lost");
+    await expect(markBaseSnapshotReady(pg.db, lease, snapshot(8))).rejects.toBeInstanceOf(LeaseLost);
+    expect(await getBaseSnapshotBuild(pg.db, lease.id)).toMatchObject({ status: "failed", error: expect.stringContaining("abandoned stale") });
+    expect(await readyBaseSnapshot(pg.db, provisionHash, sandbox.groupId)).toBeNull();
+  });
+
+  test("a heartbeat keeps the lease fresh, and a lease held by another owner is not this one's", async () => {
+    const provisionHash = hash();
+    const lease = await reserve(provisionHash);
+    await ageHeartbeat(lease.id, STALE_MS + 1_000);
+    expect(await heartbeatBaseSnapshotBuild(pg.db, lease)).toBe("held");
+    expect(await abandonStaleBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, STALE_MS)).toBeNull();
+    const impostor = { id: lease.id, owner: randomUUID() };
+    expect(await heartbeatBaseSnapshotBuild(pg.db, impostor)).toBe("lost");
+    await expect(markBaseSnapshotReady(pg.db, impostor, snapshot(9))).rejects.toBeInstanceOf(LeaseLost);
+    expect(await getBaseSnapshotBuild(pg.db, lease.id)).toMatchObject({ status: "building", leaseOwner: lease.owner });
+  });
+
+  test("abandonStale fails a stale row and leaves a fresh one", async () => {
+    const provisionHash = hash();
+    const stale = await reserve(provisionHash);
+    const fresh = await reserve(provisionHash, otherGroup);
+    await ageHeartbeat(stale.id, STALE_MS + 1_000);
+    await ageHeartbeat(fresh.id, STALE_MS - 30_000);
+
+    expect(await abandonStaleBaseSnapshotBuild(pg.db, provisionHash, otherGroup, STALE_MS)).toBeNull();
+    const abandoned = await abandonStaleBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, STALE_MS);
+
+    expect(abandoned).toMatchObject({ id: stale.id, status: "failed", sandboxId: sandbox.id, error: expect.stringContaining("abandoned stale") });
+    expect(await getBaseSnapshotBuild(pg.db, fresh.id)).toMatchObject({ status: "building", leaseOwner: fresh.owner });
+    expect(await abandonStaleBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, STALE_MS), "nothing left to abandon").toBeNull();
+    expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID())).toMatchObject({ kind: "claimed" });
+  });
+
+  test("the table refuses a building row without a lease, and a second building row for one hash and group", async () => {
+    const provisionHash = hash();
+    const row = (n: number) => ({ id: BaseSnapshotBuildId.parse(`base_00000000-0000-0000-0000-00000000010${n}`), provisionHash, sandboxGroupId: sandbox.groupId });
+    await expect(pg.db.insert(baseSnapshots).values(row(1)).execute()).rejects.toMatchObject({ cause: { constraint: "base_snapshots_building_has_lease" } });
+    await pg.db.insert(baseSnapshots).values({ ...row(2), leaseOwner: "a", heartbeatAt: new Date() });
+    await expect(pg.db.insert(baseSnapshots).values({ ...row(3), leaseOwner: "b", heartbeatAt: new Date() }).execute()).rejects.toMatchObject({ cause: { constraint: "base_snapshots_one_building" } });
   });
 });

@@ -99,6 +99,13 @@
       "when": 1795698658333,
       "tag": "0013_board",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1795702013786,
+      "tag": "0014_base_snapshot_lease",
+      "breakpoints": true
     }
   ]
 }

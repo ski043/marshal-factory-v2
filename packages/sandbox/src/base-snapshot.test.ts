@@ -1,5 +1,6 @@
 import { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId } from "@factory/core";
 import { baseSnapshotStore, createDatabase, type Database, getBaseSnapshotBuild, schema } from "@factory/db";
+import { eq, sql } from "drizzle-orm";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, FAKE_DEFAULT_GROUP, FakeSandboxApi, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -7,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { BASE_SCRIPT_PATH, baseProvision, buildBaseSnapshot, BUILDER_EGRESS, provision } from "./base-snapshot";
+import { BASE_SCRIPT_PATH, baseProvision, BUILD_LEASE, buildBaseSnapshot, BUILDER_EGRESS, provision } from "./base-snapshot";
 import { ExecFailed, SandboxClient } from "./client";
 
 const VERSIONS = { node: "24.22.1", bun: "1.4.5", git: "2.39.5", claudeAgentAcp: "0.110.1", acpSdk: "2.9.1", runnerUid: 1000 };
@@ -36,7 +37,15 @@ describeDb("buildBaseSnapshot", () => {
   const setup = () => {
     const api = new FakeSandboxApi();
     api.onExec = (command) => (command === `bash ${BASE_SCRIPT_PATH} verify` ? { stdout: `base: ok\n${JSON.stringify(VERSIONS)}\n` } : {});
-    const deps = { sandboxes: new SandboxClient(api, { pollMs: 0 }), store: baseSnapshotStore(pg), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), provision: provision(`echo ${randomUUID()}\n`), log: () => {} };
+    const deps = {
+      sandboxes: new SandboxClient(api, { pollMs: 0 }),
+      store: baseSnapshotStore(pg),
+      groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP),
+      owner: `trn-${randomUUID()}`,
+      provision: provision(`echo ${randomUUID()}\n`),
+      log: () => {},
+      lease: { ...BUILD_LEASE, pollMs: 10 },
+    };
     return { api, deps };
   };
   const onlySandbox = (api: FakeSandboxApi) => {
@@ -101,27 +110,106 @@ describeDb("buildBaseSnapshot", () => {
     expect(sandbox.status).toBe("running");
   });
 
-  test("a retried build takes over the building row its crashed attempt left, fails it, terminates its builder, and builds", async () => {
-    const { api, deps } = setup();
-    const crashed = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
-    await pg.db.insert(schema.baseSnapshots).values({ id: crashed, provisionHash: deps.provision.hash, sandboxGroupId: deps.groupId });
-    const orphan = await deps.sandboxes.create({ name: crashed, groupId: deps.groupId, source: { kind: "base-image" }, networkPolicy: BUILDER_EGRESS });
+  const leftBuilding = async (deps: ReturnType<typeof setup>["deps"], owner: string, heartbeatAgeMs: number) => {
+    const id = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
+    await pg.db.insert(schema.baseSnapshots).values({
+      id,
+      provisionHash: deps.provision.hash,
+      sandboxGroupId: deps.groupId,
+      leaseOwner: owner,
+      heartbeatAt: sql`now() - make_interval(secs => ${heartbeatAgeMs / 1_000})`,
+    });
+    const orphan = await deps.sandboxes.create({ name: id, groupId: deps.groupId, source: { kind: "base-image" }, networkPolicy: BUILDER_EGRESS });
+    return { id, orphan };
+  };
 
-    const result = await buildBaseSnapshot(deps);
+  test("a build abandons a building row whose heartbeat went stale, terminates its builder, and builds", async () => {
+    const { api, deps } = setup();
+    const logged: string[] = [];
+    const dead = await leftBuilding(deps, "trn-dead", BUILD_LEASE.staleMs + 1_000);
+
+    const result = await buildBaseSnapshot({ ...deps, log: (msg) => logged.push(msg) });
 
     expect(result.outcome).toBe("built");
-    expect(await getBaseSnapshotBuild(pg.db, crashed)).toMatchObject({ status: "failed", error: expect.stringContaining("abandoned") });
-    expect(api.sandboxes.get(orphan.id)?.status).toBe("terminated");
+    expect(await getBaseSnapshotBuild(pg.db, dead.id)).toMatchObject({ status: "failed", error: expect.stringContaining("abandoned stale") });
+    expect(api.sandboxes.get(dead.orphan.id)?.status).toBe("terminated");
+    expect(logged.indexOf("abandoned stale")).toBeGreaterThanOrEqual(0);
+    expect(logged.indexOf("abandoned stale")).toBeLessThan(logged.indexOf("base snapshot build started"));
     expect((await deps.store.findReady(deps.provision.hash, deps.groupId))?.id).toBe(result.snapshot.id);
   });
 
-  test("two concurrent builds for one provision hash and group build once; the second waits and reuses the first", async () => {
+  test("a retry of the same run adopts the row its dead attempt left at once, terminates the old builder, and builds", async () => {
+    const { api, deps } = setup();
+    const dead = await leftBuilding(deps, deps.owner, 1_000);
+
+    const result = await buildBaseSnapshot(deps);
+
+    expect(result).toMatchObject({ outcome: "built", snapshot: { id: dead.id } });
+    expect(api.sandboxes.get(dead.orphan.id)?.status).toBe("terminated");
+    expect(api.calls.filter((call) => call === "create")).toHaveLength(2);
+  });
+
+  test("a build waits on a fresh lease another run holds and returns its snapshot once ready", async () => {
+    const { api, deps } = setup();
+    const held = await leftBuilding(deps, "trn-other", 0);
+    const waiting = buildBaseSnapshot(deps);
+    await Bun.sleep(50);
+    expect(await getBaseSnapshotBuild(pg.db, held.id), "a fresh lease is not abandoned").toMatchObject({ status: "building" });
+
+    const captured = await deps.sandboxes.snapshot(held.orphan.id, { name: "factory-base-other", ttlSeconds: 0 });
+    const ready = await deps.store.markReady({ id: held.id, owner: "trn-other" }, captured.id);
+
+    expect(await waiting).toEqual({ outcome: "existing", snapshot: ready });
+    expect(api.calls.filter((call) => call === "create")).toHaveLength(1);
+  });
+
+  test("a run that missed a build finishing between its ready lookup and its claim returns that snapshot instead of building again", async () => {
+    const { api, deps } = setup();
+    const first = await buildBaseSnapshot(deps);
+    const creates = api.calls.filter((call) => call === "create").length;
+    let lookups = 0;
+    const store = { ...deps.store, findReady: (...args: Parameters<typeof deps.store.findReady>) => (lookups++ === 0 ? Promise.resolve(null) : deps.store.findReady(...args)) };
+
+    const second = await buildBaseSnapshot({ ...deps, store, owner: "trn-late" });
+
+    expect(second).toEqual({ outcome: "existing", snapshot: first.snapshot });
+    expect(api.calls.filter((call) => call === "create")).toHaveLength(creates);
+  });
+
+  test("a lost lease aborts the build before the snapshot", async () => {
+    const { api, deps } = setup();
+    const logged: string[] = [];
+    const verify = api.onExec;
+    api.onExec = async (command, sandbox) => {
+      if (command.endsWith("install")) {
+        await Bun.sleep(30);
+        await pg.db
+          .update(schema.baseSnapshots)
+          .set({ status: "failed", error: "abandoned stale: test", finishedAt: sql`now()` })
+          .where(eq(schema.baseSnapshots.id, BaseSnapshotBuildId.parse(sandbox.name)));
+        await Bun.sleep(30);
+      }
+      return verify(command, sandbox);
+    };
+
+    const failure = await buildBaseSnapshot({ ...deps, lease: { ...deps.lease, heartbeatMs: 10 }, log: (msg) => logged.push(msg) }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain("lost its lease");
+    expect(api.snapshotList).toHaveLength(0);
+    expect(onlySandbox(api).status).toBe("terminated");
+    expect(onlySandbox(api).commands).not.toContain(`bash ${BASE_SCRIPT_PATH} verify`);
+    expect(logged.some((msg) => /^base_snapshot\.heartbeat hash=[0-9a-f]{64} at=\d{4}-\d\d-\d\dT[\d:.]+Z$/.test(msg))).toBe(true);
+  });
+
+  test("three concurrent runs for one provision hash and group build once; the others wait and reuse it", async () => {
     const { api, deps } = setup();
 
-    const results = await Promise.all([buildBaseSnapshot(deps), buildBaseSnapshot(deps)]);
+    const results = await Promise.all(["trn-a", "trn-b", "trn-c"].map((owner) => buildBaseSnapshot({ ...deps, owner })));
 
-    expect(results.map((result) => result.outcome).sort()).toEqual(["built", "existing"]);
-    expect(results[0]?.snapshot).toEqual(results[1]?.snapshot);
+    expect(results.map((result) => result.outcome).sort()).toEqual(["built", "existing", "existing"]);
+    expect(results[1]?.snapshot).toEqual(results[0]?.snapshot);
+    expect(results[2]?.snapshot).toEqual(results[0]?.snapshot);
     expect(api.calls.filter((call) => call === "create")).toHaveLength(1);
   });
 
