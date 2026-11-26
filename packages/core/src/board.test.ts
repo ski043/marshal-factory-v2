@@ -15,6 +15,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   pr: null,
   turn: null,
   prFailure: null,
+  question: null,
   ...over,
 });
 
@@ -41,6 +42,11 @@ describe("the board", () => {
     const done = { kind: "start", state: "done", outcome: "done", since } as const;
     expect(boardCard(row({ stage: "waiting", turn: done, prFailure: "not_installed" })).attention).toEqual({ kind: "pr_failed", reason: "not_installed" });
     expect(boardCard(row({ stage: "pr", turn: done, prFailure: "not_installed" })).attention).toBeNull();
+    expect(boardCard(row({ stage: "waiting", turn: done, prFailure: "no_changes", question: "No PR: the turn changed no files" })).attention, "an open question wins over its PR failure").toEqual({
+      kind: "question",
+      text: "No PR: the turn changed no files",
+    });
+    expect(boardCard(row({ stage: "queued", turn: done, question: "Which name?" })).attention, "a question shows only while the job waits").toBeNull();
     expect(boardCard(row({ stage: "waiting", turn: done })).attention).toBeNull();
   });
 

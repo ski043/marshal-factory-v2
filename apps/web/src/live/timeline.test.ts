@@ -1,10 +1,10 @@
-import { RepoFullName, TurnId } from "@factory/core";
+import { QuestionId, RepoFullName, TurnId } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { EMPTY_VIEW, foldFeed, jobCost, latestTurn, MESSAGE_TEXT_MAX, type OlderRows, retriablePrTurn, withOlder } from "./timeline";
+import { EMPTY_VIEW, foldFeed, jobCost, latestTurn, MESSAGE_TEXT_MAX, type OlderRows, openQuestion, retriablePrTurn, withOlder } from "./timeline";
 
 const TURN = TurnId.parse("turn_a");
 const FIXTURE = fileURLToPath(new URL("../../../../packages/testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
@@ -19,6 +19,33 @@ const claimed = () => [
   at({ type: "turn.requested", payload: { turn_id: TURN, n: 1, kind: "start", prompt: "Create hello.txt\nwith a greeting", model: null } }, "attempt"),
 ];
 const part = (id: string, n: number, text: string) => at({ type: "agent.message", payload: { message_id: id, part: n, role: "assistant", text } });
+
+describe("questions", () => {
+  const move = (from: "implementing" | "waiting", to: "waiting" | "queued", cause: "report" | "pr_result" | "resume") =>
+    at({ type: "job.stage_changed", payload: { from, to, cause, move_id: `${cause}:x`, at: new Date().toISOString() } }, "job");
+
+  test("an agent's waiting report opens its question until the job leaves waiting, and the answer is a row with the option's label", () => {
+    const start = claimed();
+    const report = at({ type: "stage.reported", payload: { stage: "waiting", summary: "two names fit", question: { text: "Which name?", options: ["max_items", "limit"] } } });
+    const asked = foldFeed(EMPTY_VIEW, [...start, report, move("implementing", "waiting", "report")]);
+    const id = QuestionId.parse(`q:${TURN}:${report.streamVersion}`);
+    expect(openQuestion(asked)).toEqual({ id, source: "agent", text: "Which name?", options: ["max_items", "limit"], turn: TURN });
+
+    const answered = foldFeed(asked, [
+      at({ type: "answer.recorded", payload: { question_id: id, option: 1, text: "keep it short", by: "owner", request_id: crypto.randomUUID() } }, "job"),
+    ]);
+    expect(answered.answers[id]).toEqual({ option: 1, text: "keep it short", by: "owner" });
+    expect(answered.items.at(-1)).toMatchObject({ kind: "answer", by: "owner", text: "limit: keep it short" });
+    expect(openQuestion(foldFeed(answered, [move("waiting", "queued", "resume")]))).toBeNull();
+  });
+
+  test("a PR failure a retry cannot fix is the factory's question, and one Retry PR can fix asks nothing", () => {
+    const failed = (reason: "no_changes" | "not_installed") => [...claimed(), at({ type: "pr.failed", payload: { turn_id: TURN, reason, detail: "d" } }, "attempt"), move("implementing", "waiting", "pr_result")];
+    const refused = foldFeed(EMPTY_VIEW, failed("no_changes"));
+    expect(openQuestion(refused)).toMatchObject({ id: `q:${TURN}:pr`, source: "factory", options: [], text: expect.stringContaining("Tell it what to change.") });
+    expect(openQuestion(foldFeed(EMPTY_VIEW, failed("not_installed")))).toBeNull();
+  });
+});
 
 describe("foldTimeline", () => {
   test("message parts m1#0 and m1#1 become one message; a replayed m1#1 with the same cursor is dropped", () => {

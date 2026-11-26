@@ -1,6 +1,7 @@
 import { agentQuestionId, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
 import { appendTurnLines, type Claimed, claimJob, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
+import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -187,9 +188,9 @@ describeDb("advanceJob against Postgres", () => {
     const lines = [
       { kind: "event", seq: 1, event: { type: "session.ready", payload: { harness: "claude", harness_version: "1", session_id: "ses-ask", resumed: false, mode: "m" } } },
       { kind: "event", seq: 2, event: { type: "stage.reported", payload: { stage: "waiting", summary: "two names fit", question: { text: "Which name?", options: ["max_items", "limit"] } } } },
-    ] as const;
+    ] satisfies ParsedLine[];
     await pg.db.transaction(async (tx) => {
-      const rows = await appendTurnLines(tx, { job: c.job, turn: c.turn }, [...lines]);
+      const rows = await appendTurnLines(tx, { job: c.job, turn: c.turn }, lines);
       await moveStage(tx, c.job, { stage: "waiting", at: rows.at(-1)!.createdAt, eventId: reportMoveId(c.turn, 2) });
     });
     await record(c.turn, [{ kind: "turn_ended", outcome: "done", lastSeq: 2, costUsd: null }]);

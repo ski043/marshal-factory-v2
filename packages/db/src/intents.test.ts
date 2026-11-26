@@ -1,4 +1,4 @@
-import { agentQuestionId, RepoFullName, reportMoveId, SandboxId, SnapshotId, type TurnId } from "@factory/core";
+import { agentQuestionId, type JobId, RepoFullName, reportMoveId, SandboxId, SnapshotId, type TurnId } from "@factory/core";
 import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -55,7 +55,7 @@ describeDb("recordIntent answers on Postgres", () => {
   }
 
   const answer = (option: number | null, text: string) => ({ kind: "answer" as const, option, text, by: "owner", requestId: randomUUID() });
-  const answers = async (job: string) => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "answer.recorded");
+  const answers = async (job: JobId) => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "answer.recorded");
 
   test("a second answer returns already_answered with the first text", async () => {
     const w = await waitingJob();

@@ -116,15 +116,32 @@ function Turn({ item }: { item: Of<"turn"> }) {
   const { mark } = item;
   switch (mark.phase) {
     case "requested":
+      if (item.n === 1) {
+        return (
+          <Row icon={CircleDashedIcon} at={item.at}>
+            <span className="text-muted-foreground">Turn {item.n} requested</span>
+          </Row>
+        );
+      }
       return (
-        <Row icon={CircleDashedIcon} at={item.at}>
-          <span className="text-muted-foreground">Turn {item.n} requested</span>
-        </Row>
+        <Collapsible defaultOpen>
+          <Row icon={CircleDashedIcon} at={item.at}>
+            <CollapsibleTrigger className="group/prompt flex w-full items-center gap-2 text-left outline-none">
+              <span className="text-muted-foreground">Turn {item.n} requested</span>
+              <ChevronRightIcon className="ml-auto size-3.5 shrink-0 text-muted-foreground transition-transform duration-150 ease-out group-data-[panel-open]/prompt:rotate-90" />
+            </CollapsibleTrigger>
+            <CollapsibleContent className="pt-2">
+              <Pre label="Prompt">{mark.prompt}</Pre>
+            </CollapsibleContent>
+          </Row>
+        </Collapsible>
       );
     case "started":
       return (
         <Row icon={PlayIcon} at={item.at}>
-          <span className="text-muted-foreground">Turn {item.n} started in the sandbox</span>
+          <span className="text-muted-foreground">
+            Turn {item.n} started in sandbox <span className="font-mono text-xs">{mark.sandboxId}</span>
+          </span>
         </Row>
       );
     case "resumed":
@@ -255,6 +272,15 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
             {PR_FAILURE_TEXT[item.reason]}. {item.detail}
           </span>
           <span className="text-muted-foreground">{PR_FAILURE_HINTS[item.reason]}</span>
+        </Row>
+      );
+    case "answer":
+      return (
+        <Row icon={MessageSquareIcon} tone="success" at={item.at}>
+          <span>
+            <span className="text-muted-foreground">{item.by} answered: </span>
+            <span className="whitespace-pre-wrap">{item.text}</span>
+          </span>
         </Row>
       );
     case "notice":

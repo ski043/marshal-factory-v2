@@ -34,4 +34,13 @@ describe("composeTurnPrompt", () => {
     expect(prompt).toContain(`${"x".repeat(ORIGIN_TASK_MAX - 2)}…`);
     expect(prompt).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
   });
+
+  test("an answer prompt quotes the question, the options, the chosen option and the note, then the origin block", () => {
+    const question = { source: "agent", text: "Which name?", options: ["max_items", "limit"] } as const;
+    const prompt = composeTurnPrompt({ kind: "answer", question, answer: { option: 0, text: "and update the docs" }, job });
+    expect(prompt).toStartWith("Your question:\n> Which name?\nOptions you offered: 1. max_items  2. limit\nAnswer: option 1 (max_items), with this note:\n> and update the docs\n\n");
+    expect(prompt).toContain("factory/d-abc");
+    expect(prompt).toEndWith("report waiting with one more concrete question.");
+    expect(composeTurnPrompt({ kind: "answer", question, answer: { option: null, text: "neither, use cap" }, job })).toContain("Answer:\n> neither, use cap");
+  });
 });

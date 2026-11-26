@@ -10,10 +10,10 @@ import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { cn } from "@/lib/utils";
 import { formatUsd, outcomeText, STATE_TEXT } from "../../../../live/format";
-import { jobCost, type JobView, latestTurn, type TurnSummary } from "../../../../live/timeline";
+import { jobCost, type JobView, latestTurn, openQuestion, type TurnSummary } from "../../../../live/timeline";
 import type { FeedStatus } from "../../../../live/use-event-source";
 import { useJobFeed } from "../../../../live/use-job-feed";
-import { PrControls } from "./controls";
+import { PrControls, QuestionCard } from "./controls";
 import { TimelineRow } from "./timeline-row";
 
 const STATUS_TEXT: Record<FeedStatus, string> = { connecting: "Connecting", live: "Live", reconnecting: "Reconnecting", signed_out: "Signed out" };
@@ -39,8 +39,9 @@ function Connection({ status }: { status: FeedStatus }) {
   );
 }
 
-function Header({ view, status }: { view: JobView; status: FeedStatus }) {
+function Header({ job, view, status }: { job: string; view: JobView; status: FeedStatus }) {
   const turn = latestTurn(view);
+  const question = openQuestion(view);
   const cost = jobCost(view);
   return (
     <header className="flex flex-col gap-4">
@@ -65,7 +66,7 @@ function Header({ view, status }: { view: JobView; status: FeedStatus }) {
         </span>
       </div>
       {view.prompt && view.prompt !== view.title ? <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm whitespace-pre-wrap text-muted-foreground">{view.prompt}</p> : null}
-      <PrControls view={view} />
+      {question ? <QuestionCard key={question.id} job={job} question={question} answered={view.answers[question.id]} /> : <PrControls view={view} />}
     </header>
   );
 }
@@ -103,7 +104,7 @@ export function JobLive({ job, initial }: { job: string; initial: JobView }) {
 
   return (
     <div className="flex flex-col gap-8">
-      <Header view={view} status={status} />
+      <Header job={job} view={view} status={status} />
       {view.hasOlder ? <ShowEarlier loadOlder={loadOlder} /> : null}
       <ol className="flex flex-col" aria-label="Timeline" data-events={view.events}>
         {view.items.map((item) => (

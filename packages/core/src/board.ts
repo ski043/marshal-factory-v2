@@ -18,11 +18,13 @@ export interface BoardRow {
   pr: { number: number; url: string } | null;
   turn: { kind: TurnKind; state: TurnState; outcome: TurnOutcome | null; since: Date } | null;
   prFailure: string | null;
+  /** jobs.question's text; shown only while the job is waiting. */
+  question: string | null;
 }
 
-export type Attention = { kind: "failed"; outcome: TurnOutcome } | { kind: "pr_failed"; reason: string } | { kind: "slot" };
+export type Attention = { kind: "failed"; outcome: TurnOutcome } | { kind: "question"; text: string } | { kind: "pr_failed"; reason: string } | { kind: "slot" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
 }
@@ -31,12 +33,13 @@ export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure"> {
 export function attentionOf(row: BoardRow): Attention | null {
   const outcome = row.turn?.outcome;
   if (row.stage === "failed" && outcome && OUTCOMES[outcome].state !== "done") return { kind: "failed", outcome };
+  if (row.stage === "waiting" && row.question) return { kind: "question", text: row.question };
   if (row.stage === "waiting" && row.prFailure) return { kind: "pr_failed", reason: row.prFailure };
   if (row.stage === "queued" && !row.turn) return { kind: "slot" };
   return null;
 }
 
-export function boardCard({ turn, prFailure, ...row }: BoardRow): BoardCard {
+export function boardCard({ turn, prFailure, question, ...row }: BoardRow): BoardCard {
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
-  return { ...row, live, attention: attentionOf({ ...row, turn, prFailure }) };
+  return { ...row, live, attention: attentionOf({ ...row, turn, prFailure, question }) };
 }

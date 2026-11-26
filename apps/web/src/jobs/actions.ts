@@ -1,7 +1,9 @@
 "use server";
 
-import { maxRunningJobs, TurnId } from "@factory/core";
+import { ANSWER_TEXT_MAX, type Answer, JobId, maxRunningJobs, QuestionId, TurnId } from "@factory/core";
+import { submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
+import { z } from "zod";
 import { jobPath } from "./paths";
 import { retryPr as retry } from "./retry-pr";
 import { NewJobForm, startJob } from "./start-job";
@@ -30,5 +32,53 @@ export async function retryPr(_previous: ActionState, form: FormData): Promise<A
   } catch (error) {
     log("retryPr failed", { turn: turn.data, error: error instanceof Error ? error.message : String(error) });
     return { error: "Retry PR could not reach Render or the database. Try again in a minute." };
+  }
+}
+
+export type AnswerState =
+  | { kind: "idle" }
+  | { kind: "recorded" }
+  | { kind: "already_answered"; answer: Omit<Answer, "questionId"> }
+  | { kind: "closed" }
+  | { kind: "error"; message: string };
+
+const AnswerForm = z.strictObject({
+  job: JobId,
+  question: QuestionId,
+  option: z.coerce.number().int().min(0).max(2).nullable(),
+  text: z.string().max(ANSWER_TEXT_MAX, `Keep the answer under ${ANSWER_TEXT_MAX} characters.`),
+  requestId: z.uuid(),
+});
+
+export async function answerQuestion(_previous: AnswerState, form: FormData): Promise<AnswerState> {
+  const owner = await requireOwner();
+  const input = AnswerForm.safeParse({
+    job: form.get("job"),
+    question: form.get("question"),
+    option: form.get("option") || null,
+    text: String(form.get("text") ?? ""),
+    requestId: form.get("requestId"),
+  });
+  if (!input.success) return { kind: "error", message: input.error.issues[0]?.message ?? "The answer is incomplete." };
+  const { job, question, option, requestId } = input.data;
+  const text = input.data.text.trim();
+  if (option === null && !text) return { kind: "error", message: "Pick an option or write an answer." };
+  try {
+    const result = await submitIntent(db().db, tasks, job, { kind: "answer", questionId: question, option, text, by: owner.githubLogin, requestId });
+    if (result.ok) return { kind: "recorded" };
+    switch (result.refusal) {
+      case "already_answered": {
+        const { questionId: _, ...answer } = result.answer;
+        return { kind: "already_answered", answer };
+      }
+      case "question_closed":
+        return { kind: "closed" };
+      case "job_unknown":
+      case "not_allowed":
+        return { kind: "error", message: "This job has no open question." };
+    }
+  } catch (error) {
+    log("answerQuestion failed", { job, question, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The answer could not reach the database. Try again in a minute." };
   }
 }
