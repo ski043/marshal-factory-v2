@@ -1,14 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
-import { JOB_LIMITS, type JobProgress, type JobStep, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
+import type { RunStatus } from "./dispatch";
+import { freshRunMemory, JOB_LIMITS, type JobProgress, type JobStep, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
 
 const sandboxId = SandboxId.parse("sbx-job");
 const turnId = TurnId.parse("turn_1");
 const stageAt = new Date("2026-11-26T10:00:00Z");
-const fresh: RunMemory = { triedRetries: new Set() };
+const fresh: RunMemory = freshRunMemory();
 
 function turn(over: Partial<TurnView> = {}): TurnView {
-  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, pr: "none", prDispatchSeq: null, ...over };
+  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, lastFactAt: stageAt, pr: "none", prDispatchSeq: null, ...over };
 }
 
 type Over = { job?: Partial<JobProgress["job"]>; attempt?: Partial<JobProgress["attempt"]>; intents?: JobProgress["intents"]; capacity?: JobProgress["capacity"] };
@@ -51,7 +52,23 @@ describe("nextJobStep", () => {
     const pending = turn({ id: TurnId.parse("turn_2"), n: 2, state: "pending", dispatch: null });
     expect(nextJobStep(progress({ attempt: { turns: [turn(), pending] } }), fresh, after(1_000))).toEqual({ kind: "dispatch_turn", turn: pending.id });
     const dispatched = { ...pending, dispatch: { generation: 1, runId: "trn-2" } };
-    expect(nextJobStep(progress({ attempt: { turns: [turn(), dispatched] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "turn" });
+    expect(nextJobStep(progress({ attempt: { turns: [turn(), dispatched] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: after(JOB_LIMITS.silentTurnMs), on: "turn" });
+  });
+
+  test("a dead run is revived, and generation 5's loss fails the turn failed_lost", () => {
+    const running = (generation: number) => progress({ attempt: { turns: [turn({ state: "running", dispatch: { generation, runId: `trn-${generation}` } })] } });
+    const read = (generation: number, status: RunStatus): RunMemory => ({ ...fresh, runs: new Map([[`trn-${generation}`, status]]) });
+    const silent = after(JOB_LIMITS.silentTurnMs);
+
+    expect(nextJobStep(running(1), fresh, after(60_000)), "a turn that spoke a minute ago is left alone until it has been silent 2 min").toEqual({ kind: "wait", until: silent, on: "turn" });
+    expect(nextJobStep(running(1), fresh, silent)).toEqual({ kind: "check_run", runId: "trn-1" });
+    expect(nextJobStep(running(1), read(1, "running"), silent), "a live but silent run is not nudged").toEqual({ kind: "wait", until: after(2 * JOB_LIMITS.silentTurnMs), on: "turn" });
+    for (const status of ["canceled", "failed", "succeeded"] as const) {
+      expect(nextJobStep(running(1), read(1, status), silent)).toEqual({ kind: "revive_turn", turn: turnId });
+    }
+    expect(nextJobStep(running(4), read(4, "canceled"), silent)).toEqual({ kind: "revive_turn", turn: turnId });
+    expect(nextJobStep(running(JOB_LIMITS.turnGenerations), read(JOB_LIMITS.turnGenerations, "canceled"), silent)).toEqual({ kind: "end_lost_turn", turn: turnId });
+    expect(nextJobStep(running(2), read(1, "canceled"), silent), "a read of an earlier generation's run says nothing about this one").toEqual({ kind: "check_run", runId: "trn-2" });
   });
 
   test("a retry_pr intent gives revive_pr", () => {
@@ -64,7 +81,7 @@ describe("nextJobStep", () => {
     const settled: JobStep = { kind: "wait", until: null, on: "settled" };
     expect(nextJobStep(progress({ attempt: { turns: [turn({ pr: "dispatched", prDispatchSeq: 51 })] }, intents: retries }), fresh, after(1_000))).toEqual(settled);
     expect(nextJobStep(progress({ attempt: { turns: [turn({ pr: "opened", prDispatchSeq: 40 })] }, intents: retries }), fresh, after(1_000))).toEqual(settled);
-    expect(nextJobStep(progress({ attempt: { turns: [turn({ pr: "failed", prDispatchSeq: 40 })] }, intents: retries }), { triedRetries: new Set(["r1"]) }, after(1_000))).toEqual(settled);
+    expect(nextJobStep(progress({ attempt: { turns: [turn({ pr: "failed", prDispatchSeq: 40 })] }, intents: retries }), { ...fresh, triedRetries: new Set(["r1"]) }, after(1_000))).toEqual(settled);
   });
 
   test("a terminal job dispatches no turn and retries no PR, and a retry for an earlier turn is skipped", () => {
@@ -87,7 +104,7 @@ describe("nextJobStep", () => {
     expect(nextJobStep(progress({ ...queued, capacity: { otherLiveJobs: 3, max: 3 } }), fresh, after(1_000))).toEqual({ kind: "wait", until: after(1_000 + JOB_LIMITS.slotPollMs), on: "slot" });
     expect(nextJobStep(progress({ job: { stage: "queued", stageCause: null }, attempt: { turns: [turn({ state: "running" })] } }), fresh, after(1_000)), "a queued job with a turn is not waiting for a slot").toEqual({
       kind: "wait",
-      until: null,
+      until: after(JOB_LIMITS.silentTurnMs),
       on: "turn",
     });
   });

@@ -1,5 +1,5 @@
 import { JOB_LIMITS, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { type Claimed, claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { type Claimed, claimJob, createDatabase, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -11,7 +11,7 @@ import type { JobDeps } from "./deps";
 
 const sandboxId = SandboxId.parse("sbx-reactor1");
 
-function fakeRender(): TaskStarter & { starts: { task: TaskName; key: string }[] } {
+function fakeRender(status: (runId: string) => RunStatus = () => "failed"): TaskStarter & { starts: { task: TaskName; key: string }[] } {
   const runs = new Map<string, string>();
   const starts: { task: TaskName; key: string }[] = [];
   return {
@@ -22,7 +22,7 @@ function fakeRender(): TaskStarter & { starts: { task: TaskName; key: string }[]
       if (!runs.has(key)) runs.set(key, `trn-${runs.size + 1}`);
       return { runId: runs.get(key)! };
     },
-    status: async (): Promise<RunStatus> => "failed",
+    status: async (runId) => status(runId),
   };
 }
 
@@ -40,7 +40,7 @@ describeDb("advanceJob against Postgres", () => {
 
   function deps(tasks = fakeRender()) {
     const terminated: SandboxId[] = [];
-    const d: JobDeps = { db: pg.db, tasks, maxRunning: NO_LIMIT, sandboxes: { terminate: async (id) => void terminated.push(id) }, crash: noJobCrash, clock: () => new Date(), log: () => {} };
+    const d: JobDeps = { db: pg.db, tasks, maxRunning: NO_LIMIT, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, crash: noJobCrash, clock: () => new Date(), log: () => {} };
     return { deps: d, tasks, terminated };
   }
 
@@ -121,5 +121,26 @@ describeDb("advanceJob against Postgres", () => {
     const [turn] = await pg.db.select({ id: schema.turns.id, n: schema.turns.n, prompt: schema.turns.prompt }).from(schema.turns).where(eq(schema.turns.job, queued.job));
     expect(turn).toMatchObject({ n: 1, prompt: "Wait for a slot" });
     expect(tasks.starts.map((s) => s.key)).toEqual([`runTurn:${turn?.id}:1`]);
+  });
+
+  test("a cancelled run is revived as the next generation once its turn is 2 min silent, and generation 5's loss fails the job turn_failed", async () => {
+    const c = await claim();
+    const cancelled = new Set(["trn-1"]);
+    const { deps: d, tasks } = deps(fakeRender((runId) => (cancelled.has(runId) ? "canceled" : "running")));
+    await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    const later = { ...d, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) };
+
+    expect(await advanceJob(d, { job: c.job }), "a turn that just spoke is left alone").toMatchObject({ waiting: "turn", steps: 0 });
+    expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "turn" });
+    expect(tasks.starts.map((s) => s.key)).toEqual([`runTurn:${c.turn}:1`, `runTurn:${c.turn}:2`]);
+
+    for (const generation of [3, 4, 5]) cancelled.add((await dispatchTurn(pg.db, tasks, c.turn, { generation })).runId);
+    expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "kept_sandbox" });
+    expect(tasks.starts.map((s) => s.key).filter((k) => k.startsWith("runTurn:")), "no generation 6").toHaveLength(5);
+    expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["failed_lost"]);
+    const [job] = await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
+    expect(job?.stage).toBe("failed");
+    expect((await jobFacts(c, "job.stage_changed")).map((e) => (e.payload as { cause: string }).cause)).toContain("turn_failed");
   });
 });

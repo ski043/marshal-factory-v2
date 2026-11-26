@@ -11,15 +11,15 @@ import {
   turnRequested,
   turnStarted,
 } from "@factory/events";
-import { eq } from "drizzle-orm";
+import { desc, eq } from "drizzle-orm";
 import { sandboxNameOf } from "./jobs";
 import { type PrState, prStateOf } from "./pr";
 import type { Db } from "./pool";
 import { readStream } from "./read";
 import { otherLiveJobs } from "./requests";
-import { jobs, jobWakes } from "./schema";
+import { events, jobs, jobWakes } from "./schema";
 import { insertEvents, VersionConflict } from "./store";
-import { attemptStream, jobStream } from "./streams";
+import { attemptStream, jobStream, turnStream } from "./streams";
 import { wakeJob } from "./wakes";
 
 const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opened: "opened" } as const satisfies Record<PrState, TurnView["pr"]>;
@@ -69,16 +69,16 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
           }
           case turnRequested.type: {
             const { turn_id, n } = turnRequested.payload.parse(fact.payload);
-            turns.set(turn_id, { id: turn_id, n, state: "pending", dispatch: null, pr: "none", prDispatchSeq: null });
+            turns.set(turn_id, { id: turn_id, n, state: "pending", dispatch: null, lastFactAt: fact.createdAt, pr: "none", prDispatchSeq: null });
             break;
           }
           case turnDispatched.type: {
             const { turn_id, generation, run_id } = turnDispatched.payload.parse(fact.payload);
-            if (generation > (turns.get(turn_id)?.dispatch?.generation ?? 0)) update(turn_id, { dispatch: { generation, runId: run_id } });
+            if (generation > (turns.get(turn_id)?.dispatch?.generation ?? 0)) update(turn_id, { dispatch: { generation, runId: run_id }, lastFactAt: fact.createdAt });
             break;
           }
           case turnStarted.type:
-            update(turnStarted.payload.parse(fact.payload).turn_id, { state: "running" });
+            update(turnStarted.payload.parse(fact.payload).turn_id, { state: "running", lastFactAt: fact.createdAt });
             break;
           case turnEnded.type: {
             const { turn_id, outcome } = turnEnded.payload.parse(fact.payload);
@@ -92,11 +92,16 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
       }
 
       const views = [...turns.values()].map((t) => ({ ...t, pr: PR_VIEW[prStateOf(facts, t.id)] }));
+      const live = views.find((t) => t.state === "pending" || t.state === "running") ?? null;
+      if (live) {
+        const [head] = await tx.select({ at: events.createdAt }).from(events).where(eq(events.stream, turnStream(live.id))).orderBy(desc(events.streamVersion)).limit(1);
+        if (head && head.at > live.lastFactAt) live.lastFactAt = head.at;
+      }
       return {
         job: { id: job, task: row.task ?? row.title, stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
         wake: { version: wake?.version ?? 0 },
         attempt: { n: attempt, version: attemptVersion, sandbox, released, turns: views },
-        live: views.find((t) => t.state === "pending" || t.state === "running") ?? null,
+        live,
         intents: { prRetries },
         capacity: { otherLiveJobs: await otherLiveJobs(tx, job), max: maxRunning },
       };

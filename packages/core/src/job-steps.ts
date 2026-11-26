@@ -1,14 +1,17 @@
 import type { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
 import type { Stage, StoredCause } from "./stages";
+import type { RunStatus } from "./dispatch";
 import type { SandboxSlot, TurnCause, TurnKind, TurnState } from "./turns";
 
-export const JOB_LIMITS = { keptSandboxMs: 3 * 24 * 3_600_000, slotPollMs: 30_000 } as const;
+export const JOB_LIMITS = { keptSandboxMs: 3 * 24 * 3_600_000, slotPollMs: 30_000, silentTurnMs: 2 * 60_000, turnGenerations: 5 } as const;
 
 export interface TurnView {
   id: TurnId;
   n: number;
   state: TurnState;
   dispatch: { generation: number; runId: string } | null;
+  /** DB time of the turn's latest fact on its own stream or the attempt stream. */
+  lastFactAt: Date;
   pr: "none" | "dispatched" | "opened" | "failed";
   prDispatchSeq: number | null;
 }
@@ -30,13 +33,20 @@ export interface JobProgress {
 
 export interface RunMemory {
   triedRetries: ReadonlySet<string>;
+  /** Run statuses read in this advanceJob run, by run id. */
+  runs: ReadonlyMap<string, RunStatus>;
 }
+
+export const freshRunMemory = (): RunMemory => ({ triedRetries: new Set(), runs: new Map() });
 
 export type WaitReason = "turn" | "slot" | "kept_sandbox" | "settled";
 
 export type JobStep =
   | { kind: "request_turn"; kindOf: TurnKind; cause: TurnCause; prompt: string }
   | { kind: "dispatch_turn"; turn: TurnId }
+  | { kind: "check_run"; runId: string }
+  | { kind: "revive_turn"; turn: TurnId }
+  | { kind: "end_lost_turn"; turn: TurnId }
   | { kind: "revive_pr"; turn: TurnId; requestId: string }
   | { kind: "release"; sandboxId: SandboxId }
   | { kind: "wait"; until: Date | null; on: WaitReason };
@@ -60,9 +70,19 @@ export function decideRelease(p: JobProgress, now: Date): JobStep | null {
 
 const isTerminal = (p: JobProgress) => p.job.stage === "failed" || p.job.stage === "merged";
 
-export function decideTurnHealth(p: JobProgress): JobStep | null {
-  if (isTerminal(p)) return null;
-  return p.live?.state === "pending" && !p.live.dispatch ? { kind: "dispatch_turn", turn: p.live.id } : null;
+const RUN_IS_OVER: Readonly<Record<RunStatus, boolean>> = { pending: false, running: false, unknown: false, succeeded: true, failed: true, canceled: true };
+
+/** Liveness, not progress: a live but silent run is left to its 3 h deadline, and only a run that is over gets a new generation. */
+export function decideTurnHealth(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const live = p.live;
+  if (isTerminal(p) || !live) return null;
+  if (!live.dispatch) return live.state === "pending" ? { kind: "dispatch_turn", turn: live.id } : null;
+  const silentAt = new Date(live.lastFactAt.getTime() + JOB_LIMITS.silentTurnMs);
+  if (now < silentAt) return wait(silentAt, "turn");
+  const run = reads.runs.get(live.dispatch.runId);
+  if (run === undefined) return { kind: "check_run", runId: live.dispatch.runId };
+  if (!RUN_IS_OVER[run]) return wait(new Date(now.getTime() + JOB_LIMITS.silentTurnMs), "turn");
+  return live.dispatch.generation < JOB_LIMITS.turnGenerations ? { kind: "revive_turn", turn: live.id } : { kind: "end_lost_turn", turn: live.id };
 }
 
 export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null {
@@ -84,7 +104,7 @@ export function decideStart(p: JobProgress, now: Date): JobStep | null {
 
 export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobStep {
   const waits: Wait[] = [];
-  for (const step of [decideRelease(p, now), decideTurnHealth(p), decidePrRetry(p, reads), decideStart(p, now)]) {
+  for (const step of [decideRelease(p, now), decideTurnHealth(p, reads, now), decidePrRetry(p, reads), decideStart(p, now)]) {
     if (!step) continue;
     if (step.kind !== "wait") return step;
     waits.push(step);

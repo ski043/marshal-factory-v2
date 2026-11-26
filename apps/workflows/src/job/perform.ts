@@ -1,5 +1,5 @@
 import type { JobProgress, JobStep, RunMemory } from "@factory/core";
-import { dispatchTurn, recordJobFact, requestTurn, revivePr } from "@factory/db";
+import { dispatchTurn, endTurnUnlessDecided, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import type { JobDeps } from "./deps";
 
 type ActiveStep = Exclude<JobStep, { kind: "wait" }>;
@@ -18,6 +18,20 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       await deps.crash("after-dispatch");
       return reads;
     }
+    case "check_run": {
+      const status = await deps.tasks.status(step.runId);
+      deps.log("reactor read a silent turn's run", { job: p.job.id, runId: step.runId, status });
+      return { ...reads, runs: new Map([...reads.runs, [step.runId, status]]) };
+    }
+    case "revive_turn": {
+      const revived = await reviveTurn(deps.db, deps.tasks, step.turn);
+      deps.log("reactor revived a turn", { job: p.job.id, turn: step.turn, revived });
+      return reads;
+    }
+    case "end_lost_turn":
+      await endTurnUnlessDecided(deps.db, step.turn, "failed_lost", { settleMs: deps.llmSettleMs });
+      deps.log("reactor failed a turn whose last generation was lost", { job: p.job.id, turn: step.turn });
+      return reads;
     case "revive_pr": {
       const revived = await revivePr(deps.db, deps.tasks, step.turn);
       deps.log("reactor retried the PR", { job: p.job.id, turn: step.turn, request: step.requestId, revived });

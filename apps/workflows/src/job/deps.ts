@@ -7,6 +7,8 @@ export interface JobDeps {
   db: Db;
   tasks: TaskStarter;
   maxRunning: number;
+  /** How long ending a turn waits for its open model calls to settle. */
+  llmSettleMs: number;
   sandboxes: Pick<SandboxClient, "terminate">;
   crash: JobCrashHook;
   clock: () => Date;

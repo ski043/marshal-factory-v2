@@ -33,6 +33,7 @@ import { sandboxNameOf } from "./jobs";
 import type { Db, Queryable } from "./pool";
 import { EVENT_COLUMNS, readStream } from "./read";
 import { events, jobs, turns } from "./schema";
+import { closeLlmAccess } from "./llm";
 import { moveStage } from "./stage";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
@@ -202,4 +203,12 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
     if (error instanceof VersionConflict && error.stream === stream) return "conflict";
     throw error;
   }
+}
+
+/** Ends a turn nothing else ended yet, at its ingested head, closing its model access first. */
+export async function endTurnUnlessDecided(db: Db, turn: TurnId, outcome: TurnOutcome, { settleMs }: { settleMs: number }): Promise<void> {
+  const fresh = await loadTurnProgress(db, turn);
+  if (fresh.turn.life.phase === "ended" || fresh.turn.finished) return;
+  const costUsd = fresh.turn.life.phase === "pending" ? null : await closeLlmAccess(db, turn, { settleMs });
+  await recordTurnFact(db, fresh, { kind: "turn_ended", outcome, lastSeq: fresh.turn.ingestedSeq, costUsd });
 }

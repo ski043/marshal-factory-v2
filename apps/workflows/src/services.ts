@@ -131,6 +131,7 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
       db: database.db,
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
       maxRunning: maxRunningJobs(env),
+      llmSettleMs: LLM_SETTLE_MS,
       sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
       crash,
       clock: () => new Date(),
