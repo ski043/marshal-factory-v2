@@ -22,7 +22,6 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string }
 );
 
-/** The turn's latest PR fact: a run started, or the result a run recorded. */
 export type TurnPr = { phase: "dispatched"; generation: number } | { phase: "failed"; reason: StoredPrFailure } | { phase: "opened" };
 
 export interface TurnSummary {
@@ -70,7 +69,6 @@ const cursorOf = (wire: string): JobCursor => parseCursor(wire) ?? JOB_START;
 
 export const latestTurn = (view: JobView): TurnSummary | null => view.turns.at(-1) ?? null;
 
-/** The turn Retry PR may revive: the latest turn ended done, and its last openPr run recorded a reason a retry can fix. */
 export function retriablePrTurn(view: JobView): TurnId | null {
   const turn = latestTurn(view);
   return turn?.outcome === "done" && turn.pr?.phase === "failed" && isRetriablePrFailure(turn.pr.reason) ? turn.id : null;

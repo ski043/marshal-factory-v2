@@ -22,7 +22,6 @@ function RetryPr({ turn }: { turn: string }) {
   );
 }
 
-/** What the owner can do about the latest turn's PR: the failure's hint, and Retry PR when a retry can fix it. */
 export function PrControls({ view }: { view: JobView }) {
   const pr = latestTurn(view)?.pr;
   if (pr?.phase === "dispatched" && pr.generation > 1) {

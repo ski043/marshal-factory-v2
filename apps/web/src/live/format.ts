@@ -34,7 +34,6 @@ export const PR_FAILURE_TEXT: Record<StoredPrFailure, string> = {
   no_changes: "No PR: the turn changed no files",
 };
 
-/** The owner's next step for each reason. A reason Retry PR can fix says so; the others name what has to change first. */
 export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
   no_github_app: "Create the GitHub App on the setup page, then retry the PR.",
   not_installed: "Install the GitHub App on this repo, then retry the PR.",

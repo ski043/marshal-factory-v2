@@ -23,7 +23,6 @@ interface Raw extends Record<string, unknown> {
   pr_failure: string | null;
 }
 
-/** Every job, newest stage move first: its cost summed over all its turns, the latest turn of its current attempt, and that turn's PR failure while it is the turn's latest PR fact. */
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
     select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.attempt, j.pr_number, j.pr_url,

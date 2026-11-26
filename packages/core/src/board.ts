@@ -17,11 +17,9 @@ export interface BoardRow {
   costUsd: number | null;
   pr: { number: number; url: string } | null;
   turn: { kind: TurnKind; state: TurnState; outcome: TurnOutcome | null; since: Date } | null;
-  /** The latest turn's PR failure reason, a `StoredPrFailure` from @factory/events, while no later openPr run started or opened the PR. */
   prFailure: string | null;
 }
 
-/** Later PRs add their kinds. */
 export type Attention = { kind: "failed"; outcome: TurnOutcome } | { kind: "pr_failed"; reason: string };
 
 export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure"> {

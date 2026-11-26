@@ -98,7 +98,6 @@ export interface TurnProgress {
     sessionCostUsd: number | null;
     prRequestSeq: number | null;
     prSettled: boolean;
-    /** The stage of the turn's last stage.reported line. */
     lastReport: Stage | null;
   };
 }

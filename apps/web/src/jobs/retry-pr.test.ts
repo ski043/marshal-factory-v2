@@ -58,7 +58,7 @@ describeDb("Retry PR", () => {
   test.each<PrFailure>(["github_files", "secret_in_changes", "truncated", "scratch_workspace", "no_changes"])("retryPr refuses a non-retriable reason: %s", async (reason) => {
     const claimed = await failedPr(reason);
     const tasks = renderLike();
-    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, claimed.turn)).toStartWith("A retry cannot fix this.");
+    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, claimed.turn)).toMatchObject({ kind: "refused", reason: expect.stringMatching(/^A retry cannot fix this\./) });
     expect(tasks.keys).toEqual([]);
     expect(await dispatches(claimed.job)).toEqual([1]);
   });
@@ -66,7 +66,7 @@ describeDb("Retry PR", () => {
   test("retryPr refuses a turn whose openPr run has recorded no result", async () => {
     const claimed = await failedPr(null);
     const tasks = renderLike();
-    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, claimed.turn)).toBe("This turn has no failed PR to retry.");
+    expect(await retryPr({ db: pg.db, tasks: async () => tasks }, claimed.turn)).toEqual({ kind: "refused", reason: "This turn has no failed PR to retry." });
     expect(tasks.keys).toEqual([]);
   });
 
@@ -74,8 +74,8 @@ describeDb("Retry PR", () => {
     const claimed = await failedPr("not_installed");
     const tasks = renderLike();
     const deps = { db: pg.db, tasks: async () => tasks };
-    expect(await Promise.all([retryPr(deps, claimed.turn), retryPr(deps, claimed.turn)])).toEqual([null, null]);
-    expect(await retryPr(deps, claimed.turn), "a press while the run is alive").toBeNull();
+    expect(await Promise.all([retryPr(deps, claimed.turn), retryPr(deps, claimed.turn)])).toEqual([{ kind: "retrying" }, { kind: "retrying" }]);
+    expect(await retryPr(deps, claimed.turn), "a press while the run is alive").toEqual({ kind: "retrying" });
     expect(new Set(tasks.keys)).toEqual(new Set([`openPr:${claimed.turn}:2`]));
     expect(await dispatches(claimed.job)).toEqual([1, 2]);
   });

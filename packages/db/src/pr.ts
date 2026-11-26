@@ -98,7 +98,6 @@ async function requestAt(db: Db, turn: TurnId, seq: number) {
 
 export type PrRecorded = { kind: "opened" } | { kind: "failed"; reason: StoredPrFailure };
 
-/** The result the turn's latest openPr run recorded, or null when no run recorded one. */
 export async function latestPrResult(db: Db, turn: TurnId): Promise<PrRecorded | null> {
   const { job, attempt } = await turnHome(db, turn);
   let latest: PrRecorded | null = null;
@@ -128,8 +127,7 @@ export async function recordPrHead(db: Db, h: PrHandoff, headSha: string): Promi
   }
 }
 
-/** `run` is the openPr run that settled, so each Retry PR run records its own failure; null when no run started. */
-export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult, run: string | null): Promise<void> {
+export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult, settlingRun: string | null): Promise<void> {
   const stream = attemptStream(h.job, h.attempt);
   const turn_id = h.turn;
   const settled = result.kind === "empty" ? { kind: "failed" as const, reason: "no_changes" as const, detail: `the turn changed no files against ${h.base.sha.slice(0, 12)}` } : result;
@@ -140,7 +138,7 @@ export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult, run
           type: prFailed,
           source: "workflows",
           payload: { turn_id, reason: settled.reason, detail: clip(settled.detail, TITLE_MAX) },
-          idempotencyKey: run === null ? `pr-failed:${turn_id}:${settled.reason}` : `pr-failed:${turn_id}:${run}:${settled.reason}`,
+          idempotencyKey: settlingRun === null ? `pr-failed:${turn_id}:${settled.reason}` : `pr-failed:${turn_id}:${settlingRun}:${settled.reason}`,
         };
   const stage: Stage = result.kind === "opened" ? "pr" : "waiting";
   for (let tries = 1; ; tries++) {

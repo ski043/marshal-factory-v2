@@ -93,7 +93,6 @@ export const prDispatched = defineEvent(
 
 export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed", "no_changes"] as const;
 export type PrFailure = (typeof PR_FAILURES)[number];
-/** Whether Retry PR can fix the reason: the cause sits outside the change set, in the App setup, GitHub or the network. */
 export const PR_FAILURE_RETRIABLE = {
   no_github_app: true,
   not_installed: true,

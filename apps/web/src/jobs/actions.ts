@@ -43,5 +43,6 @@ export async function retryPr(_previous: ActionState, form: FormData): Promise<A
   await requireOwner();
   const turn = TurnId.safeParse(form.get("turn"));
   if (!turn.success) return { error: "No turn to retry." };
-  return { error: await retry({ db: db().db, tasks }, turn.data) };
+  const result = await retry({ db: db().db, tasks }, turn.data);
+  return { error: result.kind === "refused" ? result.reason : null };
 }
