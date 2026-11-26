@@ -219,11 +219,12 @@ class Step {
         const stop = StopReason.safeParse(prompt.data?.stopReason);
         const tokens = addTokens(this.state.earlierPromptTokens, prompt.success ? tokensOf(prompt.data) : NO_TOKENS);
         if (!stop.success || !ACP_STOPS.has(stop.data)) return this.finish("error", null, tokens, `unknown stop reason ${JSON.stringify(prompt.data?.stopReason ?? null)}`);
-        if (phase.kind === "cancelling" && phase.after.kind === "prompt" && (stop.data === "cancelled" || stop.data === "end_turn")) {
+        const after = phase.kind === "cancelling" ? phase.after : this.state.earlySteers.length > 0 ? { kind: "prompt" as const, steers: this.takeEarlySteers() } : null;
+        if (after?.kind === "prompt") {
           this.state = { ...this.state, earlierPromptTokens: tokens };
-          return this.steerPrompt(phase.sessionId, phase.after.steers);
+          return this.steerPrompt(phase.sessionId, after.steers);
         }
-        if (phase.kind === "cancelling" && stop.data === "cancelled") return this.finish("stopped", stoppedBy(phase.after), tokens, null);
+        if (after) return this.finish("stopped", after.controlId, tokens, null);
         return this.finish(stop.data, null, tokens, null);
       }
     }

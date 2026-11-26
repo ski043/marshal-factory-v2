@@ -436,11 +436,29 @@ describe("driverStep steer and interrupt", () => {
     expect(outcomeOf({ stop: finished.payload.stop, stoppedBy: finished.payload.stopped_by })).toBe("interrupted");
   });
 
-  test("a prompt that ends on its own while a steer's cancel is in flight still gets the steer", () => {
+  test.each(["end_turn", "max_tokens", "max_turn_requests", "refusal"])("a prompt that ends %s while a steer's cancel is in flight still gets the steer", (stopReason) => {
     const h = new Harness().prompting();
-    h.feed(steer(1), { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    h.feed(steer(1), { kind: "acp.response", request: 3, result: { stopReason } });
     expect(sources(h)).toEqual(["turn", "steer"]);
     expect(h.events.some((e) => e.type === "driver.finished")).toBe(false);
+  });
+
+  test.each([
+    ["interrupt", interrupt, interruptId],
+    ["stop", stopControl, stopId],
+  ] as const)("a prompt that ends end_turn after an accepted %s still ends stopped by it, so no PR follows", (_name, control, id) => {
+    const h = new Harness().prompting();
+    h.feed(control(), { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: id } });
+  });
+
+  test("a first prompt that ends before the tick sent the early steers still gets them", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1));
+    h.feed({ kind: "acp.response", request: 0, result: {} }, { kind: "acp.response", request: 1, result: { sessionId: "s1" } }, { kind: "acp.response", request: 2, result: {} });
+    h.feed({ kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    expect(sources(h)).toEqual(["turn", "steer"]);
+    expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ text: "steer 1" }] } });
   });
 
   test("driver.finished counts the tokens of every prompt in the turn", () => {
