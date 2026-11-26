@@ -92,9 +92,9 @@ describe("nextJobStep", () => {
     expect(nextJobStep(running(1), fresh, silent)).toEqual({ kind: "check_run", runId: "trn-1" });
     expect(nextJobStep(running(1), read(1, "running"), silent), "a live but silent run is not nudged").toEqual({ kind: "wait", until: after(2 * JOB_LIMITS.silentTurnMs), on: "turn" });
     for (const status of ["canceled", "failed", "succeeded"] as const) {
-      expect(nextJobStep(running(1), read(1, status), silent)).toEqual({ kind: "revive_turn", turn: turnId });
+      expect(nextJobStep(running(1), read(1, status), silent)).toEqual({ kind: "revive_turn", turn: turnId, runId: "trn-1" });
     }
-    expect(nextJobStep(running(4), read(4, "canceled"), silent)).toEqual({ kind: "revive_turn", turn: turnId });
+    expect(nextJobStep(running(4), read(4, "canceled"), silent)).toEqual({ kind: "revive_turn", turn: turnId, runId: "trn-4" });
     expect(nextJobStep(running(JOB_LIMITS.turnGenerations), read(JOB_LIMITS.turnGenerations, "canceled"), silent)).toEqual({ kind: "end_lost_turn", turn: turnId });
     expect(nextJobStep(running(2), read(1, "canceled"), silent), "a read of an earlier generation's run says nothing about this one").toEqual({ kind: "check_run", runId: "trn-2" });
   });

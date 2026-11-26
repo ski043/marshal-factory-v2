@@ -53,7 +53,7 @@ export type JobStep =
   | { kind: "request_turn"; kindOf: TurnKind; cause: TurnCause; prompt: string; move: TurnMove | null }
   | { kind: "dispatch_turn"; turn: TurnId }
   | { kind: "check_run"; runId: string }
-  | { kind: "revive_turn"; turn: TurnId }
+  | { kind: "revive_turn"; turn: TurnId; runId: string }
   | { kind: "end_lost_turn"; turn: TurnId }
   | { kind: "dispatch_pr"; turn: TurnId }
   | { kind: "revive_pr"; turn: TurnId; requestId: string }
@@ -91,7 +91,7 @@ export function decideTurnHealth(p: JobProgress, reads: RunMemory, now: Date): J
   if (run === undefined) return { kind: "check_run", runId: live.dispatch.runId };
   if (!RUN_IS_OVER[run]) return wait(new Date(now.getTime() + JOB_LIMITS.silentTurnMs), "turn");
   const revive = !isTerminal(p) && live.dispatch.generation < JOB_LIMITS.turnGenerations;
-  return revive ? { kind: "revive_turn", turn: live.id } : { kind: "end_lost_turn", turn: live.id };
+  return revive ? { kind: "revive_turn", turn: live.id, runId: live.dispatch.runId } : { kind: "end_lost_turn", turn: live.id };
 }
 
 export function decidePrDispatch(p: JobProgress, reads: RunMemory): JobStep | null {
