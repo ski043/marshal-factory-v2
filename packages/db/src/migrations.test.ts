@@ -11,6 +11,7 @@ import journal from "../drizzle/meta/_journal.json";
 import { migrate } from "./migrate";
 import { migrationCount } from "./migrations";
 import { createDatabase, type Database } from "./pool";
+import { QuestionRow } from "./question";
 import { ownerBinding } from "./schema";
 
 describeDb("migrations", () => {
@@ -89,6 +90,46 @@ describeDb("migrations one deploy at a time", () => {
 
       const { rows } = await client.query("select status, error from base_snapshots order by id");
       expect(rows).toEqual([1, 2, 3].map(() => ({ status: "failed", error: expect.stringContaining("abandoned at migration 0014") })));
+    } finally {
+      await client.end();
+      rmSync(staged, { recursive: true, force: true });
+      await database.drop();
+    }
+  });
+
+  test("0016 backfills the agent question of a job already waiting on its report", async () => {
+    const database = await freshDatabase({});
+    const source = fileURLToPath(new URL("../drizzle", import.meta.url));
+    const staged = mkdtempSync(join(tmpdir(), "factory-migrations-"));
+    mkdirSync(join(staged, "meta"));
+    const stage = (entries: typeof journal.entries) => {
+      for (const entry of entries) copyFileSync(join(source, `${entry.tag}.sql`), join(staged, `${entry.tag}.sql`));
+      writeFileSync(join(staged, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
+    };
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      stage(journal.entries.slice(0, journal.entries.findIndex((entry) => entry.tag === "0016_jobs_question")));
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+      const turn = `turn_${"e".repeat(24)}`;
+      const report = { stage: "waiting", summary: "two fit", question: { text: "Which name?", options: ["a", "b"] } };
+      await client.query(
+        `insert into jobs (id, source, key, title, repo, stage, stage_at, stage_event_id, attempt) values
+           ('dashboard:w', 'dashboard', 'd-w', 'Rename', 'acme/web', 'waiting', now(), $1, 1),
+           ('dashboard:p', 'dashboard', 'd-p', 'Explain', 'acme/web', 'waiting', now(), $2, 1)`,
+        [`report:${turn}:2`, `pr_result:waiting:${turn}`],
+      );
+      await client.query(`insert into events (stream, stream_version, job, type, version, source, payload) values ($1, 2, 'dashboard:w', 'stage.reported', 1, 'driver', $2)`, [`turn:${turn}`, report]);
+
+      stage(journal.entries);
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+
+      const { rows } = await client.query("select id, question from jobs order by id");
+      expect(rows).toEqual([
+        { id: "dashboard:p", question: null },
+        { id: "dashboard:w", question: { id: `q:${turn}:2`, source: "agent", text: "Which name?", options: ["a", "b"], turn, asked_at: expect.stringMatching(/Z$/) } },
+      ]);
+      expect(QuestionRow.safeParse(rows[1].question).success, "the backfilled row parses as jobs.question").toBe(true);
     } finally {
       await client.end();
       rmSync(staged, { recursive: true, force: true });

@@ -1,5 +1,5 @@
 import { agentQuestionId, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, jobsWaitingForSlot, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -226,5 +226,6 @@ describeDb("advanceJob against Postgres", () => {
     expect(await advanceJob({ ...d, maxRunning: max }, { job: w.job })).toMatchObject({ waiting: "slot" });
     expect(await turnsOf(w.job)).toHaveLength(1);
     expect(tasks.starts.filter((s) => s.key.startsWith("runTurn:"))).toEqual([]);
+    expect(await jobsWaitingForSlot(pg.db, Number.MAX_SAFE_INTEGER), "a freed slot kicks the answered job, not only queued ones").toContain(w.job);
   });
 });

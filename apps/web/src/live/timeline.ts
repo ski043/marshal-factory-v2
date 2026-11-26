@@ -9,6 +9,7 @@ import {
   OUTCOMES,
   parseCursor,
   type Question,
+  reportMoveId,
   type QuestionId,
   type Stage,
   type StoredCause,
@@ -66,6 +67,8 @@ export interface JobView {
   prompt: string | null;
   stage: Stage;
   question: OpenQuestion | null;
+  /** The last waiting report, which becomes the question when its own move lands (the projection's rule). */
+  reported: { moveId: string; question: OpenQuestion } | null;
   answers: Partial<Record<QuestionId, GivenAnswer>>;
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
@@ -77,7 +80,7 @@ export interface JobView {
   unloadedUpdates: FeedEvent[];
 }
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, answers: {}, turns: [], pr: null, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, reported: null, answers: {}, turns: [], pr: null, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const TIMELINE_WINDOW = 200;
 export const MESSAGE_TEXT_MAX = 64_000;
@@ -186,6 +189,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "job.stage_changed":
       view.stage = event.payload.to;
       if (event.payload.to !== "waiting") view.question = null;
+      else if (view.reported?.moveId === event.payload.move_id) view.question = view.reported.question;
       if (event.payload.cause === "report") return;
       return add({ key, at, kind: "stage", from: event.payload.from, to: event.payload.to, cause: event.payload.cause });
     case "job.stage_refused":
@@ -268,7 +272,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       if (!turn) return;
       if (event.payload.stage === "waiting") {
         const { text, options } = event.payload.question;
-        view.question = { id: agentQuestionId(turn, feed.streamVersion), source: "agent", text, options, turn };
+        view.reported = { moveId: reportMoveId(turn, feed.streamVersion), question: { id: agentQuestionId(turn, feed.streamVersion), source: "agent", text, options, turn } };
       }
       return add({ key, at, kind: "report", turn, report: event.payload });
     case "pr.requested":

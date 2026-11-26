@@ -21,13 +21,15 @@ const claimed = () => [
 const part = (id: string, n: number, text: string) => at({ type: "agent.message", payload: { message_id: id, part: n, role: "assistant", text } });
 
 describe("questions", () => {
-  const move = (from: "implementing" | "waiting", to: "waiting" | "queued", cause: "report" | "pr_result" | "resume") =>
-    at({ type: "job.stage_changed", payload: { from, to, cause, move_id: `${cause}:x`, at: new Date().toISOString() } }, "job");
+  const move = (from: "triage" | "implementing" | "waiting", to: "implementing" | "waiting" | "queued", cause: "report" | "pr_result" | "resume", moveId = `${cause}:x`) =>
+    at({ type: "job.stage_changed", payload: { from, to, cause, move_id: moveId, at: new Date().toISOString() } }, "job");
 
   test("an agent's waiting report opens its question until the job leaves waiting, and the answer is a row with the option's label", () => {
     const start = claimed();
+    const working = at({ type: "stage.reported", payload: { stage: "implementing", summary: "renaming" } });
     const report = at({ type: "stage.reported", payload: { stage: "waiting", summary: "two names fit", question: { text: "Which name?", options: ["max_items", "limit"] } } });
-    const asked = foldFeed(EMPTY_VIEW, [...start, report, move("implementing", "waiting", "report")]);
+    const batch = [working, report, move("triage", "implementing", "report", `report:${TURN}:${working.streamVersion}`), move("implementing", "waiting", "report", `report:${TURN}:${report.streamVersion}`)];
+    const asked = foldFeed(EMPTY_VIEW, [...start, ...batch]);
     const id = QuestionId.parse(`q:${TURN}:${report.streamVersion}`);
     expect(openQuestion(asked)).toEqual({ id, source: "agent", text: "Which name?", options: ["max_items", "limit"], turn: TURN });
 
