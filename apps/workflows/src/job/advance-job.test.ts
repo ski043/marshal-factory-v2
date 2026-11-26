@@ -144,6 +144,21 @@ describeDb("advanceJob against Postgres", () => {
     expect((await jobFacts(c, "job.stage_changed")).map((e) => (e.payload as { cause: string }).cause)).toContain("turn_failed");
   });
 
+  test("a run that reads over and then alive to the revival waits another silent window instead of reviving again", async () => {
+    const c = await claim();
+    let reads = 0;
+    const { deps: d, tasks } = deps(fakeRender(() => (reads++ === 0 ? "canceled" : "running")));
+    await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    const now = new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000);
+
+    expect(await advanceJob({ ...d, clock: () => now }, { job: c.job })).toMatchObject({ waiting: "turn", steps: 2 });
+    expect(reads, "one check_run, one read inside the revival").toBe(2);
+    expect(tasks.starts.map((s) => s.key)).toEqual([`runTurn:${c.turn}:1`]);
+    const [wake] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(wake?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.silentTurnMs);
+  });
+
   test("generation 5's loss after its driver finished ends the turn with the driver's outcome", async () => {
     const c = await claim();
     const { deps: d, tasks } = deps(fakeRender(() => "canceled"));

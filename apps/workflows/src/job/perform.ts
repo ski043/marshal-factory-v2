@@ -26,7 +26,7 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
     case "revive_turn": {
       const revived = await reviveTurn(deps.db, deps.tasks, step.turn);
       deps.log("reactor revived a turn", { job: p.job.id, turn: step.turn, revived });
-      return reads;
+      return revived === "alive" ? { ...reads, runs: new Map([...reads.runs, [step.runId, "unknown"]]) } : reads;
     }
     case "end_lost_turn":
       await endLostTurn(deps.db, step.turn, { settleMs: deps.llmSettleMs });
