@@ -1,5 +1,5 @@
 import { type JobId, RepoFullName, SandboxId, SnapshotId, type TurnId } from "@factory/core";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -27,7 +27,7 @@ describeDb("job_wakes on Postgres", () => {
   });
 
   async function runningTurn(): Promise<{ job: JobId; turn: TurnId }> {
-    const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wake me", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
+    const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wake me", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-wake" },
       { kind: "sandbox_attached", name: "fx-wake", sandboxId, snapshotId: SnapshotId.parse("snp-wake1") },
@@ -43,21 +43,22 @@ describeDb("job_wakes on Postgres", () => {
 
   test("scheduleWake returns moved when a turn_ended on the attempt stream woke the job after the load", async () => {
     const { job, turn } = await runningTurn();
-    const loaded = await loadJobProgress(pg.db, job);
+    const loaded = await loadJobProgress(pg.db, job, NO_LIMIT);
     expect(loaded.live?.state).toBe("running");
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, turn), { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null });
-    expect((await loadJobProgress(pg.db, job)).job.version, "a done turn moves no stage, so the job stream did not move").toBe(loaded.job.version);
+    expect((await loadJobProgress(pg.db, job, NO_LIMIT)).job.version, "a done turn moves no stage, so the job stream did not move").toBe(loaded.job.version);
 
     expect(await scheduleWake(pg.db, loaded, null)).toBe("moved");
     expect((await wakeRow(job))?.wakeAt, "the turn's wake is still due").not.toBeNull();
 
-    expect(await scheduleWake(pg.db, await loadJobProgress(pg.db, job), null)).toBe("settled");
+    expect(await scheduleWake(pg.db, await loadJobProgress(pg.db, job, NO_LIMIT), null)).toBe("settled");
     expect((await wakeRow(job))?.wakeAt).toBeNull();
   });
 
   test("scheduleWake creates the row on a job no fact has woken yet, and a second exit on the same load moves", async () => {
     const { job } = await runningTurn();
-    const loaded = await loadJobProgress(pg.db, job);
+    await pg.db.delete(jobWakes).where(eq(jobWakes.job, job));
+    const loaded = await loadJobProgress(pg.db, job, NO_LIMIT);
     expect(loaded.wake.version).toBe(0);
     const at = new Date("2026-11-29T10:00:00Z");
     expect(await scheduleWake(pg.db, loaded, at)).toBe("settled");

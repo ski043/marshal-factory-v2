@@ -1,6 +1,6 @@
 import { AttemptNumber, RepoFullName, TurnId } from "@factory/core";
 import { prDispatched, prFailed } from "@factory/events";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -26,7 +26,7 @@ describeDb("the board read", () => {
     await database?.drop();
   });
 
-  const claim = (task: string) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: RepoFullName.parse("acme/web"), claimedBy: "test" });
+  const claim = (task: string) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: RepoFullName.parse("acme/web"), claimedBy: "test" }, NO_LIMIT).then(started);
 
   test("listBoard sums coalesce(cost_usd, session_cost_usd), one row per job", async () => {
     const a = await claim("Sort the list");

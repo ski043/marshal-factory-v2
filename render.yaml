@@ -61,6 +61,8 @@ services:
         sync: false
       - key: FACTORY_PUBLIC_URL
         sync: false
+      - key: FACTORY_MAX_RUNNING_JOBS
+        sync: false
       - fromGroup: factory-shared
 
 envVarGroups:

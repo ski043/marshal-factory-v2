@@ -13,6 +13,7 @@ import {
   sandboxReleased,
   sandboxReserved,
   turnEnded,
+  turnRequested,
   turnStarted,
   workspacePrepared,
 } from "@factory/events";
@@ -72,6 +73,7 @@ const OWNERS: ReadonlyMap<string, string> = new Map([
   [prPushing.type, "recordPrHead"],
   [prRetryRequested.type, "recordIntent"],
   [sandboxReleased.type, "recordJobFact"],
+  [turnRequested.type, "requestTurn"],
 ]);
 
 /**
@@ -90,6 +92,7 @@ export async function append(tx: Tx, stream: string, batch: readonly NewEvent[],
   return insertEvents(tx, stream, batch, opts);
 }
 
+/** append without the one-writer check: for the owners in OWNERS, and for tests that plant a fact no owner would write. */
 export async function insertEvents(tx: Tx, stream: string, batch: readonly NewEvent[], { expectedVersion }: AppendOptions = {}): Promise<Appended[]> {
   const key = parseStream(stream);
   const streamJob = jobOfStream(key);

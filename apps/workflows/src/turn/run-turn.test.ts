@@ -1,10 +1,10 @@
 import { BaseSnapshotBuildId, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { admitLlmCall, append, attemptStream, type Claimed, claimJob, createDatabase, type Database, llmTurnToken, loadPrHandoff, loadTurnProgress, readyBaseSnapshot, recordPrResult, readStream, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
+import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recordPrResult, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
 import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox";
-import { describeDb, FAKE_ACP_AGENT, freshDatabase, GitHttpRepo, LocalSandboxApi, type TestDatabase } from "@factory/testing";
+import { describeDb, FAKE_ACP_AGENT, freshDatabase, GitHttpRepo, LocalSandboxApi, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -77,7 +77,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   });
 
   interface Scenario {
-    claimed: Claimed;
+    claimed: Started<Claimed>;
     deps: TurnDeps & { tasks: ReturnType<typeof fakeTasks> };
     marker: string;
   }
@@ -90,6 +90,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       groupId: GROUP,
       provisionHash: baseProvision().hash,
       tasks: fakeTasks(),
+      maxRunning: NO_LIMIT,
       networkPolicy: { type: "allow-all" },
       sandboxEnv: {
         FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `echo $$ >> '${marker}'; FAKE_ACP_DELAY_MS=${agentDelayMs} exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
@@ -106,7 +107,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       log: () => {},
       ...over,
     } satisfies TurnDeps;
-    return claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "test" }).then((claimed) => ({
+    return claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "test" }, NO_LIMIT).then(started).then((claimed) => ({
       claimed,
       deps: deps as Scenario["deps"],
       marker,
@@ -124,7 +125,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     throw new Error(`turn ${turn} did not finish in 20 runs`);
   }
 
-  async function eventsWithoutMessageParts(c: Claimed): Promise<string[]> {
+  async function eventsWithoutMessageParts(c: Started<Claimed>): Promise<string[]> {
     const rows = await pg.db
       .select({ stream: schema.events.stream, version: schema.events.streamVersion, type: schema.events.type })
       .from(schema.events)
@@ -137,7 +138,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     ];
   }
 
-  async function settleScratchPr(c: Claimed) {
+  async function settleScratchPr(c: Started<Claimed>) {
     const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
     const [dispatched] = (await readStream(pg.db, `attempt:${c.job}#${c.attempt}`)).filter((e) => e.type === "pr.dispatched");
     await recordPrResult(pg.db, handoff, { kind: "failed", reason: "scratch_workspace", detail: "the base exists only in the sandbox" }, (dispatched?.payload as { run_id: string }).run_id);
@@ -194,7 +195,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       expect(first?.sessionId).toBeString();
       const p = await loadTurnProgress(pg.db, s.claimed.turn);
       const followUp = { kind: "steer", cause: { kind: "follow_up", after: s.claimed.turn }, prompt: "what was the word?", model: null, resume: "previous" } as const;
-      const requested = await pg.db.transaction((tx) => requestTurn(tx, { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } }, followUp));
+      const requested = await pg.db.transaction((tx) => requestTurn(tx, { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } }, followUp, NO_LIMIT));
       if (requested.kind !== "requested") throw new Error(`expected requested, got ${requested.kind}`);
       const inputFile = turnPaths(`${api.root}/factory`, requested.turn).input;
       const overwriteAttemptSession = (id: string) => pg.db.update(schema.attempts).set({ sessionId: id }).where(eq(schema.attempts.job, s.claimed.job));
@@ -222,7 +223,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       expect((await runTurn(s.deps, s.claimed.turn, run("trn-f1"))).outcome).toBe("done");
       await settleScratchPr(s.claimed);
       const input = { turn: s.claimed.turn, prompt: "what was the word?" };
-      const [first, second] = await Promise.all([smokeFollowUp(pg.db, s.deps.tasks, input), smokeFollowUp(pg.db, s.deps.tasks, input)]);
+      const [first, second] = await Promise.all([smokeFollowUp(pg.db, s.deps.tasks, input, NO_LIMIT), smokeFollowUp(pg.db, s.deps.tasks, input, NO_LIMIT)]);
       const requested = [first, second].find((r) => r.kind === "requested");
       if (!requested || requested.kind !== "requested") throw new Error("expected one requested follow-up");
       expect([first, second].find((r) => r !== requested)).toMatchObject({ kind: "already", turn: requested.turn });
@@ -247,9 +248,9 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       await settleScratchPr(s.claimed);
       const p = await loadTurnProgress(pg.db, s.claimed.turn);
       const request = { kind: "steer", cause: { kind: "follow_up", after: s.claimed.turn }, prompt: "what was the word?", model: null, resume: "previous" } as const;
-      const stranded = await pg.db.transaction((tx) => requestTurn(tx, { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } }, request));
+      const stranded = await pg.db.transaction((tx) => requestTurn(tx, { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } }, request, NO_LIMIT));
       if (stranded.kind !== "requested") throw new Error(`expected requested, got ${stranded.kind}`);
-      expect(await smokeFollowUp(pg.db, s.deps.tasks, { turn: s.claimed.turn, prompt: "what was the word?" })).toMatchObject({ kind: "already", turn: stranded.turn, runId: expect.any(String) });
+      expect(await smokeFollowUp(pg.db, s.deps.tasks, { turn: s.claimed.turn, prompt: "what was the word?" }, NO_LIMIT)).toMatchObject({ kind: "already", turn: stranded.turn, runId: expect.any(String) });
       expect(s.deps.tasks.starts.filter((st) => st.task === "runTurn")).toEqual([{ task: "runTurn", key: `runTurn:${stranded.turn}:1` }]);
     },
     TIMEOUT,
@@ -640,11 +641,30 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const job = s.claimed.job;
       const turn = turnIdOf(job, s.claimed.attempt, 2);
       await pg.db.transaction((tx) =>
-        append(tx, `attempt:${job}#1`, [{ type: turnRequested, source: "test", payload: { turn_id: turn, n: 2, kind: "start", prompt: "x".repeat(16_000), model: null }, idempotencyKey: `turn-requested:${turn}` }]),
+        insertEvents(tx, `attempt:${job}#1`, [{ type: turnRequested, source: "test", payload: { turn_id: turn, n: 2, kind: "start", prompt: "x".repeat(16_000), model: null }, idempotencyKey: `turn-requested:${turn}` }]),
       );
       expect(await runTurn(s.deps, turn, run("trn-long"))).toEqual({ turnId: turn, outcome: "failed_start" });
       expect(await liveSandboxes(s), "the reactor, not runTurn, releases a failed turn's sandbox").toHaveLength(1);
       expect(s.deps.tasks.starts).toEqual([{ task: "advanceJob", key: `advanceJob:${job}:turn:${turn}` }]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a turn that ends kicks the reactor of the oldest job waiting for a slot, keyed by the turn that freed it",
+    async () => {
+      const s = await scenario();
+      const draft = { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "test" } as const;
+      const queued = await claimJob(pg.db, draft, await otherLiveJobs(pg.db, null));
+      expect(queued.turn).toBeNull();
+      const max = await otherLiveJobs(pg.db, null);
+      const result = await runTurn({ ...s.deps, maxRunning: max }, s.claimed.turn, run("trn-slot"));
+      expect(result.outcome).toBe("done");
+      expect(s.deps.tasks.starts.filter((start) => start.task === "advanceJob")).toEqual([
+        { task: "advanceJob", key: `advanceJob:${s.claimed.job}:turn:${s.claimed.turn}` },
+        { task: "advanceJob", key: `advanceJob:${queued.job}:slot:${s.claimed.turn}` },
+      ]);
+      expect((await claimJob(pg.db, draft, NO_LIMIT)).turn, "the queued job takes its slot, so later tests see no waiting job").not.toBeNull();
     },
     TIMEOUT,
   );

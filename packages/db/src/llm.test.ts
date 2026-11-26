@@ -1,5 +1,5 @@
 import { HARD_DEADLINE_GRACE_MS, NO_LLM_USAGE, RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -58,7 +58,7 @@ describeDb("the LLM call ledger on Postgres", () => {
   });
 
   const sandboxId = SandboxId.parse("sbx-llm1");
-  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
+  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
   const record = async (turn: TurnId, fact: TurnFact) => recordTurnFact(pg.db, await loadTurnProgress(pg.db, turn), fact);
   async function runningTurn(): Promise<TurnId> {
     const { turn } = await claim();

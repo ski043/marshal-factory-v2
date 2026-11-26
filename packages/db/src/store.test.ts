@@ -1,6 +1,6 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), tests/db-postgres.test.ts@21ce196
 import { AttemptNumber, JOB_START, JobId, jobId } from "@factory/core";
-import { attemptStarted, defineEvent, deliveryRecorded, jobClaimed, jobStageChanged, sessionReady, turnEnded } from "@factory/events";
+import { attemptStarted, defineEvent, deliveryRecorded, jobClaimed, jobStageChanged, sessionReady, turnEnded, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -181,6 +181,11 @@ describeDb("event log on Postgres", () => {
     const moved = { type: jobStageChanged, source: "test", payload: { from: "queued", to: "triage", cause: "report", move_id: "m", at: new Date().toISOString() } };
     await expect(pg.db.transaction((tx) => append(tx, attemptStream(job, AttemptNumber.parse(1)), [ended]))).rejects.toThrow(/written only by recordTurnFact/);
     await expect(pg.db.transaction((tx) => append(tx, jobStream(job), [moved]))).rejects.toThrow(/written only by moveStage/);
+  });
+
+  test("append refuses turn.requested", async () => {
+    const requested = { type: turnRequested, source: "test", payload: { turn_id: "turn_x", n: 1, kind: "start", prompt: "Say hi", model: null } };
+    await expect(pg.db.transaction((tx) => append(tx, attemptStream(newJob(), AttemptNumber.parse(1)), [requested]))).rejects.toThrow(/written only by requestTurn/);
   });
 
   test("refuses an event on the wrong kind of stream", async () => {

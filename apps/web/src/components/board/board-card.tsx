@@ -5,6 +5,7 @@ import { GitPullRequestIcon } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { Spinner } from "@/components/ui/spinner";
+import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { jobPath } from "../../jobs/paths";
 import { StoredPrFailure } from "@factory/events";
 import { formatElapsed, formatUsd, outcomeText, PR_FAILURE_HINTS } from "../../live/format";
@@ -18,6 +19,7 @@ function Attention({ card }: { card: Card }) {
   const attention = card.attention;
   if (!attention) return null;
   if (attention.kind === "failed") return <p className="line-clamp-2 text-xs text-destructive">{outcomeText(attention.outcome, card.repo)}</p>;
+  if (attention.kind === "slot") return <WaitingForSlot />;
   const reason = StoredPrFailure.safeParse(attention.reason);
   return <p className="line-clamp-2 text-xs text-warning">{reason.success ? PR_FAILURE_HINTS[reason.data] : "The PR could not be opened."}</p>;
 }

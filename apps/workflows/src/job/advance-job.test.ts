@@ -1,7 +1,7 @@
 import { JOB_LIMITS, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { type Claimed, claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { type Claimed, claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -40,11 +40,11 @@ describeDb("advanceJob against Postgres", () => {
 
   function deps(tasks = fakeRender()) {
     const terminated: SandboxId[] = [];
-    const d: JobDeps = { db: pg.db, tasks, sandboxes: { terminate: async (id) => void terminated.push(id) }, crash: noJobCrash, clock: () => new Date(), log: () => {} };
+    const d: JobDeps = { db: pg.db, tasks, maxRunning: NO_LIMIT, sandboxes: { terminate: async (id) => void terminated.push(id) }, crash: noJobCrash, clock: () => new Date(), log: () => {} };
     return { deps: d, tasks, terminated };
   }
 
-  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
+  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
 
   async function record(turn: TurnId, facts: TurnFact[]) {
     for (const fact of facts) expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, turn), fact)).toBe("recorded");
@@ -57,8 +57,8 @@ describeDb("advanceJob against Postgres", () => {
     { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000) },
   ];
 
-  const jobFacts = async (c: Claimed, type: string) => (await readStream(pg.db, `job:${c.job}`)).filter((e) => e.type === type);
-  const attemptFacts = async (c: Claimed, type: string) => (await readStream(pg.db, `attempt:${c.job}#1`)).filter((e) => e.type === type);
+  const jobFacts = async (c: Started<Claimed>, type: string) => (await readStream(pg.db, `job:${c.job}`)).filter((e) => e.type === type);
+  const attemptFacts = async (c: Started<Claimed>, type: string) => (await readStream(pg.db, `attempt:${c.job}#1`)).filter((e) => e.type === type);
 
   test("two reactors kicked at once for a stopped job release its sandbox once and both wait settled", async () => {
     const c = await claim();
@@ -101,5 +101,25 @@ describeDb("advanceJob against Postgres", () => {
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled", steps: 0 });
     expect(tasks.starts.map((s) => s.key)).toEqual([`openPr:${c.turn}:2`]);
     expect((await attemptFacts(c, "pr.dispatched")).map((e) => (e.payload as { generation?: number }).generation ?? 1)).toEqual([1, 2]);
+  });
+
+  test("a queued job's reactor waits 30 s for a slot while every slot is taken, then requests turn 1 and dispatches it once one frees", async () => {
+    const holder = await claim();
+    const max = await otherLiveJobs(pg.db, null);
+    const queued = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max);
+    expect(queued.turn).toBeNull();
+
+    const now = new Date();
+    const { deps: full, tasks } = deps();
+    expect(await advanceJob({ ...full, maxRunning: max, clock: () => now }, { job: queued.job })).toMatchObject({ waiting: "slot" });
+    const [wake] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, queued.job));
+    expect(wake?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.slotPollMs);
+    expect(tasks.starts).toEqual([]);
+
+    await record(holder.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
+    expect(await advanceJob({ ...full, maxRunning: max }, { job: queued.job })).toMatchObject({ waiting: "turn" });
+    const [turn] = await pg.db.select({ id: schema.turns.id, n: schema.turns.n, prompt: schema.turns.prompt }).from(schema.turns).where(eq(schema.turns.job, queued.job));
+    expect(turn).toMatchObject({ n: 1, prompt: "Wait for a slot" });
+    expect(tasks.starts.map((s) => s.key)).toEqual([`runTurn:${turn?.id}:1`]);
   });
 });

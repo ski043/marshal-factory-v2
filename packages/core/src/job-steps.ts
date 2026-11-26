@@ -1,8 +1,8 @@
 import type { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
 import type { Cause, Stage } from "./stages";
-import type { SandboxSlot, TurnState } from "./turns";
+import type { SandboxSlot, TurnCause, TurnKind, TurnState } from "./turns";
 
-export const JOB_LIMITS = { keptSandboxMs: 3 * 24 * 3_600_000 } as const;
+export const JOB_LIMITS = { keptSandboxMs: 3 * 24 * 3_600_000, slotPollMs: 30_000 } as const;
 
 export interface TurnView {
   id: TurnId;
@@ -20,20 +20,23 @@ export interface PrRetry {
 }
 
 export interface JobProgress {
-  job: { id: JobId; stage: Stage; stageAt: Date; stageCause: Cause | null; version: number };
+  job: { id: JobId; task: string; stage: Stage; stageAt: Date; stageCause: Cause | null; version: number };
   wake: { version: number };
   attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; turns: readonly TurnView[] };
   live: TurnView | null;
   intents: { prRetries: readonly PrRetry[] };
+  /** Advisory: requestTurn counts again under its lock. */
+  capacity: { otherLiveJobs: number; max: number };
 }
 
 export interface RunMemory {
   triedRetries: ReadonlySet<string>;
 }
 
-export type WaitReason = "turn" | "kept_sandbox" | "settled";
+export type WaitReason = "turn" | "slot" | "kept_sandbox" | "settled";
 
 export type JobStep =
+  | { kind: "request_turn"; kindOf: TurnKind; cause: TurnCause; prompt: string }
   | { kind: "dispatch_turn"; turn: TurnId }
   | { kind: "revive_pr"; turn: TurnId; requestId: string }
   | { kind: "release"; sandboxId: SandboxId }
@@ -74,9 +77,16 @@ export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null 
   return null;
 }
 
+/** A claimed job that found no free slot sits in queued with no turn until a slot frees. */
+export function decideStart(p: JobProgress, now: Date): JobStep | null {
+  if (p.job.stage !== "queued" || p.attempt.turns.length > 0) return null;
+  if (p.capacity.otherLiveJobs >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
+  return { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: p.job.task };
+}
+
 export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobStep {
   const waits: Wait[] = [];
-  for (const step of [decideRelease(p, now), decideTurnHealth(p), decidePrRetry(p, reads)]) {
+  for (const step of [decideRelease(p, now), decideTurnHealth(p), decidePrRetry(p, reads), decideStart(p, now)]) {
     if (!step) continue;
     if (step.kind !== "wait") return step;
     waits.push(step);

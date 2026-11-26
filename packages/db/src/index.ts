@@ -13,11 +13,11 @@ export { admitLlmCall, closeLlmAccess, type LlmAdmission, type LlmCallEnd, type 
 export { type LogEvent, readJob, readStream, streamHead } from "./read";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
-export { type AttemptAt, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";
+export { type AttemptAt, jobsWaitingForSlot, otherLiveJobs, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";
 export { loadTurnProgress, recordTurnFact, type TurnFact, turnHome, UnknownTurn } from "./turns";
 export * as schema from "./schema";
 export * from "./streams";
-export { append, type Appended, type AppendOptions, MAX_PAYLOAD_BYTES, type NewEvent, VersionConflict } from "./store";
+export { append, type Appended, type AppendOptions, insertEvents, MAX_PAYLOAD_BYTES, type NewEvent, VersionConflict } from "./store";
 export * from "./github-app";
 export { BASE_BRANCH, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult, Superseded } from "./pr";
 export { needsReseal, type SealingKeys, sealingKeysFrom, seal, unseal } from "./sealed";

@@ -1,12 +1,12 @@
 import { type AttemptNumber, causeKey, type JobId, type Stage, type TurnCause, type TurnId, type TurnKind, type TurnOutcome, turnOpensPr } from "@factory/core";
 import { stageReported, turnEnded, turnRequested } from "@factory/events";
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
-import type { Tx } from "./pool";
+import type { Queryable, Tx } from "./pool";
 import { prStateOf } from "./pr";
 import { readStream } from "./read";
 import { events, turns } from "./schema";
-import { append, VersionConflict } from "./store";
+import { insertEvents, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
 import { wakeJob } from "./wakes";
 
@@ -27,9 +27,39 @@ export type TurnRequestResult =
   | { kind: "requested"; turn: TurnId; n: number; resume: { sessionId: string } | null }
   | { kind: "already"; turn: TurnId }
   | { kind: "busy"; turn: TurnId }
+  | { kind: "no_slot" }
   | { kind: "conflict" };
 
-export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): Promise<TurnRequestResult> {
+/**
+ * Jobs other than `except` that hold a slot: a running turn, or a pending one on a job that is not terminal.
+ * A pending turn on a failed or merged job never starts, so it must not hold a slot forever.
+ */
+export async function otherLiveJobs(db: Queryable, except: JobId | null): Promise<number> {
+  const { rows } = await db.execute<{ n: number }>(sql`
+    select count(distinct t.job)::int as n from turns t join jobs j on j.id = t.job
+    where (t.state = 'running' or (t.state = 'pending' and j.stage not in ('failed', 'merged'))) and t.job is distinct from ${except}::text`);
+  return rows[0]?.n ?? 0;
+}
+
+/** Claimed jobs with no turn on their attempt, oldest claim first, as many as there are free slots. */
+export async function jobsWaitingForSlot(db: Queryable, max: number): Promise<JobId[]> {
+  const free = max - (await otherLiveJobs(db, null));
+  if (free <= 0) return [];
+  const { rows } = await db.execute<{ id: JobId }>(sql`
+    select j.id from jobs j
+    where j.stage = 'queued' and j.attempt > 0 and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt)
+    order by j.stage_at, j.id limit ${free}`);
+  return rows.map((r) => r.id);
+}
+
+const CAPACITY_LOCK = sql`select pg_advisory_xact_lock(hashtext('factory:turn-capacity'))`;
+
+/**
+ * The only writer of turn.requested. Every request in the factory serializes on one transaction lock, so the slot count is exact.
+ * A start turn with no resume is written in the Phase 1 shape, without cause or resume, which older builds' strict schema still reads.
+ */
+export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, max: number): Promise<TurnRequestResult> {
+  await tx.execute(CAPACITY_LOCK);
   const job = at.job.id;
   const attempt = at.attempt.n;
   const stream = attemptStream(job, attempt);
@@ -57,6 +87,7 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
   };
   const latest = requested.at(-1);
   if (latest && (await blocksNextTurn(latest.turn))) return { kind: "busy", turn: latest.turn };
+  if ((await otherLiveJobs(tx, job)) >= max) return { kind: "no_slot" };
   if ((facts.at(-1)?.streamVersion ?? 0) !== at.attempt.version) return { kind: "conflict" };
 
   const n = Math.max(0, ...requested.map((t) => t.n)) + 1;
@@ -68,11 +99,11 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
     kind: request.kind,
     prompt: request.prompt,
     model: request.model,
-    cause: request.cause,
-    resume: resume ? { session_id: resume.sessionId } : null,
+    ...(request.cause.kind === "start" ? {} : { cause: request.cause }),
+    ...(resume ? { resume: { session_id: resume.sessionId } } : {}),
   };
   try {
-    const [row] = await append(tx, stream, [{ type: turnRequested, source: "factory", payload, idempotencyKey: `turn-requested:${job}#${attempt}:${key}` }], {
+    const [row] = await insertEvents(tx, stream, [{ type: turnRequested, source: "factory", payload, idempotencyKey: `turn-requested:${job}#${attempt}:${key}` }], {
       expectedVersion: at.attempt.version,
     });
     if (!row?.inserted) return { kind: "already", turn: turnRequested.payload.parse(row?.payload).turn_id };

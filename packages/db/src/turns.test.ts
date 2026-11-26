@@ -1,6 +1,6 @@
 import { attemptBranch, factoryEventId, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, TURN_KINDS, type TurnId, type TurnProgress, turnPrompt } from "@factory/core";
 import { type AgentEvent, MODEL_MAX, type ParsedLine, TASK_MAX, TEXT_MAX } from "@factory/events";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { asc, eq } from "drizzle-orm";
@@ -43,8 +43,8 @@ describeDb("turn storage on Postgres", () => {
     await database?.drop();
   });
 
-  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" });
-  const ingest = (c: Claimed, batch: readonly ParsedLine[]) => pg.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, batch));
+  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
+  const ingest = (c: Started<Claimed>, batch: readonly ParsedLine[]) => pg.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, batch));
   const keysOf = async (turn: TurnId) => (await readStream(pg.db, turnStream(turn))).map((e) => e.idempotencyKey);
 
   async function hold<T>(work: (tx: Tx) => Promise<T>) {
@@ -100,10 +100,10 @@ describeDb("turn storage on Postgres", () => {
 
   describe("moveStage", () => {
     const at = (s: number) => new Date(Date.now() + s * 1_000);
-    const stageEvents = async (c: Claimed) => (await readStream(pg.db, jobStream(c.job))).map((e) => e.type);
-    const move = (c: Claimed, stage: "triage" | "implementing" | "verifying" | "merged", when: Date, eventId: string, attempt = 1) =>
+    const stageEvents = async (c: Started<Claimed>) => (await readStream(pg.db, jobStream(c.job))).map((e) => e.type);
+    const move = (c: Started<Claimed>, stage: "triage" | "implementing" | "verifying" | "merged", when: Date, eventId: string, attempt = 1) =>
       pg.db.transaction(async (tx) => moveStage(tx, c.job, { stage, at: when, eventId, branch: attemptBranch((await jobRow(c)).key, attempt) }));
-    const jobRow = async (c: Claimed) => (await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]!;
+    const jobRow = async (c: Started<Claimed>) => (await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]!;
 
     test("apply, each skip and a refusal record exactly the right event", async () => {
       const c = await claim();
@@ -174,8 +174,8 @@ describeDb("turn storage on Postgres", () => {
   describe("claimJob", () => {
     test("twice, and concurrently, claims one job, one attempt and one turn with the same ids", async () => {
       const draft = { source: "dashboard" as const, externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" };
-      const [a, b] = await Promise.all([claimJob(pg.db, draft), claimJob(pg.db, draft)]);
-      const c = await claimJob(pg.db, draft);
+      const [a, b] = await Promise.all([claimJob(pg.db, draft, NO_LIMIT).then(started), claimJob(pg.db, draft, NO_LIMIT).then(started)]);
+      const c = await claimJob(pg.db, draft, NO_LIMIT).then(started);
       expect(b).toEqual(a);
       expect(c).toEqual(a);
       const rows = await pg.db.select({ type: events.type, stream: events.stream }).from(events).where(eq(events.job, a.job)).orderBy(asc(events.seq));
@@ -186,10 +186,10 @@ describeDb("turn storage on Postgres", () => {
     test("refuses a task whose prompt would not fit the driver's input and a model name the driver refuses, and claims the longest task that fits", async () => {
       const draft = { source: "dashboard" as const, repo, claimedBy: "owner" };
       const tooLong = randomUUID();
-      await expect(claimJob(pg.db, { ...draft, externalId: tooLong, task: "x".repeat(TASK_MAX + 1) })).rejects.toThrow(/task/);
-      await expect(claimJob(pg.db, { ...draft, externalId: tooLong, task: "ok", model: "m".repeat(MODEL_MAX + 1) })).rejects.toThrow(/model/);
+      await expect(claimJob(pg.db, { ...draft, externalId: tooLong, task: "x".repeat(TASK_MAX + 1) }, NO_LIMIT).then(started)).rejects.toThrow(/task/);
+      await expect(claimJob(pg.db, { ...draft, externalId: tooLong, task: "ok", model: "m".repeat(MODEL_MAX + 1) }, NO_LIMIT).then(started)).rejects.toThrow(/model/);
       expect(await pg.db.select().from(jobs).where(eq(jobs.id, `dashboard:${tooLong}`))).toEqual([]);
-      await claimJob(pg.db, { ...draft, externalId: randomUUID(), task: "x".repeat(TASK_MAX), model: "m".repeat(MODEL_MAX) });
+      await claimJob(pg.db, { ...draft, externalId: randomUUID(), task: "x".repeat(TASK_MAX), model: "m".repeat(MODEL_MAX) }, NO_LIMIT).then(started);
       expect(TURN_KINDS.map((kind) => turnPrompt(kind, "x".repeat(TASK_MAX)).length <= TEXT_MAX)).toEqual(TURN_KINDS.map(() => true));
     });
   });
@@ -313,10 +313,10 @@ describeDb("turn storage on Postgres", () => {
       }
       return c;
     }
-    const handoff = (c: Claimed) => loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
-    const prFacts = async (c: Claimed) =>
+    const handoff = (c: Started<Claimed>) => loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    const prFacts = async (c: Started<Claimed>) =>
       (await readStream(pg.db, `attempt:${c.job}#1`)).filter((e) => e.type.startsWith("pr.")).map((e) => ({ type: e.type, reason: (e.payload as { reason?: string }).reason }));
-    const stageOf = async (c: Claimed) => (await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage;
+    const stageOf = async (c: Started<Claimed>) => (await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage;
 
     test("loadTurnProgress folds the stage of the turn's last stage.reported line", async () => {
       const c = await doneTurn();
@@ -347,7 +347,7 @@ describeDb("turn storage on Postgres", () => {
       }
       return c;
     }
-    const dispatchPr = async (c: Claimed, generation: number) =>
+    const dispatchPr = async (c: Started<Claimed>, generation: number) =>
       expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: `trn-pr-${generation}`, generation })).toBe("recorded");
     const starter = (status: (runId: string) => Promise<RunStatus>): TaskStarter & { keys: string[] } => {
       const keys: string[] = [];
@@ -387,7 +387,7 @@ describeDb("turn storage on Postgres", () => {
         const p = await loadTurnProgress(pg.db, c.turn);
         const at = { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } };
         const later = { kind: "steer", cause: { kind: "follow_up", after: c.turn }, prompt: "go on", model: null, resume: "previous" } as const;
-        expect(await pg.db.transaction((tx) => requestTurn(tx, at, later))).toMatchObject({ kind: "requested", n: 2 });
+        expect(await pg.db.transaction((tx) => requestTurn(tx, at, later, NO_LIMIT))).toMatchObject({ kind: "requested", n: 2 });
         return "succeeded";
       });
       expect(await revivePr(pg.db, tasks, c.turn)).toBe("superseded");

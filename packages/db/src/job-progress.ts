@@ -16,6 +16,7 @@ import { sandboxNameOf } from "./jobs";
 import { type PrState, prStateOf } from "./pr";
 import type { Db } from "./pool";
 import { readStream } from "./read";
+import { otherLiveJobs } from "./requests";
 import { jobs, jobWakes } from "./schema";
 import { insertEvents, VersionConflict } from "./store";
 import { attemptStream, jobStream } from "./streams";
@@ -25,10 +26,10 @@ const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opene
 
 export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId };
 
-export function loadJobProgress(db: Db, job: JobId): Promise<JobProgress> {
+export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise<JobProgress> {
   return db.transaction(
     async (tx) => {
-      const [row] = await tx.select({ stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt }).from(jobs).where(eq(jobs.id, job));
+      const [row] = await tx.select({ title: jobs.title, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt }).from(jobs).where(eq(jobs.id, job));
       if (!row) throw new Error(`job ${job} was never claimed`);
       const attempt = AttemptNumber.parse(row.attempt);
       const [wake] = await tx.select({ version: jobWakes.version }).from(jobWakes).where(eq(jobWakes.job, job));
@@ -92,11 +93,12 @@ export function loadJobProgress(db: Db, job: JobId): Promise<JobProgress> {
 
       const views = [...turns.values()].map((t) => ({ ...t, pr: PR_VIEW[prStateOf(facts, t.id)] }));
       return {
-        job: { id: job, stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
+        job: { id: job, task: row.task ?? row.title, stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
         wake: { version: wake?.version ?? 0 },
         attempt: { n: attempt, version: attemptVersion, sandbox, released, turns: views },
         live: views.find((t) => t.state === "pending" || t.state === "running") ?? null,
         intents: { prRetries },
+        capacity: { otherLiveJobs: await otherLiveJobs(tx, job), max: maxRunning },
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
