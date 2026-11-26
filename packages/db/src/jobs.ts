@@ -37,11 +37,9 @@ export type JobDraft = z.input<typeof JobDraft>;
 export interface Claimed {
   job: JobId;
   attempt: AttemptNumber;
-  /** Null when every slot was taken: the job stays queued until the reactor requests turn 1. */
   turn: TurnId | null;
 }
 
-/** Claims the job and requests turn 1 in one transaction, under requestTurn's capacity lock. A repeated claim returns the first. */
 export async function claimJob(db: Db, input: JobDraft, max: number): Promise<Claimed> {
   const draft = JobDraft.parse(input);
   const job = jobId(draft.source, draft.externalId);

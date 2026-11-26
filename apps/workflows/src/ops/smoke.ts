@@ -20,7 +20,6 @@ export const SmokeInput = z.strictObject({
   workspace: z.literal("scratch").optional(),
 });
 
-/** With no free slot the job queues and the reactor starts it later, on the default model and without the ops options. */
 export async function smokeTurn(db: Db, tasks: TaskStarter, input: z.infer<typeof SmokeInput>, maxRunning: number) {
   const draft = { source: "dashboard", externalId: randomUUID(), task: input.prompt, repo: input.repo ?? RepoFullName.parse(DEMO_REPO), claimedBy: "ops", model: input.model ?? null } as const;
   const claimed = await claimJob(db, draft, maxRunning);

@@ -25,7 +25,6 @@ export interface JobProgress {
   attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; turns: readonly TurnView[] };
   live: TurnView | null;
   intents: { prRetries: readonly PrRetry[] };
-  /** Advisory: requestTurn counts again under its lock. */
   capacity: { otherLiveJobs: number; max: number };
 }
 
@@ -77,7 +76,6 @@ export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null 
   return null;
 }
 
-/** A claimed job that found no free slot sits in queued with no turn until a slot frees. */
 export function decideStart(p: JobProgress, now: Date): JobStep | null {
   if (p.job.stage !== "queued" || p.attempt.turns.length > 0) return null;
   if (p.capacity.otherLiveJobs >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");

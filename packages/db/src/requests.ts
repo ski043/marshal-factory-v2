@@ -30,18 +30,15 @@ export type TurnRequestResult =
   | { kind: "no_slot" }
   | { kind: "conflict" };
 
-/**
- * Jobs other than `except` that hold a slot: a running turn, or a pending one on a job that is not terminal.
- * A pending turn on a failed or merged job never starts, so it must not hold a slot forever.
- */
+const pendingTurnCanStart = sql`j.stage not in ('failed', 'merged')`;
+
 export async function otherLiveJobs(db: Queryable, except: JobId | null): Promise<number> {
   const { rows } = await db.execute<{ n: number }>(sql`
     select count(distinct t.job)::int as n from turns t join jobs j on j.id = t.job
-    where (t.state = 'running' or (t.state = 'pending' and j.stage not in ('failed', 'merged'))) and t.job is distinct from ${except}::text`);
+    where (t.state = 'running' or (t.state = 'pending' and ${pendingTurnCanStart})) and t.job is distinct from ${except}::text`);
   return rows[0]?.n ?? 0;
 }
 
-/** Claimed jobs with no turn on their attempt, oldest claim first, as many as there are free slots. */
 export async function jobsWaitingForSlot(db: Queryable, max: number): Promise<JobId[]> {
   const free = max - (await otherLiveJobs(db, null));
   if (free <= 0) return [];
@@ -52,12 +49,14 @@ export async function jobsWaitingForSlot(db: Queryable, max: number): Promise<Jo
   return rows.map((r) => r.id);
 }
 
+/** origin/main's turn.requested schema is strict and has neither field, so a start turn with no resume leaves both out. */
+const phaseOneReadable = (cause: TurnCause, resume: { sessionId: string } | null) => ({
+  ...(cause.kind === "start" ? {} : { cause }),
+  ...(resume ? { resume: { session_id: resume.sessionId } } : {}),
+});
+
 const CAPACITY_LOCK = sql`select pg_advisory_xact_lock(hashtext('factory:turn-capacity'))`;
 
-/**
- * The only writer of turn.requested. Every request in the factory serializes on one transaction lock, so the slot count is exact.
- * A start turn with no resume is written in the Phase 1 shape, without cause or resume, which older builds' strict schema still reads.
- */
 export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, max: number): Promise<TurnRequestResult> {
   await tx.execute(CAPACITY_LOCK);
   const job = at.job.id;
@@ -99,8 +98,7 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, m
     kind: request.kind,
     prompt: request.prompt,
     model: request.model,
-    ...(request.cause.kind === "start" ? {} : { cause: request.cause }),
-    ...(resume ? { resume: { session_id: resume.sessionId } } : {}),
+    ...phaseOneReadable(request.cause, resume),
   };
   try {
     const [row] = await insertEvents(tx, stream, [{ type: turnRequested, source: "factory", payload, idempotencyKey: `turn-requested:${job}#${attempt}:${key}` }], {

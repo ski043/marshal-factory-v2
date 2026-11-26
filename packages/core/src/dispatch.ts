@@ -62,10 +62,9 @@ export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot"; i
 /** One advanceJob run per reason: Render returns the first run for a repeated key. */
 export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}:${r.cause}:${r.id}`;
 
-export const MAX_RUNNING_SETTING = "FACTORY_MAX_RUNNING_JOBS";
+const MAX_RUNNING_SETTING = "FACTORY_MAX_RUNNING_JOBS";
 export const DEFAULT_MAX_RUNNING = 3;
 
-/** The factory-wide limit on jobs with a live turn, which requestTurn enforces under its lock. */
 export function maxRunningJobs(env: Record<string, string | undefined>): number {
   const value = Number(env[MAX_RUNNING_SETTING]);
   return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_MAX_RUNNING;
