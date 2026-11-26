@@ -249,3 +249,10 @@ export const taskAttempts = pgTable(
   },
   (t) => [index("task_attempts_last_at").on(t.lastAt)],
 );
+
+/** One row per job the reactor should look at: a fact's writer sets wake_at = now() and bumps version in its own transaction. Not a projection, so `db:rebuild` keeps it. */
+export const jobWakes = pgTable("job_wakes", {
+  job: text("job").primaryKey(),
+  wakeAt: timestamp("wake_at", { withTimezone: true }),
+  version: bigint("version", { mode: "number" }).notNull(),
+});

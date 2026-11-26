@@ -1,12 +1,12 @@
 import { RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { type AgentEvent, type ParsedLine, turnRequested } from "@factory/events";
+import { type AgentEvent, type ParsedLine, prPushing, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { type Claimed, claimJob } from "./jobs";
 import { migrate } from "./migrate";
-import { loadPrHandoff, recordPrResult } from "./pr";
+import { loadPrHandoff, recordPrHead, recordPrResult, Superseded } from "./pr";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { requestTurn, type TurnRequest } from "./requests";
@@ -146,5 +146,31 @@ describeDb("requestTurn on Postgres", () => {
     expect(same).toEqual({ kind: "already", turn: won.kind === "requested" ? won.turn : c.turn });
     expect(other).toEqual({ kind: "conflict" });
     expect((await requestedTurns(c)).map((t) => t.n)).toEqual([1, 2]);
+  });
+
+  /** Turn 1 is done with a retriable pr.failed, so turn 2 may start while a retried openPr for turn 1 is about to push. */
+  async function retriableFailure(c: Claimed) {
+    await finish(c.turn, "sess-1", { stage: "verifying", summary: "checks pass" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
+    const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "install the App" }, "trn-pr-1");
+    return handoff;
+  }
+
+  test("recordPrHead refuses a turn that a later turn superseded after its openPr loaded the handoff, before the ref moves", async () => {
+    const c = await claim();
+    const handoff = await retriableFailure(c);
+    expect(handoff.superseded).toBe(false);
+    expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+    await expect(recordPrHead(pg.db, handoff, "d".repeat(40))).rejects.toBeInstanceOf(Superseded);
+    expect((await readStream(pg.db, attemptStream(c.job, c.attempt))).filter((e) => e.type === prPushing.type)).toEqual([]);
+    expect((await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null })).superseded).toBe(true);
+  });
+
+  test("a pushing openPr of the latest turn returns busy, so no turn starts under its push", async () => {
+    const c = await claim();
+    const handoff = await retriableFailure(c);
+    await recordPrHead(pg.db, handoff, "d".repeat(40));
+    expect(await request(c.turn)).toEqual({ kind: "busy", turn: c.turn });
   });
 });

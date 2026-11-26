@@ -8,7 +8,9 @@ import {
   prFailed,
   prOpened,
   prPushing,
+  prRetryRequested,
   sandboxAttached,
+  sandboxReleased,
   sandboxReserved,
   turnEnded,
   turnStarted,
@@ -68,6 +70,8 @@ const OWNERS: ReadonlyMap<string, string> = new Map([
   ...[jobStageChanged, jobStageRefused].map((spec) => [spec.type, "moveStage"] as const),
   ...[prOpened, prFailed].map((spec) => [spec.type, "recordPrResult"] as const),
   [prPushing.type, "recordPrHead"],
+  [prRetryRequested.type, "recordIntent"],
+  [sandboxReleased.type, "recordJobFact"],
 ]);
 
 /**

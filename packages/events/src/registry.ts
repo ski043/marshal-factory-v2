@@ -26,7 +26,9 @@ import {
   prFailed,
   prOpened,
   prPushing,
+  prRetryRequested,
   sandboxAttached,
+  sandboxReleased,
   sandboxReserved,
   turnDispatched,
   turnEnded,
@@ -70,6 +72,8 @@ export const FACTORY_SPECS = [
   prPushing,
   prOpened,
   prFailed,
+  prRetryRequested,
+  sandboxReleased,
 ] as const;
 
 export const EVENT_SPECS = [...TURN_SPECS, ...FACTORY_SPECS] as const;

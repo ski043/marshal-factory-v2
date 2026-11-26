@@ -37,6 +37,7 @@ import { moveStage } from "./stage";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
 import { turnHead } from "./turn-log";
+import { wakeJob } from "./wakes";
 
 export type TurnFact =
   | { kind: "sandbox_reserved"; name: string }
@@ -192,6 +193,7 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
     return await db.transaction(async (tx) => {
       const [row] = await insertEvents(tx, stream, [factEvent(p, fact)], { expectedVersion: p.attemptVersion });
       if (!row?.inserted) return "already";
+      if (fact.kind === "turn_ended") await wakeJob(tx, p.job.id);
       const failsJobWith = fact.kind === "turn_ended" ? OUTCOMES[fact.outcome].failsJobWith : null;
       if (failsJobWith) await moveStage(tx, p.job.id, { stage: "failed", at: row.createdAt, eventId: factoryEventId(failsJobWith, p.turn.id), branch: attemptBranch(p.job.key, p.attempt) });
       return "recorded";

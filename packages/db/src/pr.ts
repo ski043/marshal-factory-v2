@@ -2,12 +2,13 @@ import { type AttemptNumber, attemptBranch, factoryEventId, type JobId, PR_BODY_
 import { clip, type PrFailure, prFailed, prOpened, prPushing, prRequested, sandboxAttached, TITLE_MAX, turnRequested, workspacePrepared } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db } from "./pool";
-import { readStream, streamHead } from "./read";
+import { type LogEvent, readStream, streamHead } from "./read";
 import { events, jobs } from "./schema";
 import { moveStage } from "./stage";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
 import { turnHome } from "./turns";
+import { wakeJob } from "./wakes";
 
 export const BASE_BRANCH = "main";
 
@@ -25,6 +26,23 @@ export interface PrHandoff {
   text: { title: string; body: string };
   ownedHeads: string[];
   settled: PrSettled | null;
+  /** A later turn of the attempt was requested, so this turn's changes are no longer what the sandbox holds. */
+  superseded: boolean;
+}
+
+export class Superseded extends Error {
+  override readonly name = "Superseded";
+  constructor(readonly turn: TurnId) {
+    super(`a later turn replaced ${turn}, so its PR is not pushed`);
+  }
+}
+
+const requestedTurns = (facts: readonly LogEvent[]) => facts.filter((f) => f.type === turnRequested.type).map((f) => turnRequested.payload.parse(f.payload));
+
+function isSuperseded(facts: readonly LogEvent[], turn: TurnId): boolean {
+  const requested = requestedTurns(facts);
+  const n = requested.find((t) => t.turn_id === turn)?.n ?? 0;
+  return requested.some((t) => t.n > n);
 }
 
 export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: AttemptNumber; turn: TurnId; requestSeq: number | null }): Promise<PrHandoff> {
@@ -38,7 +56,8 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
   let n: number | null = null;
   let settled: PrSettled | null = null;
   const ownedHeads: string[] = [];
-  for (const fact of await readStream(db, attemptStream(input.job, input.attempt), 0, 10_000)) {
+  const facts = await readStream(db, attemptStream(input.job, input.attempt), 0, 10_000);
+  for (const fact of facts) {
     switch (fact.type) {
       case sandboxAttached.type:
         sandboxId = sandboxAttached.payload.parse(fact.payload).sandbox_id;
@@ -82,6 +101,7 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
     },
     ownedHeads,
     settled,
+    superseded: isSuperseded(facts, input.turn),
   };
 }
 
@@ -104,7 +124,9 @@ export async function recordPrHead(db: Db, h: PrHandoff, headSha: string): Promi
   for (let tries = 1; ; tries++) {
     try {
       await db.transaction(async (tx) => {
-        await insertEvents(tx, stream, [fact], { expectedVersion: await streamHead(tx, stream) });
+        const facts = await readStream(tx, stream, 0, 10_000);
+        if (isSuperseded(facts, h.turn)) throw new Superseded(h.turn);
+        await insertEvents(tx, stream, [fact], { expectedVersion: facts.at(-1)?.streamVersion ?? 0 });
       });
       return;
     } catch (error) {
@@ -131,6 +153,7 @@ export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult, set
     try {
       return await db.transaction(async (tx) => {
         const [row] = await insertEvents(tx, stream, [fact], { expectedVersion: await streamHead(tx, stream) });
+        if (row?.inserted) await wakeJob(tx, h.job);
         const [job] = await tx.select({ stage: jobs.stage, now: sql<Date>`now()` }).from(jobs).where(eq(jobs.id, h.job));
         if (!job) throw new Error(`job ${h.job} has no row`);
         if (job.stage === stage) return;

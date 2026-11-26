@@ -1,5 +1,5 @@
 import { type AttemptNumber, causeKey, type JobId, type Stage, type TurnCause, type TurnId, type TurnKind, type TurnOutcome, turnOpensPr } from "@factory/core";
-import { prDispatched, prFailed, prOpened, stageReported, turnEnded, turnRequested } from "@factory/events";
+import { prDispatched, prFailed, prOpened, prPushing, stageReported, turnEnded, turnRequested } from "@factory/events";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
 import type { Tx } from "./pool";
@@ -43,6 +43,7 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
       const { turn_id, outcome } = turnEnded.payload.parse(fact.payload);
       outcomes.set(turn_id, outcome);
     } else if (fact.type === prDispatched.type) pr.set(prDispatched.payload.parse(fact.payload).turn_id, "in_flight");
+    else if (fact.type === prPushing.type) pr.set(prPushing.payload.parse(fact.payload).turn_id, "in_flight");
     else if (fact.type === prOpened.type) pr.set(prOpened.payload.parse(fact.payload).turn_id, "settled");
     else if (fact.type === prFailed.type) pr.set(prFailed.payload.parse(fact.payload).turn_id, "settled");
   }
@@ -55,7 +56,8 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
     if (!outcome || pr.get(turn) === "in_flight") return true;
     return outcome === "done" && !pr.has(turn) && turnOpensPr({ lastReport: await lastReport(tx, turn) });
   };
-  for (const t of requested) if (await blocksNextTurn(t.turn)) return { kind: "busy", turn: t.turn };
+  const latest = requested.at(-1);
+  if (latest && (await blocksNextTurn(latest.turn))) return { kind: "busy", turn: latest.turn };
   if ((facts.at(-1)?.streamVersion ?? 0) !== at.attempt.version) return { kind: "conflict" };
 
   const n = Math.max(0, ...requested.map((t) => t.n)) + 1;

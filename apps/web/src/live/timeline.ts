@@ -189,6 +189,10 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     }
     case "pr.pushing":
       return;
+    case "pr_retry.requested":
+      return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "info", text: `${event.payload.by} asked to retry the PR.` });
+    case "sandbox.released":
+      return add({ key, at, kind: "notice", turn: null, level: "info", text: "The sandbox was released." });
     case "pr.opened": {
       const { turn_id, number, url } = event.payload;
       view.pr = { number, url };
