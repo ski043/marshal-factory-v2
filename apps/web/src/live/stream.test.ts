@@ -280,6 +280,39 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
     }
   });
 
+  test("onAny fires for any job's notify and after a reconnect", async () => {
+    const [a, b] = [await claim(), await claim()];
+    const own = createHub(database.url, { reconnectMs: 100 });
+    await Bun.sleep(100);
+    try {
+      let wakes = 0;
+      const stop = own.onAny(() => wakes++);
+      await append(a, 1, 1);
+      await Bun.sleep(100);
+      expect(wakes, "a notify for one job").toBeGreaterThan(0);
+      const afterA = wakes;
+      await append(b, 1, 1);
+      await Bun.sleep(100);
+      expect(wakes, "and for another").toBeGreaterThan(afterA);
+
+      const killed = await db.pool.query(
+        "select pg_terminate_backend(pid) from pg_stat_activity where query = 'listen events' and datname = current_database() order by backend_start desc limit 1",
+      );
+      expect(killed.rowCount).toBe(1);
+      const beforeReconnect = wakes;
+      await Bun.sleep(600);
+      expect(wakes, "the reconnect itself wakes onAny readers").toBeGreaterThan(beforeReconnect);
+
+      stop();
+      const stopped = wakes;
+      await append(a, 2, 2);
+      await Bun.sleep(100);
+      expect(wakes, "an unsubscribed reader is not woken").toBe(stopped);
+    } finally {
+      await own.close();
+    }
+  });
+
   describe("the gate", () => {
     test("no session gets a 401 and no stream", async () => {
       const c = await claim();

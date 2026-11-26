@@ -5,12 +5,7 @@ import type { FeedEvent } from "@factory/db";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { olderRows } from "./actions";
 import { foldFeed, type JobView, withOlder } from "./timeline";
-
-export type FeedStatus = "connecting" | "live" | "reconnecting" | "signed_out";
-
-const BACKOFF_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000];
-/** EventSource retries a dropped stream by itself, with Last-Event-ID. */
-const NATIVE_RETRIES = 2;
+import { type FeedStatus, useEventSource } from "./use-event-source";
 
 declare global {
   interface Window {
@@ -26,17 +21,6 @@ function recordLag(event: FeedEvent) {
   if (process.env.NODE_ENV !== "production") console.debug(`[feed] ${event.event.type} ${event.cursor} receive − createdAt = ${lagMs} ms`);
 }
 
-// EventSource hides the status of a refused reconnect, so ask once more with fetch.
-async function signedOut(url: string): Promise<boolean> {
-  try {
-    const response = await fetch(url, { cache: "no-store" });
-    await response.body?.cancel();
-    return response.status === 401;
-  } catch {
-    return false;
-  }
-}
-
 export interface JobFeed {
   view: JobView;
   status: FeedStatus;
@@ -46,7 +30,6 @@ export interface JobFeed {
 
 export function useJobFeed(job: string, initial: JobView): JobFeed {
   const [view, setView] = useState(initial);
-  const [status, setStatus] = useState<FeedStatus>("connecting");
   const last = useRef(initial.cursor);
   const [lastInitialKey] = useState(initial.items.at(-1)?.key ?? null);
 
@@ -57,70 +40,28 @@ export function useJobFeed(job: string, initial: JobView): JobFeed {
     if (page) setView((current) => withOlder(current, page));
   }, [job, view]);
 
-  useEffect(() => {
-    let source: EventSource | null = null;
-    let unmounted = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let failures = 0;
-    let frame = 0;
-    let buffer: FeedEvent[] = [];
+  const buffer = useRef<FeedEvent[]>([]);
+  const frame = useRef(0);
+  useEffect(() => () => cancelAnimationFrame(frame.current), []);
 
-    const flush = () => {
-      frame = 0;
-      const batch = buffer;
-      buffer = [];
-      setView((current) => foldFeed(current, batch));
-      for (const event of batch) recordLag(event);
-    };
-
-    const connect = () => {
-      clearTimeout(timer);
-      source?.close();
-      const url = `/api/jobs/${encodeURIComponent(job)}/stream?after=${last.current}`;
-      source = new EventSource(url);
-      source.onopen = () => {
-        failures = 0;
-        setStatus("live");
-      };
-      source.onmessage = (message: MessageEvent<string>) => {
-        const event = JSON.parse(message.data) as FeedEvent;
-        const at = parseCursor(event.cursor);
-        const seen = parseCursor(last.current);
-        if (at && seen && isAfter(at, seen)) last.current = event.cursor;
-        buffer.push(event);
-        frame ||= requestAnimationFrame(flush);
-      };
-      source.onerror = () => {
-        failures++;
-        setStatus("reconnecting");
-        if (source?.readyState === EventSource.CONNECTING && failures <= NATIVE_RETRIES) return;
-        source?.close();
-        void signedOut(url).then((out) => {
-          if (unmounted) return;
-          if (out) {
-            setStatus("signed_out");
-            window.location.assign("/sign-in");
-            return;
-          }
-          timer = setTimeout(connect, BACKOFF_MS[Math.min(failures - 1, BACKOFF_MS.length - 1)]);
-        });
-      };
-    };
-
-    const online = () => {
-      if (source?.readyState !== EventSource.OPEN) connect();
-    };
-
-    connect();
-    window.addEventListener("online", online);
-    return () => {
-      unmounted = true;
-      window.removeEventListener("online", online);
-      clearTimeout(timer);
-      cancelAnimationFrame(frame);
-      source?.close();
-    };
-  }, [job]);
+  const status = useEventSource(
+    `job:${job}`,
+    () => `/api/jobs/${encodeURIComponent(job)}/stream?after=${last.current}`,
+    (data) => {
+      const event = JSON.parse(data) as FeedEvent;
+      const at = parseCursor(event.cursor);
+      const seen = parseCursor(last.current);
+      if (at && seen && isAfter(at, seen)) last.current = event.cursor;
+      buffer.current.push(event);
+      frame.current ||= requestAnimationFrame(() => {
+        frame.current = 0;
+        const batch = buffer.current;
+        buffer.current = [];
+        setView((current) => foldFeed(current, batch));
+        for (const e of batch) recordLag(e);
+      });
+    },
+  );
 
   return { view, status, lastInitialKey, loadOlder };
 }
