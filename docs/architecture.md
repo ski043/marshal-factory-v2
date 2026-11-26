@@ -343,7 +343,7 @@ The factory pushes its branches to the target repo, not to a fork, so the repo's
 2. Do not give secrets to workflows that run on `push` to `factory/**`. Limit `on: push` to the default branch, or keep secrets out of those jobs.
 3. Treat checks that run on `pull_request` from a `factory/**` branch the same as checks on a stranger's PR: no secret beyond a read-only `GITHUB_TOKEN`.
 
-Fork-based PRs, where the factory pushes to a fork and the target repo runs its CI without secrets, are a Phase 2 evaluation.
+Fork-based PRs, where the factory pushes to a fork and the target repo runs its CI without secrets, were evaluated for Phase 2 and are not adopted. See [the Phase 2 contract](phase-2-contract.md#11-security-carry-ins). Same-repo branches and the requirements above stay.
 
 ## 10. Deployment (`render.yaml` sketch)
 
