@@ -1,7 +1,7 @@
 import type { TaskStarter, TurnId } from "@factory/core";
+import { PR_FAILURE_HINTS } from "@factory/events";
 import { type Db, isLatestTurn, type PrRetryBlock, submitIntent, turnHome, UnknownTurn } from "@factory/db";
 import { randomUUID } from "node:crypto";
-import { PR_FAILURE_HINTS } from "../live/format";
 
 export interface RetryPrDeps {
   db: Db;

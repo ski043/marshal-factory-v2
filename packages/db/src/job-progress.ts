@@ -1,5 +1,20 @@
-import { AttemptNumber, type JobId, type JobProgress, OUTCOMES, type PrRetry, type SandboxId, type SandboxSlot, type StoredCause, type TurnId, type TurnView } from "@factory/core";
 import {
+  type Answer,
+  AttemptNumber,
+  attemptBranch,
+  type JobId,
+  type JobProgress,
+  OUTCOMES,
+  type PrRetry,
+  type QuestionId,
+  type SandboxId,
+  type SandboxSlot,
+  type StoredCause,
+  type TurnId,
+  type TurnView,
+} from "@factory/core";
+import {
+  answerRecorded,
   jobStageChanged,
   prDispatched,
   prRetryRequested,
@@ -15,6 +30,7 @@ import { desc, eq } from "drizzle-orm";
 import { sandboxNameOf } from "./jobs";
 import { type PrState, prStateOf } from "./pr";
 import type { Db } from "./pool";
+import { questionOf } from "./question";
 import { readStream } from "./read";
 import { otherLiveJobs } from "./requests";
 import { events, jobs, jobWakes } from "./schema";
@@ -29,7 +45,10 @@ export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId };
 export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise<JobProgress> {
   return db.transaction(
     async (tx) => {
-      const [row] = await tx.select({ title: jobs.title, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt }).from(jobs).where(eq(jobs.id, job));
+      const [row] = await tx
+        .select({ key: jobs.key, title: jobs.title, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt, question: jobs.question })
+        .from(jobs)
+        .where(eq(jobs.id, job));
       if (!row) throw new Error(`job ${job} was never claimed`);
       const attempt = AttemptNumber.parse(row.attempt);
       const [wake] = await tx.select({ version: jobWakes.version }).from(jobWakes).where(eq(jobWakes.job, job));
@@ -38,6 +57,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
       let stageCause: StoredCause | null = null;
       let released = false;
       const prRetries: PrRetry[] = [];
+      const answers = new Map<QuestionId, Answer>();
       for (const fact of await readStream(tx, jobStream(job), 0, 10_000)) {
         jobVersion = fact.streamVersion;
         if (fact.type === jobStageChanged.type) stageCause = jobStageChanged.payload.parse(fact.payload).cause;
@@ -45,6 +65,9 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
         else if (fact.type === prRetryRequested.type) {
           const { turn_id, request_id } = prRetryRequested.payload.parse(fact.payload);
           prRetries.push({ requestId: request_id, turn: turn_id, seq: fact.seq });
+        } else if (fact.type === answerRecorded.type) {
+          const { question_id, option, text, by } = answerRecorded.payload.parse(fact.payload);
+          answers.set(question_id, { questionId: question_id, option, text, by });
         }
       }
 
@@ -100,11 +123,12 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
       }));
       const live = views.find((t) => t.id === liveId) ?? null;
       return {
-        job: { id: job, task: row.task ?? row.title, stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
+        job: { id: job, task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
         wake: { version: wake?.version ?? 0 },
         attempt: { n: attempt, version: attemptVersion, sandbox, released, turns: views },
         live,
-        intents: { prRetries },
+        question: row.stage === "waiting" ? questionOf(row.question) : null,
+        intents: { prRetries, answers },
         capacity: { otherLiveJobs: await otherLiveJobs(tx, job), max: maxRunning },
       };
     },

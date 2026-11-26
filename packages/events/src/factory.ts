@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { AttemptNumber, JobId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { ANSWER_TEXT_MAX, AttemptNumber, JobId, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -118,6 +118,36 @@ export const StoredPrFailure = z.enum([...PR_FAILURES, ...RETIRED_PR_FAILURES]);
 export type StoredPrFailure = z.infer<typeof StoredPrFailure>;
 export const isRetriablePrFailure = (reason: StoredPrFailure) => reason !== "workflow_files" && PR_FAILURE_RETRIABLE[reason];
 
+export const PR_FAILURE_TEXT: Record<StoredPrFailure, string> = {
+  no_github_app: "No PR: no GitHub App is set up",
+  not_installed: "No PR: the GitHub App is not installed on this repo",
+  scratch_workspace: "No PR: the turn ran in a scratch workspace with no GitHub base",
+  truncated: "No PR: the change set passed its size limits",
+  workflow_files: "No PR: the change edits GitHub Actions workflows, which the factory's GitHub App may not push",
+  github_files: "No PR: the change edits files under .github (workflows and the repo's GitHub config), which the factory never pushes",
+  secret_in_changes: "No PR: the change or its PR text contains a secret the factory holds",
+  head_unknown: "No PR: the branch has commits the factory did not make",
+  open_failed: "No PR: opening it failed on every try",
+  no_changes: "No PR: the turn changed no files",
+};
+
+export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
+  no_github_app: "Create the GitHub App on the setup page, then retry the PR.",
+  not_installed: "Install the GitHub App on this repo, then retry the PR.",
+  head_unknown: "Someone else pushed to the factory branch. Remove their commits, then retry the PR.",
+  open_failed: "GitHub or the sandbox failed on every try. Retry the PR.",
+  scratch_workspace: "This job ran without a GitHub checkout, so there is no branch to open a PR from.",
+  truncated: "The change set is too large to push. Ask the agent for a smaller change.",
+  workflow_files: "The factory never pushes GitHub Actions workflows. Ask the agent to leave them out.",
+  github_files: "The factory never pushes files under .github. Ask the agent to leave them out.",
+  secret_in_changes: "Remove the secret from the change and the PR text before anything is pushed.",
+  no_changes: "The agent finished without editing any file. Tell it what to change.",
+};
+
+/** The factory's own question after a PR result a retry cannot fix; null when Retry PR is the way on. */
+export const prFailureQuestion = (reason: StoredPrFailure, detail: string): string | null =>
+  isRetriablePrFailure(reason) ? null : `${PR_FAILURE_TEXT[reason]} (${detail}). ${PR_FAILURE_HINTS[reason]}`;
+
 export const prOpened = defineEvent(
   "attempt",
   "pr.opened",
@@ -128,6 +158,16 @@ export const prOpened = defineEvent(
 export const prPushing = defineEvent("attempt", "pr.pushing", 1, z.strictObject({ turn_id: TurnId, head_sha: sha }));
 
 export const prFailed = defineEvent("attempt", "pr.failed", 1, z.strictObject({ turn_id: TurnId, reason: StoredPrFailure, detail: z.string().max(TITLE_MAX) }));
+
+/** The owner's answer to the job's open question. Keyed answer:<job>:<question_id>, so a question takes one answer, ever. */
+export const answerRecorded = defineEvent(
+  "job",
+  "answer.recorded",
+  1,
+  z
+    .strictObject({ question_id: QuestionId, option: z.number().int().min(0).max(2).nullable(), text: z.string().max(ANSWER_TEXT_MAX), by: name, request_id: z.uuid() })
+    .refine((a) => a.option !== null || a.text.trim() !== "", "an answer needs an option or text"),
+);
 
 export const prRetryRequested = defineEvent("job", "pr_retry.requested", 1, z.strictObject({ turn_id: TurnId, by: name, request_id: id }));
 

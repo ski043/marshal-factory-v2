@@ -17,6 +17,7 @@ import {
 } from "./agent";
 import type { EventSpec } from "./define";
 import {
+  answerRecorded,
   attemptStarted,
   deliveryRecorded,
   jobClaimed,
@@ -73,6 +74,7 @@ export const FACTORY_SPECS = [
   prOpened,
   prFailed,
   prRetryRequested,
+  answerRecorded,
   sandboxReleased,
 ] as const;
 

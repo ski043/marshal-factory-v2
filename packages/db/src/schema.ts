@@ -1,6 +1,7 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
 import type { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
 import { sql } from "drizzle-orm";
+import type { QuestionRow } from "./question";
 import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core";
 
 /** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
@@ -41,6 +42,8 @@ export const jobs = pgTable("jobs", {
   prNumber: integer("pr_number"),
   prUrl: text("pr_url"),
   prHead: text("pr_head"),
+  /** The open question, set by the fact that asked it and cleared when the job leaves waiting. */
+  question: jsonb("question").$type<QuestionRow>(),
 });
 
 export const attempts = pgTable(

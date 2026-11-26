@@ -1,6 +1,8 @@
 import type { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
-import type { Stage, StoredCause } from "./stages";
+import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
+import { composeTurnPrompt } from "./prompts";
+import type { Answer, Question, QuestionId } from "./questions";
 import type { SandboxSlot, TurnCause, TurnKind, TurnState } from "./turns";
 
 export const JOB_LIMITS = { keptSandboxMs: 3 * 24 * 3_600_000, slotPollMs: 30_000, silentTurnMs: 2 * 60_000, turnGenerations: 5 } as const;
@@ -23,11 +25,13 @@ export interface PrRetry {
 }
 
 export interface JobProgress {
-  job: { id: JobId; task: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
+  job: { id: JobId; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
   wake: { version: number };
   attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; turns: readonly TurnView[] };
   live: TurnView | null;
-  intents: { prRetries: readonly PrRetry[] };
+  /** The open question, only while the job is waiting. */
+  question: Question | null;
+  intents: { prRetries: readonly PrRetry[]; answers: ReadonlyMap<QuestionId, Answer> };
   capacity: { otherLiveJobs: number; max: number };
 }
 
@@ -39,10 +43,16 @@ export interface RunMemory {
 
 export const freshRunMemory = (): RunMemory => ({ triedRetries: new Set(), checkedPrDispatch: new Set(), runs: new Map() });
 
-export type WaitReason = "turn" | "slot" | "kept_sandbox" | "settled";
+export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled";
+
+/** A stage move a request carries; requestTurn applies it at the turn.requested row's DB time. */
+export interface TurnMove {
+  stage: Stage;
+  eventId: string;
+}
 
 export type JobStep =
-  | { kind: "request_turn"; kindOf: TurnKind; cause: TurnCause; prompt: string }
+  | { kind: "request_turn"; kindOf: TurnKind; cause: TurnCause; prompt: string; move: TurnMove | null }
   | { kind: "dispatch_turn"; turn: TurnId }
   | { kind: "check_run"; runId: string }
   | { kind: "revive_turn"; turn: TurnId }
@@ -106,16 +116,31 @@ export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null 
 export function decideStart(p: JobProgress, now: Date): JobStep | null {
   if (p.job.stage !== "queued" || p.attempt.turns.length > 0) return null;
   if (p.capacity.otherLiveJobs >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
-  return { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: p.job.task };
+  return { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: p.job.task, move: null };
+}
+
+export function decideQuestion(p: JobProgress, now: Date): JobStep | null {
+  const question = p.job.stage === "waiting" ? p.question : null;
+  if (!question || hasStartedTurn(p)) return null;
+  const answer = p.intents.answers.get(question.id);
+  if (!answer) return wait(null, "answer");
+  if (p.capacity.otherLiveJobs >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
+  return {
+    kind: "request_turn",
+    kindOf: "answer",
+    cause: { kind: "answer", question: question.id },
+    prompt: composeTurnPrompt({ kind: "answer", question, answer, job: { task: p.job.task, branch: p.job.branch } }),
+    move: { stage: "queued", eventId: factoryEventId("resume", question.id) },
+  };
 }
 
 export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobStep {
   const waits: Wait[] = [];
-  for (const step of [decideRelease(p, now), decideTurnHealth(p, reads, now), decidePrDispatch(p, reads), decidePrRetry(p, reads), decideStart(p, now)]) {
+  for (const step of [decideRelease(p, now), decideTurnHealth(p, reads, now), decidePrDispatch(p, reads), decidePrRetry(p, reads), decideQuestion(p, now), decideStart(p, now)]) {
     if (!step) continue;
     if (step.kind !== "wait") return step;
     waits.push(step);
   }
   const earliest = waits.reduce<Wait | null>((min, w) => (w.until && (!min?.until || w.until < min.until) ? w : min), null);
-  return earliest ?? wait(null, hasStartedTurn(p) ? "turn" : "settled");
+  return earliest ?? waits[0] ?? wait(null, hasStartedTurn(p) ? "turn" : "settled");
 }

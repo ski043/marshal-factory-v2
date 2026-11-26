@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
 import type { RunStatus } from "./dispatch";
+import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
 import { freshRunMemory, JOB_LIMITS, type JobProgress, type JobStep, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
 
 const sandboxId = SandboxId.parse("sbx-job");
@@ -12,16 +13,23 @@ function turn(over: Partial<TurnView> = {}): TurnView {
   return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, lastFactAt: stageAt, pr: "opened", prDispatchSeq: null, ...over };
 }
 
-type Over = { job?: Partial<JobProgress["job"]>; attempt?: Partial<JobProgress["attempt"]>; intents?: JobProgress["intents"]; capacity?: JobProgress["capacity"] };
+type Over = {
+  job?: Partial<JobProgress["job"]>;
+  attempt?: Partial<JobProgress["attempt"]>;
+  question?: JobProgress["question"];
+  intents?: Partial<JobProgress["intents"]>;
+  capacity?: JobProgress["capacity"];
+};
 
 function progress(over: Over = {}): JobProgress {
   const turns = over.attempt?.turns ?? [turn()];
   return {
-    job: { id: JobId.parse("dashboard:j1"), task: "Create hello.txt", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
+    job: { id: JobId.parse("dashboard:j1"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
     wake: { version: 2 },
     attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, ...over.attempt, turns },
     live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
-    intents: over.intents ?? { prRetries: [] },
+    question: over.question ?? null,
+    intents: { prRetries: [], answers: new Map(), ...over.intents },
     capacity: over.capacity ?? { otherLiveJobs: 0, max: 3 },
   };
 }
@@ -119,13 +127,55 @@ describe("nextJobStep", () => {
 
   test("a queued job with no turn requests the start turn when a slot is free, and polls every 30 s while none is", () => {
     const queued = { job: { stage: "queued", stageCause: null }, attempt: { sandbox: { state: "none", name: "fx-a" }, turns: [] } } as const;
-    const start: JobStep = { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: "Create hello.txt" };
+    const start: JobStep = { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: "Create hello.txt", move: null };
     expect(nextJobStep(progress({ ...queued, capacity: { otherLiveJobs: 2, max: 3 } }), fresh, after(1_000))).toEqual(start);
     expect(nextJobStep(progress({ ...queued, capacity: { otherLiveJobs: 3, max: 3 } }), fresh, after(1_000))).toEqual({ kind: "wait", until: after(1_000 + JOB_LIMITS.slotPollMs), on: "slot" });
     expect(nextJobStep(progress({ job: { stage: "queued", stageCause: null }, attempt: { turns: [turn({ state: "running" })] } }), fresh, after(1_000)), "a queued job with a turn is not waiting for a slot").toEqual({
       kind: "wait",
       until: after(JOB_LIMITS.silentTurnMs),
       on: "turn",
+    });
+  });
+
+  describe("decideQuestion", () => {
+    const asked: Question = { id: agentQuestionId(turnId, 14), source: "agent", text: "Which name?", options: ["max_items", "limit"], turn: turnId, askedAt: stageAt };
+    const waiting = { job: { stage: "waiting", stageCause: "report" }, attempt: { turns: [turn({ pr: "none" })] }, question: asked } as const;
+    const answered = { answers: new Map([[asked.id, { questionId: asked.id, option: 1, text: "", by: "owner" }]]) };
+    const checked: RunMemory = { ...fresh, checkedPrDispatch: new Set([turnId]) };
+
+    test("an answer gives one request_turn with the move resume:<question_id>", () => {
+      const step = nextJobStep(progress({ ...waiting, intents: answered }), checked, after(1_000));
+      expect(step).toMatchObject({ kind: "request_turn", kindOf: "answer", cause: { kind: "answer", question: asked.id }, move: { stage: "queued", eventId: `resume:${asked.id}` } });
+      const prompt = step.kind === "request_turn" ? step.prompt : "";
+      expect(prompt).toContain("> Which name?");
+      expect(prompt).toContain("Options you offered: 1. max_items  2. limit");
+      expect(prompt).toContain("Answer: option 2 (limit).");
+      expect(prompt).toContain("factory/d-j1");
+      expect(prompt).toContain("> Create hello.txt");
+    });
+
+    test("an unanswered question waits on the answer, and an answer at capacity polls for a slot", () => {
+      expect(nextJobStep(progress(waiting), checked, after(1_000))).toEqual({ kind: "wait", until: null, on: "answer" });
+      expect(nextJobStep(progress({ ...waiting, intents: answered, capacity: { otherLiveJobs: 3, max: 3 } }), checked, after(1_000))).toEqual({
+        kind: "wait",
+        until: after(1_000 + JOB_LIMITS.slotPollMs),
+        on: "slot",
+      });
+    });
+
+    test("an answer to a question that is not the open one, or a job no longer waiting, requests nothing", () => {
+      const other = { answers: new Map([[factoryQuestionId(turnId), { questionId: factoryQuestionId(turnId), option: null, text: "go", by: "owner" }]]) };
+      expect(nextJobStep(progress({ ...waiting, intents: other }), checked, after(1_000))).toEqual({ kind: "wait", until: null, on: "answer" });
+      expect(nextJobStep(progress({ ...waiting, job: { stage: "queued", stageCause: "resume" }, intents: answered }), checked, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
+    });
+
+    test("a factory question's answer carries the refusal and the owner's text into the prompt", () => {
+      const refusal: Question = { id: factoryQuestionId(turnId), source: "factory", text: "No PR: the turn changed no files", options: [], turn: turnId, askedAt: stageAt };
+      const answers = new Map([[refusal.id, { questionId: refusal.id, option: null, text: "Edit README.md", by: "owner" }]]);
+      const step = nextJobStep(progress({ ...waiting, question: refusal, intents: { answers } }), checked, after(1_000));
+      const prompt = step.kind === "request_turn" ? step.prompt : "";
+      expect(prompt).toContain("The factory could not open your pull request:\n> No PR: the turn changed no files");
+      expect(prompt).toContain("The owner's answer:\n> Edit README.md");
     });
   });
 });

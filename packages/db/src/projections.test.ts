@@ -1,5 +1,5 @@
 import { AttemptNumber, factoryEventId, type JobId, jobId, type StageMove, TurnId } from "@factory/core";
-import { attemptStarted, jobClaimed, jobStageChanged, prOpened } from "@factory/events";
+import { attemptStarted, jobClaimed, jobStageChanged, prFailed, prOpened } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -59,6 +59,7 @@ describeDb("jobs projection", () => {
       prNumber: null,
       prUrl: null,
       prHead: null,
+      question: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);
@@ -152,5 +153,35 @@ describeDb("jobs projection", () => {
     await pg.db.update(jobs).set({ task: null, prNumber: null, prUrl: null, prHead: null }).where(eq(jobs.id, id));
     await rebuild(pg.db);
     expect(await row(id)).toMatchObject(opened);
+  });
+
+  test("pr.failed sets the factory question, and a move out of waiting clears it", async () => {
+    const id = newJob();
+    const turn = TurnId.parse(`turn_${"c".repeat(24)}`);
+    const fail = (reason: "no_changes" | "open_failed") => [{ type: prFailed, source, payload: { turn_id: turn, reason, detail: "the turn changed no files against abc" } }];
+    await pg.db.transaction(async (tx) => {
+      await claim(tx, id, "FAC-11");
+      await startAttempt(tx, id, 1);
+      await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), fail("open_failed"));
+    });
+    expect((await row(id))?.question, "a failure Retry PR can fix asks nothing").toBeNull();
+
+    await pg.db.transaction((tx) => insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), fail("no_changes")));
+    await moveStage(id, { stage: "waiting", at: new Date(Date.now() + 1_000), eventId: factoryEventId("pr_result", "waiting", turn) });
+    const asked = {
+      id: `q:${turn}:pr`,
+      source: "factory",
+      text: "No PR: the turn changed no files (the turn changed no files against abc). The agent finished without editing any file. Tell it what to change.",
+      options: [],
+      turn,
+    };
+    expect(await row(id)).toMatchObject({ stage: "waiting", question: asked });
+
+    await pg.db.update(jobs).set({ question: null }).where(eq(jobs.id, id));
+    await rebuild(pg.db);
+    expect((await row(id))?.question, "db:rebuild reproduces the question").toMatchObject(asked);
+
+    await moveStage(id, { stage: "queued", at: new Date(Date.now() + 2_000), eventId: factoryEventId("resume", asked.id) });
+    expect(await row(id)).toMatchObject({ stage: "queued", question: null });
   });
 });

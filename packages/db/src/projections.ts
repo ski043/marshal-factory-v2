@@ -1,14 +1,17 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { canTurnTransition, JobId, OUTCOMES, sourceOf, type TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, canTurnTransition, factoryQuestionId, JobId, OUTCOMES, sourceOf, type TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
   attemptStarted,
   jobClaimed,
   jobStageChanged,
+  prFailed,
+  prFailureQuestion,
   prOpened,
   sandboxAttached,
   sandboxReserved,
   sessionReady,
+  stageReported,
   turnDispatched,
   turnEnded,
   turnRequested,
@@ -17,6 +20,7 @@ import {
 } from "@factory/events";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import type { Db, Tx } from "./pool";
+import { questionRow } from "./question";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
 import { attempts, events, jobs, turns } from "./schema";
 import { parseStream } from "./streams";
@@ -52,7 +56,7 @@ const jobsProjection: Projection = {
         await updated(
           tx
             .update(jobs)
-            .set({ stage: to, stageAt: new Date(at), stageEventId: move_id })
+            .set({ stage: to, stageAt: new Date(at), stageEventId: move_id, ...(to === "waiting" ? {} : { question: null }) })
             .where(eq(jobs.id, JobId.parse(event.job)))
             .returning({ id: jobs.id }),
         );
@@ -67,6 +71,22 @@ const jobsProjection: Projection = {
       case prOpened.type: {
         const { number, url, head_sha } = prOpened.payload.parse(event.payload);
         await updated(tx.update(jobs).set({ prNumber: number, prUrl: url, prHead: head_sha }).where(eq(jobs.id, attemptKey(event).job)).returning({ id: jobs.id }));
+        return;
+      }
+      case stageReported.type: {
+        const report = stageReported.payload.parse(event.payload);
+        if (report.stage !== "waiting") return;
+        const turn = turnOf(event);
+        const question = { id: agentQuestionId(turn, event.streamVersion), source: "agent", text: report.question.text, options: report.question.options, turn, askedAt: event.createdAt } as const;
+        await updated(tx.update(jobs).set({ question: questionRow(question) }).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
+        return;
+      }
+      case prFailed.type: {
+        const { turn_id, reason, detail } = prFailed.payload.parse(event.payload);
+        const text = prFailureQuestion(reason, detail);
+        if (text === null) return;
+        const question = { id: factoryQuestionId(turn_id), source: "factory", text, options: [], turn: turn_id, askedAt: event.createdAt } as const;
+        await updated(tx.update(jobs).set({ question: questionRow(question) }).where(eq(jobs.id, attemptKey(event).job)).returning({ id: jobs.id }));
         return;
       }
     }

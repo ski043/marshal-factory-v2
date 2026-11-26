@@ -1,12 +1,17 @@
 import { z } from "zod";
 import { type AttemptNumber, type JobId, type RepoFullName, type SandboxId, TurnId } from "./ids";
+import { QuestionId } from "./questions";
 import type { FactoryCause, Stage } from "./stages";
 
 export const TURN_KINDS = ["start", "answer", "steer", "ci_fix", "conflict", "changes", "nudge", "handback"] as const;
 export const TurnKind = z.enum(TURN_KINDS);
 export type TurnKind = z.infer<typeof TurnKind>;
 
-export const TurnCause = z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("start") }), z.strictObject({ kind: z.literal("follow_up"), after: TurnId })]);
+export const TurnCause = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("start") }),
+  z.strictObject({ kind: z.literal("follow_up"), after: TurnId }),
+  z.strictObject({ kind: z.literal("answer"), question: QuestionId }),
+]);
 export type TurnCause = z.infer<typeof TurnCause>;
 
 export function causeKey(cause: TurnCause): string {
@@ -15,6 +20,8 @@ export function causeKey(cause: TurnCause): string {
       return "start";
     case "follow_up":
       return `follow_up:${cause.after}`;
+    case "answer":
+      return `answer:${cause.question}`;
   }
 }
 

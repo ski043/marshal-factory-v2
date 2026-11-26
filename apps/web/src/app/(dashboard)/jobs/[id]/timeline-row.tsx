@@ -30,7 +30,8 @@ import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
-import { formatUsd, PR_FAILURE_HINTS, PR_FAILURE_TEXT } from "../../../../live/format";
+import { PR_FAILURE_HINTS, PR_FAILURE_TEXT } from "@factory/events";
+import { formatUsd } from "../../../../live/format";
 import type { TimelineItem } from "../../../../live/timeline";
 
 type Of<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;

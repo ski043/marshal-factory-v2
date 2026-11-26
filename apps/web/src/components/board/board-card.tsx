@@ -7,8 +7,8 @@ import Link from "next/link";
 import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { jobPath } from "../../jobs/paths";
-import { StoredPrFailure } from "@factory/events";
-import { formatElapsed, formatUsd, outcomeText, PR_FAILURE_HINTS } from "../../live/format";
+import { PR_FAILURE_HINTS, StoredPrFailure } from "@factory/events";
+import { formatElapsed, formatUsd, outcomeText } from "../../live/format";
 
 /** How long a card that just changed stage stays highlighted. */
 const ARRIVAL_MS = 2_400;

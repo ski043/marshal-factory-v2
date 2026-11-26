@@ -1,4 +1,4 @@
-import { type AttemptNumber, causeKey, type JobId, type Stage, type TurnCause, type TurnId, type TurnKind, type TurnOutcome, turnOpensPr } from "@factory/core";
+import { type AttemptNumber, causeKey, type JobId, type Stage, type TurnCause, type TurnId, type TurnKind, type TurnMove, type TurnOutcome, turnOpensPr } from "@factory/core";
 import { stageReported, turnEnded, turnRequested } from "@factory/events";
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
@@ -6,6 +6,7 @@ import type { Queryable, Tx } from "./pool";
 import { prStateOf } from "./pr";
 import { readStream } from "./read";
 import { events, turns } from "./schema";
+import { moveStage } from "./stage";
 import { insertEvents, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
 import { wakeJob } from "./wakes";
@@ -16,6 +17,8 @@ export interface TurnRequest {
   prompt: string;
   model: string | null;
   resume: "previous" | { sessionId: string };
+  /** Applied in the same transaction, at the turn.requested row's DB time. A move the stage machine does not apply requests nothing. */
+  move?: TurnMove | null;
 }
 
 export interface AttemptAt {
@@ -101,17 +104,22 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, m
     ...phaseOneReadable(request.cause, resume),
   };
   try {
-    const [row] = await insertEvents(tx, stream, [{ type: turnRequested, source: "factory", payload, idempotencyKey: `turn-requested:${job}#${attempt}:${key}` }], {
-      expectedVersion: at.attempt.version,
+    return await tx.transaction(async (sp) => {
+      const [row] = await insertEvents(sp, stream, [{ type: turnRequested, source: "factory", payload, idempotencyKey: `turn-requested:${job}#${attempt}:${key}` }], {
+        expectedVersion: at.attempt.version,
+      });
+      if (!row?.inserted) return { kind: "already", turn: turnRequested.payload.parse(row?.payload).turn_id } as const;
+      if (request.move && (await moveStage(sp, job, { ...request.move, at: row.createdAt })).outcome !== "apply") throw new MoveNotApplied();
+      await wakeJob(sp, job);
+      return { kind: "requested", turn, n, resume } as const;
     });
-    if (!row?.inserted) return { kind: "already", turn: turnRequested.payload.parse(row?.payload).turn_id };
-    await wakeJob(tx, job);
   } catch (error) {
-    if (error instanceof VersionConflict && error.stream === stream) return { kind: "conflict" };
+    if (error instanceof MoveNotApplied || (error instanceof VersionConflict && error.stream === stream)) return { kind: "conflict" };
     throw error;
   }
-  return { kind: "requested", turn, n, resume };
 }
+
+class MoveNotApplied extends Error {}
 
 async function lastReport(tx: Tx, turn: TurnId): Promise<Stage | null> {
   const [row] = await tx
