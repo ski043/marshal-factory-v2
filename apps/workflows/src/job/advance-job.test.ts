@@ -181,6 +181,20 @@ describeDb("advanceJob against Postgres", () => {
     expect(tasks.starts.map((s) => s.key).filter((k) => k.startsWith("runTurn:")), "a failed job's turn is not revived").toEqual([`runTurn:${c.turn}:1`]);
   });
 
+  test("a lost turn the reactor ends hands its slot to the oldest waiting job", async () => {
+    const c = await claim();
+    const { deps: d, tasks } = deps(fakeRender(() => "canceled"));
+    for (const generation of [1, 2, 3, 4, 5]) await dispatchTurn(pg.db, tasks, c.turn, { generation });
+    await record(c.turn, attached);
+    const max = await otherLiveJobs(pg.db, null);
+    const waiter = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for the lost slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max);
+    expect(waiter.turn).toBeNull();
+
+    await advanceJob({ ...d, maxRunning: max, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) }, { job: c.job });
+    expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["failed_lost"]);
+    expect(tasks.starts.map((s) => s.key)).toContain(`advanceJob:${waiter.job}:slot:${c.turn}`);
+  });
+
   async function retryingPr(c: Started<Claimed>) {
     await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
     await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "failed", reason: "not_installed", detail: "install" }, "trn-pr-1");
