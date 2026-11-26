@@ -13,6 +13,7 @@ export interface FakeSandbox {
   snapshotId: string | null;
   files: Map<string, Uint8Array>;
   commands: string[];
+  createdAt: Date;
 }
 
 export interface FakeExecResult {
@@ -58,8 +59,8 @@ export class FakeSandboxApi {
   }
 
   private view(sandbox: FakeSandbox) {
-    const { id, name, sandboxGroupId, status, networkPolicy } = sandbox;
-    return { id, name, sandboxGroupId, status, networkPolicy, plan: "starter", region: "oregon", timeoutSeconds: 3600, idleTimeoutSeconds: 900, createdAt: new Date().toISOString() };
+    const { id, name, sandboxGroupId, status, networkPolicy, createdAt } = sandbox;
+    return { id, name, sandboxGroupId, status, networkPolicy, plan: "starter", region: "oregon", timeoutSeconds: 3600, idleTimeoutSeconds: 900, createdAt: createdAt.toISOString() };
   }
 
   deleteSnapshot(snapshotId: string): void {
@@ -91,6 +92,7 @@ export class FakeSandboxApi {
       snapshotId: input.snapshotId ?? null,
       files: new Map(),
       commands: [],
+      createdAt: new Date(),
     };
     this.sandboxes.set(sandbox.id, sandbox);
     return { ...this.view(sandbox), status: "creating" as const };
@@ -101,11 +103,12 @@ export class FakeSandboxApi {
     return this.view(this.sandbox(sandboxId));
   }
 
-  async list(input: { status?: Status[]; name?: string } = {}) {
+  /** Like Render: each entry carries the cursor to pass for the page after it. */
+  async list(input: { status?: Status[]; name?: string; limit?: number; cursor?: string } = {}) {
     await this.enter("list");
-    return [...this.sandboxes.values()]
-      .filter((sandbox) => (!input.status || input.status.includes(sandbox.status)) && (input.name === undefined || sandbox.name === input.name))
-      .map((sandbox) => ({ sandbox: this.view(sandbox), cursor: sandbox.id }));
+    const matches = [...this.sandboxes.values()].filter((sandbox) => (!input.status || input.status.includes(sandbox.status)) && (input.name === undefined || sandbox.name === input.name));
+    const from = input.cursor === undefined ? 0 : matches.findIndex((sandbox) => sandbox.id === input.cursor) + 1;
+    return matches.slice(from, from + (input.limit ?? 20)).map((sandbox) => ({ sandbox: this.view(sandbox), cursor: sandbox.id }));
   }
 
   async exec(sandboxId: string, command: string) {

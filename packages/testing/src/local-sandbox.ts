@@ -114,7 +114,7 @@ export class LocalSandboxApi {
   }
 
   private view(id: string) {
-    return { id, name: this.names.get(id) ?? null, sandboxGroupId: LOCAL_GROUP, status: "running" as const, networkPolicy: { type: "allow-all" as const } };
+    return { id, name: this.names.get(id) ?? null, sandboxGroupId: LOCAL_GROUP, status: "running" as const, networkPolicy: { type: "allow-all" as const }, createdAt: null };
   }
 }
 

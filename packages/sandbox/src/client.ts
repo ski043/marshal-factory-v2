@@ -35,11 +35,20 @@ const SandboxRecord = z
     sandboxGroupId: SandboxGroupId,
     status: z.enum(SANDBOX_STATUSES),
     networkPolicy: ApiPolicy,
+    createdAt: z.iso.datetime({ offset: true }).nullish(),
   })
-  .transform((s) => ({ id: s.id, name: s.name ?? null, groupId: s.sandboxGroupId, status: s.status, networkPolicy: s.networkPolicy }));
+  .transform((s) => ({
+    id: s.id,
+    name: s.name ?? null,
+    groupId: s.sandboxGroupId,
+    status: s.status,
+    networkPolicy: s.networkPolicy,
+    createdAt: s.createdAt ? new Date(s.createdAt) : null,
+  }));
 export type SandboxInfo = z.output<typeof SandboxRecord>;
 
-const SandboxList = z.array(z.object({ sandbox: SandboxRecord }));
+const SandboxList = z.array(z.object({ sandbox: SandboxRecord, cursor: z.string() }));
+const LIST_PAGE = 100;
 
 const GroupList = z.array(z.object({ sandboxGroup: z.object({ id: SandboxGroupId, isDefault: z.boolean() }) }));
 
@@ -138,8 +147,20 @@ export class SandboxClient {
   }
 
   async listFirstPage(filter: { status?: SandboxStatus[]; name?: string } = {}): Promise<SandboxInfo[]> {
-    const page = SandboxList.parse(await this.call(() => this.api.list({ ...filter, limit: 100 }), TRANSIENT));
+    const page = SandboxList.parse(await this.call(() => this.api.list({ ...filter, limit: LIST_PAGE }), TRANSIENT));
     return page.map((entry) => entry.sandbox);
+  }
+
+  /** Every match, page by page: each entry carries the cursor of the page after it. */
+  async listAll(filter: { status?: SandboxStatus[]; name?: string } = {}): Promise<SandboxInfo[]> {
+    const all: SandboxInfo[] = [];
+    for (let cursor: string | undefined; ; ) {
+      const page = SandboxList.parse(await this.call(() => this.api.list({ ...filter, limit: LIST_PAGE, ...(cursor ? { cursor } : {}) }), TRANSIENT));
+      all.push(...page.map((entry) => entry.sandbox));
+      const next = page.at(-1)?.cursor;
+      if (page.length < LIST_PAGE || !next || next === cursor) return all;
+      cursor = next;
+    }
   }
 
   async defaultGroupId(): Promise<SandboxGroupId> {

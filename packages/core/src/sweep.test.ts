@@ -1,0 +1,32 @@
+import { describe, expect, test } from "bun:test";
+import { type SandboxOwner, SWEEP, sweepDecision } from "./sweep";
+
+const now = new Date("2026-11-26T12:00:00Z");
+const old = new Date(now.getTime() - SWEEP.minAgeMs);
+const young = new Date(now.getTime() - SWEEP.minAgeMs + 1);
+const none: SandboxOwner = { kind: "none" };
+
+describe("sweepDecision", () => {
+  test("a sandbox under 10 minutes old is never swept", () => {
+    const owners: SandboxOwner[] = [none, { kind: "attempt", current: false }, { kind: "build", building: false }];
+    for (const name of ["fx-0123456789abcdef01234567", "base_0b1f", null])
+      for (const owner of owners) expect(sweepDecision({ name, createdAt: young }, owner, now), `${name} ${owner.kind}`).toEqual({ sweep: false });
+  });
+
+  test("an orphan fx- sandbox is swept", () => {
+    expect(sweepDecision({ name: "fx-0123456789abcdef01234567", createdAt: old }, none, now)).toEqual({ sweep: true, reason: "orphan" });
+    expect(sweepDecision({ name: "fx-0123456789abcdef01234567", createdAt: old }, { kind: "attempt", current: false }, now)).toEqual({ sweep: true, reason: "earlier_attempt" });
+    expect(sweepDecision({ name: "fx-0123456789abcdef01234567", createdAt: old }, { kind: "attempt", current: true }, now), "a live job's sandbox is the reactor's").toEqual({ sweep: false });
+  });
+
+  test("a base_ sandbox whose row is not building is swept", () => {
+    expect(sweepDecision({ name: "base_0b1f", createdAt: old }, { kind: "build", building: false }, now)).toEqual({ sweep: true, reason: "build_settled" });
+    expect(sweepDecision({ name: "base_0b1f", createdAt: old }, none, now)).toEqual({ sweep: true, reason: "build_settled" });
+    expect(sweepDecision({ name: "base_0b1f", createdAt: old }, { kind: "build", building: true }, now)).toEqual({ sweep: false });
+  });
+
+  test("a sandbox the factory did not name is left alone", () => {
+    expect(sweepDecision({ name: "someone-elses", createdAt: old }, none, now)).toEqual({ sweep: false });
+    expect(sweepDecision({ name: null, createdAt: old }, none, now)).toEqual({ sweep: false });
+  });
+});

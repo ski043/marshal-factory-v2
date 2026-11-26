@@ -6,7 +6,7 @@ export type SandboxStatus = (typeof SANDBOX_STATUSES)[number];
 export interface SandboxApi {
   create(input: SandboxCreateInput): Promise<unknown>;
   get(sandboxId: string): Promise<unknown>;
-  list(input: { status?: SandboxStatus[]; name?: string; limit?: number }): Promise<unknown>;
+  list(input: { status?: SandboxStatus[]; name?: string; limit?: number; cursor?: string }): Promise<unknown>;
   exec(sandboxId: string, command: string, ownerId?: undefined, signal?: AbortSignal): Promise<AsyncIterable<unknown>>;
   upload(sandboxId: string, path: string, data: string | Uint8Array): Promise<void>;
   download(sandboxId: string, path: string): Promise<unknown>;

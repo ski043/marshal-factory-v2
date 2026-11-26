@@ -2,7 +2,7 @@ export * from "./base-snapshots";
 export { dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";
 export { type Intent, type IntentRefusal, type IntentResult, type IntentState, recordIntent, submitIntent } from "./intents";
 export { type JobFact, loadJobProgress, recordJobFact } from "./job-progress";
-export { kickJob, scheduleWake, wakeJob } from "./wakes";
+export { dueWakes, kickJob, scheduleWake, wakeJob } from "./wakes";
 export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
 export { BOARD_LIMIT, listBoard } from "./board";
 export { claimJob, type Claimed, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";

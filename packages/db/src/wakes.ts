@@ -19,6 +19,12 @@ export async function scheduleWake(db: Queryable, p: Pick<JobProgress, "job" | "
   return rows.length > 0 ? "settled" : "moved";
 }
 
+export async function dueWakes(db: Queryable, now: Date, limit: number): Promise<{ job: JobId; wakeAt: Date }[]> {
+  const { rows } = await db.execute<{ job: JobId; wake_at: string | Date }>(sql`
+    select job, wake_at from job_wakes where wake_at <= ${now.toISOString()}::timestamptz order by wake_at, job limit ${limit}`);
+  return rows.map((r) => ({ job: r.job, wakeAt: new Date(r.wake_at) }));
+}
+
 export async function kickJob(tasks: TaskStarter, job: JobId, reason: KickReason): Promise<{ runId: string } | null> {
   try {
     return await tasks.start("advanceJob", [{ job }], kickKey(job, reason));

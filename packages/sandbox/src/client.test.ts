@@ -167,3 +167,13 @@ test("list filters by status and name", async () => {
   expect((await client.listFirstPage({ status: ["running"] })).map((sandbox) => sandbox.id)).toEqual([kept.id]);
   expect((await client.listFirstPage({ name: "gone" })).map((sandbox) => sandbox.id)).toEqual([gone.id]);
 });
+
+test("listAll pages through every sandbox past the first page and reads when each was created", async () => {
+  const { api, client } = setup();
+  for (let i = 0; i < 230; i++) await client.create({ groupId, name: `fx-${i}`, source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+  const all = await client.listAll({ status: ["running"] });
+  expect(all.map((s) => s.name)).toEqual(Array.from({ length: 230 }, (_, i) => `fx-${i}`));
+  expect(all.every((s) => s.createdAt instanceof Date)).toBe(true);
+  expect(await client.listFirstPage()).toHaveLength(100);
+  expect(api.calls.filter((c) => c === "list")).toHaveLength(4);
+});
