@@ -42,12 +42,14 @@ export type PrState = "none" | "in_flight" | "failed" | "opened";
 
 /**
  * openPr starts before its pr.dispatched is recorded, so a fast run's pr.failed can precede it in the stream.
- * A failure belongs to the dispatch whose run id its key carries (pr-failed:<turn>:<run>:<reason>).
+ * A failure belongs to the dispatch whose run id its key carries (pr-failed:<turn>:<run>:<reason>); one from a run
+ * not yet dispatched settles the newer run it came from.
  */
 export function prStateOf(facts: readonly LogEvent[], turn: TurnId): PrState {
   let state: PrState = "none";
   let latest: { generation: number; runId: string } | null = null;
   const failedRuns = new Set<string>();
+  const dispatchedRuns = new Set<string>();
   for (const fact of facts) {
     if (state === "opened") break;
     if (fact.type === prOpened.type && prOpened.payload.parse(fact.payload).turn_id === turn) state = "opened";
@@ -56,10 +58,12 @@ export function prStateOf(facts: readonly LogEvent[], turn: TurnId): PrState {
       const parts = fact.idempotencyKey?.split(":") ?? [];
       const run = parts.length === 4 ? parts[2] : undefined;
       if (run) failedRuns.add(run);
-      if (!run || !latest || run === latest.runId) state = "failed";
+      if (!run || run === latest?.runId || !dispatchedRuns.has(run)) state = "failed";
     } else if (fact.type === prDispatched.type) {
       const { turn_id, generation = 1, run_id } = prDispatched.payload.parse(fact.payload);
-      if (turn_id !== turn || generation <= (latest?.generation ?? 0)) continue;
+      if (turn_id !== turn) continue;
+      dispatchedRuns.add(run_id);
+      if (generation <= (latest?.generation ?? 0)) continue;
       latest = { generation, runId: run_id };
       state = failedRuns.has(run_id) ? "failed" : "in_flight";
     }

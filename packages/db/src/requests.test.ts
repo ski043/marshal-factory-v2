@@ -201,4 +201,12 @@ describeDb("requestTurn on Postgres", () => {
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-2", generation: 2 });
     expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
   });
+
+  test("a retried openPr that pushes and fails before its pr.dispatched is recorded leaves the turn settled", async () => {
+    const c = await claim();
+    const handoff = await retriableFailure(c);
+    await recordPrHead(pg.db, handoff, "d".repeat(40));
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "still not installed" }, "trn-pr-2");
+    expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+  });
 });
