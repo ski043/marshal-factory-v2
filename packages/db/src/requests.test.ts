@@ -1,4 +1,4 @@
-import { RepoFullName, SandboxId, TurnId } from "@factory/core";
+import { RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
 import { turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -6,12 +6,13 @@ import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { type Claimed, claimJob } from "./jobs";
 import { migrate } from "./migrate";
+import { loadPrHandoff, recordPrResult } from "./pr";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { requestTurn, type TurnRequest } from "./requests";
 import { attemptStream } from "./streams";
 import { appendTurnLines } from "./turn-log";
-import { loadTurnProgress, recordTurnFact } from "./turns";
+import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
 const sandboxId = SandboxId.parse("sbx-req1");
 
@@ -31,6 +32,13 @@ describeDb("requestTurn on Postgres", () => {
   const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Say the word", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
 
   async function finish(turn: TurnId, sessionId: string) {
+    for (const fact of [
+      { kind: "sandbox_reserved", name: "fx-req" },
+      { kind: "sandbox_attached", name: "fx-req", sandboxId, snapshotId: SnapshotId.parse("snp-req1") },
+      { kind: "workspace_prepared", path: "/workspace/req", baseSha: "c".repeat(40), mode: "clone" },
+    ] satisfies TurnFact[]) {
+      await recordTurnFact(pg.db, await loadTurnProgress(pg.db, turn), fact);
+    }
     const started = await loadTurnProgress(pg.db, turn);
     await recordTurnFact(pg.db, started, { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date(Date.now() + 60_000) });
     const job = started.job.id;
@@ -73,6 +81,16 @@ describeDb("requestTurn on Postgres", () => {
     const c = await claim();
     expect(await request(c.turn)).toEqual({ kind: "busy", turn: c.turn });
     expect(await requestedTurns(c)).toHaveLength(1);
+  });
+
+  test("a done turn whose openPr is dispatched and unsettled returns busy, and a settled one does not", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1");
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
+    expect(await request(c.turn)).toEqual({ kind: "busy", turn: c.turn });
+    const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "install the App" }, "trn-pr-1");
+    expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
   });
 
   test("a stale attempt version returns conflict and writes nothing", async () => {

@@ -1,5 +1,5 @@
 import { decidePrRevive, decideRevive, type LastDispatch, type Revive, type TaskStarter, type TurnId, turnOpensPr, turnStateOf } from "@factory/core";
-import { isRetriablePrFailure, prDispatched, prFailed, prOpened, type StoredPrFailure, turnDispatched } from "@factory/events";
+import { isRetriablePrFailure, prDispatched, prFailed, prOpened, type StoredPrFailure, turnDispatched, turnRequested } from "@factory/events";
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "./pool";
 import { type LogEvent, readStream } from "./read";
@@ -41,13 +41,20 @@ export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Prom
   return { dispatched: decision.generation, runId };
 }
 
-export type PrRevival = "done" | "alive" | "not_done" | "waiting" | { refused: StoredPrFailure } | { dispatched: number; runId: string };
+export type PrRevival = "done" | "alive" | "not_done" | "waiting" | "superseded" | { refused: StoredPrFailure } | { dispatched: number; runId: string };
 
 function prFactsOf(facts: readonly LogEvent[], turn: TurnId) {
   let lastDispatch: LastDispatch = null;
   let opened = false;
   let failure: StoredPrFailure | null = null;
+  let requested = false;
+  let superseded = false;
   for (const fact of facts) {
+    if (fact.type === turnRequested.type) {
+      const isThis = turnRequested.payload.parse(fact.payload).turn_id === turn;
+      superseded ||= requested && !isThis;
+      requested ||= isThis;
+    }
     if (fact.type === prOpened.type) opened ||= prOpened.payload.parse(fact.payload).turn_id === turn;
     if (fact.type === prFailed.type) {
       const failed = prFailed.payload.parse(fact.payload);
@@ -57,7 +64,7 @@ function prFactsOf(facts: readonly LogEvent[], turn: TurnId) {
     const { turn_id, generation = 1, run_id } = prDispatched.payload.parse(fact.payload);
     if (turn_id === turn && generation > (lastDispatch?.generation ?? 0)) lastDispatch = { generation, runId: run_id };
   }
-  return { lastDispatch, opened, failure };
+  return { lastDispatch, opened, failure, superseded };
 }
 
 export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promise<PrRevival> {
@@ -69,6 +76,7 @@ export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promis
   const run = lastDispatch ? await tasks.status(lastDispatch.runId) : null;
   const settled = prFactsOf(await readStream(db, stream, 0, 10_000), turn);
   if ((settled.lastDispatch?.generation ?? 0) > (lastDispatch?.generation ?? 0)) return "alive";
+  if (settled.superseded) return "superseded";
   if (!settled.opened && settled.failure && !isRetriablePrFailure(settled.failure)) return { refused: settled.failure };
   const decision = decidePrRevive({ opened: settled.opened, lastDispatch }, run);
   if (decision.kind !== "dispatch") return decision.kind;

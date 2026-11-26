@@ -1,5 +1,5 @@
 import { type AttemptNumber, causeKey, type JobId, type TurnCause, type TurnId, type TurnKind } from "@factory/core";
-import { turnEnded, turnRequested } from "@factory/events";
+import { prDispatched, prFailed, prOpened, turnEnded, turnRequested } from "@factory/events";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
 import type { Tx } from "./pool";
@@ -32,7 +32,8 @@ export type TurnRequestResult =
 /**
  * The only writer of turn.requested after turn 1. In the caller's transaction:
  *   the cause already produced a turn on this attempt → "already"
- *   the attempt has a pending or running turn         → "busy"
+ *   a turn is pending or running, or its openPr is    → "busy"
+ *   dispatched and unsettled (it reads the workspace)
  *   the attempt stream moved past `version`           → "conflict"; reload and ask again
  * Otherwise it appends turn n + 1, keyed by cause, with the resumed session frozen into the fact.
  */
@@ -43,17 +44,21 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
   const facts = await readStream(tx, stream, 0, 10_000);
   const requested: { turn: TurnId; n: number; cause: string }[] = [];
   const ended = new Set<TurnId>();
+  const prInFlight = new Set<TurnId>();
   for (const fact of facts) {
     if (fact.type === turnRequested.type) {
       const { turn_id, n, cause = { kind: "start" } } = turnRequested.payload.parse(fact.payload);
       requested.push({ turn: turn_id, n, cause: causeKey(cause) });
     } else if (fact.type === turnEnded.type) ended.add(turnEnded.payload.parse(fact.payload).turn_id);
+    else if (fact.type === prDispatched.type) prInFlight.add(prDispatched.payload.parse(fact.payload).turn_id);
+    else if (fact.type === prOpened.type) prInFlight.delete(prOpened.payload.parse(fact.payload).turn_id);
+    else if (fact.type === prFailed.type) prInFlight.delete(prFailed.payload.parse(fact.payload).turn_id);
   }
 
   const key = causeKey(request.cause);
   const prior = requested.find((t) => t.cause === key);
   if (prior) return { kind: "already", turn: prior.turn };
-  const live = requested.find((t) => !ended.has(t.turn));
+  const live = requested.find((t) => !ended.has(t.turn) || prInFlight.has(t.turn));
   if (live) return { kind: "busy", turn: live.turn };
   if ((facts.at(-1)?.streamVersion ?? 0) !== at.attempt.version) return { kind: "conflict" };
 
