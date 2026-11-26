@@ -17,7 +17,6 @@ export interface TurnRequest {
   prompt: string;
   model: string | null;
   resume: "previous" | { sessionId: string };
-  /** Applied in the same transaction, at the turn.requested row's DB time. A move the stage machine does not apply requests nothing. */
   move?: TurnMove | null;
 }
 

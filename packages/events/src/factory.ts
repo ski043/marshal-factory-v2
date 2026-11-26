@@ -144,7 +144,6 @@ export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
   no_changes: "The agent finished without editing any file. Tell it what to change.",
 };
 
-/** The factory's own question after a PR result a retry cannot fix; null when Retry PR is the way on. */
 export const prFailureQuestion = (reason: StoredPrFailure, detail: string): string | null =>
   isRetriablePrFailure(reason) ? null : `${PR_FAILURE_TEXT[reason]} (${detail}). ${PR_FAILURE_HINTS[reason]}`;
 
@@ -159,7 +158,6 @@ export const prPushing = defineEvent("attempt", "pr.pushing", 1, z.strictObject(
 
 export const prFailed = defineEvent("attempt", "pr.failed", 1, z.strictObject({ turn_id: TurnId, reason: StoredPrFailure, detail: z.string().max(TITLE_MAX) }));
 
-/** The owner's answer to the job's open question. Keyed answer:<job>:<question_id>, so a question takes one answer, ever. */
 export const answerRecorded = defineEvent(
   "job",
   "answer.recorded",

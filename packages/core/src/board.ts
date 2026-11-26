@@ -18,7 +18,6 @@ export interface BoardRow {
   pr: { number: number; url: string } | null;
   turn: { kind: TurnKind; state: TurnState; outcome: TurnOutcome | null; since: Date } | null;
   prFailure: string | null;
-  /** jobs.question's text; shown only while the job is waiting. */
   question: string | null;
 }
 

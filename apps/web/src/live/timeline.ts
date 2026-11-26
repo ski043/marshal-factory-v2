@@ -56,7 +56,6 @@ export interface TurnSummary {
   pr: TurnPr | null;
 }
 
-/** A question as the page holds it: serializable, so no Date. */
 export type OpenQuestion = Omit<Question, "askedAt">;
 
 export type GivenAnswer = Omit<Answer, "questionId">;
@@ -66,7 +65,6 @@ export interface JobView {
   repo: string | null;
   prompt: string | null;
   stage: Stage;
-  /** The last question asked; open only while stage is waiting. */
   question: OpenQuestion | null;
   answers: Partial<Record<QuestionId, GivenAnswer>>;
   turns: TurnSummary[];

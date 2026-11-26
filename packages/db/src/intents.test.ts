@@ -30,7 +30,6 @@ describeDb("recordIntent answers on Postgres", () => {
     await database?.drop();
   });
 
-  /** A job whose turn 1 reported waiting with two options at line 2, moved the job to waiting, and ended done. */
   async function waitingJob() {
     const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Rename the key", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
     for (const fact of [

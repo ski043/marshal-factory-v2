@@ -29,7 +29,6 @@ export interface JobProgress {
   wake: { version: number };
   attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; turns: readonly TurnView[] };
   live: TurnView | null;
-  /** The open question, only while the job is waiting. */
   question: Question | null;
   intents: { prRetries: readonly PrRetry[]; answers: ReadonlyMap<QuestionId, Answer> };
   capacity: { otherLiveJobs: number; max: number };
@@ -45,7 +44,6 @@ export const freshRunMemory = (): RunMemory => ({ triedRetries: new Set(), check
 
 export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled";
 
-/** A stage move a request carries; requestTurn applies it at the turn.requested row's DB time. */
 export interface TurnMove {
   stage: Stage;
   eventId: string;

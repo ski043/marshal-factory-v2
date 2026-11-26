@@ -47,7 +47,6 @@ async function recordPrRetry(db: Db, job: JobId, intent: Extract<Intent, { kind:
   });
 }
 
-/** One answer per question, ever: the key holds the first, and the locked jobs row says whether the question is still open. */
 async function recordAnswer(db: Db, job: JobId, intent: Extract<Intent, { kind: "answer" }>): Promise<IntentResult> {
   const key = `answer:${job}:${intent.questionId}`;
   const event: NewEvent = {
@@ -87,7 +86,7 @@ async function withRetries(attempt: () => Promise<IntentResult>): Promise<Intent
 export async function submitIntent(db: Db, tasks: () => Promise<TaskStarter>, job: JobId, intent: Intent): Promise<IntentState> {
   const recorded = await recordIntent(db, job, intent);
   if (!recorded.ok) return recorded;
-  const starter = await tasks().catch(() => null);
+  const starter = await Promise.resolve().then(tasks).catch(() => null);
   const kicked = starter ? await kickJob(starter, job, { cause: "intent", id: intent.requestId }) : null;
   return { ...recorded, kicked: kicked !== null };
 }

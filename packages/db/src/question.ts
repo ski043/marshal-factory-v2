@@ -1,7 +1,6 @@
 import { type Question, QuestionId, TurnId } from "@factory/core";
 import { z } from "zod";
 
-/** jobs.question as stored. */
 export const QuestionRow = z.strictObject({
   id: QuestionId,
   source: z.enum(["agent", "factory"]),

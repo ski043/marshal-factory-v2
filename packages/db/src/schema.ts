@@ -42,7 +42,6 @@ export const jobs = pgTable("jobs", {
   prNumber: integer("pr_number"),
   prUrl: text("pr_url"),
   prHead: text("pr_head"),
-  /** The open question, set by the fact that asked it and cleared when the job leaves waiting. */
   question: jsonb("question").$type<QuestionRow>(),
 });
 
