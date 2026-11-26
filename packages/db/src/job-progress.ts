@@ -2,8 +2,6 @@ import { AttemptNumber, type Cause, type JobId, type JobProgress, OUTCOMES, type
 import {
   jobStageChanged,
   prDispatched,
-  prFailed,
-  prOpened,
   prRetryRequested,
   sandboxAttached,
   sandboxReleased,
@@ -15,12 +13,15 @@ import {
 } from "@factory/events";
 import { eq } from "drizzle-orm";
 import { sandboxNameOf } from "./jobs";
+import { type PrState, prStateOf } from "./pr";
 import type { Db } from "./pool";
 import { readStream } from "./read";
 import { jobs, jobWakes } from "./schema";
 import { insertEvents, VersionConflict } from "./store";
 import { attemptStream, jobStream } from "./streams";
 import { wakeJob } from "./wakes";
+
+const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opened: "opened" } as const satisfies Record<PrState, TurnView["pr"]>;
 
 export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId };
 
@@ -53,7 +54,8 @@ export function loadJobProgress(db: Db, job: JobId): Promise<JobProgress> {
         const turn = turns.get(id);
         if (turn) turns.set(id, { ...turn, ...change });
       };
-      for (const fact of await readStream(tx, attemptStream(job, attempt), 0, 10_000)) {
+      const facts = await readStream(tx, attemptStream(job, attempt), 0, 10_000);
+      for (const fact of facts) {
         attemptVersion = fact.streamVersion;
         switch (fact.type) {
           case sandboxReserved.type:
@@ -82,23 +84,13 @@ export function loadJobProgress(db: Db, job: JobId): Promise<JobProgress> {
             update(turn_id, { state: OUTCOMES[outcome].state });
             break;
           }
-          case prDispatched.type: {
-            const { turn_id } = prDispatched.payload.parse(fact.payload);
-            update(turn_id, { pr: turns.get(turn_id)?.pr === "opened" ? "opened" : "dispatched", prDispatchSeq: fact.seq });
+          case prDispatched.type:
+            update(prDispatched.payload.parse(fact.payload).turn_id, { prDispatchSeq: fact.seq });
             break;
-          }
-          case prOpened.type:
-            update(prOpened.payload.parse(fact.payload).turn_id, { pr: "opened" });
-            break;
-          case prFailed.type: {
-            const { turn_id } = prFailed.payload.parse(fact.payload);
-            if (turns.get(turn_id)?.pr !== "opened") update(turn_id, { pr: "failed" });
-            break;
-          }
         }
       }
 
-      const views = [...turns.values()];
+      const views = [...turns.values()].map((t) => ({ ...t, pr: PR_VIEW[prStateOf(facts, t.id)] }));
       return {
         job: { id: job, stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
         wake: { version: wake?.version ?? 0 },

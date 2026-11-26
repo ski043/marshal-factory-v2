@@ -70,7 +70,8 @@ describe("nextJobStep", () => {
     const pending = turn({ id: TurnId.parse("turn_2"), n: 2, state: "pending", dispatch: null });
     const stopped = { stage: "failed", stageCause: "stop" } as const;
     const released = { released: true };
-    expect(nextJobStep(progress({ job: stopped, attempt: { ...released, turns: [turn(), pending] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "turn" });
+    expect(nextJobStep(progress({ job: stopped, attempt: { ...released, turns: [turn(), pending] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
+    expect(nextJobStep(progress({ job: stopped, attempt: { turns: [turn(), pending] } }), fresh, after(1_000)), "an undispatched turn holds no sandbox").toEqual({ kind: "release", sandboxId });
     const retries = { prRetries: [{ requestId: "r1", turn: turnId, seq: 50 }] };
     const failedPr = turn({ pr: "failed", prDispatchSeq: 40 });
     expect(nextJobStep(progress({ job: stopped, attempt: { ...released, turns: [failedPr] }, intents: retries }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });

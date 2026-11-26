@@ -43,9 +43,12 @@ type Wait = Extract<JobStep, { kind: "wait" }>;
 
 const wait = (until: Date | null, on: WaitReason): Wait => ({ kind: "wait", until, on });
 
+/** A pending turn with no dispatch holds nothing: no run will start it on a terminal job. */
+const hasStartedTurn = (p: JobProgress) => p.live !== null && (p.live.state === "running" || p.live.dispatch !== null);
+
 export function decideRelease(p: JobProgress, now: Date): JobStep | null {
   const { sandbox, released } = p.attempt;
-  if (p.live || released || sandbox.state !== "attached") return null;
+  if (hasStartedTurn(p) || released || sandbox.state !== "attached") return null;
   if (p.job.stage === "merged") return { kind: "release", sandboxId: sandbox.sandboxId };
   if (p.job.stage !== "failed") return null;
   if (p.job.stageCause !== "turn_failed") return { kind: "release", sandboxId: sandbox.sandboxId };
@@ -79,5 +82,5 @@ export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobSte
     waits.push(step);
   }
   const earliest = waits.reduce<Wait | null>((min, w) => (w.until && (!min?.until || w.until < min.until) ? w : min), null);
-  return earliest ?? wait(null, p.live ? "turn" : "settled");
+  return earliest ?? wait(null, hasStartedTurn(p) ? "turn" : "settled");
 }
