@@ -4,7 +4,6 @@ import { sandboxNameOf } from "./jobs";
 import type { Queryable } from "./pool";
 import { baseSnapshots, jobs } from "./schema";
 
-/** The row each sandbox name points at. A job names its sandbox after the job and attempt, a build after its row id. */
 export async function sandboxOwners(db: Queryable, names: readonly string[]): Promise<Map<string, SandboxOwner>> {
   const owners = new Map<string, SandboxOwner>(names.map((name) => [name, { kind: "none" }]));
   if (names.some((name) => name.startsWith(SWEEP.jobPrefix))) {

@@ -205,7 +205,6 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
   }
 }
 
-/** Ends a turn nothing else ended yet, at its ingested head, closing its model access first. */
 export async function endTurnUnlessDecided(db: Db, turn: TurnId, outcome: TurnOutcome, { settleMs }: { settleMs: number }): Promise<void> {
   const fresh = await loadTurnProgress(db, turn);
   if (fresh.turn.life.phase === "ended" || fresh.turn.finished) return;

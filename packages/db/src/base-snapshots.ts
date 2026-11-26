@@ -112,7 +112,6 @@ export async function abandonStaleBaseSnapshotBuild(db: Queryable, provisionHash
   return row ? toBuild(row) : null;
 }
 
-/** Every build, in any group, whose builder stopped beating. Reconcile runs it each tick. */
 export async function abandonStaleBaseSnapshotBuilds(db: Queryable, staleMs: number): Promise<BaseSnapshotBuildId[]> {
   const rows = await db
     .update(baseSnapshots)

@@ -11,7 +11,6 @@ export const CAUSES = ["report", ...FACTORY_CAUSES] as const;
 export const Cause = z.enum(CAUSES);
 export type Cause = z.infer<typeof Cause>;
 
-/** Causes no build writes any more. Stored rows still parse with them, and no transition accepts them. */
 export const RETIRED_CAUSES = ["watchdog", "reclaim"] as const;
 export const StoredCause = z.enum([...CAUSES, ...RETIRED_CAUSES]);
 export type StoredCause = z.infer<typeof StoredCause>;

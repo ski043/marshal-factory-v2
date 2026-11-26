@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { type SandboxOwner, SWEEP, sweepDecision } from "./sweep";
 
 const now = new Date("2026-11-26T12:00:00Z");
-const old = new Date(now.getTime() - SWEEP.minAgeMs);
-const young = new Date(now.getTime() - SWEEP.minAgeMs + 1);
+const old = new Date(now.getTime() - SWEEP.unownedGraceMs);
+const young = new Date(now.getTime() - SWEEP.unownedGraceMs + 1);
 const none: SandboxOwner = { kind: "none" };
 
 describe("sweepDecision", () => {

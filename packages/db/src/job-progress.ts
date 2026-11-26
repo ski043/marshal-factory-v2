@@ -91,12 +91,14 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
         }
       }
 
-      const views = [...turns.values()].map((t) => ({ ...t, pr: PR_VIEW[prStateOf(facts, t.id)] }));
-      const live = views.find((t) => t.state === "pending" || t.state === "running") ?? null;
-      if (live) {
-        const [head] = await tx.select({ at: events.createdAt }).from(events).where(eq(events.stream, turnStream(live.id))).orderBy(desc(events.streamVersion)).limit(1);
-        if (head && head.at > live.lastFactAt) live.lastFactAt = head.at;
-      }
+      const liveId = [...turns.values()].find((t) => t.state === "pending" || t.state === "running")?.id;
+      const [head] = liveId ? await tx.select({ at: events.createdAt }).from(events).where(eq(events.stream, turnStream(liveId))).orderBy(desc(events.streamVersion)).limit(1) : [];
+      const views = [...turns.values()].map((t) => ({
+        ...t,
+        lastFactAt: t.id === liveId && head && head.at > t.lastFactAt ? head.at : t.lastFactAt,
+        pr: PR_VIEW[prStateOf(facts, t.id)],
+      }));
+      const live = views.find((t) => t.id === liveId) ?? null;
       return {
         job: { id: job, task: row.task ?? row.title, stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
         wake: { version: wake?.version ?? 0 },

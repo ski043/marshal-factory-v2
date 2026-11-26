@@ -44,7 +44,6 @@ describeDb("reconcile against Postgres", () => {
     await pg.db.delete(schema.jobWakes);
   });
 
-  /** Render, for the reactor: an advanceJob start runs advanceJob in-process once per key. */
   function world(clock: () => Date, maxRunning = NO_LIMIT) {
     const runs = new Map<string, Promise<unknown>>();
     const starts: { task: TaskName; key: string }[] = [];
@@ -179,7 +178,7 @@ describeDb("reconcile against Postgres", () => {
       fake.createdAt = new Date(Date.now() - ageMs);
       return sandbox.id;
     };
-    const old = SWEEP.minAgeMs + 60_000;
+    const old = SWEEP.unownedGraceMs + 60_000;
     const failedBuild = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
     await pg.db.insert(schema.baseSnapshots).values({ id: failedBuild, provisionHash: ProvisionHash.parse("c".repeat(64)), sandboxGroupId: group, status: "failed", error: "x", finishedAt: new Date() });
     const orphan = await make("fx-000000000000000000000000", old);

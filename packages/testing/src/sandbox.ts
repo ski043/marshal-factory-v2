@@ -103,7 +103,6 @@ export class FakeSandboxApi {
     return this.view(this.sandbox(sandboxId));
   }
 
-  /** Like Render: each entry carries the cursor to pass for the page after it. */
   async list(input: { status?: Status[]; name?: string; limit?: number; cursor?: string } = {}) {
     await this.enter("list");
     const matches = [...this.sandboxes.values()].filter((sandbox) => (!input.status || input.status.includes(sandbox.status)) && (input.name === undefined || sandbox.name === input.name));

@@ -33,7 +33,6 @@ export interface JobProgress {
 
 export interface RunMemory {
   triedRetries: ReadonlySet<string>;
-  /** Run statuses read in this advanceJob run, by run id. */
   runs: ReadonlyMap<string, RunStatus>;
 }
 
@@ -72,7 +71,6 @@ const isTerminal = (p: JobProgress) => p.job.stage === "failed" || p.job.stage =
 
 const RUN_IS_OVER: Readonly<Record<RunStatus, boolean>> = { pending: false, running: false, unknown: false, succeeded: true, failed: true, canceled: true };
 
-/** Liveness, not progress: a live but silent run is left to its 3 h deadline, and only a run that is over gets a new generation. */
 export function decideTurnHealth(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const live = p.live;
   if (isTerminal(p) || !live) return null;

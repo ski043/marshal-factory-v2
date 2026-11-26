@@ -2,7 +2,6 @@ import { TASK_ATTEMPT_RETENTION_MS, type TaskAttempt, taskAttempt, type TaskName
 import { sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 
-/** Deletes the counts of runs Render can no longer retry. Reconcile runs it hourly. */
 export async function pruneTaskAttempts(db: Queryable): Promise<number> {
   const { rowCount } = await db.execute(sql`delete from task_attempts where last_at < now() - make_interval(secs => ${TASK_ATTEMPT_RETENTION_MS / 1_000})`);
   return rowCount ?? 0;

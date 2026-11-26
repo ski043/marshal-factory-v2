@@ -19,7 +19,6 @@ export interface ReconcileDeps {
   log: (msg: string, fields?: Record<string, unknown>) => void;
 }
 
-/** A step's counts, or why it failed. One failed step never skips the rest. */
 type Step<T> = T | { error: string };
 type Scheduled<T> = Step<T> | "not_this_minute";
 
