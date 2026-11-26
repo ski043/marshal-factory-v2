@@ -1,6 +1,6 @@
-import { controlIdOf, TurnId } from "@factory/core";
+import { ControlId, controlIdOf, TurnId } from "@factory/core";
 import { type Db, loadTurnProgress } from "@factory/db";
-import { type ControlMessage, driverHost, type DriverHostOptions, FACTORY_ROOT, turnPaths } from "@factory/driver/host";
+import { type ControlMessage, driverHost, type DriverHostOptions, FACTORY_ROOT, shellQuote, turnPaths } from "@factory/driver/host";
 import { TEXT_MAX } from "@factory/events";
 import { randomUUID } from "node:crypto";
 import type { SandboxClient } from "@factory/sandbox";
@@ -9,13 +9,21 @@ import { z } from "zod";
 
 const waitMs = z.number().int().positive().max(600_000).default(300_000);
 export const ControlInput = z.discriminatedUnion("action", [
-  z.strictObject({ turn: TurnId, action: z.enum(["kill_driver", "stop", "interrupt"]), waitMs }),
-  z.strictObject({ turn: TurnId, action: z.literal("steer"), message: z.string().min(1).max(TEXT_MAX), waitMs }),
+  z.strictObject({ turn: TurnId, action: z.enum(["kill_driver", "stop", "interrupt"]), requestId: z.string().min(1).max(200).optional(), waitMs }),
+  z.strictObject({ turn: TurnId, action: z.literal("steer"), message: z.string().min(1).max(TEXT_MAX), requestId: z.string().min(1).max(200).optional(), waitMs }),
 ]);
+
+/** Render retries a run under the same task run id, so a retry finds the file its earlier attempt wrote and the driver reads the control once. */
+export function controlFileId(kind: "steer" | "interrupt", key: string, existing: readonly string[], now: Date): ControlId {
+  const fresh = controlIdOf(kind, now, key);
+  const tail = `${fresh.slice(fresh.indexOf("-"))}.json`;
+  const prior = existing.find((name) => name.endsWith(tail));
+  return prior ? ControlId.parse(prior.slice(0, -".json".length)) : fresh;
+}
 
 const POLL_MS = 250;
 
-export async function controlTurn(deps: { db: Db; sandboxes: SandboxClient; driver: DriverHostOptions }, input: z.infer<typeof ControlInput>) {
+export async function controlTurn(deps: { db: Db; sandboxes: SandboxClient; driver: DriverHostOptions }, input: z.infer<typeof ControlInput>, runId: string | undefined) {
   const p = await loadTurnProgress(deps.db, input.turn);
   if (p.sandbox.state !== "attached" || p.turn.life.phase !== "running") throw new Error(`turn ${input.turn} is not running in a sandbox`);
   const { sandboxId } = p.sandbox;
@@ -28,7 +36,12 @@ export async function controlTurn(deps: { db: Db; sandboxes: SandboxClient; driv
     const owner = turnPaths(deps.driver.root ?? FACTORY_ROOT, input.turn).owner;
     acted = (await deps.sandboxes.execOrThrow(sandboxId, `pid=$(grep -o '"pid":[0-9]*' '${owner}' | cut -d: -f2); kill -KILL "$pid"; echo "$pid"`)).trim();
   } else {
-    acted = input.action === "stop" ? `ops-stop-${Date.now()}` : controlIdOf(input.action, new Date(), randomUUID());
+    if (input.action === "stop") acted = `ops-stop-${Date.now()}`;
+    else {
+      const dir = turnPaths(deps.driver.root ?? FACTORY_ROOT, input.turn).control;
+      const existing = (await deps.sandboxes.exec(sandboxId, `ls -1 ${shellQuote(dir)} 2>/dev/null || true`)).stdout.split("\n").filter(Boolean);
+      acted = controlFileId(input.action, `${input.turn}:${input.requestId ?? runId ?? randomUUID()}`, existing, new Date());
+    }
     const message: ControlMessage =
       input.action === "stop"
         ? { type: "stop", control_id: acted, reason: "job_stopped" }

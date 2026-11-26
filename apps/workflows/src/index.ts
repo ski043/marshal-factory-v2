@@ -54,7 +54,7 @@ task({ name: "auditTurn", plan: "starter", timeoutSeconds: 600 }, (_ctx, turnId:
   withTurnDeps({ crash: noCrash }, (deps) => auditTurn(deps, TurnId.parse(turnId), z.strictObject({ terminate: z.boolean() }).partial().parse(opts ?? {}))),
 );
 
-task({ name: "controlTurn", plan: "starter", timeoutSeconds: 900 }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => controlTurn(deps, ControlInput.parse(input))));
+task({ name: "controlTurn", plan: "starter", timeoutSeconds: 900 }, (ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => controlTurn(deps, ControlInput.parse(input), ctx.metadata.taskRunId)));
 
 task({ name: "jobState", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => jobState(deps.db, JobStateInput.parse(input))));
 

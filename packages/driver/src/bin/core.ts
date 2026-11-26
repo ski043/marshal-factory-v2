@@ -1,4 +1,4 @@
-import { CONTROL_FILE_TYPE, controlKindOf, StopReason } from "@factory/core";
+import { CONTROL_FILE_TYPE, controlKindOf, DEADLINE_CONTROL_ID, StopReason } from "@factory/core";
 import { type AgentEvent, clip, codePointCut, ID_MAX, MESSAGE_PART_MAX, PATH_MAX, PREVIEW_MAX, SUMMARY_MAX, TEXT_MAX, TITLE_MAX } from "@factory/events";
 import { z } from "zod";
 import type { ControlMessage, ReportRequest, TurnInput } from "../protocol";
@@ -224,7 +224,7 @@ class Step {
           this.state = { ...this.state, earlierPromptTokens: tokens };
           return this.steerPrompt(phase.sessionId, after.steers);
         }
-        if (after) return this.finish("stopped", after.controlId, tokens, null);
+        if (after && !(stop.data === "end_turn" && after.controlId === DEADLINE_CONTROL_ID)) return this.finish("stopped", after.controlId, tokens, null);
         return this.finish(stop.data, null, tokens, null);
       }
     }
@@ -484,13 +484,13 @@ class Step {
       if (phase.after.kind === "prompt") return this.cancel({ kind: "prompt", steers: [...phase.after.steers, steer] }, now);
       return this.notice("info", "steer_unapplied", `steer ${message.control_id} arrived after ${phase.after.controlId}; the turn is ending`);
     }
+    if (phase.kind === "cancelling" && phase.after.kind === "end" && phase.after.control === "stop") return;
+    const superseded = phase.kind === "cancelling" && phase.after.kind === "prompt" ? phase.after.steers : this.takeEarlySteers();
+    if (superseded.length > 0) this.notice("info", "steer_unapplied", `${message.type} ${message.control_id} supersedes steer ${superseded.map((s) => s.controlId).join(", ")}`);
     if (!prompted) {
       this.out.push({ kind: "killAgent" });
       return this.finish("stopped", message.control_id, NO_TOKENS, null);
     }
-    if (phase.kind === "cancelling" && phase.after.kind === "end" && phase.after.control === "stop") return;
-    const superseded = phase.kind === "cancelling" && phase.after.kind === "prompt" ? phase.after.steers : this.takeEarlySteers();
-    if (superseded.length > 0) this.notice("info", "steer_unapplied", `${message.type} ${message.control_id} supersedes steer ${superseded.map((s) => s.controlId).join(", ")}`);
     this.cancel({ kind: "end", control: message.type, controlId: message.control_id }, now);
   }
 }

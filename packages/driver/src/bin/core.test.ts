@@ -452,6 +452,21 @@ describe("driverStep steer and interrupt", () => {
     expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: id } });
   });
 
+  test("a turn that completes end_turn as the deadline stop lands is done, as in Phase 1", () => {
+    const h = new Harness().prompting();
+    h.feed({ kind: "control", message: { type: "stop", control_id: "deadline", reason: "deadline" }, now: 0 }, { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    const finished = h.events.at(-1);
+    expect(finished).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn", stopped_by: null } });
+    if (finished?.type !== "driver.finished") throw new Error("no driver.finished");
+    expect(outcomeOf({ stop: finished.payload.stop, stoppedBy: finished.payload.stopped_by })).toBe("done");
+  });
+
+  test("a stop before the first prompt supersedes the early steers with a notice", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1), stopControl());
+    expect(h.events.map((e) => (e.type === "driver.notice" ? e.payload.code : e.type))).toEqual(["control.received", "control.received", "steer_unapplied", "driver.finished"]);
+  });
+
   test("a first prompt that ends before the tick sent the early steers still gets them", () => {
     const h = new Harness();
     h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1));
