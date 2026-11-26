@@ -47,7 +47,8 @@ export async function jobsWaitingForSlot(db: Queryable, max: number): Promise<Jo
   const { rows } = await db.execute<{ id: JobId }>(sql`
     select j.id from jobs j
     where (j.stage = 'queued' and j.attempt > 0 and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt))
-       or (j.stage = 'waiting' and exists (select 1 from events e where e.idempotency_key = 'answer:' || j.id || ':' || (j.question->>'id')))
+       or (j.stage = 'waiting' and exists (select 1 from events e where e.idempotency_key = 'answer:' || j.id || ':' || (j.question->>'id'))
+           and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt and t.state in ('pending', 'running')))
     order by j.stage_at, j.id limit ${free}`);
   return rows.map((r) => r.id);
 }

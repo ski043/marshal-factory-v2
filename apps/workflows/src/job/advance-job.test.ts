@@ -219,6 +219,18 @@ describeDb("advanceJob against Postgres", () => {
     expect(await attemptFacts(w, "turn.dispatched")).toHaveLength(1);
   });
 
+  test("an answer recorded while the asking turn still runs is not kicked for a freed slot", async () => {
+    const c = await claim();
+    await record(c.turn, attached);
+    const report = { kind: "event", seq: 1, event: { type: "stage.reported", payload: { stage: "waiting", summary: "two fit", question: { text: "Which?", options: ["a", "b"] } } } } satisfies ParsedLine;
+    await pg.db.transaction(async (tx) => {
+      const [row] = await appendTurnLines(tx, { job: c.job, turn: c.turn }, [report]);
+      await moveStage(tx, c.job, { stage: "waiting", at: row!.createdAt, eventId: reportMoveId(c.turn, 1) });
+    });
+    expect(await recordIntent(pg.db, c.job, { kind: "answer", questionId: agentQuestionId(c.turn, 1), option: 0, text: "", by: "owner", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await jobsWaitingForSlot(pg.db, Number.MAX_SAFE_INTEGER)).not.toContain(c.job);
+  });
+
   test("an answer while every slot is taken waits for a slot and requests no turn", async () => {
     const w = await waitingJob();
     const { deps: d, tasks } = deps();
