@@ -10,6 +10,7 @@ export { admitLlmCall, closeLlmAccess, type LlmAdmission, type LlmCallEnd, type 
 export { type LogEvent, readJob, readStream, streamHead } from "./read";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
+export { type AttemptAt, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";
 export { loadTurnProgress, recordTurnFact, type TurnFact, turnHome, UnknownTurn } from "./turns";
 export * as schema from "./schema";
 export * from "./streams";

@@ -85,7 +85,7 @@ const inputOf = (p: TurnProgress, cwd: string, llm: TurnDeps["llm"]): TurnInputF
   turn_id: p.turn.id,
   input_id: p.turn.id,
   prompt: turnPrompt(p.turn.kind, p.turn.prompt),
-  resume: null,
+  resume: p.turn.resume ? { session_id: p.turn.resume.sessionId } : null,
   cwd,
   model: p.turn.model,
   llm: { base_url: llm.baseUrl, token: llm.tokenFor(p.turn.id) },
@@ -138,7 +138,8 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
         deps.log("the driver would refuse this turn's input", { turn: p.turn.id, issue });
         return endTurnUnlessDecided(deps, p.turn.id, "failed_start");
       }
-      await driverHost(deps.sandboxes, step.sandboxId, deps.driver).putInput(p.turn.id, input);
+      const { sha256 } = await driverHost(deps.sandboxes, step.sandboxId, deps.driver).putInput(p.turn.id, input);
+      deps.log("turn input", { turn: p.turn.id, run: runId, "input.sha256": sha256, resume: input.resume?.session_id ?? null });
       await crash("after-input");
       const deadline = new Date(deps.clock().getTime() + TURN_DEADLINE_MS);
       if ((await recordTurnFact(db, p, { kind: "turn_started", runId, sandboxId: step.sandboxId, deadline })) === "recorded") await crash("after-turn-started");

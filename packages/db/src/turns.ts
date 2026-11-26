@@ -69,7 +69,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
       let attemptVersion = 0;
       let sandbox: SandboxSlot = { state: "none", name: sandboxNameOf(job, attempt) };
       let workspace: TurnProgress["workspace"] = null;
-      let requested: { n: number; kind: TurnProgress["turn"]["kind"]; prompt: string; model: string | null } | null = null;
+      let requested: Pick<TurnProgress["turn"], "n" | "kind" | "prompt" | "model" | "resume"> | null = null;
       let life: TurnLife = { phase: "pending" };
       let prSettled = false;
       for (const fact of await readStream(tx, attemptStream(job, attempt), 0, 10_000)) {
@@ -89,8 +89,8 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
             break;
           }
           case turnRequested.type: {
-            const { turn_id, n, kind, prompt, model } = turnRequested.payload.parse(fact.payload);
-            if (turn_id === turn) requested = { n, kind, prompt, model };
+            const { turn_id, n, kind, prompt, model, resume } = turnRequested.payload.parse(fact.payload);
+            if (turn_id === turn) requested = { n, kind, prompt, model, resume: resume ? { sessionId: resume.session_id } : null };
             break;
           }
           case turnStarted.type: {

@@ -76,7 +76,8 @@ export interface FollowOptions {
 
 export interface DriverHost {
   install(): Promise<void>;
-  putInput(turn: TurnId, input: TurnInputFields): Promise<void>;
+  /** Resolves to the sha256 of the bytes it uploaded. */
+  putInput(turn: TurnId, input: TurnInputFields): Promise<{ sha256: string }>;
   /** Idempotent: one driver per turn, ever. Only the driver's own answer is a result; a failed exec throws. */
   start(turn: TurnId): Promise<HostStart>;
   /** Calls `onLine` for each complete line after seq `after`, in order. */
@@ -158,6 +159,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
       await sh(`install -d -m 0755 ${q(t.dir)} ${q(t.control)}`);
       const draft = await upload(t.input, bytes);
       await sh(`chmod 0644 ${q(draft)} && mv -f ${q(draft)} ${q(t.input)}`);
+      return { sha256: createHash("sha256").update(bytes).digest("hex") };
     },
 
     async start(turn) {

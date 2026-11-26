@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { Cause, JobId, RepoFullName, SandboxId, SnapshotId, Stage, TURN_KINDS, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { Cause, JobId, RepoFullName, SandboxId, SnapshotId, Stage, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -50,11 +50,20 @@ const count = z.number().int().nonnegative();
 
 export const TASK_MAX = TEXT_MAX - Math.max(...TURN_KINDS.map((kind) => turnPrompt(kind, "").length));
 
+/** Only requestTurn writes a turn after the first. `resume` is the session the turn loads, frozen when it was requested. */
 export const turnRequested = defineEvent(
   "attempt",
   "turn.requested",
   1,
-  z.strictObject({ turn_id: TurnId, n: z.number().int().positive(), kind: TurnKind, prompt: z.string().min(1).max(TEXT_MAX), model: id.nullable() }),
+  z.strictObject({
+    turn_id: TurnId,
+    n: z.number().int().positive(),
+    kind: TurnKind,
+    prompt: z.string().min(1).max(TEXT_MAX),
+    model: id.nullable(),
+    cause: TurnCause.optional(),
+    resume: z.strictObject({ session_id: id }).nullable().optional(),
+  }),
 );
 
 export const turnDispatched = defineEvent("attempt", "turn.dispatched", 1, z.strictObject({ turn_id: TurnId, generation: z.number().int().positive(), run_id: runId }));

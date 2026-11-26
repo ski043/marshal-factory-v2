@@ -6,6 +6,7 @@ import { z } from "zod";
 import { runBuildBaseSnapshot } from "./base-snapshot";
 import { auditTurn } from "./ops/audit";
 import { ControlInput, controlTurn } from "./ops/control";
+import { FollowUpInput, smokeFollowUp } from "./ops/follow-up";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { withPrDeps, withTurnDeps } from "./services";
@@ -33,6 +34,8 @@ task({ name: "openPr", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.ope
 );
 
 task({ name: "smokeTurn", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeTurn(deps.db, deps.tasks, SmokeInput.parse(input))));
+
+task({ name: "smokeFollowUp", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeFollowUp(deps.db, deps.tasks, FollowUpInput.parse(input))));
 
 task({ name: "auditTurn", plan: "starter", timeoutSeconds: 600 }, (_ctx, turnId: string, opts?: unknown) =>
   withTurnDeps({ crash: noCrash }, (deps) => auditTurn(deps, TurnId.parse(turnId), z.strictObject({ terminate: z.boolean() }).partial().parse(opts ?? {}))),

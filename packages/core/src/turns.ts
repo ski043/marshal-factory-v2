@@ -1,10 +1,23 @@
 import { z } from "zod";
-import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
+import { type AttemptNumber, type JobId, type RepoFullName, type SandboxId, TurnId } from "./ids";
 import type { FactoryCause, Stage } from "./stages";
 
 export const TURN_KINDS = ["start", "answer", "steer", "ci_fix", "conflict", "changes", "nudge", "handback"] as const;
 export const TurnKind = z.enum(TURN_KINDS);
 export type TurnKind = z.infer<typeof TurnKind>;
+
+/** Why a turn exists. One cause produces at most one turn per attempt. A turn.requested stored before P2-5 carries none and is a start. */
+export const TurnCause = z.discriminatedUnion("kind", [z.strictObject({ kind: z.literal("start") }), z.strictObject({ kind: z.literal("follow_up"), after: TurnId })]);
+export type TurnCause = z.infer<typeof TurnCause>;
+
+export function causeKey(cause: TurnCause): string {
+  switch (cause.kind) {
+    case "start":
+      return "start";
+    case "follow_up":
+      return `follow_up:${cause.after}`;
+  }
+}
 
 export const TURN_STATES = ["pending", "running", "done", "cancelled", "failed"] as const;
 export const TurnState = z.enum(TURN_STATES);
@@ -92,6 +105,7 @@ export interface TurnProgress {
     kind: TurnKind;
     prompt: string;
     model: string | null;
+    resume: { sessionId: string } | null;
     life: TurnLife;
     ingestedSeq: number;
     finished: { stop: StopReason; stoppedBy: string | null } | null;
