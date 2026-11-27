@@ -4,7 +4,9 @@ import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
 import { fingerprintOf, type PrObservation } from "./pr-view";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { type ControlState, freshRunMemory, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
+import { type ControlState, decideEffects, freshRunMemory, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
+import { type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
+import { FOREIGN_HEAD, MERGE_AUTONOMY_CAP } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
 
 const sandboxId = SandboxId.parse("sbx-job");
@@ -25,6 +27,9 @@ type Over = {
   spend?: JobProgress["spend"];
   pr?: PrView | null;
   merge?: JobProgress["merge"];
+  decision?: JobProgress["decision"];
+  approvals?: JobProgress["approvals"];
+  effects?: JobProgress["effects"];
 };
 
 function progress(over: Over = {}): JobProgress {
@@ -40,7 +45,25 @@ function progress(over: Over = {}): JobProgress {
     spend: over.spend ?? { usd: 0, capUsd: JOB_LIMITS.jobSpendUsd },
     pr: over.pr ?? null,
     merge: over.merge ?? null,
+    policy: { autonomy: "auto" },
+    decision: over.decision ?? null,
+    approvals: over.approvals ?? [],
+    effects: over.effects ?? new Map(),
   };
+}
+
+/** The step once the reactor recorded the decision it makes at this read and posted its status comment, as a later pass sees it. */
+function decided(p: JobProgress, memory: RunMemory, now: Date): JobStep {
+  let at = p;
+  for (;;) {
+    const step = nextJobStep(at, memory, now);
+    if (step.kind === "record" && step.fact.kind === "merge_decided") {
+      const { headSha, verdict, fingerprint } = step.fact;
+      at = { ...at, job: { ...at.job, version: at.job.version + 1 }, decision: { headSha, ...verdict, fingerprint } };
+    } else if (step.kind === "perform_effect" && step.effect.op === "pr_comment") {
+      at = { ...at, effects: new Map([...at.effects, [step.effect.id, { effect: step.effect, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) };
+    } else return step;
+  }
 }
 
 const after = (ms: number) => new Date(stageAt.getTime() + ms);
@@ -381,7 +404,8 @@ describe("nextJobStep", () => {
 });
 
 const HEAD = "a".repeat(40);
-const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, ownedHeads: new Set([HEAD]), headSeenAt: new Map([[HEAD, stageAt]]), observed: null, ...over });
+const confident = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } } as const;
+const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, ownedHeads: new Set([HEAD]), headSeenAt: new Map([[HEAD, stageAt]]), observed: null, assessments: new Map([[HEAD, confident]]), ...over });
 
 function observation(over: Partial<PrObservation> = {}): PrObservation {
   return {
@@ -436,7 +460,7 @@ describe("settling from the PR", () => {
 
     const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
     expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)) }, read(merged), now)).toEqual({ kind: "record", fact: { kind: "human_merge", observation: merged } });
-    expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)), merge: { via: "human" } }, read(merged), now)).toEqual({ kind: "wait", until: null, on: "settled" });
+    expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)), merge: { via: "human", sha: "b".repeat(40) } }, read(merged), now)).toEqual({ kind: "wait", until: null, on: "settled" });
     const closed = observation({ state: "closed" });
     expect(nextJobStep({ ...stopped, pr: prView(recorded(closed)) }, read(closed), now), "a close at failed changes nothing, and the poll stops").toEqual({ kind: "wait", until: null, on: "settled" });
   });
@@ -451,20 +475,20 @@ describe("settling from the PR", () => {
     }
     const third = observation({ mergeable: "unknown", at: after(3 * MERGEABILITY_POLL.everyMs) });
     const later = after(4 * MERGEABILITY_POLL.everyMs);
-    expect(nextJobStep(atPr, read(third, { unknownRereads: 3 }), later)).toEqual({ kind: "wait", until: new Date(later.getTime() + MERGEABILITY_POLL.thenMs), on: "mergeability" });
+    expect(decided(atPr, read(third, { unknownRereads: 3 }), later)).toEqual({ kind: "wait", until: new Date(later.getTime() + MERGEABILITY_POLL.thenMs), on: "mergeability" });
   });
 
   test("an open PR at pr polls every minute while CI runs, every 10 minutes once it settled, and a missing grant or foreign head is a handover", () => {
     const now = after(JOB_LIMITS.freshHeadMs + 60_000);
     const atPr = (o: PrObservation, pr: Partial<PrView> = {}) => progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView({ ...recorded(o), ...pr }) });
     const running = observation();
-    expect(nextJobStep(atPr(running), read(running), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "ci" });
+    expect(decided(atPr(running), read(running), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "ci" });
     const passed = observation({ checks: { kind: "read", value: { kind: "success", names: ["test"] } } });
-    expect(nextJobStep(atPr(passed), read(passed), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
+    expect(decided(atPr(passed), read(passed), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
     const missing = observation({ checks: { kind: "missing_permission", grant: "checksRead", needs: ["statuses"], detail: "422" } });
-    expect(nextJobStep(atPr(missing), read(missing), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
+    expect(decided(atPr(missing), read(missing), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner", handover: "The App needs Commit statuses read." });
     const foreign = observation({ headSha: "c".repeat(40) });
-    expect(nextJobStep(atPr(foreign), read(foreign), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
+    expect(decided(atPr(foreign), read(foreign), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner", handover: FOREIGN_HEAD });
   });
 
   test("an identical read records nothing, and a PR at a working stage with no turn live is polled every 10 minutes", () => {
@@ -487,7 +511,7 @@ describe("settling from the PR", () => {
     const atPr = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(passed)) });
     const now = after(JOB_LIMITS.freshHeadMs + 60_000);
     const hinted = (at: Date) => ({ ...atPr, wake: { ...atPr.wake, hintedAt: at } });
-    expect(nextJobStep(hinted(after(-1)), read(passed), now), "a hint the read already saw changes nothing").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
+    expect(decided(hinted(after(-1)), read(passed), now), "a hint the read already saw changes nothing").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
     expect(nextJobStep(hinted(after(1)), read(passed, { githubGets: 1 }), now)).toEqual({ kind: "observe_pr", number: 7, only: null });
     expect(nextJobStep(hinted(after(1)), read(passed, { githubGets: GITHUB_READS.fullObserve }), now), "the quiet 10 minutes become one").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "pr" });
   });
@@ -497,10 +521,13 @@ describe("settling from the PR", () => {
     const atPr = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(unknown)) });
     const due = after(MERGEABILITY_POLL.everyMs);
     expect(nextJobStep(atPr, read(unknown, { githubGets: GITHUB_READS.perRun - 1 }), due)).toEqual({ kind: "observe_pr", number: 7, only: "mergeability" });
-    expect(nextJobStep(atPr, read(unknown, { githubGets: GITHUB_READS.perRun }), due)).toEqual({ kind: "wait", until: new Date(due.getTime() + MERGEABILITY_POLL.thenMs), on: "mergeability" });
+    expect(decided(atPr, read(unknown, { githubGets: GITHUB_READS.perRun }), due)).toEqual({ kind: "wait", until: new Date(due.getTime() + MERGEABILITY_POLL.thenMs), on: "mergeability" });
     expect(nextJobStep(atPr, { ...fresh, githubGets: 2 }, due)).toEqual({ kind: "wait", until: new Date(due.getTime() + JOB_LIMITS.busyPrPollMs), on: "pr" });
   });
 });
+
+/** The recorded handover: these fact blockers, and the given policy reason among the others. */
+const handover = (blockers: unknown, reason: unknown) => ({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "handover", blockers, reasons: expect.arrayContaining([reason]) } } });
 
 describe("the CI fix and review loops", () => {
   const now = after(JOB_LIMITS.freshHeadMs + 60_000);
@@ -536,14 +563,12 @@ describe("the CI fix and review loops", () => {
     const [b, c, d, e] = heads(4) as [string, string, string, string];
     const three = [turn(), ciTurn(HEAD, 1), ciTurn(b, 2), ciTurn(c, 3)];
     const p = atPr(red(d), { attempt: { turns: three } });
-    expect(nextJobStep(p, read(red(d)), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner", handover: "CI still fails after 3 fix rounds: test" });
+    expect(nextJobStep(p, read(red(d)), now)).toMatchObject(handover(["A check failed on the latest commit."], "CI still fails after 3 fix rounds: test"));
     const two = atPr(red(d), { attempt: { turns: three.slice(0, 3) } });
     expect(nextJobStep(two, read(red(d)), now), "the third round still starts").toMatchObject({ kind: "collect_evidence", need: { head: d } });
-    expect(nextJobStep(atPr(red(b), { attempt: { turns: three.slice(0, 3) } }), read(red(b)), now), "a head that already had its round hands over, never a second turn").toMatchObject({
-      kind: "wait",
-      on: "owner",
-      handover: expect.stringContaining("already had its fix round"),
-    });
+    expect(nextJobStep(atPr(red(b), { attempt: { turns: three.slice(0, 3) } }), read(red(b)), now), "a head that already had its round hands over, never a second turn").toMatchObject(
+      handover(["A check failed on the latest commit."], expect.stringContaining("already had its fix round")),
+    );
     expect(nextJobStep(atPr(red(e), { attempt: { turns: [turn()] }, capacity: { ahead: 3, max: 3 } }), read(red(e)), now), "a loop turn at capacity polls for a slot").toEqual({
       kind: "wait",
       until: new Date(now.getTime() + JOB_LIMITS.slotPollMs),
@@ -567,14 +592,13 @@ describe("the CI fix and review loops", () => {
   test("after 3 conflict rounds the job hands over, and a head that already had its round never gets a second", () => {
     const [b, c, d] = heads(3) as [string, string, string];
     const three = [turn(), conflictTurn(HEAD, 1), conflictTurn(b, 2), conflictTurn(c, 3)];
-    expect(nextJobStep(atPr(conflicting(d), { attempt: { turns: three } }), read(conflicting(d)), now)).toEqual({
-      kind: "wait",
-      until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs),
-      on: "owner",
-      handover: "The pull request still conflicts with main after 3 conflict rounds.",
-    });
+    expect(nextJobStep(atPr(conflicting(d), { attempt: { turns: three } }), read(conflicting(d)), now)).toMatchObject(
+      handover(expect.arrayContaining(["The pull request conflicts with its base branch."]), "The pull request still conflicts with main after 3 conflict rounds."),
+    );
     expect(nextJobStep(atPr(conflicting(d), { attempt: { turns: three.slice(0, 3) } }), read(conflicting(d)), now), "the third round still starts").toMatchObject({ kind: "request_turn", cause: { round: 3 } });
-    expect(nextJobStep(atPr(conflicting(b), { attempt: { turns: three.slice(0, 3) } }), read(conflicting(b)), now)).toMatchObject({ on: "owner", handover: expect.stringContaining("already had its conflict round") });
+    expect(nextJobStep(atPr(conflicting(b), { attempt: { turns: three.slice(0, 3) } }), read(conflicting(b)), now)).toMatchObject(
+      handover(expect.arrayContaining(["The pull request conflicts with its base branch."]), expect.stringContaining("already had its conflict round")),
+    );
     expect(nextJobStep(atPr(conflicting(d), { attempt: { turns: [turn()] }, capacity: { ahead: 3, max: 3 } }), read(conflicting(d)), now), "at capacity it polls for a slot").toEqual({
       kind: "wait",
       until: new Date(now.getTime() + JOB_LIMITS.slotPollMs),
@@ -584,16 +608,15 @@ describe("the CI fix and review loops", () => {
 
   test("spend over $60 hands over", () => {
     const over = atPr(red(), { spend: { usd: 60.5, capUsd: JOB_LIMITS.jobSpendUsd } });
-    expect(nextJobStep(over, read(red()), now)).toEqual({
-      kind: "wait",
-      until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs),
-      on: "owner",
-      handover: "This job has spent $60.50, at or over its $60 cap.",
-    });
+    expect(nextJobStep(over, read(red()), now)).toMatchObject(handover(["A check failed on the latest commit."], "This job has spent $60.50, at or over its $60 cap."));
     expect(nextJobStep(atPr(red(), { spend: { usd: 59.99, capUsd: JOB_LIMITS.jobSpendUsd } }), read(red()), now)).toMatchObject({ kind: "collect_evidence" });
-    expect(nextJobStep(atPr(red(), { spend: { usd: 0.4, capUsd: 0.25 } }), read(red()), now), "a lower cap from the run's ops").toMatchObject({ kind: "wait", handover: "This job has spent $0.40, at or over its $0.25 cap." });
+    expect(nextJobStep(atPr(red(), { spend: { usd: 0.4, capUsd: 0.25 } }), read(red()), now), "a lower cap from the run's ops").toMatchObject(
+      handover(["A check failed on the latest commit."], "This job has spent $0.40, at or over its $0.25 cap."),
+    );
     const review = observation({ reviews: [{ id: 9, by: "jan", human: true, state: "changes_requested", at: after(1_000).toISOString(), body: "Rename it." }] });
-    expect(nextJobStep(atPr(review, { spend: { usd: 61, capUsd: JOB_LIMITS.jobSpendUsd } }), read(review), now), "the cap stops review turns too").toMatchObject({ kind: "wait", on: "owner", handover: expect.stringContaining("$60 cap") });
+    expect(nextJobStep(atPr(review, { spend: { usd: 61, capUsd: JOB_LIMITS.jobSpendUsd } }), read(review), now), "the cap stops review turns too").toMatchObject(
+      handover(expect.arrayContaining(["A reviewer requested changes: jan."]), expect.stringContaining("$60 cap")),
+    );
   });
 
   test("a human changes_requested review starts one changes turn with its text, and bots, approvals and answered reviews start none", () => {
@@ -616,15 +639,67 @@ describe("the CI fix and review loops", () => {
       ["an approval", review({ state: "approved" })],
       ["an empty comment", review({ state: "commented", body: " " })],
     ] as const) {
-      expect(nextJobStep(atPr(withReview([r])), read(withReview([r])), now), label).toEqual(quiet);
+      expect(decided(atPr(withReview([r])), read(withReview([r])), now), label).toEqual(quiet);
     }
     const answered = turn({ id: TurnId.parse("turn_2"), n: 2, requestedAt: after(2_000), cause: { kind: "changes", from: "review", review: 9 } });
-    expect(nextJobStep(atPr(o, { attempt: { turns: [turn(), answered] } }), read(o), now), "a review with its own turn starts nothing").toEqual(quiet);
+    expect(decided(atPr(o, { attempt: { turns: [turn(), answered] } }), read(o), now), "a review with its own turn starts nothing, and its standing request still blocks a merge").toEqual({
+      ...quiet,
+      handover: "A reviewer requested changes: jan.",
+    });
     const approvedLater = withReview([review(), review({ id: 10, state: "approved", body: "" })]);
-    expect(nextJobStep(atPr(approvedLater), read(approvedLater), now), "a later approval by the same reviewer clears the request").toEqual(quiet);
+    expect(decided(atPr(approvedLater), read(approvedLater), now), "a later approval by the same reviewer clears the request").toEqual(quiet);
     const ownerSendBack = turn({ id: TurnId.parse("turn_2"), n: 2, requestedAt: after(2_000), cause: { kind: "changes", from: "owner", control: controlIdOf("steer", after(2_000), "r1") } });
     expect(nextJobStep(atPr(o, { attempt: { turns: [turn(), ownerSendBack] } }), read(o), now), "an owner Send back does not swallow an earlier review").toMatchObject({ kind: "collect_evidence", need: { kind: "review" } });
     const fifth = Array.from({ length: 5 }, (_, i) => turn({ id: TurnId.parse(`turn_${i + 2}`), n: i + 2, requestedAt: after(i), cause: { kind: "changes", from: "review", review: 100 + i } }));
-    expect(nextJobStep(atPr(o, { attempt: { turns: [turn(), ...fifth] } }), read(o), now)).toMatchObject({ kind: "wait", handover: "The review loop gave up after 5 rounds." });
+    expect(nextJobStep(atPr(o, { attempt: { turns: [turn(), ...fifth] } }), read(o), now)).toMatchObject(handover(expect.arrayContaining(["A reviewer requested changes: jan."]), "The review loop gave up after 5 rounds."));
+  });
+});
+
+describe("merge effects", () => {
+  const now = after(JOB_LIMITS.freshHeadMs + 60_000);
+  const green = observation({ checks: { kind: "read", value: { kind: "success", names: ["test"] } } });
+  const atPr = (over: Over = {}) => progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(green)), ...over });
+  const job = "dashboard:j1";
+  const ownerMerge = (requestId: string): Effect => ({ op: "merge_pr", id: mergeEffectId(job, HEAD, { approval: requestId }), number: 7, headSha: HEAD, method: "squash", via: "owner", approval: requestId });
+  const autoMerge: Effect = { op: "merge_pr", id: mergeEffectId(job, HEAD, "auto"), number: 7, headSha: HEAD, method: "squash", via: "auto", approval: null };
+  const done = (effect: Effect, result: EffectResult) => [effect.id, { effect, state: { state: "done", attempt: 1, result } }] as const;
+  const approval = (requestId: string) => ({ requestId, headSha: HEAD, by: "jan" });
+  const opOf = (step: JobStep | null) => (step?.kind === "perform_effect" ? step.effect.op : null);
+
+  test("an owner approval after a blocked merge opens merge:<job>:<head>:<request_id>, and no merge effect starts once the attempt has merge.recorded", () => {
+    const blocked = done(ownerMerge("r1"), { kind: "blocked", message: "Pull Request is still a draft" });
+    const p = atPr({ approvals: [approval("r1"), approval("r2")], effects: new Map([blocked]) });
+    expect(decideEffects(p, read(green), now)).toMatchObject({ kind: "perform_effect", attempt: 1, fresh: true, effect: { id: `merge:${job}:${HEAD}:r2`, via: "owner", approval: "r2", headSha: HEAD } });
+    expect(decideEffects({ ...p, merge: { via: "human", sha: "b".repeat(40) } }, read(green), now), "an attempt with merge.recorded starts no merge").toBeNull();
+    const inFlight: [EffectId, EffectView] = [ownerMerge("r2").id, { effect: ownerMerge("r2"), state: { state: "in_flight", attempt: 1, runId: "other-run", leaseUntil: after(JOB_LIMITS.freshHeadMs + 120_000) } }];
+    const open = atPr({ approvals: [approval("r1"), approval("r2"), approval("r3")], effects: new Map([blocked, inFlight]) });
+    expect(decideEffects(open, read(green), now), "one merge effect at a time: r3 waits for r2's lease").toEqual({ kind: "wait", until: inFlight[1].state.state === "in_flight" ? inFlight[1].state.leaseUntil : null, on: "effect" });
+    expect(opOf(decideEffects({ ...open, merge: { via: "factory", sha: "b".repeat(40) } }, read(green), now)), "a merged attempt skips even an open merge effect, and posts its comment").toBe("pr_comment");
+  });
+
+  test("an auto merge refused at a head starts no second auto effect for it", () => {
+    const decision = { headSha: HEAD, outcome: "merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "0".repeat(16) };
+    expect(decideEffects(atPr({ decision }), read(green), now)).toMatchObject({ kind: "perform_effect", effect: { id: `merge:${job}:${HEAD}:auto`, via: "auto" } });
+    const refused = atPr({ decision, effects: new Map([done(autoMerge, { kind: "refused", reasons: ["No CI ran on this repo. A human must review."] })]) });
+    expect(decideEffects(refused, read(green), now)).toBeNull();
+    expect(nextJobStep(refused, read(green), now), "the next decision names the refusal, so it hands over").toMatchObject({
+      kind: "record",
+      fact: { kind: "merge_decided", verdict: { outcome: "handover", reasons: ["The factory's merge was refused: No CI ran on this repo. A human must review."] } },
+    });
+  });
+
+  test("under MERGE_AUTONOMY_CAP a confident green PR records would_merge and performs nothing", () => {
+    expect(MERGE_AUTONOMY_CAP).toBe("trial");
+    const p = atPr();
+    expect(nextJobStep(p, read(green), now)).toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "would_merge", blockers: [], reasons: [] } } });
+    const step = decided(p, read(green), now);
+    expect(step).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
+  });
+
+  test("the status comment follows the latest decision and the factory's merge, under one marker id per cause", () => {
+    const decision = { headSha: HEAD, outcome: "would_merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "1".repeat(16) };
+    expect(wantedComment(atPr({ decision }))).toEqual({ op: "pr_comment", id: `comment:${job}:7:decided-${"1".repeat(16)}`, number: 7, event: "decided", cause: "1".repeat(16) });
+    expect(wantedComment(atPr({ decision: { ...decision, outcome: "pending" } }))).toBeNull();
+    expect(wantedComment(atPr({ decision, merge: { via: "factory", sha: "b".repeat(40) } }))).toMatchObject({ event: "merged", cause: "b".repeat(40) });
   });
 });

@@ -405,10 +405,12 @@ export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep |
   const verdict = decideMerge(mergeInputOf(p, read, now));
   const fingerprint = hashOf({ headSha: read.headSha, ...verdict });
   if (p.decision?.fingerprint !== fingerprint) return { kind: "record", fact: { kind: "merge_decided", headSha: read.headSha, verdict, fingerprint } };
-  if (verdict.outcome === "pending") return wait(later(now, read.mergeable === "unknown" ? MERGEABILITY_POLL.thenMs : JOB_LIMITS.busyPrPollMs), verdict.waitingOn.includes("checks") ? "ci" : "mergeability");
+  if (read.mergeable === "unknown") return wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
   const seenAt = p.pr.headSeenAt.get(read.headSha) ?? read.at;
+  // An owned head whose CI still runs is watched closely: a failure starts the fix loop.
+  if (p.pr.ownedHeads.has(read.headSha) && read.checks.kind === "read" && read.checks.value.kind === "pending") return wait(later(now, JOB_LIMITS.busyPrPollMs), "ci");
   const quiet = wait(later(now, now.getTime() - seenAt.getTime() < JOB_LIMITS.freshHeadMs ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs), "owner");
-  const why = verdict.blockers[0] ?? verdict.reasons[0];
+  const why = verdict.outcome === "handover" ? (verdict.blockers[0] ?? verdict.reasons[0]) : undefined;
   return why ? { ...quiet, handover: why } : quiet;
 }
 
@@ -450,10 +452,8 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
   const read = currentRead(p, reads);
   const affordable = (op: Effect["op"]) => reads.githubGets + EFFECT_GETS[op] <= GITHUB_READS.perRun;
   const perform = (effect: Effect, attempt: number, fresh: boolean): JobStep | null => {
-    if (!affordable(effect.op)) {
-      waits.push(wait(later(now, JOB_LIMITS.slotPollMs), "effect"));
-      return null;
-    }
+    // Over the run's read budget the effect waits for a later run; the PR's own polls schedule one.
+    if (!affordable(effect.op)) return null;
     if (effect.op !== "merge_pr") return { kind: "perform_effect", effect, attempt, fresh, gate: null };
     if (!read || read.number !== effect.number) return null;
     return { kind: "perform_effect", effect, attempt, fresh, gate: mergeInputOf(p, read, now) };

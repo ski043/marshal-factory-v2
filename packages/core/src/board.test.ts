@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BOARD_COLUMNS, boardCard, type BoardRow, NO_ROUNDS } from "./board";
+import { BOARD_COLUMNS, boardCard, type BoardRow, type DecisionRow, jobActions, type MergeOffer } from "./board";
 import { JobId, RepoFullName } from "./ids";
 import { STAGES } from "./stages";
 
@@ -19,9 +19,8 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   question: null,
   stopRequested: false,
   observed: null,
-  rounds: NO_ROUNDS,
-  reviews: [],
-  reviewTurns: [],
+  decision: null,
+  merging: null,
   ...over,
 });
 
@@ -73,36 +72,37 @@ describe("the board", () => {
     expect(boardCard(row({ stage: "merged", turn: interrupted })).attention).toBeNull();
   });
 
-  test("an open PR's checks show on the card, and a missing checks grant is a handover, never no CI", () => {
+  test("an open PR's checks show on the card, and its attention is the recorded decision: blockers first, then reasons", () => {
     const pr = { number: 7, url: "https://github.com/acme/web/pull/7" };
-    const at = (checks: NonNullable<BoardRow["observed"]>["checks"], headOwned = true) => boardCard(row({ stage: "pr", pr, observed: { state: "open", checks, headOwned, mergeable: "mergeable" } }));
+    const observed = (checks: NonNullable<BoardRow["observed"]>["checks"]) => ({ state: "open" as const, checks, headOwned: true, mergeable: "mergeable" as const });
+    const at = (checks: NonNullable<BoardRow["observed"]>["checks"], decision: DecisionRow | null = null) => boardCard(row({ stage: "pr", pr, observed: observed(checks), decision }));
     expect(at({ kind: "read", value: { kind: "pending", names: ["test"] } }).ci).toEqual({ state: "running" });
     expect(at({ kind: "read", value: { kind: "success", names: ["test"] } }).ci).toEqual({ state: "passed" });
     expect(at({ kind: "read", value: { kind: "failure", failed: [{ name: "test", runId: 3 }] } }).ci).toEqual({ state: "failed", names: ["test"] });
     expect(at({ kind: "read", value: { kind: "none" } }).ci).toEqual({ state: "none" });
-    const missing = at({ kind: "missing_permission", grant: "checksRead", needs: ["statuses"], detail: "422" });
-    expect([missing.ci, missing.attention]).toEqual([null, { kind: "handover", reason: "The App needs Commit statuses read" }]);
-    expect(at({ kind: "read", value: { kind: "success", names: [] } }, false).attention).toEqual({ kind: "handover", reason: "The branch has commits the factory did not make." });
+    type Checks = NonNullable<BoardRow["observed"]>["checks"];
+    const missing: Checks = { kind: "missing_permission", grant: "checksRead", needs: ["statuses"], detail: "422" };
+    const handover: DecisionRow = { headSha: "a".repeat(40), outcome: "handover", blockers: ["The App needs Commit statuses read."], reasons: ["The agent didn't report an assessment."] };
+    expect([at(missing).ci, at(missing, handover).attention]).toEqual([null, { kind: "handover", reason: "The App needs Commit statuses read." }]);
+    const green: Checks = { kind: "read", value: { kind: "success", names: ["test"] } };
+    expect(at(green, { headSha: "a".repeat(40), outcome: "handover", blockers: [], reasons: ["No CI ran on this repo. A human must review."] }).attention).toEqual({ kind: "handover", reason: "No CI ran on this repo. A human must review." });
+    expect(at(green, { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] }).attention).toEqual({ kind: "would_merge" });
+    expect(at(green, { headSha: "a".repeat(40), outcome: "pending", blockers: ["Checks are still running on the latest commit."], reasons: [] }).attention, "pending is no handover").toBeNull();
+    expect(boardCard(row({ stage: "pr", pr, observed: observed(green), decision: { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] }, merging: "merge:j:a:r1" })).attention).toEqual({ kind: "merging" });
+    expect(boardCard(row({ stage: "implementing", pr, observed: observed(green), decision: handover })).attention, "a loop turn at work shows no handover").toBeNull();
   });
 
-  test("red CI after 3 fix rounds, a conflict after 3 conflict rounds, or spend past the cap is a handover with the reason, and rounds left need none", () => {
-    const pr = { number: 7, url: "https://github.com/acme/web/pull/7" };
-    const red = { state: "open" as const, checks: { kind: "read" as const, value: { kind: "failure" as const, failed: [{ name: "test", runId: 3 }] } }, headOwned: true, mergeable: "mergeable" as const };
-    const card = (over: Partial<BoardRow>, cap?: number) => boardCard(row({ stage: "pr", pr, observed: red, ...over }), cap);
-    expect(card({ rounds: { ciFix: 2, conflict: 0, review: 0 } }).attention).toBeNull();
-    expect(card({ rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention).toEqual({ kind: "handover", reason: "CI still fails after 3 fix rounds: test" });
-    expect(card({ costUsd: 0.5 }, 0.25).attention).toEqual({ kind: "handover", reason: "This job has spent its $0.25 cap, so CI fixes stopped." });
-    expect(card({ stage: "implementing", rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention, "a fix turn still at work is no handover").toBeNull();
-    const green = { ...red, checks: { kind: "read" as const, value: { kind: "success" as const, names: ["test"] } } };
-    const conflicting = { ...green, mergeable: "conflicting" as const };
-    expect(card({ observed: conflicting, rounds: { ciFix: 0, conflict: 2, review: 0 } }).attention, "a conflict round left needs no handover").toBeNull();
-    expect(card({ observed: conflicting, rounds: { ciFix: 0, conflict: 3, review: 0 } }).attention).toEqual({ kind: "handover", reason: "The pull request still conflicts with main after 3 conflict rounds." });
-    const asked = { id: 9, by: "jan", human: true, state: "changes_requested" as const, at: "2026-11-26T11:00:00.000Z", body: "Rename it." };
-    const fiveDone = Array.from({ length: 5 }, (_, i) => ({ cause: { kind: "changes" as const, from: "review" as const, review: 100 + i }, requestedAt: new Date("2026-11-26T10:30:00Z") }));
-    const atCap = { observed: green, rounds: { ciFix: 0, conflict: 0, review: 5 }, reviewTurns: fiveDone };
-    expect(card({ ...atCap, reviews: [asked] }).attention, "an unanswered review past the cap").toEqual({ kind: "handover", reason: "The review loop gave up after 5 rounds." });
-    expect(card({ ...atCap, reviews: [] }).attention, "the cap with no review waiting is no handover").toBeNull();
-    expect(card({ ...atCap, reviews: [asked, { ...asked, id: 10, state: "approved", body: "" }] }).attention, "an approval cleared the request").toBeNull();
+  test("jobActions offers Merge only when the decision has no fact blockers and no approval or merge effect for the head is open", () => {
+    const head = "a".repeat(40);
+    const offer = (over: Partial<MergeOffer> = {}) =>
+      jobActions({ stage: "pr", stopRequested: false, prState: "open", decision: { headSha: head, blockers: [] }, merging: null, ...over }).merge;
+    expect(offer()).toEqual({ headSha: head });
+    expect(offer({ decision: { headSha: head, blockers: ["Checks are still running on the latest commit."] } })).toBeNull();
+    expect(offer({ merging: `merge:dashboard:j1:${head}:r1` }), "an open approval or merge effect").toBeNull();
+    expect(offer({ decision: null })).toBeNull();
+    expect(offer({ prState: "merged" })).toBeNull();
+    expect(offer({ stage: "implementing" })).toBeNull();
+    expect(offer({ stopRequested: true })).toBeNull();
   });
 
   test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {
