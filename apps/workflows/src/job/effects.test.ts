@@ -162,6 +162,38 @@ describeDb("the merge, revert and comment effects", () => {
     expect(github.comments.filter((cm) => cm.body.includes(jobCommentMarker(c.job)))).toMatchObject([{ body: expect.stringContaining("Merged at") }]);
   });
 
+  test("a Stop during a merge PUT that landed but answered 502 finishes the merge as the factory's, in the same run and the next", async () => {
+    const { c, github, deps, reader } = await withGreenPr();
+    let ahead = 0;
+    const stopDuringPut = async () => {
+      const r = reader();
+      return {
+        ...r,
+        merge: async (...args: Parameters<typeof r.merge>) => {
+          try {
+            return await r.merge(...args);
+          } catch (error) {
+            expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "jan", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+            throw error;
+          }
+        },
+      };
+    };
+    const at = { ...deps, prReader: stopDuringPut, clock: () => new Date(Date.now() + ahead) };
+    await advanceJob(at, { job: c.job });
+    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
+    github.lostMergeAnswers.push(502);
+    await advanceJob(at, { job: c.job });
+    expect(github.merges, "GitHub merged though it answered 502").toHaveLength(1);
+    expect((await jobFacts(c, "effect.finished")).filter((e) => (e.payload as { effect_id: string }).effect_id.startsWith("merge:")), "the run that saw the 502 cancels nothing from its stale read").toHaveLength(0);
+    ahead = 60 * 60_000;
+    await advanceJob(at, { job: c.job });
+    await advanceJob(at, { job: c.job });
+    expect(puts(github)).toHaveLength(1);
+    expect((await jobFacts(c, "merge.recorded")).map((e) => e.payload)).toMatchObject([{ via: "factory", by: null, sha: github.merges[0]?.sha }]);
+    expect((await jobFacts(c, "effect.finished")).map((e) => e.payload).filter((r) => (r as { effect_id: string }).effect_id.startsWith("merge:"))).toMatchObject([{ result: { kind: "merged" } }]);
+  });
+
   test("an owner merge_pr on a no-CI head at a round cap merges, and an auto merge_pr on it returns refused", async () => {
     const { c, github, deps, reader } = await withGreenPr();
     github.checkRuns.set(HEAD, []);
