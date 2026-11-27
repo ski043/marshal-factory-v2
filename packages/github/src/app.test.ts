@@ -54,7 +54,7 @@ test("a repo the App is not installed on fails with GitHub's 404", async () => {
 });
 
 test("installations lists what the App is installed on, signed with the App's key", async () => {
-  expect(await app().installations()).toEqual([{ id: 77, account: { login: "ski043" } }]);
+  expect(await app().installations()).toEqual([{ id: 77, account: { login: "ski043" }, permissions: github.appPermissions, events: [] }]);
   const forged = gitHubApp({ appId: github.appId, privateKey: new FakeGitHub().privateKey }, { fetch: github.fetch });
   await expect(forged.installations()).rejects.toThrow("returned 401");
 });

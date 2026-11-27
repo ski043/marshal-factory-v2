@@ -446,7 +446,7 @@ test("a rate limit that outlasts the retries fails the call with GitHub's error"
 test("a PR opened by a concurrent run between the lookup and the create is found instead of duplicated", async () => {
   const fetchWithRace: typeof github.fetch = async (url, init) => {
     if (init.method === "POST" && url.endsWith("/pulls")) {
-      github.pulls.push({ repo, number: 7, head: "factory/FAC-5", base: "main", title: "raced", body: "", state: "open" });
+      github.pulls.push({ repo, number: 7, head: "factory/FAC-5", base: "main", title: "raced", body: "", state: "open", merged: null, draft: false, mergeable: true, author: github.bot.name });
     }
     return github.fetch(url, init);
   };
