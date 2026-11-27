@@ -57,8 +57,9 @@ describeDb("reconcile against Postgres", () => {
         return { runId: `trn-${[...runs.keys()].indexOf(key) + 1}` };
       },
       status: async (): Promise<RunStatus> => "running",
+      cancel: async () => "canceled" as const,
     };
-    const job: JobDeps = { db: pg.db, tasks, maxRunning, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, crash: noJobCrash, clock, log: () => {} };
+    const job: JobDeps = { db: pg.db, tasks, maxRunning, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, followTurn: async () => {}, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
     const sandboxes = new SandboxClient(api, { pollMs: 0 });
     const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, clock, log: () => {} };
     return { deps, starts, terminated, api, sandboxes };
@@ -120,7 +121,7 @@ describeDb("reconcile against Postgres", () => {
     expect(queued.turn).toBeNull();
     const now = new Date();
     await advanceJob(
-      { db: pg.db, tasks: world(() => now).deps.tasks, maxRunning: full, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, crash: noJobCrash, clock: () => now, log: () => {} },
+      { db: pg.db, tasks: world(() => now).deps.tasks, maxRunning: full, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, deliverControl: async () => {}, followTurn: async () => {}, crash: noJobCrash, clock: () => now, sleep: async () => {}, log: () => {} },
       { job: queued.job },
     );
     expect((await wakeOf(queued.job))?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.slotPollMs);

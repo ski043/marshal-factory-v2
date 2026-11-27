@@ -48,6 +48,7 @@ function fakeTasks(): TaskStarter & { starts: { task: string; key: string }[] } 
       return { runId: runs.get(key)! };
     },
     status: async (): Promise<RunStatus> => "running",
+    cancel: async () => "canceled" as const,
   };
 }
 

@@ -46,7 +46,7 @@ describeDb("jobState and smokeAnswer on Postgres", () => {
 
   test("jobState by turn shows the open question, the turns and the pr state", async () => {
     const w = await waitingJob();
-    const state = await jobState(pg.db, JobStateInput.parse({ turn: w.turn }));
+    const state = await jobState(pg.db, JobStateInput.parse({ turn: w.turn }), NO_LIMIT);
     expect(state).toMatchObject({
       job: w.job,
       stage: "waiting",
@@ -60,7 +60,7 @@ describeDb("jobState and smokeAnswer on Postgres", () => {
   test("smokeAnswer records once, kicks the job, and returns the refusals of submitIntent", async () => {
     const w = await waitingJob();
     const kicks: string[] = [];
-    const tasks: TaskStarter = { start: async (task, _args, key) => (kicks.push(`${task}:${key}`), { runId: "run-1" }), status: async () => "succeeded" };
+    const tasks: TaskStarter = { start: async (task, _args, key) => (kicks.push(`${task}:${key}`), { runId: "run-1" }), status: async () => "succeeded", cancel: async () => "canceled" as const };
     const answer = (fields: Record<string, unknown>) => smokeAnswer(pg.db, tasks, AnswerInput.parse({ turn: w.turn, questionId: w.question, ...fields }));
 
     expect(await answer({ option: 2 })).toMatchObject({ ok: false, refusal: "not_an_option" });

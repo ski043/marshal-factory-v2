@@ -7,6 +7,7 @@ test("every tick in one UTC minute starts the same reconcile run, with that minu
   const tasks: TaskStarter = {
     start: async (task, args, key) => (starts.push({ task, args, key }), { runId: "trn-1" }),
     status: async () => "running",
+    cancel: async () => "canceled" as const,
   };
   expect(await tick(tasks, new Date("2026-11-26T10:07:00.200Z"))).toEqual({ at: "2026-11-26T10:07:00.000Z", runId: "trn-1" });
   await tick(tasks, new Date("2026-11-26T10:07:59.900Z"));
