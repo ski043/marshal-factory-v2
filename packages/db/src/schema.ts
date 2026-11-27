@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
+import type { BaseSnapshotBuildId, ChecksAtHead, ProvisionHash, Readable, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
 import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core";
@@ -45,7 +45,26 @@ export const jobs = pgTable("jobs", {
   question: jsonb("question").$type<QuestionRow>(),
   /** When the one stop of the job was recorded (control.requested kind stop); the board shows Stopping until the job is terminal. */
   stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
+  /** The current attempt's PR as the reactor last observed it (pr.observed, merge.recorded). */
+  prState: text("pr_state").$type<"open" | "closed" | "merged">(),
+  checks: jsonb("checks").$type<Readable<ChecksAtHead>>(),
+  prHeadOwned: boolean("pr_head_owned"),
 });
+
+/** One row per merged attempt (merge.recorded). */
+export const merges = pgTable(
+  "merges",
+  {
+    job: text("job").notNull(),
+    attempt: integer("attempt").notNull(),
+    number: integer("number").notNull(),
+    sha: text("sha"),
+    via: text("via").$type<"human" | "factory">().notNull(),
+    by: text("by"),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.job, t.attempt] })],
+);
 
 export const attempts = pgTable(
   "attempts",

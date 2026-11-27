@@ -11,7 +11,7 @@ import journal from "../drizzle/meta/_journal.json";
 import { migrate } from "./migrate";
 import { migrationCount } from "./migrations";
 import { createDatabase, type Database } from "./pool";
-import { isRetriablePrFailure, prFailureQuestion, StoredPrFailure } from "@factory/events";
+import { prFailureQuestion, StoredPrFailure } from "@factory/events";
 import { rebuild } from "./projections";
 import { QuestionRow } from "./question";
 import { ownerBinding } from "./schema";
@@ -142,7 +142,7 @@ describeDb("migrations one deploy at a time", () => {
       expect(backfilled["dashboard:agent"]).toMatchObject({ id: `q:${turn("agent")}:2`, source: "agent", text: "Which name?", options: ["a", "b"] });
       for (const reason of reasons) {
         const asked = backfilled[`dashboard:${reason}`];
-        if (isRetriablePrFailure(reason)) expect(asked, `${reason} keeps Retry PR`).toBeNull();
+        if (prFailureQuestion(reason, "") === null) expect(asked, `${reason} asks nothing`).toBeNull();
         else expect(asked, `${reason} gets the factory question`).toMatchObject({ id: `q:${turn(reason)}:pr`, source: "factory", options: [], text: prFailureQuestion(reason, `detail of ${reason}`) });
       }
       for (const row of Object.values(backfilled)) if (row !== null) expect(QuestionRow.safeParse(row).success, "a backfilled row parses as jobs.question").toBe(true);

@@ -1,8 +1,10 @@
 import { causeKey, type ControlState, type JobProgress, type JobStep, type RunMemory } from "@factory/core";
-import { dispatchFirstPr, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
+import { dispatchFirstPr, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import type { ControlMessage } from "@factory/driver/host";
+import { GitHubError, GrantMissing } from "@factory/github";
 import { classify } from "../failure";
 import type { JobDeps } from "./deps";
+import { observePr } from "./observe";
 
 /** A PR-closed stop ends the turn the way an interrupt does, so it goes up as a cancel (its id is an interrupt id). */
 export function controlFile(control: ControlState): ControlMessage {
@@ -108,11 +110,41 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, step.turn);
       return reads;
     }
-    case "record": {
-      const recorded = await recordJobFact(deps.db, p, step.fact);
-      deps.log("reactor recorded a fact", { job: p.job.id, fact: step.fact, recorded });
-      if (recorded === "recorded" && step.fact.kind === "job_settled") await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, p.job.id);
+    case "observe_pr":
+      return observe(deps, p, step, reads);
+    case "request_stop": {
+      const result = await recordIntent(deps.db, p.job.id, { kind: "stop", by: "factory", requestId: null, reason: step.reason });
+      deps.log("reactor stopped a job whose PR was closed on GitHub", { job: p.job.id, result });
       return reads;
     }
+    case "record": {
+      const recorded = await recordJobFact(deps.db, p, step.fact);
+      deps.log("reactor recorded a fact", { job: p.job.id, fact: factLog(step.fact), recorded });
+      const settles = step.fact.kind === "job_settled" || step.fact.kind === "human_merge";
+      if (recorded === "recorded" && settles) await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, p.job.id);
+      return reads;
+    }
+  }
+}
+
+/** An observation is too large for a log line; its state, head and checks are what a reader of the logs needs. */
+function factLog(fact: Extract<JobStep, { kind: "record" }>["fact"]) {
+  if (fact.kind !== "pr_observed" && fact.kind !== "human_merge") return fact;
+  const { number, state, headSha, mergeable, checks } = fact.observation;
+  return { kind: fact.kind, number, state, headSha, mergeable, checks, ...(fact.kind === "pr_observed" ? { fingerprint: fact.fingerprint, headOwned: fact.headOwned } : {}) };
+}
+
+async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { kind: "observe_pr" }>, reads: RunMemory): Promise<RunMemory> {
+  const reader = await deps.prReader();
+  if (!reader) return { ...reads, prUnreadable: "no GitHub App is set up" };
+  try {
+    const pr = await observePr(reader, p.job.repo, step.number, { previous: step.only ? reads.pr : null, seenAt: p.pr?.headSeenAt, now: deps.clock });
+    deps.log("reactor observed the PR", { job: p.job.id, number: step.number, only: step.only, state: pr.state, headSha: pr.headSha, mergeable: pr.mergeable, checks: pr.checks });
+    return { ...reads, pr, unknownRereads: reads.unknownRereads + (step.only ? 1 : 0) };
+  } catch (error) {
+    const unreadable = error instanceof GrantMissing ? error.message : error instanceof GitHubError && error.status === 404 && error.path.endsWith("/installation") ? "the App is not installed on the repo" : null;
+    if (!unreadable) throw error;
+    deps.log("reactor cannot read the PR", { job: p.job.id, number: step.number, reason: unreadable });
+    return { ...reads, prUnreadable: unreadable };
   }
 }

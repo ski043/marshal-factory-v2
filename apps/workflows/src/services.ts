@@ -3,7 +3,7 @@ import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnTo
 import { migrate } from "@factory/db/migrate";
 import { driverHost } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
-import { cloneAccess, gitHubApp, GitHubError, pullRequests, type Secret } from "@factory/github";
+import { cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
@@ -67,6 +67,11 @@ export function cloneSource(db: Db, env: Env): WorkspaceSource {
   };
 }
 
+export async function readerOf(db: Db, env: Env) {
+  const credentials = await gitHubAppCredentials(db, sealingKeysFrom(env));
+  return credentials ? prReader(gitHubApp(credentials)) : null;
+}
+
 export interface RunOptions {
   crash: CrashHook;
   workspace?: WorkspaceSource["mode"];
@@ -124,6 +129,7 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
         const credentials = await gitHubAppCredentials(database.db, keys);
         return credentials ? pullRequests(gitHubApp(credentials), fetch, { secrets: prSecrets(keys, turn) }) : null;
       },
+      prReader: () => readerOf(database.db, env),
       crash: () => {},
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "pr", msg, ...fields })),
     });
@@ -151,6 +157,7 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
         const deps = await turnDepsOf(database.db, sandboxes, tasks, { crash: noCrash }, env);
         await runTurn(deps, turn, { runId: `advanceJob:${turn}`, last: false });
       },
+      prReader: () => readerOf(database.db, env),
       crash,
       clock: () => new Date(),
       sleep: (ms) => sleep(ms),

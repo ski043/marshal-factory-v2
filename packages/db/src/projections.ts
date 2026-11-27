@@ -6,8 +6,10 @@ import {
   controlRequested,
   jobClaimed,
   jobStageChanged,
+  mergeRecorded,
   prFailed,
   prFailureQuestion,
+  prObserved,
   prOpened,
   sandboxAttached,
   sandboxReserved,
@@ -23,7 +25,7 @@ import { and, asc, eq, gt, sql } from "drizzle-orm";
 import type { Db, Tx } from "./pool";
 import { type QuestionRow, questionRow } from "./question";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
-import { attempts, events, jobs, turns } from "./schema";
+import { attempts, events, jobs, merges, turns } from "./schema";
 import { parseStream, turnStream } from "./streams";
 
 /**
@@ -80,6 +82,15 @@ const jobsProjection: Projection = {
         await updated(tx.update(jobs).set({ stopRequestedAt: event.createdAt }).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
         return;
       }
+      case prObserved.type: {
+        const { observation, head_owned } = prObserved.payload.parse(event.payload);
+        const values = { prState: observation.state, checks: observation.checks, prHeadOwned: head_owned };
+        await updated(tx.update(jobs).set(values).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
+        return;
+      }
+      case mergeRecorded.type:
+        await updated(tx.update(jobs).set({ prState: "merged" }).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
+        return;
       case prFailed.type: {
         const { turn_id, reason, detail } = prFailed.payload.parse(event.payload);
         const text = prFailureQuestion(reason, detail);
@@ -191,7 +202,16 @@ const turnsProjection: Projection = {
   },
 };
 
-export const PROJECTIONS: readonly Projection[] = [jobsProjection, turnsProjection, attemptsProjection];
+const mergesProjection: Projection = {
+  table: "merges",
+  async apply(tx, event) {
+    if (event.type !== mergeRecorded.type) return;
+    const { attempt, number, sha, via, by } = mergeRecorded.payload.parse(event.payload);
+    await tx.insert(merges).values({ job: JobId.parse(event.job), attempt, number, sha, via, by, at: event.createdAt });
+  },
+};
+
+export const PROJECTIONS: readonly Projection[] = [jobsProjection, turnsProjection, attemptsProjection, mergesProjection];
 
 export async function project(tx: Tx, event: LogEvent, projections = PROJECTIONS): Promise<void> {
   for (const projection of projections) await projection.apply(tx, event);

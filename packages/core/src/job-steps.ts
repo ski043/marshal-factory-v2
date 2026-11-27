@@ -1,5 +1,6 @@
 import type { ControlId, ControlKind } from "./controls";
-import type { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
+import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
+import { fingerprintOf, type PrObservation, type PrSnapshot } from "./pr-view";
 import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
 import { composeTurnPrompt } from "./prompts";
@@ -13,7 +14,17 @@ export const JOB_LIMITS = {
   turnGenerations: 5,
   pendingTurnPollMs: 2_000,
   stoppedTurnAbandonMs: 5 * 60_000,
+  /** A PR the factory waits on CI or a fresh head for (contract §9.3). */
+  busyPrPollMs: 60_000,
+  /** A quiet PR: settled checks, a stopped or failed job's PR, or one at a stage that is not pr. */
+  quietPrPollMs: 10 * 60_000,
+  freshHeadMs: 15 * 60_000,
+  /** How long a failed job's open PR is still polled for a human merge. */
+  failedPrWatchMs: 30 * 24 * 3_600_000,
 } as const;
+
+/** GitHub answers mergeable: null while it computes: re-read the pull alone every 5 s, three times a run, then wait a minute. */
+export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } as const;
 
 export interface TurnView {
   id: TurnId;
@@ -51,8 +62,17 @@ export interface PrRetry {
   seq: number;
 }
 
+/** The attempt's PR: pr.opened, the heads the attempt pushed, and the last pr.observed. */
+export interface PrView {
+  number: number;
+  ownedHeads: ReadonlySet<string>;
+  /** When each head was first seen: its push, its PR, or its first observation. NO_CI_GRACE counts from here. */
+  headSeenAt: ReadonlyMap<string, Date>;
+  observed: { fingerprint: string; state: PrSnapshot["state"] } | null;
+}
+
 export interface JobProgress {
-  job: { id: JobId; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
+  job: { id: JobId; repo: RepoFullName; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
   wake: { version: number };
   attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; turns: readonly TurnView[] };
   live: TurnView | null;
@@ -65,6 +85,8 @@ export interface JobProgress {
     stop: ControlState | null;
   };
   capacity: { ahead: number; max: number };
+  pr: PrView | null;
+  merge: { via: "human" | "factory" } | null;
 }
 
 export interface RunMemory {
@@ -75,11 +97,26 @@ export interface RunMemory {
   cancelledRuns: ReadonlySet<string>;
   /** Stopped turns this run followed to their end, so a follow that could not end one falls to turn health. */
   followedTurns: ReadonlySet<TurnId>;
+  /** This run's read of the attempt's PR. Every run reads again: a read never outlives its run. */
+  pr: PrObservation | null;
+  /** Re-reads in this run made because mergeability read unknown (contract §5.1). */
+  unknownRereads: number;
+  /** Why this run cannot read the PR (no App, no Pull requests read), so it waits instead of asking again. */
+  prUnreadable: string | null;
 }
 
-export const freshRunMemory = (): RunMemory => ({ triedRetries: new Set(), checkedPrDispatch: new Set(), runs: new Map(), cancelledRuns: new Set(), followedTurns: new Set() });
+export const freshRunMemory = (): RunMemory => ({
+  triedRetries: new Set(),
+  checkedPrDispatch: new Set(),
+  runs: new Map(),
+  cancelledRuns: new Set(),
+  followedTurns: new Set(),
+  pr: null,
+  unknownRereads: 0,
+  prUnreadable: null,
+});
 
-export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled";
+export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr";
 
 export interface TurnMove {
   stage: Stage;
@@ -100,12 +137,16 @@ export type JobStep =
   | { kind: "follow_turn"; turn: TurnId; until: Date }
   | { kind: "end_pending_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
   | { kind: "abandon_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
-  | { kind: "record"; fact: ControlFact }
+  | { kind: "observe_pr"; number: number; only: "mergeability" | null }
+  | { kind: "request_stop"; reason: "pr_closed" }
+  | { kind: "record"; fact: ReactorFact }
   | { kind: "wait"; until: Date | null; on: WaitReason };
 
-export type ControlFact =
+export type ReactorFact =
   | { kind: "control_settled"; control: ControlId; result: ControlSettle }
-  | { kind: "job_settled"; cause: "stop" | "closed" };
+  | { kind: "job_settled"; cause: "stop" | "closed" }
+  | { kind: "pr_observed"; observation: PrObservation; fingerprint: string; headOwned: boolean }
+  | { kind: "human_merge"; observation: PrObservation };
 
 type Wait = Extract<JobStep, { kind: "wait" }>;
 
@@ -272,6 +313,53 @@ export function decideControl(p: JobProgress, now: Date): JobStep | null {
   return null;
 }
 
+const later = (now: Date, ms: number) => new Date(now.getTime() + ms);
+
+export const snapshotOf = ({ at: _, ...snapshot }: PrObservation): PrSnapshot => snapshot;
+
+/** A read whose mergeability is unknown goes stale 5 s after it was taken, while the run has re-read it fewer than 3 times. */
+const mergeabilityDue = (p: JobProgress, pr: PrObservation, reads: RunMemory, now: Date) =>
+  p.job.stage === "pr" && pr.state === "open" && pr.mergeable === "unknown" && reads.unknownRereads < MERGEABILITY_POLL.rereads && now.getTime() >= pr.at.getTime() + MERGEABILITY_POLL.everyMs;
+
+/**
+ * Whether the attempt's PR still exists (contract §5.1 rows 1 to 3), at any stage but merged, once no turn is live and no
+ * openPr run is in flight. A human merge settles the job wherever it is, failed included; a close stops it, except at
+ * failed, where the job already ended. A failed job's open PR is polled for 30 days.
+ */
+export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const pr = p.pr;
+  if (!pr || p.job.stage === "merged" || p.live || p.attempt.turns.at(-1)?.pr === "dispatched") return null;
+  if (reads.prUnreadable) return wait(later(now, JOB_LIMITS.quietPrPollMs), "pr");
+  const read = reads.pr;
+  if (!read || read.number !== pr.number) return { kind: "observe_pr", number: pr.number, only: null };
+  if (mergeabilityDue(p, read, reads, now)) return { kind: "observe_pr", number: pr.number, only: "mergeability" };
+  const fingerprint = fingerprintOf(snapshotOf(read));
+  if (fingerprint !== pr.observed?.fingerprint) return { kind: "record", fact: { kind: "pr_observed", observation: read, fingerprint, headOwned: pr.ownedHeads.has(read.headSha) } };
+  if (read.state === "merged") return p.merge ? null : { kind: "record", fact: { kind: "human_merge", observation: read } };
+  if (read.state === "closed") return p.job.stage === "failed" || p.intents.stop ? null : { kind: "request_stop", reason: "pr_closed" };
+  if (p.job.stage === "failed") {
+    const until = p.job.stageAt.getTime() + JOB_LIMITS.failedPrWatchMs;
+    return now.getTime() < until ? wait(new Date(Math.min(until, now.getTime() + JOB_LIMITS.quietPrPollMs)), "pr") : null;
+  }
+  return p.job.stage === "pr" ? null : wait(later(now, JOB_LIMITS.quietPrPollMs), "pr");
+}
+
+/**
+ * The PR loop at stage pr (contract §5.1 rows 4 and 5, and the waits rows 6 to 9 will replace). A grant the installation
+ * lacks and a head the factory did not push are handovers the board names from the observation, never "no CI".
+ */
+export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const read = reads.pr;
+  if (p.job.stage !== "pr" || !p.pr || !read || read.state !== "open" || p.live || p.intents.stop) return null;
+  if (read.checks.kind === "missing_permission" || !p.pr.ownedHeads.has(read.headSha)) return wait(later(now, JOB_LIMITS.quietPrPollMs), "owner");
+  if (read.mergeable === "unknown") {
+    return reads.unknownRereads < MERGEABILITY_POLL.rereads ? wait(new Date(read.at.getTime() + MERGEABILITY_POLL.everyMs), "mergeability") : wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
+  }
+  const seenAt = p.pr.headSeenAt.get(read.headSha) ?? read.at;
+  const busy = read.checks.value.kind === "pending" || now.getTime() - seenAt.getTime() < JOB_LIMITS.freshHeadMs;
+  return busy ? wait(later(now, JOB_LIMITS.busyPrPollMs), "ci") : wait(later(now, JOB_LIMITS.quietPrPollMs), "owner");
+}
+
 export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobStep {
   const waits: Wait[] = [];
   const deciders = [
@@ -281,8 +369,11 @@ export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobSte
     () => decideTurnHealth(p, reads, now),
     () => decidePrDispatch(p, reads),
     () => decidePrRetry(p, reads),
+    // After the PR dispatch check, so a done turn's openPr is in flight (pr dispatched) before the PR is read.
+    () => decideSettle(p, reads, now),
     () => decideQuestion(p, now),
     () => decideStart(p, now),
+    () => decidePr(p, reads, now),
   ];
   for (const decide of deciders) {
     const step = decide();

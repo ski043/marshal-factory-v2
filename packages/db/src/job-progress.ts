@@ -2,17 +2,20 @@ import {
   type Answer,
   AttemptNumber,
   attemptBranch,
-  type ControlFact,
   type ControlId,
   type ControlState,
   type JobId,
   type JobProgress,
   OUTCOMES,
   type PrRetry,
+  type PrView,
   type QuestionId,
+  type ReactorFact,
+  RepoFullName,
   type SandboxId,
   type SandboxSlot,
   settleMoveId,
+  factoryEventId,
   type StoredCause,
   type TurnId,
   type TurnView,
@@ -24,8 +27,12 @@ import {
   controlRequested,
   controlSettled,
   jobStageChanged,
+  mergeRecorded,
   promptSent,
   prDispatched,
+  prObserved,
+  prOpened,
+  prPushing,
   prRetryRequested,
   sandboxAttached,
   sandboxReleased,
@@ -50,13 +57,13 @@ import { wakeJob } from "./wakes";
 
 const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opened: "opened" } as const satisfies Record<PrState, TurnView["pr"]>;
 
-export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | ControlFact;
+export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | ReactorFact;
 
 export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise<JobProgress> {
   return db.transaction(
     async (tx) => {
       const [row] = await tx
-        .select({ key: jobs.key, title: jobs.title, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt, question: jobs.question })
+        .select({ key: jobs.key, title: jobs.title, repo: jobs.repo, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt, question: jobs.question })
         .from(jobs)
         .where(eq(jobs.id, job));
       if (!row) throw new Error(`job ${job} was never claimed`);
@@ -69,6 +76,9 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
       const prRetries: PrRetry[] = [];
       const answers = new Map<QuestionId, Answer>();
       const controls = new Map<ControlId, ControlState>();
+      let observed: PrView["observed"] = null;
+      let merge: JobProgress["merge"] = null;
+      const observedHeads: { sha: string; at: Date }[] = [];
       const changeControl = (id: ControlId, change: Partial<ControlState>) => {
         const control = controls.get(id);
         if (control) controls.set(id, { ...control, ...change });
@@ -92,12 +102,27 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
         } else if (fact.type === controlSettled.type) {
           const { control_id, result } = controlSettled.payload.parse(fact.payload);
           changeControl(control_id, { settled: result });
+        } else if (fact.type === prObserved.type) {
+          const { attempt: of, fingerprint, observation } = prObserved.payload.parse(fact.payload);
+          if (of !== attempt) continue;
+          observed = { fingerprint, state: observation.state };
+          observedHeads.push({ sha: observation.headSha, at: fact.createdAt });
+        } else if (fact.type === mergeRecorded.type) {
+          const { attempt: of, via } = mergeRecorded.payload.parse(fact.payload);
+          if (of === attempt) merge = { via };
         }
       }
 
       let attemptVersion = 0;
       let sandbox: SandboxSlot = { state: "none", name: sandboxNameOf(job, attempt) };
       const turns = new Map<TurnId, TurnView>();
+      let prNumber: number | null = null;
+      const ownedHeads = new Set<string>();
+      const headSeenAt = new Map<string, Date>();
+      const seeHead = (sha: string, at: Date) => {
+        const first = headSeenAt.get(sha);
+        if (!first || at < first) headSeenAt.set(sha, at);
+      };
       const update = (id: TurnId, change: Partial<TurnView>) => {
         const turn = turns.get(id);
         if (turn) turns.set(id, { ...turn, ...change });
@@ -137,8 +162,22 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
             update(turn_id, { prDispatchSeq: fact.seq, prRunId: run_id });
             break;
           }
+          case prPushing.type: {
+            const { head_sha } = prPushing.payload.parse(fact.payload);
+            ownedHeads.add(head_sha);
+            seeHead(head_sha, fact.createdAt);
+            break;
+          }
+          case prOpened.type: {
+            const { number, head_sha } = prOpened.payload.parse(fact.payload);
+            prNumber = number;
+            ownedHeads.add(head_sha);
+            seeHead(head_sha, fact.createdAt);
+            break;
+          }
         }
       }
+      for (const { sha, at } of observedHeads) seeHead(sha, at);
 
       const liveId = [...turns.values()].find((t) => t.state === "pending" || t.state === "running")?.id;
       const [head] = liveId ? await tx.select({ at: events.createdAt }).from(events).where(eq(events.stream, turnStream(liveId))).orderBy(desc(events.streamVersion)).limit(1) : [];
@@ -152,13 +191,15 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
       const all = [...controls.values()];
       const live = views.find((t) => t.id === liveId) ?? null;
       return {
-        job: { id: job, task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
+        job: { id: job, repo: RepoFullName.parse(row.repo), task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
         wake: { version: wake?.version ?? 0 },
         attempt: { n: attempt, version: attemptVersion, sandbox, released, turns: views },
         live,
         question: row.stage === "waiting" ? questionOf(row.question) : null,
         intents: { prRetries, answers, controls: all.filter((c) => c.kind !== "stop"), stop: all.find((c) => c.kind === "stop") ?? null },
         capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
+        pr: prNumber === null ? null : { number: prNumber, ownedHeads, headSeenAt, observed },
+        merge,
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -186,6 +227,15 @@ async function steeringOf(tx: Queryable, ids: readonly TurnId[]): Promise<Map<Tu
 
 function jobFactEvent(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" }>): NewEvent {
   const job = p.job.id;
+  if (fact.kind === "human_merge") {
+    const { number, mergedSha, mergedBy } = fact.observation;
+    return { type: mergeRecorded, source: "workflows", payload: { attempt: p.attempt.n, number, sha: mergedSha, via: "human", by: mergedBy }, idempotencyKey: `merge-recorded:${job}#${p.attempt.n}` };
+  }
+  return jobFact(p, fact);
+}
+
+function jobFact(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" | "human_merge" }>): NewEvent {
+  const job = p.job.id;
   switch (fact.kind) {
     case "sandbox_released":
       return { type: sandboxReleased, source: "workflows", payload: { attempt: p.attempt.n, sandbox_id: fact.sandboxId }, idempotencyKey: `sandbox-released:${job}#${p.attempt.n}` };
@@ -193,6 +243,15 @@ function jobFactEvent(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settle
       return { type: controlDelivered, source: "workflows", payload: { control_id: fact.control, turn_id: fact.turn }, idempotencyKey: `control-delivered:${job}:${fact.control}:${fact.turn}` };
     case "control_settled":
       return { type: controlSettled, source: "workflows", payload: { control_id: fact.control, result: fact.result }, idempotencyKey: `control-settled:${job}:${fact.control}` };
+    case "pr_observed": {
+      const { at: _, ...observation } = fact.observation;
+      return {
+        type: prObserved,
+        source: "workflows",
+        payload: { attempt: p.attempt.n, fingerprint: fact.fingerprint, head_owned: fact.headOwned, observation },
+        idempotencyKey: `pr-observed:${job}#${p.attempt.n}:${p.job.version}:${fact.fingerprint}`,
+      };
+    }
   }
 }
 
@@ -209,6 +268,11 @@ export async function recordJobFact(db: Db, p: JobProgress, fact: JobFact): Prom
       } else {
         const [row] = await insertEvents(tx, stream, [jobFactEvent(p, fact)], { expectedVersion: p.job.version });
         if (!row?.inserted) return "already";
+        if (fact.kind === "human_merge") {
+          const { mergedSha, number } = fact.observation;
+          const move = { stage: "merged", at: row.createdAt, eventId: factoryEventId("merged", mergedSha ?? `${p.job.id}#${p.attempt.n}:pr${number}`), branch: p.job.branch } as const;
+          await moveStage(tx, p.job.id, move);
+        }
       }
       await wakeJob(tx, p.job.id);
       return "recorded";

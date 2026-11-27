@@ -3,7 +3,8 @@ import { appendTurnLines, type Claimed, claimJob, endLostTurn, jobsWaitingForSlo
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
 import type { ParsedLine } from "@factory/events";
-import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
+import { gitHubApp, prReader } from "@factory/github";
+import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -43,7 +44,7 @@ describeDb("advanceJob against Postgres", () => {
     await database?.drop();
   });
 
-  function deps(tasks = fakeRender()) {
+  function deps(tasks = fakeRender(), prReader: JobDeps["prReader"] = async () => null) {
     const terminated: SandboxId[] = [];
     const delivered: { turn: TurnId; message: ControlMessage }[] = [];
     const d: JobDeps = {
@@ -54,6 +55,7 @@ describeDb("advanceJob against Postgres", () => {
       sandboxes: { terminate: async (id) => void terminated.push(id) },
       deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),
       followTurn: async () => {},
+      prReader,
       crash: noJobCrash,
       clock: () => new Date(),
       sleep: async () => {},
@@ -467,5 +469,73 @@ describeDb("advanceJob against Postgres", () => {
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled" });
     expect(tasks.starts.filter((s) => s.task === "openPr"), "no new effect after a stop").toEqual([]);
     expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
+  });
+
+  const HEAD = "d".repeat(40);
+
+  /** A job whose turn opened PR #1 at HEAD on a fake GitHub, and a reactor that reads it. */
+  async function withPr() {
+    const c = await claim();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
+    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "opened", number: 1, url: "https://github.com/acme/web/pull/1", headSha: HEAD }, "trn-pr-1");
+    const github = new FakeGitHub();
+    github.seedRepo("acme/web", { "README.md": "hi\n" });
+    github.refs.set("acme/web#factory/pr-1", HEAD);
+    github.pulls.push({ repo: "acme/web", number: 1, head: "factory/pr-1", base: "main", title: "t", body: "", state: "open", merged: null, draft: false, mergeable: true, author: github.bot.name });
+    const logs: { msg: string; fields: Record<string, unknown> | undefined }[] = [];
+    const reader = async () => prReader(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch);
+    const made = deps(undefined, reader);
+    return { c, github, logs, ...made, deps: { ...made.deps, log: (msg: string, fields?: Record<string, unknown>) => void logs.push({ msg, fields }) } };
+  }
+
+  const jobRow = async (c: Started<Claimed>) => (await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0];
+
+  test("an open PR's checks reach the jobs row as CI runs and passes, each change recorded once, within the read budget", async () => {
+    const { c, github, deps: d, logs } = await withPr();
+    github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "in_progress", conclusion: null, app: "github-actions" }]);
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "ci" });
+    expect((await jobRow(c))?.checks).toEqual({ kind: "read", value: { kind: "pending", names: ["test"] } });
+    expect(await advanceJob(d, { job: c.job }), "an identical read records nothing").toMatchObject({ waiting: "ci", steps: 1 });
+
+    github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
+    await advanceJob(d, { job: c.job });
+    expect((await jobRow(c))?.checks).toEqual({ kind: "read", value: { kind: "success", names: ["test"] } });
+    expect(await jobFacts(c, "pr.observed")).toHaveLength(2);
+    const reads = logs.filter((l) => l.msg === "github.reads").map((l) => l.fields?.gets as number);
+    expect(reads).toHaveLength(3);
+    expect(Math.max(...reads)).toBeLessThanOrEqual(8);
+  });
+
+  test("a checks grant the installation lacks reads missing_permission on the jobs row, never no CI", async () => {
+    const { c, github, deps: d } = await withPr();
+    github.installationPermissions.set(1, { contents: "write", pull_requests: "write", checks: "read", metadata: "read" });
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "owner" });
+    expect((await jobRow(c))?.checks).toMatchObject({ kind: "missing_permission", grant: "checksRead", needs: ["statuses"] });
+    expect((await jobRow(c))?.prState).toBe("open");
+  });
+
+  test("a stopped job's open PR merged by hand moves the job from failed to merged once", async () => {
+    const { c, github, deps: d } = await withPr();
+    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "pr" });
+    expect((await jobRow(c))?.stage).toBe("failed");
+
+    github.mergePull(1, "jan");
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled" });
+    const row = await jobRow(c);
+    expect([row?.stage, row?.prState]).toEqual(["merged", "merged"]);
+    expect((await jobFacts(c, "merge.recorded")).map((e) => e.payload)).toEqual([{ attempt: 1, number: 1, sha: github.pull(1).merged?.sha, via: "human", by: "jan" }]);
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled", steps: 0 });
+    expect(await pg.db.select().from(schema.merges).where(eq(schema.merges.job, c.job))).toHaveLength(1);
+  });
+
+  test("a PR closed on GitHub stops the job through the ladder: failed with cause closed, the sandbox released", async () => {
+    const { c, github, deps: d, terminated } = await withPr();
+    github.closePull(1);
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled" });
+    const row = await jobRow(c);
+    expect([row?.stage, row?.stageEventId, row?.prState]).toEqual(["failed", `closed:${c.job}#1`, "closed"]);
+    expect((await jobFacts(c, "control.requested")).map((e) => (e.payload as { reason: string }).reason)).toEqual(["pr_closed"]);
+    expect(terminated).toEqual([sandboxId]);
   });
 });
