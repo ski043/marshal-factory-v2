@@ -127,12 +127,70 @@ export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxI
   }
 }
 
-async function runPrepare(deps: TurnDeps, sandboxId: SandboxId, lines: string[]): Promise<string> {
+export type Refreshed = { kind: "refreshed"; baseSha: string } | { kind: "blocked"; outcome: GitHubBlock };
+
+/**
+ * Fetches main into the checkout's origin/main for a conflict turn (contract §5.3), on prepare_workspace's token path.
+ * The checkout's config is the agent's, and an insteadOf or a proxy there would carry the token elsewhere, so the fetch
+ * runs in a fresh git dir with no global or system config, from the minted URL, into the checkout's object store.
+ */
+export async function refreshBase(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId): Promise<Refreshed> {
+  const { source } = deps;
+  if (source.mode === "scratch") throw new Refused("a scratch workspace has no origin to fetch main from");
+  const access = await source.access(p.job.repo);
+  if (access.kind === "blocked") return access;
+  const have = p.workspace?.baseSha;
+  if (!have) throw new Error(`turn ${p.turn.id} refreshes its base without a workspace`);
+  const root = deps.workspace.rootInSandbox;
+  const dir = q(`${root}/${p.job.key}`);
+  const { user } = deps.workspace;
+  const git = `${user ? `runuser -u ${q(user)} -- ` : ""}git`;
+  const owned = user ? `-o ${q(user)} -g ${q(user)} ` : "";
+  const tmp = q(`${root}/.${p.job.key}.refresh`);
+  const credential = await source.mint(p.job.repo);
+  try {
+    const tokenFile = `${root}/.factory-secrets/${p.job.key}.${randomBytes(6).toString("hex")}`;
+    await deps.sandboxes.writeFile(sandboxId, tokenFile, credential.token);
+    const baseSha = await runPrepare(
+      deps,
+      sandboxId,
+      [
+        "set -e",
+        ...holdLock(`${root}/.${p.job.key}.prepare`),
+        `token=$(cat ${q(tokenFile)}); rm -f ${q(tokenFile)}`,
+        `rm -rf ${tmp}`,
+        `install -d ${owned}${tmp}`,
+        `export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_DIR=${tmp} GIT_OBJECT_DIRECTORY=${dir}/.git/objects`,
+        `${git} init -q --bare ${tmp}`,
+        `${git} update-ref refs/heads/main ${have}`,
+        `export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')"`,
+        `if ! out=$(LC_ALL=C ${git} -c credential.helper= -c core.askPass= fetch -q --no-tags -- ${q(credential.cloneUrl)} +refs/heads/main:refs/heads/main 2>&1); then`,
+        `  echo "$out" >&2`,
+        `  case "$out" in *"couldn't find remote ref"*) exit ${NO_MAIN_EXIT};; esac`,
+        "  exit 1",
+        "fi",
+        "unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0",
+        `sha=$(${git} rev-parse --verify refs/heads/main)`,
+        "unset GIT_DIR GIT_OBJECT_DIRECTORY",
+        `rm -rf ${tmp}`,
+        `${git} -c core.hooksPath=/dev/null -C ${dir} update-ref refs/remotes/origin/main "$sha"`,
+        ...scanForToken(root, user, dir),
+        `echo "$sha"`,
+      ],
+      "fetch",
+    );
+    return { kind: "refreshed", baseSha };
+  } finally {
+    await revoke(deps, credential);
+  }
+}
+
+async function runPrepare(deps: TurnDeps, sandboxId: SandboxId, lines: string[], via: "clone" | "fetch" = "clone"): Promise<string> {
   const run = await deps.sandboxes.exec(sandboxId, lines.join("\n"));
   const stderr = run.stderr.trim().slice(-2_000);
-  if (run.exitCode === TOKEN_LEFT_EXIT) throw new Refused(`the clone token was still in the sandbox after the clone (${stderr.slice(0, 500)}); the checkout was removed`);
-  if (run.exitCode === NO_MAIN_EXIT) throw new Refused(`the repo has no main branch to clone: ${stderr}`);
-  if (run.exitCode !== 0) throw new Error(`prepare_workspace exited ${run.exitCode}: ${stderr}`);
+  if (run.exitCode === TOKEN_LEFT_EXIT) throw new Refused(`the clone token was still in the sandbox after the ${via} (${stderr.slice(0, 500)}); the checkout was removed`);
+  if (run.exitCode === NO_MAIN_EXIT) throw new Refused(`the repo has no main branch to ${via}: ${stderr}`);
+  if (run.exitCode !== 0) throw new Error(`${via === "clone" ? "prepare_workspace" : "refresh_base"} exited ${run.exitCode}: ${stderr}`);
   return run.stdout.trim().split("\n").at(-1) ?? "";
 }
 

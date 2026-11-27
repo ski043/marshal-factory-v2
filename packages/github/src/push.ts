@@ -47,8 +47,10 @@ function madeByApp(commit: Commit, botLogin: string): boolean {
 }
 
 export interface BranchHeads {
-  /** The heads this attempt recorded: its `pr.pushing` and `pr.opened` shas. */
-  owned: readonly string[];
+  /** The heads this attempt recorded (its `pr.pushing` and `pr.opened` shas), each with the base its tree was built on. */
+  owned: ReadonlyMap<string, string>;
+  /** Every base the attempt recorded: the workspace's and each one a conflict turn fetched. */
+  bases: readonly string[];
   /** Records a new commit as the attempt's own before the branch moves to it. */
   record: (sha: string) => Promise<void>;
 }
@@ -67,7 +69,7 @@ export interface PushInput {
   retry?: RetryPolicy;
 }
 
-export type PushRefusal = "empty" | "truncated" | "github_files" | "secret_in_changes" | "head_unknown";
+export type PushRefusal = "empty" | "truncated" | "github_files" | "unresolved_markers" | "secret_in_changes" | "head_unknown";
 export type Refused = { kind: "refused"; reason: PushRefusal; detail: string };
 export type PushResult = { kind: "pushed"; headSha: string; commit: "created" | "unchanged" } | Refused;
 
@@ -80,8 +82,13 @@ export function refusalOf(changes: ChangeSet, text: readonly string[], secrets: 
   if (leaks.length > 0) return { kind: "refused", reason: "secret_in_changes", detail: leaks.join("; ") };
   const github = gitHubPaths(changes);
   if (github.length > 0) return { kind: "refused", reason: "github_files", detail: `Files under .github: ${github.join(", ")}` };
+  const marked = changes.files.filter((file) => !("deleted" in file) && CONFLICT_MARKER.test(Buffer.from(file.contentBase64, "base64").toString("latin1"))).map((file) => file.path);
+  if (marked.length > 0) return { kind: "refused", reason: "unresolved_markers", detail: `Conflict markers in ${marked.slice(0, 20).join(", ")}` };
   return null;
 }
+
+/** The lines git writes around a conflict hunk. A lone ======= is left alone: Markdown and RST underline headings with it. */
+const CONFLICT_MARKER = /^(?:<{7}|>{7}) /m;
 
 function secretsIn(changes: ChangeSet, text: readonly string[], secrets: readonly Secret[]): string[] {
   const leaks: string[] = [];
@@ -132,23 +139,27 @@ export async function pushChanges(fetchFn: Fetch, token: string, input: PushInpu
     gitHubCall(fetchFn, { method, path: `${repoPath(repo)}/git${path}`, authorization: `token ${token}`, body }, schema, input.retry);
   const ref = `heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
 
-  const known = new Set([input.baseSha, ...heads.owned]);
+  const bases = new Set([input.baseSha, ...heads.bases]);
+  const known = new Set([...bases, ...heads.owned.keys()]);
   const current = await readRef(call, ref, branch);
   const head = current ? await call("GET", `/commits/${current}`, Commit) : null;
   const ours = current === null || known.has(current);
   const unknown = { kind: "refused", reason: "head_unknown", detail: `refs/heads/${branch} points at ${current}, which this factory did not record` } as const;
-  if (head && !ours && !(await appMadeForThisSet(head, changes, known, input.botLogin))) return unknown;
+  if (head && !ours && !(await appMadeForThisSet(head, changes, { known, owned: heads.owned, bases }, input.botLogin))) return unknown;
+  // A head built on an older base gets a merge commit: a resolved tree on one parent would conflict again on GitHub.
+  const headBase = current === null ? undefined : heads.owned.get(current);
+  const parents = current === null ? [input.baseSha] : headBase !== undefined && headBase !== input.baseSha ? [current, input.baseSha] : [current];
 
   const base = await call("GET", `/commits/${input.baseSha}`, Commit);
   const tree = await buildTree(call, changes, base.tree.sha, head?.tree.sha ?? base.tree.sha);
   if (typeof tree !== "string") return tree;
-  if (head && head.tree.sha === tree) return { kind: "pushed", headSha: head.sha, commit: "unchanged" };
+  if (head && head.tree.sha === tree && parents.length === 1) return { kind: "pushed", headSha: head.sha, commit: "unchanged" };
   if (!ours) return unknown;
 
   const commit = await call("POST", "/commits", Created, {
     message: `${input.title}\n\n${DIGEST_TRAILER}: ${changeSetDigest(changes)}`,
     tree,
-    parents: [current ?? input.baseSha],
+    parents,
   });
   await heads.record(commit.sha);
   if (current) await call("PATCH", `/refs/${ref}`, Ref, { sha: commit.sha, force: false });
@@ -156,9 +167,20 @@ export async function pushChanges(fetchFn: Fetch, token: string, input: PushInpu
   return { kind: "pushed", headSha: commit.sha, commit: "created" };
 }
 
-async function appMadeForThisSet(head: Commit, changes: ChangeSet, known: ReadonlySet<string>, botLogin: () => Promise<string>): Promise<boolean> {
-  const parent = head.parents.length === 1 ? head.parents[0]?.sha : undefined;
-  return trailerOf(head.message) === changeSetDigest(changes) && parent !== undefined && known.has(parent) && madeByApp(head, await botLogin());
+/**
+ * A head this App made for exactly this change set whose recording was lost: one parent the attempt knows, or the merge
+ * shape a conflict push makes, an owned head then a recorded base.
+ */
+async function appMadeForThisSet(
+  head: Commit,
+  changes: ChangeSet,
+  recorded: { known: ReadonlySet<string>; owned: ReadonlyMap<string, string>; bases: ReadonlySet<string> },
+  botLogin: () => Promise<string>,
+): Promise<boolean> {
+  const [first, second, ...more] = head.parents.map((p) => p.sha);
+  if (first === undefined || more.length > 0) return false;
+  const shaped = second === undefined ? recorded.known.has(first) : recorded.owned.has(first) && recorded.bases.has(second);
+  return shaped && trailerOf(head.message) === changeSetDigest(changes) && madeByApp(head, await botLogin());
 }
 
 async function readRef(call: Call, ref: string, branch: string) {

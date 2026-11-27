@@ -79,15 +79,19 @@ async function attemptPr(deps: PrDeps, handoff: PrHandoff): Promise<PrResult> {
     );
     if (state !== "open") return { kind: "failed", reason: "pr_gone", detail: `PR #${handoff.prNumber} is ${state} on GitHub` };
   }
-  const changes = await driverHost(deps.sandboxes, handoff.sandboxId, deps.driver).changes(handoff.turn, handoff.base.sha);
+  const { set: changes, containsBase } = await driverHost(deps.sandboxes, handoff.sandboxId, deps.driver).changes(handoff.turn, handoff.base.sha);
   await deps.crash("after-changes");
+  // Against a fetched main the agent never merged, the change set would revert main's new commits.
+  if (!containsBase && handoff.base.sha !== handoff.bases[0]) {
+    return { kind: "failed", reason: "base_not_merged", detail: `the checkout's HEAD does not contain main at ${handoff.base.sha.slice(0, 12)}, which the factory fetched` };
+  }
   if (changes.files.length === 0 && !changes.truncated) return { kind: "empty" };
 
   const pulls = await deps.pullRequests(handoff.turn);
   if (!pulls) return { kind: "failed", reason: "no_github_app", detail: "create the App from GitHub App setup" };
   let outcome: PrOutcome;
   try {
-    const heads = { owned: handoff.ownedHeads, record: (sha: string) => recordPrHead(deps.db, handoff, sha) };
+    const heads = { owned: handoff.ownedHeads, bases: handoff.bases, record: (sha: string) => recordPrHead(deps.db, handoff, sha) };
     outcome = await pulls.openOrUpdate({ repo: handoff.repo, base: handoff.base, head: handoff.head, ...handoff.text }, changes, heads);
   } catch (error) {
     if (error instanceof GitHubError && error.status === 404 && error.path.endsWith("/installation")) {

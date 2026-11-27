@@ -94,7 +94,7 @@ const jobsProjection: Projection = {
       }
       case prObserved.type: {
         const { observation, head_owned } = prObserved.payload.parse(event.payload);
-        const values = { prState: observation.state, checks: observation.checks, prHeadOwned: head_owned };
+        const values = { prState: observation.state, checks: observation.checks, prHeadOwned: head_owned, prMergeable: observation.mergeable };
         await updated(tx.update(jobs).set(values).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
         return;
       }

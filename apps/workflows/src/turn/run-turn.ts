@@ -4,7 +4,7 @@ import { driverHost, type TurnInputFields, turnInputIssue } from "@factory/drive
 import { classify, type Failure } from "../failure";
 import type { OpenPrInput } from "../pr/open-pr";
 import type { TurnDeps } from "./deps";
-import { attachSandbox, prepareWorkspace } from "./ensure-sandbox";
+import { attachSandbox, prepareWorkspace, refreshBase } from "./ensure-sandbox";
 import { type StreamEnd, streamTurn } from "./stream-turn";
 
 export interface TurnResult {
@@ -41,6 +41,7 @@ const GIVE_UP: { readonly [K in ActiveStep["kind"]]: GiveUp } = {
   reserve_sandbox: { kind: "end_turn", outcome: "failed_start" },
   attach_sandbox: { kind: "end_turn", outcome: "failed_start" },
   prepare_workspace: { kind: "end_turn", outcome: "failed_start" },
+  refresh_base: { kind: "end_turn", outcome: "failed_start" },
   start_turn: { kind: "end_turn", outcome: "failed_start" },
   follow: { kind: "end_turn", outcome: "failed_lost" },
   end_turn: { kind: "rethrow" },
@@ -122,6 +123,14 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
       if (prepared.kind === "blocked") return endTurnUnlessDecided(deps, p.turn.id, prepared.outcome);
       await crash("after-prepare");
       await recordTurnFact(db, p, { kind: "workspace_prepared", path: prepared.path, baseSha: prepared.baseSha, mode: prepared.mode });
+      return;
+    }
+    case "refresh_base": {
+      const refreshed = await refreshBase(deps, p, step.sandboxId);
+      if (refreshed.kind === "blocked") return endTurnUnlessDecided(deps, p.turn.id, refreshed.outcome);
+      await crash("after-refresh-fetch");
+      await recordTurnFact(db, p, { kind: "base_refreshed", baseSha: refreshed.baseSha });
+      deps.log("base refreshed", { turn: p.turn.id, run: runId, baseSha: refreshed.baseSha });
       return;
     }
     case "start_turn": {

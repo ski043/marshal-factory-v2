@@ -73,7 +73,7 @@ describe("the board", () => {
 
   test("an open PR's checks show on the card, and a missing checks grant is a handover, never no CI", () => {
     const pr = { number: 7, url: "https://github.com/acme/web/pull/7" };
-    const at = (checks: NonNullable<BoardRow["observed"]>["checks"], headOwned = true) => boardCard(row({ stage: "pr", pr, observed: { state: "open", checks, headOwned } }));
+    const at = (checks: NonNullable<BoardRow["observed"]>["checks"], headOwned = true) => boardCard(row({ stage: "pr", pr, observed: { state: "open", checks, headOwned, mergeable: "mergeable" } }));
     expect(at({ kind: "read", value: { kind: "pending", names: ["test"] } }).ci).toEqual({ state: "running" });
     expect(at({ kind: "read", value: { kind: "success", names: ["test"] } }).ci).toEqual({ state: "passed" });
     expect(at({ kind: "read", value: { kind: "failure", failed: [{ name: "test", runId: 3 }] } }).ci).toEqual({ state: "failed", names: ["test"] });
@@ -85,7 +85,7 @@ describe("the board", () => {
 
   test("red CI after 3 fix rounds or past the spend cap is a handover with the reason, and a red PR with rounds left needs none", () => {
     const pr = { number: 7, url: "https://github.com/acme/web/pull/7" };
-    const red = { state: "open" as const, checks: { kind: "read" as const, value: { kind: "failure" as const, failed: [{ name: "test", runId: 3 }] } }, headOwned: true };
+    const red = { state: "open" as const, checks: { kind: "read" as const, value: { kind: "failure" as const, failed: [{ name: "test", runId: 3 }] } }, headOwned: true, mergeable: "mergeable" as const };
     const card = (over: Partial<BoardRow>, cap?: number) => boardCard(row({ stage: "pr", pr, observed: red, ...over }), cap);
     expect(card({ rounds: { ciFix: 2, conflict: 0, review: 0 } }).attention).toBeNull();
     expect(card({ rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention).toEqual({ kind: "handover", reason: "CI still fails after 3 fix rounds: test" });
@@ -98,6 +98,6 @@ describe("the board", () => {
   test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {
     const closed = boardCard(row({ stage: "failed", stageCause: "closed", turn: { kind: "start", state: "done", outcome: "interrupted", since } }));
     expect(closed.attention).toEqual({ kind: "closed" });
-    expect(boardCard(row({ stage: "merged", observed: { state: "merged", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true } })).ci).toBeNull();
+    expect(boardCard(row({ stage: "merged", observed: { state: "merged", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true, mergeable: "unknown" } })).ci).toBeNull();
   });
 });

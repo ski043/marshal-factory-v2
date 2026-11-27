@@ -1,5 +1,5 @@
 import type { JobId, RepoFullName } from "./ids";
-import { ciGaveUp, JOB_LIMITS, REVIEW_GAVE_UP } from "./job-steps";
+import { ciGaveUp, CONFLICT_GAVE_UP, JOB_LIMITS, REVIEW_GAVE_UP } from "./job-steps";
 import { type ChecksAtHead, missingPermissionText, type Readable } from "./pr-view";
 import { type Stage, STAGES, type StoredCause } from "./stages";
 import { OUTCOMES, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
@@ -31,7 +31,7 @@ export interface BoardRow {
   prFailure: string | null;
   question: string | null;
   stopRequested: boolean;
-  observed: { state: "open" | "closed" | "merged"; checks: Readable<ChecksAtHead>; headOwned: boolean } | null;
+  observed: { state: "open" | "closed" | "merged"; checks: Readable<ChecksAtHead>; headOwned: boolean; mergeable: "mergeable" | "conflicting" | "unknown" } | null;
   rounds: LoopRounds;
 }
 
@@ -84,6 +84,7 @@ export function attentionOf(row: BoardRow, spendCapUsd: number = JOB_LIMITS.jobS
   const observed = row.stage === "pr" && row.observed?.state === "open" ? row.observed : null;
   if (observed?.checks.kind === "missing_permission") return { kind: "handover", reason: missingPermissionText(observed.checks) };
   if (observed && !observed.headOwned) return { kind: "handover", reason: FOREIGN_HEAD };
+  if (observed?.mergeable === "conflicting" && row.rounds.conflict >= JOB_LIMITS.conflictRounds) return { kind: "handover", reason: CONFLICT_GAVE_UP };
   const failing = observed?.checks.kind === "read" && observed.checks.value.kind === "failure" ? observed.checks.value.failed.map((f) => f.name) : null;
   if (failing && (row.costUsd ?? 0) >= spendCapUsd) return { kind: "handover", reason: `This job has spent its $${spendCapUsd} cap, so CI fixes stopped.` };
   if (failing && row.rounds.ciFix >= JOB_LIMITS.ciFixRounds) return { kind: "handover", reason: ciGaveUp(failing) };

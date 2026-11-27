@@ -27,8 +27,9 @@ beforeEach(() => {
   waits = [];
 });
 
-const heads = (owned: readonly string[] = []): BranchHeads => ({
-  owned,
+const heads = (owned: readonly string[] = [], bases: readonly string[] = [], baseOfOwned = baseSha): BranchHeads => ({
+  owned: new Map(owned.map((sha) => [sha, baseOfOwned])),
+  bases,
   record: async (sha) => {
     expect(github.refs.get(`${repo}#factory/FAC-5`), "recorded before the branch moves").not.toBe(sha);
     recorded.push(sha);
@@ -238,7 +239,7 @@ test("a branch head in the shape GitHub gave the App's real commit 4b95343 is th
     branch: "factory/d-zjz6mfwm",
     title: 'Add hello.txt containing "hi"',
     changes: { baseSha: realBase, files: [{ path: "hello.txt", mode: "100644", contentBase64: b64("hi\n") }], truncated: false },
-    heads: { owned: [], record: async () => {} },
+    heads: { owned: new Map(), bases: [], record: async () => {} },
     botLogin: async () => "marshal-factory-9f4514[bot]",
   });
 
@@ -319,7 +320,7 @@ test("the fake GitHub, like GitHub, rejects a branch write that changes a workfl
     branch: "factory/FAC-5",
     title: "CI",
     changes: changes([{ path: ".github/workflows/test.yml", mode: "100644", contentBase64: b64("on: push\n") }]),
-    heads: { owned: [], record: async () => {} },
+    heads: { owned: new Map(), bases: [], record: async () => {} },
     botLogin: app.botLogin,
   });
 

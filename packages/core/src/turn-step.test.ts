@@ -29,6 +29,7 @@ function progress(over: Over = {}): TurnProgress {
       prRequestSeq: null,
       prSettled: false,
       lastReport: null,
+      baseRefresh: null,
       ...over.turn,
     },
   };

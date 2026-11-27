@@ -197,7 +197,7 @@ describe("DriverHost", () => {
       git("add", "README.md");
       const agentIndex = git("status", "--porcelain");
 
-      const set = await host.changes(turn, base);
+      const { set } = await host.changes(turn, base);
 
       expect(set).toEqual({
         baseSha: base,
@@ -216,10 +216,10 @@ describe("DriverHost", () => {
 
     test("past maxFiles, maxFileBytes or maxBytes the set is truncated and carries no files", async () => {
       const limits = { maxFiles: 100, maxBytes: 10 * 1024 * 1024, maxFileBytes: 10 * 1024 * 1024 };
-      expect(await host.changes(turn, base, { ...limits, maxFiles: 5 })).toEqual({ baseSha: base, files: [], truncated: true });
-      expect(await host.changes(turn, base, { ...limits, maxFileBytes: 1024 })).toEqual({ baseSha: base, files: [], truncated: true });
-      expect(await host.changes(turn, base, { ...limits, maxBytes: 1024 * 1024 })).toEqual({ baseSha: base, files: [], truncated: true });
-      expect((await host.changes(turn, base, limits)).files).toHaveLength(6);
+      expect((await host.changes(turn, base, { ...limits, maxFiles: 5 })).set).toEqual({ baseSha: base, files: [], truncated: true });
+      expect((await host.changes(turn, base, { ...limits, maxFileBytes: 1024 })).set).toEqual({ baseSha: base, files: [], truncated: true });
+      expect((await host.changes(turn, base, { ...limits, maxBytes: 1024 * 1024 })).set).toEqual({ baseSha: base, files: [], truncated: true });
+      expect((await host.changes(turn, base, limits)).set.files).toHaveLength(6);
     });
 
     test("no command the agent configured runs while the changes are collected", async () => {
@@ -259,7 +259,7 @@ describe("DriverHost", () => {
       const hostile = newTurn();
       await host.putInput(hostile, fields(hostile, { cwd: "/workspace/hostile" }));
 
-      const set = await host.changes(hostile, sha);
+      const { set } = await host.changes(hostile, sha);
 
       expect(existsSync(ran) ? readFileSync(ran, "utf8") : "", "no agent-configured command ran").toBe("");
       expect(set).toEqual({
@@ -303,7 +303,12 @@ describe("DriverHost", () => {
       gitAt(at, "commit", "-q", "-m", "base");
       const sha = gitAt(at, "rev-parse", "HEAD");
       await host.putInput(clean, fields(clean, { cwd: "/workspace/clean" }));
-      expect(await host.changes(clean, sha)).toEqual({ baseSha: sha, files: [], truncated: false });
+      expect(await host.changes(clean, sha)).toEqual({ set: { baseSha: sha, files: [], truncated: false }, containsBase: true });
+      gitAt(at, "checkout", "-q", "-b", "elsewhere");
+      gitAt(at, "commit", "-q", "--allow-empty", "-m", "off main");
+      const elsewhere = gitAt(at, "rev-parse", "HEAD");
+      gitAt(at, "checkout", "-q", "main");
+      expect((await host.changes(clean, elsewhere)).containsBase, "HEAD lacks a commit made off its history").toBe(false);
     });
   });
 });

@@ -14,6 +14,7 @@ export const TurnCause = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("answer"), question: QuestionId }),
   z.strictObject({ kind: z.literal("steer"), control: ControlId }),
   z.strictObject({ kind: z.literal("ci_fix"), head: z.string().regex(/^[0-9a-f]{40}$/), round: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("conflict"), head: z.string().regex(/^[0-9a-f]{40}$/), round: z.number().int().positive() }),
   z.discriminatedUnion("from", [
     z.strictObject({ kind: z.literal("changes"), from: z.literal("owner"), control: ControlId }),
     z.strictObject({ kind: z.literal("changes"), from: z.literal("review"), review: z.number().int().positive() }),
@@ -33,6 +34,8 @@ export function causeKey(cause: TurnCause): string {
       return `steer:${cause.control}`;
     case "ci_fix":
       return `ci_fix:${cause.head}`;
+    case "conflict":
+      return `conflict:${cause.head}`;
     case "changes":
       return cause.from === "owner" ? `changes:owner:${cause.control}` : `changes:review:${cause.review}`;
   }
@@ -136,6 +139,8 @@ export interface TurnProgress {
     prRequestSeq: number | null;
     prSettled: boolean;
     lastReport: Stage | null;
+    /** The main a conflict turn fetched before it started (contract §5.3). */
+    baseRefresh: { sha: string } | null;
   };
 }
 
@@ -143,6 +148,7 @@ export type TurnStep =
   | { kind: "reserve_sandbox"; name: string }
   | { kind: "attach_sandbox"; name: string }
   | { kind: "prepare_workspace"; sandboxId: SandboxId }
+  | { kind: "refresh_base"; sandboxId: SandboxId }
   | { kind: "start_turn"; sandboxId: SandboxId }
   | { kind: "follow"; sandboxId: SandboxId; after: number; deadline: Date }
   | { kind: "end_turn"; outcome: TurnOutcome }
@@ -162,6 +168,9 @@ export function nextTurnStep(p: TurnProgress): TurnStep {
   if (sandbox.state === "none") return { kind: "reserve_sandbox", name: sandbox.name };
   if (sandbox.state === "reserved") return { kind: "attach_sandbox", name: sandbox.name };
   if (!p.workspace) return { kind: "prepare_workspace", sandboxId: sandbox.sandboxId };
-  if (turn.life.phase === "pending") return { kind: "start_turn", sandboxId: sandbox.sandboxId };
+  if (turn.life.phase === "pending") {
+    if (turn.kind === "conflict" && !turn.baseRefresh) return { kind: "refresh_base", sandboxId: sandbox.sandboxId };
+    return { kind: "start_turn", sandboxId: sandbox.sandboxId };
+  }
   return { kind: "follow", sandboxId: sandbox.sandboxId, after: turn.ingestedSeq, deadline: turn.life.deadline };
 }

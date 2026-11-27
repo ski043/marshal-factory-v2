@@ -85,7 +85,8 @@ export interface DriverHost {
   reap(turn: TurnId): Promise<ReapResult>;
   /** The whole log, through the file API: buffered exec keeps only 256 KiB. */
   readLog(turn: TurnId): Promise<string>;
-  changes(turn: TurnId, baseSha: string, limits?: ChangeLimits): Promise<ChangeSet>;
+  /** `containsBase`: the checkout's HEAD has `baseSha` in its history. */
+  changes(turn: TurnId, baseSha: string, limits?: ChangeLimits): Promise<{ set: ChangeSet; containsBase: boolean }>;
 }
 
 type PlainEnd = Exclude<FollowEnd, { kind: "protocol_mismatch" | "dropped" }>;
@@ -217,7 +218,7 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
       if ("refused" in summary) throw new ChangeSetRefused(summary.refused);
       const set = ChangeSet.parse(JSON.parse(new TextDecoder().decode(await sandboxes.readFile(sandboxId, turnPaths(root, turn).changes))));
       if (set.baseSha !== baseSha || set.files.length !== summary.files) throw new Error(`changes.json for ${turn} does not match the command's summary`);
-      return set;
+      return { set, containsBase: summary.contains_base };
     },
   };
 }

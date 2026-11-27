@@ -382,6 +382,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "sandbox.attached":
     case "workspace.prepared":
       return;
+    case "base.refreshed":
+      return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "info", text: `Fetched main at ${event.payload.base_sha.slice(0, 7)} so the agent can merge it.` });
     case "prompt.sent":
       if (event.payload.source !== "steer" || !turn) return;
       for (const [id, received] of Object.entries(view.received)) {

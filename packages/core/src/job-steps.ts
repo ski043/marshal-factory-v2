@@ -367,7 +367,7 @@ export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep |
   const read = currentRead(p, reads);
   if (p.job.stage !== "pr" || !p.pr || !read || read.state !== "open" || p.live || p.intents.stop) return null;
   if (read.checks.kind === "missing_permission" || !p.pr.ownedHeads.has(read.headSha)) return wait(later(now, JOB_LIMITS.quietPrPollMs), "owner");
-  const loop = decideCiFix(p, read, reads, now) ?? decideReview(p, read, reads, now);
+  const loop = decideConflict(p, read, now) ?? decideCiFix(p, read, reads, now) ?? decideReview(p, read, reads, now);
   if (loop) return loop;
   if (read.mergeable === "unknown") {
     return canReread(reads) ? wait(new Date(read.at.getTime() + MERGEABILITY_POLL.everyMs), "mergeability") : wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
@@ -377,17 +377,21 @@ export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep |
   return busy ? wait(later(now, JOB_LIMITS.busyPrPollMs), "ci") : wait(later(now, JOB_LIMITS.quietPrPollMs), "owner");
 }
 
-export type LoopKind = "ci_fix" | "review";
+export type LoopKind = "ci_fix" | "conflict" | "review";
 
-const ROUNDS: Readonly<Record<LoopKind, number>> = { ci_fix: JOB_LIMITS.ciFixRounds, review: JOB_LIMITS.reviewRounds };
+const ROUNDS: Readonly<Record<LoopKind, number>> = { ci_fix: JOB_LIMITS.ciFixRounds, conflict: JOB_LIMITS.conflictRounds, review: JOB_LIMITS.reviewRounds };
+
+const isRoundOf = (cause: TurnCause, kind: LoopKind) => (kind === "review" ? cause.kind === "changes" && cause.from === "review" : cause.kind === kind);
 
 export function roundsOf(turns: readonly Pick<TurnView, "cause">[], kind: LoopKind): number {
-  return turns.filter((t) => (kind === "ci_fix" ? t.cause.kind === "ci_fix" : t.cause.kind === "changes" && t.cause.from === "review")).length;
+  return turns.filter((t) => isRoundOf(t.cause, kind)).length;
 }
 
 const usd = (amount: number) => `$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
 
 export const REVIEW_GAVE_UP = `The review loop gave up after ${JOB_LIMITS.reviewRounds} rounds.`;
+
+export const CONFLICT_GAVE_UP = `The pull request still conflicts with main after ${JOB_LIMITS.conflictRounds} conflict rounds.`;
 
 export const ciGaveUp = (failing: readonly string[]) => `CI still fails after ${JOB_LIMITS.ciFixRounds} fix rounds${failing.length > 0 ? `: ${failing.join(", ")}` : "."}`;
 
@@ -395,7 +399,7 @@ export function loopLimitOf(p: Pick<JobProgress, "spend" | "attempt">, kind: Loo
   if (p.spend.usd >= p.spend.capUsd) return `This job has spent ${usd(p.spend.usd)}, at or over its ${usd(p.spend.capUsd)} cap.`;
   if (p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt) return `This attempt reached ${JOB_LIMITS.turnsPerAttempt} turns.`;
   if (roundsOf(p.attempt.turns, kind) < ROUNDS[kind]) return null;
-  return kind === "ci_fix" ? ciGaveUp(failing) : REVIEW_GAVE_UP;
+  return kind === "ci_fix" ? ciGaveUp(failing) : kind === "conflict" ? CONFLICT_GAVE_UP : REVIEW_GAVE_UP;
 }
 
 const handover = (now: Date, reason: string): Wait => ({ ...wait(later(now, JOB_LIMITS.quietPrPollMs), "owner"), handover: reason });
@@ -440,6 +444,24 @@ function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now:
       return composeTurnPrompt({ kind: "ci_fix", head, loop, evidence: ci, job: originOf(p) });
     },
   });
+}
+
+/** Row 6 (contract §5.1): the turn fetches main itself in refresh_base, so it needs no evidence read. */
+function decideConflict(p: JobProgress, read: PrObservation, now: Date): JobStep | null {
+  if (read.mergeable !== "conflicting") return null;
+  const head = read.headSha;
+  if (p.attempt.turns.some((t) => t.cause.kind === "conflict" && t.cause.head === head)) return handover(now, `The pull request still conflicts with main at ${head.slice(0, 7)}, which already had its conflict round.`);
+  const limit = loopLimitOf(p, "conflict");
+  if (limit) return handover(now, limit);
+  if (p.capacity.ahead >= p.capacity.max) return wait(later(now, JOB_LIMITS.slotPollMs), "slot");
+  const round = roundsOf(p.attempt.turns, "conflict") + 1;
+  return {
+    kind: "request_turn",
+    kindOf: "conflict",
+    cause: { kind: "conflict", head, round },
+    prompt: composeTurnPrompt({ kind: "conflict", loop: { pr: read.number, round, of: JOB_LIMITS.conflictRounds }, job: originOf(p) }),
+    move: { stage: "implementing", eventId: factoryEventId("conflict", head) },
+  };
 }
 
 const isBot = (login: string) => login.endsWith("[bot]");
