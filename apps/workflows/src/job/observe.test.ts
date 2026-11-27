@@ -112,6 +112,7 @@ test("a token cut by a clip is redacted: across the 300-character annotation cut
   const ci = prompt(await collectEvidence(reader(), repo, ciNeed([{ name: "test", runId: 41 }])));
   expect(ci).toContain("[redacted]");
   expect(ci).not.toContain("sft1.");
+  expect(ci, "an annotation keeps its start, where the diagnostic is").toContain("a.ts:1: x x x");
 
   github.reviews.set(1, [{ id: 9, login: "jan", type: "User", state: "CHANGES_REQUESTED", body: straddle(1_000), submittedAt: "2026-11-27T10:00:00Z" }]);
   const [review] = await reader().reviews(repo, 1);

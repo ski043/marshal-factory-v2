@@ -71,7 +71,7 @@ async function checkEvidence(reader: PrReader, repo: RepoFullName, detail: Check
     detail.output.annotationsCount > 0 ? orNote(() => reader.annotations(repo, detail.id), "annotation list") : Promise.resolve({ value: [], note: null }),
     actions ? orNote(() => reader.jobLogTail(repo, detail.id, EVIDENCE_MAX.logLines), "Actions log tail") : Promise.resolve({ value: null, note: null }),
   ]);
-  const listed = (annotations.value ?? []).slice(0, EVIDENCE_MAX.annotations).map((a) => `${a.path}:${a.line}: ${untrusted(a.message.replace(/\s+/g, " "), 300, 1)}`);
+  const listed = (annotations.value ?? []).slice(0, EVIDENCE_MAX.annotations).map((a) => `${a.path}:${a.line}: ${untrusted(a.message.replace(/\s+/g, " "), a.message.length + 1, 1).slice(0, 300)}`);
   const head = untrusted(listed.length > 0 ? `Annotations:\n${listed.join("\n")}` : "", EVIDENCE_MAX.check / 2, EVIDENCE_MAX.annotations + 1);
   const summary = [detail.output.title, detail.output.summary, detail.output.text].filter((t): t is string => !!t?.trim()).join("\n");
   const body = actions ? (log.value ?? summary) : summary ? `Summary only (not a GitHub Actions log):\n${summary}` : "";
