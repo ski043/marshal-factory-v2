@@ -57,8 +57,9 @@ describeDb("reconcile against Postgres", () => {
         return { runId: `trn-${[...runs.keys()].indexOf(key) + 1}` };
       },
       status: async (): Promise<RunStatus> => "running",
+      cancel: async () => "canceled" as const,
     };
-    const job: JobDeps = { db: pg.db, tasks, maxRunning, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, crash: noJobCrash, clock, log: () => {} };
+    const job: JobDeps = { db: pg.db, tasks, maxRunning, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, followTurn: async () => {}, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
     const sandboxes = new SandboxClient(api, { pollMs: 0 });
     const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, clock, log: () => {} };
     return { deps, starts, terminated, api, sandboxes };
@@ -120,7 +121,7 @@ describeDb("reconcile against Postgres", () => {
     expect(queued.turn).toBeNull();
     const now = new Date();
     await advanceJob(
-      { db: pg.db, tasks: world(() => now).deps.tasks, maxRunning: full, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, crash: noJobCrash, clock: () => now, log: () => {} },
+      { db: pg.db, tasks: world(() => now).deps.tasks, maxRunning: full, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, deliverControl: async () => {}, followTurn: async () => {}, crash: noJobCrash, clock: () => now, sleep: async () => {}, log: () => {} },
       { job: queued.job },
     );
     expect((await wakeOf(queued.job))?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.slotPollMs);
@@ -200,6 +201,18 @@ describeDb("reconcile against Postgres", () => {
     const status = (id: string) => w.api.sandboxes.get(id)?.status;
     expect([orphan, settled].map(status)).toEqual(["terminated", "terminated"]);
     expect([young, owned, foreign].map(status)).toEqual(["running", "running", "running"]);
+  });
+
+  test("a stop that cancelled runTurn between create and sandbox.attached leaves no sandbox past the next sweep", async () => {
+    const c = await claim().then(started);
+    await record(c.turn, [{ kind: "sandbox_reserved", name: sandboxNameOf(c.job, c.attempt) }, { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null }]);
+    expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
+    const w = world(() => new Date());
+    const created = await w.sandboxes.create({ name: sandboxNameOf(c.job, c.attempt), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+    w.api.sandboxes.get(created.id)!.createdAt = new Date(Date.now() - SWEEP.unownedGraceMs - 60_000);
+    const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 600_000);
+    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 1, swept: { unrecorded: 1 } });
+    expect(w.api.sandboxes.get(created.id)?.status).toBe("terminated");
   });
 
   test("a failing step is reported and the steps after it still run", async () => {

@@ -21,6 +21,7 @@ function renderLike(): TaskStarter & { starts: string[]; runs: Map<string, strin
       return { runId: runs.get(key)! };
     },
     status: async (): Promise<RunStatus> => "running",
+    cancel: async () => "canceled" as const,
   };
 }
 

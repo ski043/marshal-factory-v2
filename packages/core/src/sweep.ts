@@ -1,13 +1,19 @@
 export const SWEEP = { unownedGraceMs: 10 * 60_000, jobPrefix: "fx-", buildPrefix: "base_" } as const;
 
-export type SandboxOwner = { kind: "none" } | { kind: "attempt"; current: boolean } | { kind: "build"; building: boolean };
+/** `attached`: the sandbox id the attempt recorded, if any; `terminal`: the job is failed or merged. */
+export type SandboxOwner =
+  | { kind: "none" }
+  | { kind: "attempt"; current: false }
+  | { kind: "attempt"; current: true; attached: string | null; terminal: boolean }
+  | { kind: "build"; building: boolean };
 
 export interface SweepCandidate {
+  id: string;
   name: string | null;
   createdAt: Date;
 }
 
-export type SweepReason = "orphan" | "earlier_attempt" | "build_settled";
+export type SweepReason = "orphan" | "earlier_attempt" | "unrecorded" | "build_settled";
 
 export type SweepDecision = { sweep: false } | { sweep: true; reason: SweepReason };
 
@@ -19,6 +25,8 @@ export function sweepDecision(sandbox: SweepCandidate, owner: SandboxOwner, now:
   if (sandbox.name.startsWith(SWEEP.jobPrefix)) {
     if (owner.kind === "none") return sweep("orphan");
     if (owner.kind === "attempt" && !owner.current) return sweep("earlier_attempt");
+    // A run cancelled between create and sandbox.attached leaves a sandbox no fact names; once the job is over, nothing will.
+    if (owner.kind === "attempt" && owner.terminal && owner.attached !== sandbox.id) return sweep("unrecorded");
     return KEEP;
   }
   if (sandbox.name.startsWith(SWEEP.buildPrefix)) return owner.kind === "build" && owner.building ? KEEP : sweep("build_settled");

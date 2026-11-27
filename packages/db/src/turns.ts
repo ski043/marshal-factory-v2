@@ -7,6 +7,7 @@ import {
   outcomeOf,
   RepoFullName,
   type SandboxId,
+  settleMoveId,
   type SandboxSlot,
   type SnapshotId,
   type Stage,
@@ -197,7 +198,10 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
       if (!row?.inserted) return "already";
       if (fact.kind === "turn_ended") await wakeJob(tx, p.job.id);
       const failsJobWith = fact.kind === "turn_ended" ? OUTCOMES[fact.outcome].failsJobWith : null;
-      if (failsJobWith) await moveStage(tx, p.job.id, { stage: "failed", at: row.createdAt, eventId: factoryEventId(failsJobWith, p.turn.id), branch: attemptBranch(p.job.key, p.attempt) });
+      if (failsJobWith) {
+        const eventId = failsJobWith === "stop" ? settleMoveId("stop", p.job.id, p.attempt) : factoryEventId(failsJobWith, p.turn.id);
+        await moveStage(tx, p.job.id, { stage: "failed", at: row.createdAt, eventId, branch: attemptBranch(p.job.key, p.attempt) });
+      }
       return "recorded";
     });
   } catch (error) {
@@ -218,8 +222,16 @@ export async function endTurnUnlessDecided(db: Db, turn: TurnId, outcome: TurnOu
 }
 
 /** No run is left to end the turn, so a turn whose driver already finished ends with what the driver reported. */
-export async function endLostTurn(db: Db, turn: TurnId, { settleMs }: { settleMs: number }): Promise<void> {
+export async function endLostTurn(db: Db, turn: TurnId, { settleMs, otherwise = "failed_lost" }: { settleMs: number; otherwise?: TurnOutcome }): Promise<void> {
   const fresh = await loadTurnProgress(db, turn);
   if (fresh.turn.life.phase === "ended") return;
-  await recordEnd(db, fresh, fresh.turn.finished ? outcomeOf(fresh.turn.finished) : "failed_lost", settleMs);
+  await recordEnd(db, fresh, fresh.turn.finished ? outcomeOf(fresh.turn.finished) : otherwise, settleMs);
+}
+
+/** "started": runTurn recorded turn.started first, so the turn is no longer pending and the caller decides again. */
+export async function endPendingTurn(db: Db, turn: TurnId, outcome: TurnOutcome): Promise<"ended" | "started" | "conflict"> {
+  const fresh = await loadTurnProgress(db, turn);
+  if (fresh.turn.life.phase !== "pending") return fresh.turn.life.phase === "ended" ? "ended" : "started";
+  const recorded = await recordTurnFact(db, fresh, { kind: "turn_ended", outcome, lastSeq: fresh.turn.ingestedSeq, costUsd: null });
+  return recorded === "conflict" ? "conflict" : "ended";
 }

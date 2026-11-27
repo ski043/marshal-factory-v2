@@ -18,6 +18,9 @@ export type StoredCause = z.infer<typeof StoredCause>;
 /** A factory move's id carries its cause as a prefix, so causeOf reads it back from the id alone. */
 export const factoryEventId = (cause: FactoryCause, ...parts: (string | number)[]) => [cause, ...parts].join(":");
 
+/** One stop or close per attempt, whichever producer moves first: the turn that ended cancelled or the reactor's job_settled. */
+export const settleMoveId = (cause: "stop" | "closed", job: string, attempt: number) => factoryEventId(cause, `${job}#${attempt}`);
+
 export function causeOf(eventId: string): StoredCause {
   const prefix = StoredCause.safeParse(eventId.slice(0, eventId.indexOf(":")));
   return prefix.success && prefix.data !== "report" ? prefix.data : "report";
@@ -25,7 +28,7 @@ export function causeOf(eventId: string): StoredCause {
 
 export const REPORTED_STAGES = ["triage", "investigating", "implementing", "verifying", "pr", "waiting", "failed"] as const;
 const PR_RESULT = ["pr", "waiting"] as const;
-const FROM_WORKING = { report: REPORTED_STAGES, turn_failed: ["failed"], stop: ["failed"], merged: ["merged"], pr_result: PR_RESULT } as const;
+const FROM_WORKING = { report: REPORTED_STAGES, turn_failed: ["failed"], stop: ["failed"], closed: ["failed"], merged: ["merged"], pr_result: PR_RESULT } as const;
 
 export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cause]?: readonly Stage[] } } = {
   queued: FROM_WORKING,
@@ -39,6 +42,7 @@ export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cau
     changes: ["implementing"],
     ci_failed: ["implementing"],
     stop: ["failed"],
+    closed: ["failed"],
     merged: ["merged"],
     pr_result: PR_RESULT,
   },

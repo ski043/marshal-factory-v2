@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { MESSAGE_TEXT_MAX } from "./controls";
 import { composeTurnPrompt, ORIGIN_TASK_MAX, steerPrompt, turnPrompt } from "./prompts";
 import { TURN_KINDS } from "./turns";
 
@@ -14,9 +15,9 @@ describe("turnPrompt", () => {
 describe("composeTurnPrompt", () => {
   const job = { task: "Say the secret word: pineapple.\nThen stop.", branch: "factory/d-abc" };
 
-  test("a turn 2 prompt carries the message, then the origin block with the task, the branch and git status first", () => {
+  test("a turn 2 prompt is framed like a steer prompt inside a turn, then carries the origin block with the task, the branch and git status first", () => {
     const prompt = composeTurnPrompt({ kind: "steer", message: "what was the word?", job });
-    expect(prompt.startsWith("what was the word?\n\n")).toBe(true);
+    expect(prompt.startsWith(`${steerPrompt(["what was the word?"])}\n\n`), "a steer turn reads the same as a steer prompt, so the agent continues its task").toBe(true);
     expect(prompt).toContain("> Say the secret word: pineapple.\n> Then stop.");
     expect(prompt).toContain("factory/d-abc");
     expect(prompt).toContain("git status and git log first");
@@ -24,7 +25,7 @@ describe("composeTurnPrompt", () => {
 
   test("a task longer than the origin budget is clipped, so the prompt stays bounded", () => {
     const prompt = composeTurnPrompt({ kind: "steer", message: "go on", job: { ...job, task: "x".repeat(ORIGIN_TASK_MAX * 3) } });
-    expect(prompt.length).toBeLessThan(ORIGIN_TASK_MAX + 600);
+    expect(prompt.length).toBeLessThan(ORIGIN_TASK_MAX + 1_000);
     expect(prompt).toContain("x…");
   });
 
@@ -43,6 +44,13 @@ describe("composeTurnPrompt", () => {
     expect(prompt).toEndWith("report waiting with one more concrete question.");
     expect(composeTurnPrompt({ kind: "answer", question, answer: { option: null, text: "neither, use cap" }, job })).toContain("Answer:\n> neither, use cap");
   });
+});
+
+test("a newline-heavy message and task at their limits still compose a steer turn prompt that fits the turn input", () => {
+  const lines = (n: number) => "a\n".repeat(n / 2);
+  const prompt = composeTurnPrompt({ kind: "steer", message: lines(MESSAGE_TEXT_MAX), job: { task: lines(ORIGIN_TASK_MAX), branch: "factory/d-abc" } });
+  expect(turnPrompt("steer", prompt).length, "TASK_MAX in @factory/events is TEXT_MAX (16000) less the longest wrapper").toBeLessThan(15_000);
+  expect(prompt).toContain("git status and git log first");
 });
 
 describe("steerPrompt", () => {

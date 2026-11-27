@@ -61,7 +61,7 @@ async function sweepOrphans(deps: ReconcileDeps) {
   for (const sandbox of listed) {
     if (!sandbox.name || !sandbox.createdAt) continue;
     const owner: SandboxOwner = owners.get(sandbox.name) ?? { kind: "none" };
-    const decision = sweepDecision({ name: sandbox.name, createdAt: sandbox.createdAt }, owner, now);
+    const decision = sweepDecision({ id: sandbox.id, name: sandbox.name, createdAt: sandbox.createdAt }, owner, now);
     if (!decision.sweep) continue;
     await deps.sandboxes.terminate(sandbox.id);
     deps.log("reconcile swept a sandbox", { sandboxId: sandbox.id, name: sandbox.name, reason: decision.reason });

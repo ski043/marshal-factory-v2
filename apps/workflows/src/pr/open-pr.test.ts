@@ -78,6 +78,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
         return { runId: `trn-pr-${starts.length}` };
       },
       status: async (): Promise<RunStatus> => "running",
+      cancel: async () => "canceled" as const,
     };
     const sandboxes = new SandboxClient(api as unknown as SandboxApi, { pollMs: 10 });
     const deps: TurnDeps = {
@@ -434,7 +435,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       expect((await jobRow(claimed.job))?.stage).toBe("waiting");
 
       const keys: string[] = [];
-      const revival = { start: async (task: "runTurn" | "openPr", args: unknown[], key: string) => (keys.push(key), tasks.start(task, args, key)), status: async (): Promise<RunStatus> => "failed" };
+      const revival = { start: async (task: "runTurn" | "openPr", args: unknown[], key: string) => (keys.push(key), tasks.start(task, args, key)), status: async (): Promise<RunStatus> => "failed", cancel: async () => "canceled" as const };
       expect(await revivePr(pg.db, revival, claimed.turn)).toMatchObject({ dispatched: 2 });
       expect(keys).toEqual([`openPr:${claimed.turn}:2`]);
       expect(await openPr(prDeps(), OpenPrInput.parse(starts.at(-1)?.[0]), attempt)).toMatchObject({ kind: "opened", number: 1 });
@@ -459,6 +460,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
           return started;
         },
         status: async (): Promise<RunStatus> => "failed",
+        cancel: async () => "canceled" as const,
       };
       const revived = await revivePr(pg.db, racing, claimed.turn);
       expect(revived).toMatchObject({ dispatched: 2 });
@@ -488,6 +490,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
           return started;
         },
         status: async (): Promise<RunStatus> => "failed",
+        cancel: async () => "canceled" as const,
       };
       expect(await revivePr(pg.db, racing, claimed.turn)).toBe("superseded");
       expect((await facts(claimed.job, "pr.dispatched")).map((e) => (e.payload as { generation?: number }).generation ?? 1)).toEqual([1]);

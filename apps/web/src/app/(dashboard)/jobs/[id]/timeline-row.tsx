@@ -32,7 +32,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { PR_FAILURE_HINTS, PR_FAILURE_TEXT } from "@factory/events";
 import { formatUsd } from "../../../../live/format";
-import type { TimelineItem } from "../../../../live/timeline";
+import type { ControlPhase, TimelineItem } from "../../../../live/timeline";
+import { useNow } from "../../../../live/use-now";
 
 type Of<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
 
@@ -65,6 +66,56 @@ function Pre({ children, label }: { children: string; label: string }) {
       <span className="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{label}</span>
       <pre className="max-h-80 overflow-auto rounded-md bg-muted/70 px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all">{children}</pre>
     </div>
+  );
+}
+
+const CONTROL_TEXT = { steer: "sent a message", interrupt: "interrupted the turn", stop: "stopped the job" } as const;
+
+const PHASE_TEXT: Record<ControlPhase, string> = {
+  recorded: "Recorded",
+  delivered: "Delivered to the agent",
+  applied: "Applied",
+  no_turn: "No turn was running, so there was nothing to interrupt",
+  superseded_by_stop: "Superseded by the stop",
+  superseded_by_interrupt: "Superseded by the interrupt",
+};
+
+const SETTLED: ReadonlySet<ControlPhase> = new Set(["no_turn", "superseded_by_stop", "superseded_by_interrupt"]);
+
+const phaseText = (control: Of<"control">["control"], phase: ControlPhase) => {
+  if (phase === "no_turn" && control.kind === "steer") return "The job ended before your message reached the agent";
+  if (phase === "applied") return control.appliedAs === "turn" ? "Applied as a new turn" : control.kind === "stop" ? "Stopped" : "Applied";
+  return PHASE_TEXT[phase];
+};
+
+/** A control that stays recorded this long shows that the factory is behind, not that it lost the control. */
+const SLOW_CONTROL_MS = 30_000;
+
+function StillWaiting({ since }: { since: string }) {
+  const now = useNow();
+  if (now === null || now - Date.parse(since) <= SLOW_CONTROL_MS) return null;
+  return <p className="text-xs text-muted-foreground">Still waiting for the factory; it retries every minute.</p>;
+}
+
+function Control({ item }: { item: Of<"control"> }) {
+  const { control } = item;
+  const phases: ControlPhase[] = SETTLED.has(control.phase) ? ["recorded", control.phase] : ["recorded", "delivered", "applied"];
+  const reached = phases.indexOf(control.phase);
+  const who = control.reason === "pr_closed" ? "The PR was closed on GitHub, so the factory stopped the job" : `${control.by} ${CONTROL_TEXT[control.kind]}`;
+  return (
+    <Row icon={control.kind === "stop" ? SquareIcon : control.kind === "interrupt" ? CircleDotIcon : MessageSquareIcon} tone={control.phase === "applied" ? "success" : "muted"} at={item.at}>
+      <span className="text-muted-foreground">{who}</span>
+      {control.text ? <p className="leading-relaxed break-words whitespace-pre-wrap">{control.text}</p> : null}
+      <ol className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs" aria-label="Control state">
+        {phases.map((phase, i) => (
+          <li key={phase} className={cn("flex items-center gap-1.5", i <= reached ? "text-foreground" : "text-muted-foreground/60")} aria-current={i === reached ? "step" : undefined}>
+            {i > 0 ? <ArrowRightIcon aria-hidden className="size-3 text-muted-foreground/60" /> : null}
+            {phaseText(control, phase)}
+          </li>
+        ))}
+      </ol>
+      {control.phase === "recorded" ? <StillWaiting since={item.at} /> : null}
+    </Row>
   );
 }
 
@@ -284,6 +335,8 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
           </span>
         </Row>
       );
+    case "control":
+      return <Control item={item} />;
     case "notice":
       return (
         <Row icon={item.level === "error" ? XCircleIcon : item.level === "warn" ? AlertTriangleIcon : InfoIcon} tone={item.level === "error" ? "destructive" : item.level === "warn" ? "warning" : "muted"} at={item.at}>

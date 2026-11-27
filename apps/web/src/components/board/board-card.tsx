@@ -20,6 +20,15 @@ function Attention({ card }: { card: Card }) {
   if (!attention) return null;
   if (attention.kind === "failed") return <p className="line-clamp-2 text-xs text-destructive">{outcomeText(attention.outcome, card.repo)}</p>;
   if (attention.kind === "slot") return <WaitingForSlot />;
+  if (attention.kind === "stopping") {
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
+        <Spinner className="size-3" />
+        Stopping
+      </p>
+    );
+  }
+  if (attention.kind === "interrupted") return <p className="text-xs text-muted-foreground">Interrupted. Send a message to continue.</p>;
   if (attention.kind === "question") {
     return (
       <p className="flex gap-1 text-xs text-warning">

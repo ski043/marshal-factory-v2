@@ -1,5 +1,5 @@
 import { BaseSnapshotBuildId, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recordPrResult, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
+import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recordIntent, recordPrResult, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
@@ -48,6 +48,7 @@ function fakeTasks(): TaskStarter & { starts: { task: string; key: string }[] } 
       return { runId: runs.get(key)! };
     },
     status: async (): Promise<RunStatus> => "running",
+    cancel: async () => "canceled" as const,
   };
 }
 
@@ -405,6 +406,21 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       expect(job).toMatchObject({ stage: "failed", stageEventId: `turn_failed:${s.claimed.turn}` });
       const kick = { task: "advanceJob", key: `advanceJob:${s.claimed.job}:turn:${s.claimed.turn}` };
       expect(s.deps.tasks.starts, "each run kicks the reactor under one key, and starts nothing else").toEqual([kick, kick]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a turn that ends done after its job was stopped starts no openPr",
+    async () => {
+      const s = await scenario({
+        crash: async (point) => {
+          if (point === "after-turn-ended") await recordIntent(pg.db, s.claimed.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" });
+        },
+      });
+      expect(await runTurn(s.deps, s.claimed.turn, run("trn-stopped"))).toEqual({ turnId: s.claimed.turn, outcome: "done" });
+      expect(s.deps.tasks.starts.filter((start) => start.task === "openPr"), "no new effect after a stop").toEqual([]);
+      expect((await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt))).filter((e) => e.type === "pr.dispatched")).toEqual([]);
     },
     TIMEOUT,
   );

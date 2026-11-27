@@ -1,4 +1,4 @@
-export const JOB_CRASH_POINTS = ["after-dispatch", "after-revive-pr", "after-release"] as const;
+export const JOB_CRASH_POINTS = ["after-dispatch", "after-revive-pr", "after-release", "after-cancel-run", "after-control-upload"] as const;
 export type JobCrashPoint = (typeof JOB_CRASH_POINTS)[number];
 
 export type JobCrashHook = (point: JobCrashPoint) => void | Promise<void>;

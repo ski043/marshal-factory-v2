@@ -34,5 +34,6 @@ export async function retryPr(deps: RetryPrDeps, turn: TurnId, by: string): Prom
   if (!(await isLatestTurn(deps.db, turn))) return refused(SUPERSEDED);
   const submitted = await submitIntent(deps.db, deps.tasks, home.job, { kind: "retry_pr", turn, by, requestId: randomUUID() });
   if (submitted.ok) return { kind: "retrying" };
+  if (submitted.refusal === "already_stopped") return refused("The job is stopped, so it opens no new PR.");
   return refused(submitted.refusal === "not_allowed" ? blockText(submitted.block) : "This job has no such turn.");
 }

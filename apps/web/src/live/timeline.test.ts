@@ -1,10 +1,10 @@
-import { QuestionId, RepoFullName, TurnId } from "@factory/core";
+import { controlIdOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { EMPTY_VIEW, foldFeed, jobCost, latestTurn, MESSAGE_TEXT_MAX, type OlderRows, openQuestion, retriablePrTurn, withOlder } from "./timeline";
+import { canInterrupt, EMPTY_VIEW, foldFeed, isStopping, jobCost, latestTurn, messageRoute, MESSAGE_TEXT_MAX, type OlderRows, openQuestion, retriablePrTurn, withOlder } from "./timeline";
 
 const TURN = TurnId.parse("turn_a");
 const FIXTURE = fileURLToPath(new URL("../../../../packages/testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
@@ -226,5 +226,52 @@ describe("the timeline window", () => {
     const page = server(events, view);
     const loaded = withOlder(view, page);
     expect(withOlder(loaded, page)).toBe(loaded);
+  });
+});
+
+describe("controls", () => {
+  const steerId = controlIdOf("steer", new Date(1_700_000_000_000), "r1");
+  const stopId = controlIdOf("stop", new Date(1_700_000_001_000), "r2");
+  const requested = (control_id: typeof steerId, kind: "steer" | "stop") =>
+    at({ type: "control.requested", payload: { control_id, kind, text: kind === "steer" ? "Use two spaces." : null, reason: "owner", by: "owner", request_id: crypto.randomUUID() } }, "job");
+  const phaseOf = (view: ReturnType<typeof foldFeed>, id: string) => view.items.find((i) => i.kind === "control" && i.control.id === id);
+  const stage = (to: "pr" | "failed", cause: "pr_result" | "stop") => at({ type: "job.stage_changed", payload: { from: "implementing", to, cause, move_id: `${cause}:x`, at: new Date().toISOString() } }, "job");
+
+  test("a steer shows recorded, delivered, then applied once a steer prompt follows its control.received", () => {
+    const started = at({ type: "turn.started", payload: { turn_id: TURN, run_id: "trn-1", sandbox_id: "sbx-1" as never, deadline: new Date().toISOString() } }, "attempt");
+    let view = foldFeed(EMPTY_VIEW, [...claimed(), started, requested(steerId, "steer")]);
+    expect(phaseOf(view, steerId)).toMatchObject({ control: { phase: "recorded", text: "Use two spaces." } });
+    view = foldFeed(view, [at({ type: "control.delivered", payload: { control_id: steerId, turn_id: TURN } }, "job")]);
+    expect(phaseOf(view, steerId)).toMatchObject({ control: { phase: "delivered" } });
+    view = foldFeed(view, [at({ type: "control.received", payload: { control_id: steerId, control: "steer" } })]);
+    expect(phaseOf(view, steerId), "received is not yet applied").toMatchObject({ control: { phase: "delivered" } });
+    expect(view.items.filter((i) => i.kind === "notice"), "a control the page knows gets no notice row").toEqual([]);
+    view = foldFeed(view, [at({ type: "prompt.sent", payload: { input_id: steerId, source: "steer", text: "frame" } })]);
+    expect(phaseOf(view, steerId)).toMatchObject({ control: { phase: "applied", appliedAs: "prompt" } });
+  });
+
+  test("a steer its turn ended without is applied by a steer turn of its own", () => {
+    const view = foldFeed(EMPTY_VIEW, [
+      ...claimed(),
+      requested(steerId, "steer"),
+      at({ type: "turn.requested", payload: { turn_id: TurnId.parse("turn_b"), n: 2, kind: "steer", prompt: "frame", model: null, cause: { kind: "steer", control: steerId } } }, "attempt"),
+    ]);
+    expect(phaseOf(view, steerId)).toMatchObject({ control: { phase: "applied", appliedAs: "turn" } });
+  });
+
+  test("the message box label follows the reactor's routing, and a stop shows Stopping until the job fails", () => {
+    const start = claimed();
+    const running = at({ type: "turn.started", payload: { turn_id: TURN, run_id: "trn-1", sandbox_id: "sbx-1" as never, deadline: new Date().toISOString() } }, "attempt");
+    const view = foldFeed(EMPTY_VIEW, [...start, running]);
+    expect([messageRoute(view), canInterrupt(view)]).toEqual(["steer", true]);
+    const interrupted = foldFeed(view, [at({ type: "turn.ended", payload: { turn_id: TURN, outcome: "interrupted", last_seq: 3, cost_usd: null } }, "attempt")]);
+    expect([messageRoute(interrupted), canInterrupt(interrupted)]).toEqual(["continue", false]);
+    expect(messageRoute(foldFeed(interrupted, [stage("pr", "pr_result")]))).toBe("send_back");
+
+    const stopping = foldFeed(view, [requested(stopId, "stop")]);
+    expect([isStopping(stopping), messageRoute(stopping), canInterrupt(stopping)]).toEqual([true, null, false]);
+    const stopped = foldFeed(stopping, [stage("failed", "stop")]);
+    expect(isStopping(stopped)).toBe(false);
+    expect(phaseOf(stopped, stopId), "a stop that moved the job is applied, even with no driver to tell").toMatchObject({ control: { phase: "applied" } });
   });
 });

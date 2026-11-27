@@ -1,7 +1,7 @@
-import { ANSWER_TEXT_MAX, AttemptNumber, JobId, QuestionId, type TaskStarter, TurnId } from "@factory/core";
-import { sessionReady } from "@factory/events";
-import { attemptStream, type Db, prStateOf, questionOf, readStream, schema, submitIntent, turnHome } from "@factory/db";
-import { and, asc, eq } from "drizzle-orm";
+import { ANSWER_TEXT_MAX, AttemptNumber, type ControlState, ControlRequest, JobId, QuestionId, steerApplied, type TaskStarter, TurnId, type TurnView } from "@factory/core";
+import { controlReceived, driverFinished, promptSent, sessionReady } from "@factory/events";
+import { attemptStream, controlIntent, type Db, loadJobProgress, otherLiveJobs, prStateOf, questionOf, readStream, schema, submitIntent, turnHome } from "@factory/db";
+import { and, asc, eq, inArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
@@ -26,9 +26,37 @@ export const AnswerInput = z
 
 const jobOf = async (db: Db, ref: JobRef) => ("job" in ref ? ref.job : (await turnHome(db, ref.turn)).job);
 
-export async function jobState(db: Db, input: z.infer<typeof JobStateInput>) {
+type Line = { stream: string; type: string; seq: number; payload: unknown; at: Date };
+
+/** When each control reached the driver and was applied, read from the turn streams, so a lane can time click to applied. */
+function controlTimes(control: ControlState, turns: readonly TurnView[], lines: readonly Line[], requestedTurns: ReadonlyMap<string, Date>) {
+  const received = lines.find((l) => l.type === controlReceived.type && controlReceived.payload.parse(l.payload).control_id === control.id);
+  const own = turns.find((t) => (t.cause.kind === "steer" || t.cause.kind === "changes") && t.cause.control === control.id);
+  let appliedAt: Date | null = null;
+  if (control.kind === "steer") {
+    const prompt = received && lines.find((l) => l.type === promptSent.type && l.stream === received.stream && l.seq > received.seq && promptSent.payload.parse(l.payload).source === "steer");
+    appliedAt = own ? (requestedTurns.get(own.id) ?? null) : (prompt?.at ?? null);
+  } else {
+    appliedAt = lines.find((l) => l.type === driverFinished.type && driverFinished.payload.parse(l.payload).stopped_by === control.id)?.at ?? null;
+  }
+  return {
+    id: control.id,
+    kind: control.kind,
+    reason: control.reason,
+    text: control.text?.slice(0, PROMPT_EXCERPT) ?? null,
+    recordedAt: control.requestedAt.toISOString(),
+    delivered: control.delivered ? { turn: control.delivered.turn, at: control.delivered.at.toISOString() } : null,
+    received: received ? { turn: received.stream.slice("turn:".length), seq: received.seq, at: received.at.toISOString() } : null,
+    applied: appliedAt ? { at: appliedAt.toISOString(), as: control.kind !== "steer" ? "driver_finished" : own ? "turn" : "steer_prompt", turn: own?.id ?? null } : null,
+    steerApplied: control.kind === "steer" ? steerApplied(control, turns) : null,
+    settled: control.settled,
+  };
+}
+
+export async function jobState(db: Db, input: z.infer<typeof JobStateInput>, maxRunning: number) {
   const job = await jobOf(db, input);
-  return db.transaction(
+  const progress = await loadJobProgress(db, job, maxRunning);
+  const facts = await db.transaction(
     async (tx) => {
       const [row] = await tx.select().from(schema.jobs).where(eq(schema.jobs.id, job));
       if (!row) throw new Error(`job ${job} was never claimed`);
@@ -58,12 +86,48 @@ export async function jobState(db: Db, input: z.infer<typeof JobStateInput>) {
           sandboxId: t.sandboxId,
           sessionId: t.sessionId,
           resumed: resumed.get(t.id) ?? null,
+          runId: t.runId,
+          generation: t.generation,
+          requestedAt: t.requestedAt.toISOString(),
+          endedAt: t.endedAt?.toISOString() ?? null,
           prompt: t.prompt.slice(0, PROMPT_EXCERPT),
         })),
+        stopRequestedAt: row.stopRequestedAt?.toISOString() ?? null,
+        requestedTurns: new Map(turnRows.map((t) => [t.id as string, t.requestedAt])),
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
+  const lines: Line[] = await db
+    .select({ stream: schema.events.stream, type: schema.events.type, seq: schema.events.streamVersion, payload: schema.events.payload, at: schema.events.createdAt })
+    .from(schema.events)
+    .where(and(eq(schema.events.job, job), inArray(schema.events.type, [controlReceived.type, promptSent.type, driverFinished.type])))
+    .orderBy(asc(schema.events.seq));
+  const { requestedTurns, ...state } = facts;
+  const all = [...progress.intents.controls, ...(progress.intents.stop ? [progress.intents.stop] : [])];
+  return {
+    ...state,
+    controls: all.map((c) => controlTimes(c, progress.attempt.turns, lines, requestedTurns)),
+    slots: { running: await otherLiveJobs(db, null), max: maxRunning, aheadOfThisJob: progress.capacity.ahead },
+  };
+}
+
+export const ControlOpsInput = z
+  .strictObject({
+    job: JobId.optional(),
+    turn: TurnId.optional(),
+    action: z.enum(["message", "interrupt", "stop"]),
+    text: z.string().optional(),
+    requestId: z.uuid().default(() => randomUUID()),
+  })
+  .refine((c) => (c.job === undefined) !== (c.turn === undefined), { message: "Name a job or a turn, not both." });
+
+/** The job page's controlJob action after requireOwner, with "ops" as the owner. */
+export async function smokeControl(db: Db, tasks: TaskStarter, input: z.infer<typeof ControlOpsInput>) {
+  const job = await jobOf(db, input.job ? { job: input.job } : { turn: input.turn as TurnId });
+  const request = ControlRequest.parse({ action: input.action, requestId: input.requestId, ...(input.action === "message" ? { text: input.text ?? "" } : {}) });
+  const result = await submitIntent(db, async () => tasks, job, controlIntent(request, "ops"));
+  return { job, action: input.action, requestId: input.requestId, ...result };
 }
 
 export async function smokeAnswer(db: Db, tasks: TaskStarter, input: z.infer<typeof AnswerInput>) {

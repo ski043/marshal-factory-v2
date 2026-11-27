@@ -1,8 +1,9 @@
-import type { Answer, JobId, QuestionId, TaskStarter, TurnId } from "@factory/core";
-import { answerRecorded, prRetryRequested } from "@factory/events";
-import { eq } from "drizzle-orm";
+import { type Answer, type ControlReason, type ControlRequest, controlIdOf, type JobId, type QuestionId, type Stage, STEER_STAGES, type TaskStarter, type TurnId } from "@factory/core";
+import { answerRecorded, controlRequested, prRetryRequested } from "@factory/events";
+import { eq, sql } from "drizzle-orm";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db } from "./pool";
+import { stopRequested } from "./pr";
 import { questionOf } from "./question";
 import { events, jobs } from "./schema";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
@@ -10,16 +11,36 @@ import { jobStream } from "./streams";
 import { turnHome, UnknownTurn } from "./turns";
 import { kickJob, wakeJob } from "./wakes";
 
+export type ControlIntent =
+  | { kind: "steer"; text: string; by: string; requestId: string }
+  | { kind: "interrupt"; by: string; requestId: string }
+  | { kind: "stop"; by: string; requestId: string; reason: "owner" }
+  | { kind: "stop"; by: string; requestId: null; reason: Extract<ControlReason, "pr_closed"> };
+
+export function controlIntent(request: ControlRequest, by: string): ControlIntent {
+  switch (request.action) {
+    case "message":
+      return { kind: "steer", text: request.text, by, requestId: request.requestId };
+    case "interrupt":
+      return { kind: "interrupt", by, requestId: request.requestId };
+    case "stop":
+      return { kind: "stop", by, requestId: request.requestId, reason: "owner" };
+  }
+}
+
 export type Intent =
   | { kind: "retry_pr"; turn: TurnId; by: string; requestId: string }
-  | { kind: "answer"; questionId: QuestionId; option: number | null; text: string; by: string; requestId: string };
+  | { kind: "answer"; questionId: QuestionId; option: number | null; text: string; by: string; requestId: string }
+  | ControlIntent;
 
 export type IntentRefusal =
   | { refusal: "job_unknown" }
   | { refusal: "not_allowed"; block: PrRetryBlock }
   | { refusal: "question_closed" }
   | { refusal: "not_an_option" }
-  | { refusal: "already_answered"; answer: Answer };
+  | { refusal: "already_answered"; answer: Answer }
+  | { refusal: "no_control"; stage: Stage }
+  | { refusal: "already_stopped" };
 
 export type IntentResult = { ok: true; intent: string } | ({ ok: false } & IntentRefusal);
 
@@ -28,7 +49,63 @@ export type IntentState = { ok: true; intent: string; kicked: boolean } | ({ ok:
 const MAX_TRIES = 3;
 
 export function recordIntent(db: Db, job: JobId, intent: Intent): Promise<IntentResult> {
-  return intent.kind === "answer" ? recordAnswer(db, job, intent) : recordPrRetry(db, job, intent);
+  switch (intent.kind) {
+    case "answer":
+      return recordAnswer(db, job, intent);
+    case "retry_pr":
+      return recordPrRetry(db, job, intent);
+    case "steer":
+    case "interrupt":
+    case "stop":
+      return recordControl(db, job, intent);
+  }
+}
+
+/** A waiting job is answered through its question, and a terminal one has nothing to steer or stop. */
+const CONTROLLABLE: { readonly [K in ControlIntent["kind"]]: ReadonlySet<Stage> } = {
+  steer: STEER_STAGES,
+  interrupt: STEER_STAGES,
+  stop: new Set([...STEER_STAGES, "waiting"]),
+};
+
+const stopKey = (job: JobId) => `control-stop:${job}`;
+
+async function recordControl(db: Db, job: JobId, intent: ControlIntent): Promise<IntentResult> {
+  const key = intent.kind === "stop" ? stopKey(job) : `control:${job}:${intent.requestId}`;
+  return withRetries(() =>
+    db.transaction(async (tx): Promise<IntentResult> => {
+      const [row] = await tx.select({ stage: jobs.stage }).from(jobs).where(eq(jobs.id, job)).for("update");
+      if (!row) return { ok: false, refusal: "job_unknown" };
+      const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
+      if (first) return { ok: true, intent: key };
+      if (intent.kind !== "stop") {
+        const [stopped] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, stopKey(job)));
+        if (stopped) return { ok: false, refusal: "already_stopped" };
+      }
+      if (!CONTROLLABLE[intent.kind].has(row.stage)) return { ok: false, refusal: "no_control", stage: row.stage };
+      // Read after the row lock, not now()'s transaction start, so id order is the order the controls commit in.
+      const { rows } = await tx.execute<{ now: Date | string }>(sql`select clock_timestamp() as now`);
+      const recordedAt = new Date(rows[0]!.now);
+      const reason: ControlReason = intent.kind === "stop" ? intent.reason : "owner";
+      const fileKind = reason === "pr_closed" ? "interrupt" : intent.kind;
+      const event: NewEvent = {
+        type: controlRequested,
+        source: reason === "pr_closed" ? "factory" : "web",
+        payload: {
+          control_id: controlIdOf(fileKind, recordedAt, intent.requestId ?? key),
+          kind: intent.kind,
+          text: intent.kind === "steer" ? intent.text : null,
+          reason,
+          by: intent.by,
+          request_id: intent.requestId,
+        },
+        idempotencyKey: key,
+      };
+      await insertEvents(tx, jobStream(job), [event]);
+      await wakeJob(tx, job);
+      return { ok: true, intent: key };
+    }),
+  );
 }
 
 async function recordPrRetry(db: Db, job: JobId, intent: Extract<Intent, { kind: "retry_pr" }>): Promise<IntentResult> {
@@ -36,6 +113,7 @@ async function recordPrRetry(db: Db, job: JobId, intent: Extract<Intent, { kind:
   if (home?.job !== job) return { ok: false, refusal: "job_unknown" };
   const block = await prRetryBlock(db, intent.turn);
   if (block) return { ok: false, refusal: "not_allowed", block };
+  if (await stopRequested(db, job)) return { ok: false, refusal: "already_stopped" };
 
   const key = `retry-pr:${job}:${intent.requestId}`;
   const event = { type: prRetryRequested, source: "web", payload: { turn_id: intent.turn, by: intent.by, request_id: intent.requestId }, idempotencyKey: key };
@@ -89,6 +167,6 @@ export async function submitIntent(db: Db, tasks: () => Promise<TaskStarter>, jo
   const recorded = await recordIntent(db, job, intent);
   if (!recorded.ok) return recorded;
   const starter = await Promise.resolve().then(tasks).catch(() => null);
-  const kicked = starter ? await kickJob(starter, job, { cause: "intent", id: intent.requestId }) : null;
+  const kicked = starter ? await kickJob(starter, job, { cause: "intent", id: intent.requestId ?? recorded.intent }) : null;
   return { ...recorded, kicked: kicked !== null };
 }

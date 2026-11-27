@@ -20,6 +20,8 @@ import { jobStream, turnStream } from "./streams";
 import { appendTurnLines, turnHead } from "./turn-log";
 import { loadPrHandoff, recordPrResult } from "./pr";
 import { requestTurn } from "./requests";
+import { recordIntent } from "./intents";
+import { loadJobProgress, recordJobFact } from "./job-progress";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
 const repo = RepoFullName.parse("acme/web");
@@ -153,13 +155,19 @@ describeDb("turn storage on Postgres", () => {
       expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage).toBe("failed");
     });
 
-    test("a cancelled end moves the job to failed with cause stop, so a stopped job never shows a working stage", async () => {
+    test("a cancelled turn moves with stop:<job>#<attempt>, and job_settled then skips as already applied, with no job.stage_refused", async () => {
       const c = await claim();
       for (const fact of [...facts.slice(0, 4), { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null } as const]) {
         expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact), fact.kind).toBe("recorded");
       }
-      expect((await readStream(pg.db, jobStream(c.job))).map((e) => (e.payload as { move_id?: string }).move_id)).toEqual([undefined, factoryEventId("stop", c.turn)]);
-      expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage).toBe("failed");
+      const stopMove = `stop:${c.job}#${c.attempt}`;
+      expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]).toMatchObject({ stage: "failed", stageEventId: stopMove });
+      const p = await loadJobProgress(pg.db, c.job, NO_LIMIT);
+      expect(await recordJobFact(pg.db, p, { kind: "job_settled", cause: "stop" }), "the reactor's own stop move is the turn's move").toBe("already");
+      expect((await readStream(pg.db, jobStream(c.job))).map((e) => [e.type, (e.payload as { move_id?: string }).move_id])).toEqual([
+        ["job.claimed", undefined],
+        ["job.stage_changed", stopMove],
+      ]);
     });
 
     test("a stale attempt version is a conflict and writes nothing", async () => {
@@ -232,6 +240,7 @@ describeDb("turn storage on Postgres", () => {
           return { runId };
         },
         status: async (runId) => statuses.get(runId) ?? "unknown",
+        cancel: async () => "canceled" as const,
       };
     }
 
@@ -337,6 +346,17 @@ describeDb("turn storage on Postgres", () => {
       expect((await loadTurnProgress(pg.db, c.turn)).turn.prSettled).toBe(true);
     });
 
+    test("a PR result that lands after a stop failed the job is recorded and moves no stage, so no job.stage_refused", async () => {
+      const c = await doneTurn();
+      const h = await handoff(c);
+      expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: `stop:${c.job}#${c.attempt}` }));
+      await recordPrResult(pg.db, h, { kind: "opened", number: 9, url: "https://github.com/acme/web/pull/9", headSha: "d".repeat(40) }, "trn-pr-1");
+      expect(await prFacts(c)).toEqual([{ type: "pr.opened", reason: undefined }]);
+      expect(await stageOf(c)).toBe("failed");
+      expect((await readStream(pg.db, jobStream(c.job))).filter((e) => e.type === "job.stage_refused")).toEqual([]);
+    });
+
     async function endedTurn() {
       const c = await doneTurn();
       for (const fact of [
@@ -351,7 +371,7 @@ describeDb("turn storage on Postgres", () => {
       expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: `trn-pr-${generation}`, generation })).toBe("recorded");
     const starter = (status: (runId: string) => Promise<RunStatus>): TaskStarter & { keys: string[] } => {
       const keys: string[] = [];
-      return { keys, start: async (_task, _args, key) => (keys.push(key), { runId: `trn-${key}` }), status };
+      return { keys, start: async (_task, _args, key) => (keys.push(key), { runId: `trn-${key}` }), status, cancel: async () => "canceled" as const };
     };
 
     test("revivePr refuses when the run it waited on recorded a reason a retry cannot fix, and starts no generation 3", async () => {

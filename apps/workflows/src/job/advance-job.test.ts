@@ -1,6 +1,7 @@
 import { agentQuestionId, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
+import type { ControlMessage } from "@factory/driver/host";
 import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -12,11 +13,13 @@ import type { JobDeps } from "./deps";
 
 const sandboxId = SandboxId.parse("sbx-reactor1");
 
-function fakeRender(status: (runId: string) => RunStatus = () => "failed"): TaskStarter & { starts: { task: TaskName; key: string }[] } {
+function fakeRender(status: (runId: string) => RunStatus = () => "failed"): TaskStarter & { starts: { task: TaskName; key: string }[]; cancels: string[] } {
   const runs = new Map<string, string>();
   const starts: { task: TaskName; key: string }[] = [];
+  const cancels: string[] = [];
   return {
     starts,
+    cancels,
     async start(task, _args, key) {
       starts.push({ task, key });
       await Bun.sleep(5);
@@ -24,6 +27,7 @@ function fakeRender(status: (runId: string) => RunStatus = () => "failed"): Task
       return { runId: runs.get(key)! };
     },
     status: async (runId) => status(runId),
+    cancel: async (runId) => (cancels.push(runId), "canceled" as const),
   };
 }
 
@@ -41,8 +45,21 @@ describeDb("advanceJob against Postgres", () => {
 
   function deps(tasks = fakeRender()) {
     const terminated: SandboxId[] = [];
-    const d: JobDeps = { db: pg.db, tasks, maxRunning: NO_LIMIT, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, crash: noJobCrash, clock: () => new Date(), log: () => {} };
-    return { deps: d, tasks, terminated };
+    const delivered: { turn: TurnId; message: ControlMessage }[] = [];
+    const d: JobDeps = {
+      db: pg.db,
+      tasks,
+      maxRunning: NO_LIMIT,
+      llmSettleMs: 0,
+      sandboxes: { terminate: async (id) => void terminated.push(id) },
+      deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),
+      followTurn: async () => {},
+      crash: noJobCrash,
+      clock: () => new Date(),
+      sleep: async () => {},
+      log: () => {},
+    };
+    return { deps: d, tasks, terminated, delivered };
   }
 
   const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
@@ -319,5 +336,136 @@ describeDb("advanceJob against Postgres", () => {
     for (let kick = 0; kick < 2; kick++) expect(await advanceJob(deps(fakeRender()).deps, { job: c.job }), "the refusal is the factory's open question").toEqual({ job: c.job, waiting: "answer", steps: 1 });
     expect(tasks.starts.map((s) => s.key)).toEqual([`openPr:${c.turn}:2`]);
     expect(await attemptFacts(c, "pr.dispatched")).toHaveLength(2);
+  });
+
+  const steerOf = (text: string) => ({ kind: "steer" as const, text, by: "owner", requestId: randomUUID() });
+  const ownerStop = () => ({ kind: "stop" as const, by: "owner", requestId: randomUUID(), reason: "owner" as const });
+  const controlIdOfJob = async (c: Started<Claimed>, kind: string) =>
+    (await jobFacts(c, "control.requested")).map((e) => e.payload as { control_id: string; kind: string }).find((p) => p.kind === kind)!.control_id;
+  const driverLines = (c: Started<Claimed>, lines: ParsedLine[]) => pg.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, lines));
+
+  test("a stop mid-turn cancels the run before the stop goes up, follows the turn to cancelled, fails the job once and releases the sandbox", async () => {
+    const c = await claim();
+    const { deps: d, tasks, terminated, delivered } = deps(fakeRender(() => "running"));
+    const { runId } = await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+    const stopId = await controlIdOfJob(c, "stop");
+    const order: string[] = [];
+    const followed = {
+      ...d,
+      tasks: { ...tasks, cancel: async (id: string) => (order.push("cancel"), tasks.cancel(id)) },
+      deliverControl: async (sandbox: SandboxId, turn: TurnId, message: ControlMessage) => (order.push("deliver"), d.deliverControl(sandbox, turn, message)),
+      followTurn: async (turn: TurnId) => {
+        order.push("follow");
+        await driverLines(c, [{ kind: "event", seq: 1, event: { type: "control.received", payload: { control_id: stopId, control: "stop" } } }, { kind: "event", seq: 2, event: { type: "driver.finished", payload: { stop: "stopped", stopped_by: stopId, tokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 }, error: null } } }]);
+        await endLostTurn(pg.db, turn, { settleMs: 0 });
+      },
+    };
+
+    expect(await advanceJob(followed, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect(order, "runTurn's run is cancelled before the stop file goes up, so this run ends the turn").toEqual(["cancel", "deliver", "follow"]);
+    expect(tasks.cancels).toEqual([runId]);
+    expect(delivered).toEqual([{ turn: c.turn, message: { type: "stop", control_id: stopId, reason: "job_stopped" } }]);
+    expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["cancelled"]);
+    expect((await jobFacts(c, "job.stage_changed")).map((e) => (e.payload as { move_id: string }).move_id)).toEqual([`stop:${c.job}#1`]);
+    expect(await jobFacts(c, "job.stage_refused")).toEqual([]);
+    expect(await jobFacts(c, "control.delivered")).toHaveLength(1);
+    expect(terminated).toEqual([sandboxId]);
+    expect(await advanceJob(followed, { job: c.job }), "a second kick finds nothing to do").toMatchObject({ waiting: "settled", steps: 0 });
+  });
+
+  test("a stop right after the claim ends the pending turn cancelled, cancels its run, and frees the slot for a queued job", async () => {
+    const c = await claim();
+    const { deps: d, tasks, delivered } = deps(fakeRender(() => "pending"));
+    const { runId } = await dispatchTurn(pg.db, tasks, c.turn);
+    const max = await otherLiveJobs(pg.db, null);
+    const queued = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max);
+    expect(queued.turn).toBeNull();
+    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+
+    expect(await advanceJob({ ...d, maxRunning: max }, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect(tasks.cancels).toEqual([runId]);
+    expect(delivered, "a pending turn has no driver to tell").toEqual([]);
+    expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["cancelled"]);
+    expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
+    expect(await otherLiveJobs(pg.db, null), "the slot is free").toBe(max - 1);
+    expect(tasks.starts.filter((s) => s.key.endsWith(`:slot:${c.turn}`)), "the freed slot kicks the oldest waiting job").toHaveLength(1);
+  });
+
+  test("a stop on a queued job with no turn fails it with stop and starts nothing", async () => {
+    const holder = await claim();
+    const max = await otherLiveJobs(pg.db, null);
+    const queued = started({ ...(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Never runs", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max)), turn: holder.turn });
+    expect(await recordIntent(pg.db, queued.job, ownerStop())).toMatchObject({ ok: true });
+    const { deps: d, tasks, terminated } = deps();
+    expect(await advanceJob({ ...d, maxRunning: max }, { job: queued.job })).toMatchObject({ waiting: "settled" });
+    expect((await jobFacts(queued, "job.stage_changed")).map((e) => (e.payload as { move_id: string }).move_id)).toEqual([`stop:${queued.job}#1`]);
+    expect(await attemptFacts(queued, "turn.requested")).toEqual([]);
+    expect(tasks.starts.filter((s) => s.task === "runTurn"), "no turn, no sandbox").toEqual([]);
+    expect(terminated).toEqual([]);
+    expect(await otherLiveJobs(pg.db, null), "the slot count is unchanged").toBe(max);
+  });
+
+  test("a steer reaches a running turn once, and a steer its turn ended without becomes a steer turn in the same attempt", async () => {
+    const c = await claim();
+    const { deps: d, tasks, delivered } = deps(fakeRender(() => "running"));
+    await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    expect(await recordIntent(pg.db, c.job, steerOf("Use two spaces."))).toMatchObject({ ok: true });
+    const steerId = await controlIdOfJob(c, "steer");
+
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "turn" });
+    expect(await advanceJob(d, { job: c.job }), "a delivered steer is not sent again").toMatchObject({ waiting: "turn", steps: 0 });
+    expect(delivered).toEqual([{ turn: c.turn, message: { type: "steer", control_id: steerId, message: "Use two spaces." } }]);
+
+    await driverLines(c, [{ kind: "event", seq: 1, event: { type: "control.received", payload: { control_id: steerId, control: "steer" } } }]);
+    await record(c.turn, [{ kind: "turn_ended", outcome: "interrupted", lastSeq: 1, costUsd: null }]);
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "turn" });
+    const turns = await pg.db.select({ n: schema.turns.n, kind: schema.turns.kind, prompt: schema.turns.prompt }).from(schema.turns).where(eq(schema.turns.job, c.job));
+    expect(turns.map((t) => [t.n, t.kind])).toEqual([
+      [1, "start"],
+      [2, "steer"],
+    ]);
+    expect(turns[1]?.prompt).toContain("> Use two spaces.");
+    expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage, "a steer turn moves no stage").toBe("queued");
+  });
+
+  test("a stop whose sandbox is gone ends the turn cancelled instead of retrying the upload forever", async () => {
+    const c = await claim();
+    const { deps: d, tasks } = deps(fakeRender(() => "running"));
+    await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+    const gone = { ...d, deliverControl: async () => Promise.reject(Object.assign(new Error("sandbox not found"), { statusCode: 404 })) };
+    expect(await advanceJob(gone, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["cancelled"]);
+    expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
+  });
+
+  test("a cancel Render refuses does not hold back the stop file", async () => {
+    const c = await claim();
+    const { deps: d, tasks, delivered } = deps(fakeRender(() => "running"));
+    await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+    let follows = 0;
+    const down = { ...d, tasks: { ...tasks, cancel: async () => Promise.reject(Object.assign(new Error("Service Unavailable"), { statusCode: 503 })) }, followTurn: async () => void follows++ };
+    await advanceJob(down, { job: c.job });
+    expect(delivered.map((x) => x.message.type), "the stop file went up after the cancel failed").toEqual(["stop"]);
+    expect(follows).toBe(1);
+  });
+
+  test("a stop takes no Retry PR, and a retry pressed before the stop starts no openPr", async () => {
+    const c = await claim();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
+    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "failed", reason: "not_installed", detail: "install" }, "trn-pr-1");
+    expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: "before-stop" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: "after-stop" })).toEqual({ ok: false, refusal: "already_stopped" });
+    const { deps: d, tasks } = deps();
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect(tasks.starts.filter((s) => s.task === "openPr"), "no new effect after a stop").toEqual([]);
+    expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
   });
 });

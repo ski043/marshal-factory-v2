@@ -1,6 +1,20 @@
-import { causeKey, type JobProgress, type JobStep, type RunMemory } from "@factory/core";
-import { dispatchFirstPr, dispatchTurn, endLostTurn, kickWaitingJobs, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
+import { causeKey, type ControlState, type JobProgress, type JobStep, type RunMemory } from "@factory/core";
+import { dispatchFirstPr, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
+import type { ControlMessage } from "@factory/driver/host";
+import { classify } from "../failure";
 import type { JobDeps } from "./deps";
+
+/** A PR-closed stop ends the turn the way an interrupt does, so it goes up as a cancel (its id is an interrupt id). */
+export function controlFile(control: ControlState): ControlMessage {
+  switch (control.kind) {
+    case "steer":
+      return { type: "steer", control_id: control.id, message: control.text ?? "" };
+    case "interrupt":
+      return { type: "cancel", control_id: control.id };
+    case "stop":
+      return control.reason === "owner" ? { type: "stop", control_id: control.id, reason: "job_stopped" } : { type: "cancel", control_id: control.id };
+  }
+}
 
 type ActiveStep = Exclude<JobStep, { kind: "wait" }>;
 
@@ -49,6 +63,55 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       const recorded = await recordJobFact(deps.db, p, { kind: "sandbox_released", sandboxId: step.sandboxId });
       deps.log("reactor released the sandbox", { job: p.job.id, sandboxId: step.sandboxId, recorded });
       if (recorded === "recorded") await deps.crash("after-release");
+      return reads;
+    }
+    case "cancel_run": {
+      // The stop file must not wait on Render: a run that survives a failed cancel ends on its own once the driver stops.
+      const cancelled = await deps.tasks.cancel(step.runId).catch((error: unknown) => `failed: ${classify(error).detail}`);
+      deps.log("reactor cancelled a stopped turn's run", { job: p.job.id, turn: step.turn, runId: step.runId, cancelled });
+      await deps.crash("after-cancel-run");
+      return { ...reads, cancelledRuns: new Set([...reads.cancelledRuns, step.runId]) };
+    }
+    case "deliver_control": {
+      try {
+        await deps.deliverControl(step.sandboxId, step.turn, controlFile(step.control));
+      } catch (error) {
+        // runTurn's run is cancelled under a stop, so nothing else would see the sandbox is gone and end the turn.
+        if (step.control.kind !== "stop" || classify(error).kind !== "gone") throw error;
+        await endLostTurn(deps.db, step.turn, { settleMs: deps.llmSettleMs, otherwise: step.control.reason === "owner" ? "cancelled" : "interrupted" });
+        deps.log("reactor ended a stopped turn whose sandbox is gone", { job: p.job.id, turn: step.turn, sandboxId: step.sandboxId });
+        await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, step.turn);
+        return reads;
+      }
+      await deps.crash("after-control-upload");
+      const recorded = await recordJobFact(deps.db, p, { kind: "control_delivered", control: step.control.id, turn: step.turn });
+      deps.log("reactor delivered a control", { job: p.job.id, control: step.control.id, turn: step.turn, recorded });
+      return reads;
+    }
+    case "follow_turn": {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const abandoned = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), Math.max(0, step.until.getTime() - deps.clock().getTime()))));
+      const ended = await Promise.race([deps.followTurn(step.turn).then(() => true), abandoned]).finally(() => clearTimeout(timer));
+      deps.log(ended ? "reactor followed a stopped turn to its end" : "a stopped turn's driver did not finish before the abandon time", { job: p.job.id, turn: step.turn });
+      return { ...reads, followedTurns: new Set([...reads.followedTurns, step.turn]) };
+    }
+    case "end_pending_turn": {
+      const ended = await endPendingTurn(deps.db, step.turn, step.outcome);
+      deps.log("reactor ended a pending turn", { job: p.job.id, turn: step.turn, outcome: step.outcome, ended });
+      if (ended === "ended") await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, step.turn);
+      return reads;
+    }
+    case "abandon_turn": {
+      // The turn ends before the sandbox goes, so a follow still running sees an ended turn, not sandbox_gone. decideRelease releases it next.
+      await endLostTurn(deps.db, step.turn, { settleMs: deps.llmSettleMs, otherwise: step.outcome });
+      deps.log("reactor gave up on a stopped turn's driver and ended the turn", { job: p.job.id, turn: step.turn, outcome: step.outcome });
+      await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, step.turn);
+      return reads;
+    }
+    case "record": {
+      const recorded = await recordJobFact(deps.db, p, step.fact);
+      deps.log("reactor recorded a fact", { job: p.job.id, fact: step.fact, recorded });
+      if (recorded === "recorded" && step.fact.kind === "job_settled") await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, p.job.id);
       return reads;
     }
   }

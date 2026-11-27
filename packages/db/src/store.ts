@@ -2,6 +2,9 @@
 import type { JobId } from "@factory/core";
 import {
   answerRecorded,
+  controlDelivered,
+  controlRequested,
+  controlSettled,
   type EventSpec,
   jobStageChanged,
   jobStageRefused,
@@ -72,8 +75,8 @@ const OWNERS: ReadonlyMap<string, string> = new Map([
   ...[jobStageChanged, jobStageRefused].map((spec) => [spec.type, "moveStage"] as const),
   ...[prOpened, prFailed].map((spec) => [spec.type, "recordPrResult"] as const),
   [prPushing.type, "recordPrHead"],
-  ...[prRetryRequested, answerRecorded].map((spec) => [spec.type, "recordIntent"] as const),
-  [sandboxReleased.type, "recordJobFact"],
+  ...[prRetryRequested, answerRecorded, controlRequested].map((spec) => [spec.type, "recordIntent"] as const),
+  ...[sandboxReleased, controlDelivered, controlSettled].map((spec) => [spec.type, "recordJobFact"] as const),
   [turnRequested.type, "requestTurn"],
 ]);
 

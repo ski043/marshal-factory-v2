@@ -1,5 +1,6 @@
 import type { RunStatus, TaskName, TaskStarter } from "@factory/core";
 import { Render } from "@renderinc/sdk";
+import { statusOf } from "./api";
 import { z } from "zod";
 import { withTimeout } from "./client";
 
@@ -18,6 +19,10 @@ const RUN_STATUS: Readonly<Record<string, RunStatus>> = {
   failed: "failed",
   canceled: "canceled",
 };
+
+const OVER: ReadonlySet<RunStatus> = new Set(["succeeded", "failed", "canceled"]);
+/** What Render may answer for a run that already ended; the run's status then says whether it did. */
+const REFUSED_CANCEL: ReadonlySet<number> = new Set([400, 409, 422]);
 
 const Workflows = z.array(z.object({ workflow: z.object({ name: z.string(), slug: z.string() }) }));
 
@@ -45,6 +50,19 @@ export function renderTasks(apiKey: string, slug: string, { localDev = false }: 
     },
     async status(runId) {
       return RUN_STATUS[(await withTimeout(workflows.getTaskRun(runId), TASK_CALL_TIMEOUT_MS)).status] ?? "unknown";
+    },
+    async cancel(runId) {
+      try {
+        await withTimeout(workflows.cancelTaskRun(runId), TASK_CALL_TIMEOUT_MS);
+        return "canceled";
+      } catch (error) {
+        const status = statusOf(error);
+        if (status === 404) return "not_found";
+        if (status === undefined || !REFUSED_CANCEL.has(status)) throw error;
+        const run = RUN_STATUS[(await withTimeout(workflows.getTaskRun(runId), TASK_CALL_TIMEOUT_MS)).status] ?? "unknown";
+        if (OVER.has(run)) return "over";
+        throw error;
+      }
     },
   };
 }

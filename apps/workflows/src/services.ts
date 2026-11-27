@@ -1,13 +1,16 @@
-import { LLM_TOKEN_PATTERN, maxRunningJobs, type RepoFullName, type TurnId } from "@factory/core";
+import { LLM_TOKEN_PATTERN, maxRunningJobs, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
 import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnToken, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
+import { driverHost } from "@factory/driver/host";
+import { setTimeout as sleep } from "node:timers/promises";
 import { cloneAccess, gitHubApp, GitHubError, pullRequests, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
 import type { PrDeps } from "./pr/open-pr";
 import type { ReconcileDeps } from "./reconcile/reconcile";
-import type { CrashHook } from "./turn/crash";
+import { type CrashHook, noCrash } from "./turn/crash";
+import { runTurn } from "./turn/run-turn";
 import { Refused } from "./failure";
 import { type CloneCredential, type RepoAccess, TURN_TIMINGS, type TurnDeps, type WorkspaceSource } from "./turn/deps";
 
@@ -69,32 +72,38 @@ export interface RunOptions {
   workspace?: WorkspaceSource["mode"];
 }
 
-export async function withTurnDeps<T>({ crash, workspace = "clone" }: RunOptions, run: (deps: TurnDeps) => Promise<T>, env: Env = process.env): Promise<T> {
-  required(env, "DATABASE_URL", "RENDER_API_KEY", "FACTORY_PUBLIC_URL", "FACTORY_ENCRYPTION_KEY");
-  const apiKey = env.RENDER_API_KEY as string;
+async function turnDepsOf(db: Db, sandboxes: SandboxClient, tasks: TaskStarter, { crash, workspace = "clone" }: RunOptions, env: Env): Promise<TurnDeps> {
   const sealingKeys = sealingKeysFrom(env);
   const baseUrl = llmBaseUrl(env.FACTORY_PUBLIC_URL as string);
+  return {
+    db,
+    sandboxes,
+    groupId: await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID),
+    provisionHash: baseProvision().hash,
+    tasks,
+    maxRunning: maxRunningJobs(env),
+    networkPolicy: jobEgress(baseUrl),
+    sandboxEnv: {},
+    llm: { baseUrl, tokenFor: (turn) => llmTurnToken(sealingKeys, turn), openCallWaitMs: LLM_SETTLE_MS },
+    driver: {},
+    workspace: { rootInSandbox: "/workspace", user: "runner" },
+    source: workspace === "clone" ? cloneSource(db, env) : { mode: "scratch" },
+    crash,
+    clock: () => new Date(),
+    timings: TURN_TIMINGS,
+    log,
+  };
+}
+
+const TURN_ENV = ["DATABASE_URL", "RENDER_API_KEY", "FACTORY_PUBLIC_URL", "FACTORY_ENCRYPTION_KEY"] as const;
+
+export async function withTurnDeps<T>(options: RunOptions, run: (deps: TurnDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, ...TURN_ENV);
+  const apiKey = env.RENDER_API_KEY as string;
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 3);
   try {
-    return await run({
-      db: database.db,
-      sandboxes,
-      groupId: await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID),
-      provisionHash: baseProvision().hash,
-      tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
-      maxRunning: maxRunningJobs(env),
-      networkPolicy: jobEgress(baseUrl),
-      sandboxEnv: {},
-      llm: { baseUrl, tokenFor: (turn) => llmTurnToken(sealingKeys, turn), openCallWaitMs: LLM_SETTLE_MS },
-      driver: {},
-      workspace: { rootInSandbox: "/workspace", user: "runner" },
-      source: workspace === "clone" ? cloneSource(database.db, env) : { mode: "scratch" },
-      crash,
-      clock: () => new Date(),
-      timings: TURN_TIMINGS,
-      log,
-    });
+    return await run(await turnDepsOf(database.db, sandboxes, renderTasks(apiKey, await workflowSlug(apiKey, env)), options, env));
   } finally {
     await database.end();
   }
@@ -123,19 +132,28 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
   }
 }
 
+/** advanceJob follows a stopped turn itself (its runTurn run was cancelled), so it carries what runTurn's loop needs. */
 export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) => Promise<T>, env: Env = process.env): Promise<T> {
-  required(env, "DATABASE_URL", "RENDER_API_KEY");
+  required(env, ...TURN_ENV);
   const apiKey = env.RENDER_API_KEY as string;
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
+  const tasks = renderTasks(apiKey, await workflowSlug(apiKey, env));
+  const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   try {
     return await run({
       db: database.db,
-      tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
+      tasks,
       maxRunning: maxRunningJobs(env),
       llmSettleMs: LLM_SETTLE_MS,
-      sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
+      sandboxes,
+      deliverControl: (sandboxId, turn, message) => driverHost(sandboxes, sandboxId).control(turn, message),
+      async followTurn(turn) {
+        const deps = await turnDepsOf(database.db, sandboxes, tasks, { crash: noCrash }, env);
+        await runTurn(deps, turn, { runId: `advanceJob:${turn}`, last: false });
+      },
       crash,
       clock: () => new Date(),
+      sleep: (ms) => sleep(ms),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reactor", msg, ...fields })),
     });
   } finally {

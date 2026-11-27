@@ -43,6 +43,8 @@ export const jobs = pgTable("jobs", {
   prUrl: text("pr_url"),
   prHead: text("pr_head"),
   question: jsonb("question").$type<QuestionRow>(),
+  /** When the one stop of the job was recorded (control.requested kind stop); the board shows Stopping until the job is terminal. */
+  stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
 });
 
 export const attempts = pgTable(

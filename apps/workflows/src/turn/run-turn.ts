@@ -1,5 +1,5 @@
 import { nextTurnStep, openPrKey, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
-import { closeLlmAccess, endTurnUnlessDecided as endTurn, kickJob, kickWaitingJobs, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
+import { closeLlmAccess, endTurnUnlessDecided as endTurn, kickJob, kickWaitingJobs, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact, stopRequested } from "@factory/db";
 import { driverHost, type TurnInputFields, turnInputIssue } from "@factory/driver/host";
 import { classify, type Failure } from "../failure";
 import type { OpenPrInput } from "../pr/open-pr";
@@ -14,10 +14,13 @@ export interface TurnResult {
 
 type ActiveStep = Exclude<TurnStep, { kind: "finished" }>;
 
+/** No new effect starts after a stop (contract §3.4): a stopped job's done turn finishes without openPr. */
 export async function runTurn(deps: TurnDeps, turnId: TurnId, attempt: TaskAttempt): Promise<TurnResult> {
   for (;;) {
     const progress = await loadTurnProgress(deps.db, turnId);
-    const step = nextTurnStep(progress);
+    const next = nextTurnStep(progress);
+    const stopped = next.kind === "dispatch_pr" && progress.turn.life.phase === "ended" && (await stopRequested(deps.db, progress.job.id));
+    const step: TurnStep = stopped && progress.turn.life.phase === "ended" ? { kind: "finished", outcome: progress.turn.life.outcome } : next;
     if (step.kind === "finished") {
       await kickJob(deps.tasks, progress.job.id, { cause: "turn", id: turnId });
       await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, turnId);
