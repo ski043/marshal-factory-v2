@@ -22,7 +22,8 @@ export function mainObservationOf(sha: string, report: Readable<Pick<CheckReport
   const { runs: listed, runsTotal, statuses } = report.value;
   const runs = listed.filter((run) => run.conclusion !== "cancelled");
   const names: Record<string, CheckState> = {};
-  for (const fact of checkFactsOf({ runs, statuses })) {
+  const ran = runs.filter((run) => run.conclusion !== "skipped" && run.conclusion !== "neutral");
+  for (const fact of checkFactsOf({ runs: ran, statuses })) {
     const was = names[fact.name];
     if (was === undefined || RANK[fact.state] > RANK[was]) names[fact.name] = fact.state;
   }
@@ -78,7 +79,7 @@ export function decideWatch(m: Pick<WatchedMerge, "at">, main: MainObservation, 
   const absent = caused.filter((name) => compared.names[name] === undefined);
   if (absent.length > 0) {
     const graceEnds = new Date(Math.min(until.getTime(), m.at.getTime() + DEFAULT_NO_CI_GRACE_MS));
-    return doubt(`${absent.join(", ")} failed on main but has no run at ${at}, so this merge is not proven to have caused it, and nothing is reverted.`, graceEnds);
+    return doubt(`${absent.join(", ")} failed on main but has no pass or fail at ${at}, so this merge is not proven to have caused it, and nothing is reverted.`, graceEnds);
   }
   return { kind: "revert", failed: caused };
 }

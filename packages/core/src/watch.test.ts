@@ -9,7 +9,7 @@ const MERGE = "a".repeat(40);
 const OLD_MAIN = "b".repeat(40);
 const OLD = OLD_MAIN.slice(0, 7);
 
-type Outcome = "success" | "failure" | "running" | "cancelled";
+type Outcome = "success" | "failure" | "running" | "cancelled" | "skipped" | "neutral";
 const runOf = ([name, outcome]: [string, Outcome], i: number) => ({ id: i + 1, name, status: outcome === "running" ? "in_progress" : "completed", conclusion: outcome === "running" ? null : outcome });
 const noStatuses: CommitStatuses = { totalCount: 0, statuses: [] };
 
@@ -66,7 +66,7 @@ describe("decideWatch", () => {
     expect(decideWatch(merge, red, observe(OLD_MAIN, [], { at: minutes(10) }), minutes(10)), "no CI at the commit before, past the grace, is doubt, never a verdict").toEqual({
       kind: "end",
       state: "expired",
-      detail: `ci failed on main but has no run at ${OLD}, the commit before the merge, so this merge is not proven to have caused it, and nothing is reverted.`,
+      detail: `ci failed on main but has no pass or fail at ${OLD}, the commit before the merge, so this merge is not proven to have caused it, and nothing is reverted.`,
     });
     expect(decideWatch(merge, red, observe(OLD_MAIN, [["lint", "failure"], ["docs", "running"], ["ci", "success"]]), minutes(5)), "a name running there that main does not fail is no doubt").toEqual({ kind: "revert", failed: ["ci"] });
     const greenCi = (pending: string) => observe(OLD_MAIN, [["ci", "success"], [pending, "running"]]);
@@ -83,16 +83,31 @@ describe("decideWatch", () => {
     expect(decideWatch(merge, canary, skipCi, minutes(5)), "a main-only job, red on main already, absent at the commit before").toEqual({
       kind: "end",
       state: "expired",
-      detail: `main-canary failed on main but has no run at ${OLD}, the commit before the merge, so this merge is not proven to have caused it, and nothing is reverted.`,
+      detail: `main-canary failed on main but has no pass or fail at ${OLD}, the commit before the merge, so this merge is not proven to have caused it, and nothing is reverted.`,
     });
 
     const e2eRed = observe(MERGE, [["lint", "success"], ["e2e", "failure"]]);
     const docsOnly = observe(OLD_MAIN, [["lint", "success"]]);
-    expect(decideWatch(merge, e2eRed, docsOnly, minutes(6)), "a path-filtered workflow that never ran at a docs-only commit").toMatchObject({ kind: "end", state: "expired", detail: expect.stringContaining(`e2e failed on main but has no run at ${OLD}`) });
+    expect(decideWatch(merge, e2eRed, docsOnly, minutes(6)), "a path-filtered workflow that never ran at a docs-only commit").toMatchObject({ kind: "end", state: "expired", detail: expect.stringContaining(`e2e failed on main but has no pass or fail at ${OLD}`) });
 
     expect(decideWatch(merge, e2eRed, observe(OLD_MAIN, [["lint", "success"], ["e2e", "success"]]), minutes(6)), "a name present and green at the commit before reverts").toEqual({ kind: "revert", failed: ["e2e"] });
     const bothRed = failing(MERGE, "test", "main-canary");
     expect(decideWatch(merge, bothRed, observe(OLD_MAIN, [["test", "success"]]), minutes(6)), "one proven name does not carry an unproven one").toMatchObject({ kind: "end", state: "expired" });
+  });
+
+  test("a skipped or neutral run at the compared commit is no evidence the name was green there, so it is doubt like an absent one", () => {
+    const red = observe(MERGE, [["changes", "success"], ["test", "failure"]]);
+    for (const conclusion of ["skipped", "neutral"] as const) {
+      const docsCommit = observe(OLD_MAIN, [["changes", "success"], ["test", conclusion]]);
+      expect(decideWatch(merge, red, docsCommit, minutes(2)), `${conclusion}, inside the grace`).toEqual({ kind: "wait", until: minutes(3) });
+      expect(decideWatch(merge, red, docsCommit, minutes(8)), `${conclusion}, past the grace`).toEqual({
+        kind: "end",
+        state: "expired",
+        detail: `test failed on main but has no pass or fail at ${OLD}, the commit before the merge, so this merge is not proven to have caused it, and nothing is reverted.`,
+      });
+    }
+    expect(decideWatch(merge, red, observe(OLD_MAIN, [["test", "skipped"], ["test", "success"]]), minutes(8)), "a skipped copy beside a passing run of the same name").toEqual({ kind: "revert", failed: ["test"] });
+    expect(observe(MERGE, [["test", "skipped"]]).checks, "main itself still reads a skipped job as passing").toEqual({ kind: "read", value: { kind: "success", names: ["test"] } });
   });
 
   test("a list past one page, or past 50 failing names, is doubt; failing names are matched in full, whatever order each commit lists them in", () => {
