@@ -381,4 +381,16 @@ describeDb("the merge, revert and comment effects", () => {
     expect(await watchEnds(c)).toMatchObject([{ state: "revert_failed", detail: expect.stringContaining("head moved") }]);
     expect(github.merges).toHaveLength(1);
   });
+
+  test("a replay after the revert PR was created refuses it when someone pushed to it in between", async () => {
+    const { c, github, deps, mergeSha, mergeId } = await mergedByOwner();
+    redMain(github, mergeSha);
+    const crashing = { ...deps, crash: (point: string) => (point === "after-revert-created" ? Promise.reject(new Crashed(point)) : undefined) };
+    await expect(advanceJob(crashing, { job: c.job })).rejects.toBeInstanceOf(Crashed);
+    const [revert] = reverts(github, mergeId);
+    github.pushAsHuman(repo, revert?.head ?? "", { "hello.txt": "changed\n" });
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(deps, { job: c.job });
+    expect(await watchEnds(c)).toMatchObject([{ state: "revert_failed", detail: `The revert PR #${revert?.number} has a commit the factory did not make, so it is not merged.` }]);
+    expect(github.merges).toHaveLength(1);
+  });
 });

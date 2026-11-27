@@ -187,7 +187,7 @@ async function observeMain(deps: JobDeps, p: JobProgress, step: Extract<JobStep,
     const main = await checksAt(reader, p, step.sha, deps.clock());
     let compared: MainObservation | null = null;
     if (main.checks.kind === "read" && main.checks.value.kind === "failure") {
-      const sha = step.compare.kind === "sha" ? step.compare.sha : ((await reader.commitParents(p.job.repo, step.sha))[0] ?? null);
+      const sha = step.compare.kind === "sha" ? step.compare.sha : ((await reader.commit(p.job.repo, step.sha)).parents[0] ?? null);
       compared = sha ? await checksAt(reader, p, sha, deps.clock()) : null;
     }
     const githubGets = reader.reads().gets;

@@ -71,7 +71,12 @@ async function revertPr(ctx: EffectContext, e: EffectOf<"revert_pr">): Promise<E
   if (!bot?.endsWith("[bot]")) return { kind: "refused", reasons: ["The factory has not observed its own PR's author, so it cannot tell its revert PR from another."] };
   const marker = revertMarker(e.mergeId, e.retry);
   const found = await reader.findRevert(repo, e.number, marker, { author: bot });
-  if (found) return { kind: "revert_opened", number: found.number, headSha: found.headSha, found: true };
+  if (found) {
+    // A replay knows only the PR's current head, so it adopts it only while that head is still GitHub's own revert commit.
+    const head = await reader.commit(repo, found.headSha);
+    if (!head.verified || head.author !== bot) return { kind: "refused", reasons: [`The revert PR #${found.number} has a commit the factory did not make, so it is not merged.`] };
+    return { kind: "revert_opened", number: found.number, headSha: found.headSha, found: true };
+  }
   const target = await reader.revertTarget(repo, e.number);
   if (!target.merged) return { kind: "refused", reasons: [`#${e.number} is not merged, so there is nothing to revert.`] };
   const body = [`Main went red at ${short(e.redSha)} after #${e.number} merged: ${e.failed.join(", ")}.`, "Marshal Factory reverts it and merges this PR without waiting for its CI, to restore the code main had before.", "", marker].join("\n");

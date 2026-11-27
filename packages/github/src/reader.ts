@@ -38,7 +38,7 @@ export interface PrReader {
   upsertComment(repo: RepoFullName, number: number, marker: string, body: string, botLogin: string): Promise<{ commentId: number; action: "created" | "edited" }>;
   /** Changed files' paths, page after page up to `maxPages`; `complete` says whether that read them all. */
   allFiles(repo: RepoFullName, number: number, maxPages?: number): Promise<{ paths: string[]; complete: boolean }>;
-  commitParents(repo: RepoFullName, sha: string): Promise<string[]>;
+  commit(repo: RepoFullName, sha: string): Promise<CommitRead>;
   branchHead(repo: RepoFullName, branch: string): Promise<string>;
   revertTarget(repo: RepoFullName, number: number): Promise<RevertTarget>;
   revert(repo: RepoFullName, target: Pick<RevertTarget, "id">, text: { title: string; body: string }): Promise<RevertPull>;
@@ -78,7 +78,13 @@ const CheckRunDetails = z.object({
     }),
   ),
 });
-const Commit = z.object({ parents: z.array(z.object({ sha: z.string() })) });
+const Commit = z.object({ parents: z.array(z.object({ sha: z.string() })), author: z.object({ name: z.string() }), verification: z.object({ verified: z.boolean() }).nullish() });
+export interface CommitRead {
+  parents: string[];
+  author: string;
+  /** Signed by GitHub: a commit GitHub made itself, such as the one revertPullRequest writes. */
+  verified: boolean;
+}
 const Ref = z.object({ object: z.object({ sha: z.string() }) });
 /** GitHub lists at most 3,000 files of a PR. */
 const FILE_PAGES_MAX = 30;
@@ -244,7 +250,10 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
       }
       return { paths, complete: false };
     },
-    commitParents: async (repo, sha) => (await get(repo, "prRead", `/git/commits/${sha}`, Commit)).parents.map((p) => p.sha),
+    async commit(repo, sha) {
+      const commit = await get(repo, "prRead", `/git/commits/${sha}`, Commit);
+      return { parents: commit.parents.map((p) => p.sha), author: commit.author.name, verified: commit.verification?.verified ?? false };
+    },
     branchHead: async (repo, branch) => (await get(repo, "prRead", `/git/ref/heads/${encodeURIComponent(branch)}`, Ref)).object.sha,
     revertTarget: (repo, number) => revertTarget(graphql, repo, number),
     revert: (repo, target, text) => revertPullRequest(graphql, repo, target, text),
