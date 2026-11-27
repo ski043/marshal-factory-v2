@@ -567,6 +567,22 @@ describeDb("advanceJob against Postgres", () => {
     expect(wake?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.busyPrPollMs);
   });
 
+  test("a real Bun network failure reading the PR is an outage retried in a minute", async () => {
+    const { c, github, deps: d } = await withPr();
+    const unreachable = async () => prReader({ appId: github.appId, privateKey: github.privateKey }, (url, init) => fetch(url.replace("https://api.github.com", "http://127.0.0.1:1"), init));
+    const now = new Date();
+    await advanceJob({ ...d, prReader: unreachable, clock: () => now }, { job: c.job });
+    const [wake] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(wake?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.busyPrPollMs);
+  });
+
+  test("a bug inside the PR read fails the run loudly instead of reading as unreadable", async () => {
+    const { c, github, deps: d } = await withPr();
+    const real = prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch);
+    const broken = async () => ({ ...real, pull: async () => (undefined as unknown as { headSha: string }).headSha as never });
+    await expect(advanceJob({ ...d, prReader: broken }, { job: c.job })).rejects.toBeInstanceOf(TypeError);
+  });
+
   test("a waiting job with an answer starts its turn while its PR cannot be read", async () => {
     const w = await waitingJob();
     await pg.db.transaction((tx) =>

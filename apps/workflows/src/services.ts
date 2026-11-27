@@ -3,7 +3,7 @@ import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnTo
 import { migrate } from "@factory/db/migrate";
 import { driverHost } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, type Secret } from "@factory/github";
+import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, RATE_LIMIT_RETRY, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
@@ -69,7 +69,8 @@ export function cloneSource(db: Db, env: Env): WorkspaceSource {
 
 export async function readerOf(db: Db, env: Env) {
   const credentials = await gitHubAppCredentials(db, sealingKeysFrom(env));
-  return credentials ? prReader(credentials) : null;
+  // No in-run waits on a rate limit: the reactor's outage path retries the read in a minute.
+  return credentials ? prReader(credentials, fetch, { ...RATE_LIMIT_RETRY, attempts: 1 }) : null;
 }
 
 export interface RunOptions {

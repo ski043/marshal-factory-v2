@@ -1,5 +1,6 @@
 import { causeKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type RunMemory } from "@factory/core";
-import { dispatchFirstPr, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
+import { dispatchFirstPr, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
+import { ZodError } from "zod";
 import type { ControlMessage } from "@factory/driver/host";
 import { GitHubError, GrantMissing } from "@factory/github";
 import { classify } from "../failure";
@@ -119,10 +120,11 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
     }
     case "record": {
       if (step.fact.kind === "pr_observed") {
-        // GitHub's text is the one input here no type fully bounds; an observation that cannot be stored is an unreadable PR.
+        // GitHub's text is the one input no type fully bounds: an observation the store refuses is an unreadable PR.
         const fact = step.fact;
         const stored = await recordJobFact(deps.db, p, fact).catch((error: unknown) => {
-          deps.log("reactor could not store the PR observation", { job: p.job.id, fact: factLog(fact), error: classify(error).detail });
+          if (!(error instanceof ZodError || error instanceof PayloadTooLarge)) throw error;
+          deps.log("reactor could not store the PR observation", { job: p.job.id, fact: factLog(fact), error: error.message });
           return null;
         });
         if (stored === null) return { ...reads, prUnreadable: { reason: "the observation could not be stored", retryMs: JOB_LIMITS.quietPrPollMs } };
@@ -153,17 +155,27 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
     deps.log("reactor observed the PR", { job: p.job.id, number: step.number, only: step.only, githubGets, ...(pr ? { state: pr.state, headSha: pr.headSha, mergeable: pr.mergeable, checks: pr.checks } : { headMoved: true }) });
     return { ...reads, pr, githubGets, unknownRereads: reads.unknownRereads + (step.only ? 1 : 0) };
   } catch (error) {
-    // No PR read may block the job: a refusal (suspended installation, renamed repo, a lost grant) and an outage both
-    // leave this run's other steps to run, and the read is tried again later, within the failed job's 30 days.
-    const transient = isOutage(error);
-    const unreadable = { reason: error instanceof GrantMissing ? error.message : classify(error).detail, retryMs: transient ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs };
-    deps.log("reactor cannot read the PR", { job: p.job.id, number: step.number, transient, ...unreadable });
+    // A refusal or an outage must not block the job's other steps; anything else is a bug and fails the run loudly.
+    const failure = readFailureOf(error);
+    if (!failure) throw error;
+    const unreadable = { reason: error instanceof Error ? error.message : String(error), retryMs: failure === "outage" ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs };
+    deps.log("reactor cannot read the PR", { job: p.job.id, number: step.number, failure, ...unreadable });
     return { ...reads, prUnreadable: unreadable, githubGets: reader.reads().gets };
   }
 }
 
-/** GitHub down or slow (5xx, a rate limit the retries outlasted, a network failure), as opposed to GitHub refusing the read. */
-function isOutage(error: unknown): boolean {
-  if (error instanceof GitHubError) return error.status >= 500 || error.status === 429 || (error.status === 403 && /rate limit/i.test(error.message));
-  return error instanceof TypeError || (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"));
+/** Bun's fetch fails with a plain Error whose code names the socket failure. */
+const NETWORK_CODES = new Set(["ConnectionRefused", "ConnectionClosed", "FailedToOpenSocket", "UnableToConnect", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE"]);
+
+/**
+ * A refusal is GitHub saying no (a lost grant, a suspended installation, a renamed repo); an outage is GitHub down or
+ * slow (5xx, a rate limit the retries outlasted, a socket failure, a timeout). Null is neither: a bug, to rethrow.
+ */
+export function readFailureOf(error: unknown): "refused" | "outage" | null {
+  if (error instanceof GrantMissing) return "refused";
+  if (error instanceof GitHubError) return error.status >= 500 || error.status === 429 || (error.status === 403 && /rate limit/i.test(error.message)) ? "outage" : "refused";
+  if (!(error instanceof Error)) return null;
+  if (error.name === "TimeoutError" || error.name === "AbortError") return "outage";
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && NETWORK_CODES.has(code) ? "outage" : null;
 }
