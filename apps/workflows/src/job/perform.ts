@@ -164,6 +164,6 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
 
 /** GitHub down or slow (5xx, a rate limit the retries outlasted, a network failure), as opposed to GitHub refusing the read. */
 function isOutage(error: unknown): boolean {
-  if (error instanceof GitHubError) return error.status >= 500 || error.status === 429;
+  if (error instanceof GitHubError) return error.status >= 500 || error.status === 429 || (error.status === 403 && /rate limit/i.test(error.message));
   return error instanceof TypeError || (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"));
 }

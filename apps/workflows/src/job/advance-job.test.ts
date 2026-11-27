@@ -555,6 +555,18 @@ describeDb("advanceJob against Postgres", () => {
     expect(after?.wakeAt).toBeNull();
   });
 
+  test("a rate limit the retries outlasted is retried in a minute, not the quiet ten", async () => {
+    const { c, github, deps: d } = await withPr();
+    const limited = async () =>
+      prReader({ appId: github.appId, privateKey: github.privateKey }, async (url, init) =>
+        url.endsWith("/pulls/1") ? Response.json({ message: "API rate limit exceeded for installation." }, { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3_600) } }) : github.fetch(url, init),
+      );
+    const now = new Date();
+    await advanceJob({ ...d, prReader: limited, clock: () => now }, { job: c.job });
+    const [wake] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(wake?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.busyPrPollMs);
+  });
+
   test("a waiting job with an answer starts its turn while its PR cannot be read", async () => {
     const w = await waitingJob();
     await pg.db.transaction((tx) =>
