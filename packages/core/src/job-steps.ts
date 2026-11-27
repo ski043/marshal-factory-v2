@@ -446,7 +446,7 @@ const isBot = (login: string) => login.endsWith("[bot]");
 
 function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
   const lastChanges = p.attempt.turns.findLast((t) => t.cause.kind === "changes" && t.cause.from === "review")?.requestedAt ?? null;
-  const cleared = (r: PrObservation["reviews"][number]) => read.reviews.some((later) => later.by === r.by && (later.state === "approved" || later.state === "dismissed") && later.at > r.at);
+  const cleared = (r: PrObservation["reviews"][number]) => read.reviews.slice(read.reviews.indexOf(r) + 1).some((later) => later.by === r.by && (later.state === "approved" || later.state === "dismissed"));
   const answered = new Set(p.attempt.turns.flatMap((t) => (t.cause.kind === "changes" && t.cause.from === "review" ? [t.cause.review] : [])));
   const review = read.reviews.findLast(
     (r) =>
