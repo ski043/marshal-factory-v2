@@ -194,4 +194,4 @@ export const controlRequested = defineEvent(
 export const controlDelivered = defineEvent("job", "control.delivered", 1, z.strictObject({ control_id: ControlId, turn_id: TurnId }));
 
 /** A control that has nothing left to act on. Key `control-settled:<job>:<control_id>`. */
-export const controlSettled = defineEvent("job", "control.settled", 1, z.strictObject({ control_id: ControlId, result: z.enum(["no_turn", "superseded_by_stop"]) }));
+export const controlSettled = defineEvent("job", "control.settled", 1, z.strictObject({ control_id: ControlId, result: z.enum(["no_turn", "superseded_by_stop", "superseded_by_interrupt"]) }));

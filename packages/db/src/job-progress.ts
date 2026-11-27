@@ -165,20 +165,19 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
 
 type Steering = Pick<TurnView, "controls" | "lastSteerPromptSeq">;
 
-/** The control.received rows and the last steer prompt of each turn, from the turn streams. */
 async function steeringOf(tx: Queryable, ids: readonly TurnId[]): Promise<Map<TurnId, Steering>> {
   const steering = new Map<TurnId, Steering>();
   if (ids.length === 0) return steering;
   const rows = await tx
-    .select({ stream: events.stream, type: events.type, seq: events.streamVersion, payload: events.payload })
+    .select({ stream: events.stream, type: events.type, seq: events.streamVersion, controlId: sql<string | null>`${events.payload}->>'control_id'`, source: sql<string | null>`${events.payload}->>'source'` })
     .from(events)
     .where(and(inArray(events.stream, ids.map(turnStream)), inArray(events.type, [controlReceived.type, promptSent.type])))
     .orderBy(asc(events.seq));
   for (const row of rows) {
     const turn = row.stream.slice("turn:".length) as TurnId;
     const view = steering.get(turn) ?? { controls: [], lastSteerPromptSeq: null };
-    if (row.type === controlReceived.type) steering.set(turn, { ...view, controls: [...view.controls, { id: controlReceived.payload.parse(row.payload).control_id, receivedSeq: row.seq }] });
-    else if (promptSent.payload.parse(row.payload).source === "steer") steering.set(turn, { ...view, lastSteerPromptSeq: row.seq });
+    if (row.type === controlReceived.type && row.controlId) steering.set(turn, { ...view, controls: [...view.controls, { id: row.controlId, receivedSeq: row.seq }] });
+    else if (row.source === "steer") steering.set(turn, { ...view, lastSteerPromptSeq: row.seq });
   }
   return steering;
 }

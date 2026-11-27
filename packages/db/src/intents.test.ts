@@ -121,14 +121,14 @@ describeDb("recordIntent answers on Postgres", () => {
       expect((await pg.db.select({ at: jobs.stopRequestedAt }).from(jobs).where(eq(jobs.id, c.job)))[0]?.at).toEqual(row!.createdAt);
     });
 
-    test("a control id carries its recorded time, so the driver applies controls in the order they were asked", async () => {
+    test("a control id carries the time it was recorded under the job lock, so the driver applies controls in the order they were recorded", async () => {
       const c = await claim();
       const requestIds = [randomUUID(), randomUUID(), randomUUID()];
       for (const requestId of requestIds) expect(await recordIntent(pg.db, c.job, { kind: "steer", text: "Use two spaces.", by: "owner", requestId })).toMatchObject({ ok: true });
       const rows = await controls(c.job);
       const ids = rows.map((r) => (r.payload as { control_id: string }).control_id);
-      expect(ids.map((id) => Number(id.slice(0, 13)))).toEqual(rows.map((r) => r.createdAt.getTime()));
-      expect([...ids].sort(), "name order is request order").toEqual(ids);
+      expect([...ids].sort(), "name order is the order the controls were recorded in").toEqual(ids);
+      for (const [i, row] of rows.entries()) expect(Number(ids[i]!.slice(0, 13)), "the id's time is read in the recording transaction").toBeGreaterThanOrEqual(row.createdAt.getTime());
       expect(await recordIntent(pg.db, c.job, { kind: "steer", text: "again", by: "owner", requestId: requestIds[0]! }), "a retried request records nothing new").toEqual({ ok: true, intent: `control:${c.job}:${requestIds[0]}` });
       expect(await controls(c.job)).toHaveLength(3);
     });

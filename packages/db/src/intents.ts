@@ -1,4 +1,4 @@
-import { type Answer, type ControlReason, type ControlRequest, controlIdOf, type JobId, type QuestionId, type Stage, type TaskStarter, type TurnId } from "@factory/core";
+import { type Answer, type ControlReason, type ControlRequest, controlIdOf, type JobId, type QuestionId, type Stage, STEER_STAGES, type TaskStarter, type TurnId } from "@factory/core";
 import { answerRecorded, controlRequested, prRetryRequested } from "@factory/events";
 import { eq, sql } from "drizzle-orm";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
@@ -60,11 +60,11 @@ export function recordIntent(db: Db, job: JobId, intent: Intent): Promise<Intent
   }
 }
 
-/** A waiting job is answered through its question; a terminal one has nothing to steer or stop. */
+/** A waiting job is answered through its question, and a terminal one has nothing to steer or stop. */
 const CONTROLLABLE: { readonly [K in ControlIntent["kind"]]: ReadonlySet<Stage> } = {
-  steer: new Set(["queued", "triage", "investigating", "implementing", "verifying", "pr"]),
-  interrupt: new Set(["queued", "triage", "investigating", "implementing", "verifying", "pr"]),
-  stop: new Set(["queued", "triage", "investigating", "implementing", "verifying", "pr", "waiting"]),
+  steer: STEER_STAGES,
+  interrupt: STEER_STAGES,
+  stop: new Set([...STEER_STAGES, "waiting"]),
 };
 
 const stopKey = (job: JobId) => `control-stop:${job}`;
@@ -82,7 +82,8 @@ async function recordControl(db: Db, job: JobId, intent: ControlIntent): Promise
         if (stopped) return { ok: false, refusal: "already_stopped" };
       }
       if (!CONTROLLABLE[intent.kind].has(row.stage)) return { ok: false, refusal: "no_control", stage: row.stage };
-      const { rows } = await tx.execute<{ now: Date | string }>(sql`select now() as now`);
+      // Read after the row lock, not now()'s transaction start, so id order is the order the controls commit in.
+      const { rows } = await tx.execute<{ now: Date | string }>(sql`select clock_timestamp() as now`);
       const recordedAt = new Date(rows[0]!.now);
       const reason: ControlReason = intent.kind === "stop" ? intent.reason : "owner";
       const fileKind = reason === "pr_closed" ? "interrupt" : intent.kind;

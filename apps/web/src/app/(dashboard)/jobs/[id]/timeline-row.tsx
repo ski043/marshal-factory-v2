@@ -76,7 +76,16 @@ const PHASE_TEXT: Record<ControlPhase, string> = {
   delivered: "Delivered to the agent",
   applied: "Applied",
   no_turn: "No turn was running, so there was nothing to interrupt",
-  superseded: "Superseded by the stop",
+  superseded_by_stop: "Superseded by the stop",
+  superseded_by_interrupt: "Superseded by the interrupt",
+};
+
+const SETTLED: ReadonlySet<ControlPhase> = new Set(["no_turn", "superseded_by_stop", "superseded_by_interrupt"]);
+
+const phaseText = (control: Of<"control">["control"], phase: ControlPhase) => {
+  if (phase === "no_turn" && control.kind === "steer") return "The job ended before your message reached the agent";
+  if (phase === "applied") return control.appliedAs === "turn" ? "Applied as a new turn" : control.kind === "stop" ? "Stopped" : "Applied";
+  return PHASE_TEXT[phase];
 };
 
 /** A control that stays recorded this long shows that the factory is behind, not that it lost the control. */
@@ -90,10 +99,9 @@ function StillWaiting({ since }: { since: string }) {
 
 function Control({ item }: { item: Of<"control"> }) {
   const { control } = item;
-  const phases: ControlPhase[] = control.phase === "no_turn" || control.phase === "superseded" ? ["recorded", control.phase] : ["recorded", "delivered", "applied"];
+  const phases: ControlPhase[] = SETTLED.has(control.phase) ? ["recorded", control.phase] : ["recorded", "delivered", "applied"];
   const reached = phases.indexOf(control.phase);
   const who = control.reason === "pr_closed" ? "The PR was closed on GitHub, so the factory stopped the job" : `${control.by} ${CONTROL_TEXT[control.kind]}`;
-  const applied = control.appliedAs === "turn" ? "Applied as a new turn" : "Applied";
   return (
     <Row icon={control.kind === "stop" ? SquareIcon : control.kind === "interrupt" ? CircleDotIcon : MessageSquareIcon} tone={control.phase === "applied" ? "success" : "muted"} at={item.at}>
       <span className="text-muted-foreground">{who}</span>
@@ -102,7 +110,7 @@ function Control({ item }: { item: Of<"control"> }) {
         {phases.map((phase, i) => (
           <li key={phase} className={cn("flex items-center gap-1.5", i <= reached ? "text-foreground" : "text-muted-foreground/60")} aria-current={i === reached ? "step" : undefined}>
             {i > 0 ? <ArrowRightIcon aria-hidden className="size-3 text-muted-foreground/60" /> : null}
-            {phase === "applied" ? applied : PHASE_TEXT[phase]}
+            {phaseText(control, phase)}
           </li>
         ))}
       </ol>

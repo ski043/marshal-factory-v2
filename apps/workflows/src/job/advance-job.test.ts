@@ -430,4 +430,16 @@ describeDb("advanceJob against Postgres", () => {
     expect(turns[1]?.prompt).toContain("> Use two spaces.");
     expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage, "a steer turn moves no stage").toBe("queued");
   });
+
+  test("a stop whose sandbox is gone ends the turn cancelled instead of retrying the upload forever", async () => {
+    const c = await claim();
+    const { deps: d, tasks } = deps(fakeRender(() => "running"));
+    await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+    const gone = { ...d, deliverControl: async () => Promise.reject(Object.assign(new Error("sandbox not found"), { statusCode: 404 })) };
+    expect(await advanceJob(gone, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["cancelled"]);
+    expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
+  });
 });

@@ -1,6 +1,7 @@
 import { causeKey, type ControlState, type JobProgress, type JobStep, type RunMemory } from "@factory/core";
 import { dispatchFirstPr, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import type { ControlMessage } from "@factory/driver/host";
+import { classify } from "../failure";
 import type { JobDeps } from "./deps";
 
 /** A PR-closed stop ends the turn the way an interrupt does, so it goes up as a cancel (its id is an interrupt id). */
@@ -71,7 +72,16 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       return { ...reads, cancelledRuns: new Set([...reads.cancelledRuns, step.runId]) };
     }
     case "deliver_control": {
-      await deps.deliverControl(step.sandboxId, step.turn, controlFile(step.control));
+      try {
+        await deps.deliverControl(step.sandboxId, step.turn, controlFile(step.control));
+      } catch (error) {
+        // runTurn's run is cancelled under a stop, so nothing else would see the sandbox is gone and end the turn.
+        if (step.control.kind !== "stop" || classify(error).kind !== "gone") throw error;
+        await endLostTurn(deps.db, step.turn, { settleMs: deps.llmSettleMs, otherwise: step.control.reason === "owner" ? "cancelled" : "interrupted" });
+        deps.log("reactor ended a stopped turn whose sandbox is gone", { job: p.job.id, turn: step.turn, sandboxId: step.sandboxId });
+        await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, step.turn);
+        return reads;
+      }
       await deps.crash("after-control-upload");
       const recorded = await recordJobFact(deps.db, p, { kind: "control_delivered", control: step.control.id, turn: step.turn });
       deps.log("reactor delivered a control", { job: p.job.id, control: step.control.id, turn: step.turn, recorded });
@@ -90,7 +100,7 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
     }
     case "abandon_turn": {
       if (step.sandboxId) {
-        await deps.sandboxes.terminate(step.sandboxId);
+        await deps.sandboxes.terminate(step.sandboxId).catch((error: unknown) => (classify(error).kind === "gone" ? undefined : Promise.reject(error)));
         await recordJobFact(deps.db, p, { kind: "sandbox_released", sandboxId: step.sandboxId });
       }
       await endLostTurn(deps.db, step.turn, { settleMs: deps.llmSettleMs, otherwise: step.outcome });

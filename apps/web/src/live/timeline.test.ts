@@ -270,6 +270,8 @@ describe("controls", () => {
 
     const stopping = foldFeed(view, [requested(stopId, "stop")]);
     expect([isStopping(stopping), messageRoute(stopping), canInterrupt(stopping)]).toEqual([true, null, false]);
-    expect(isStopping(foldFeed(stopping, [stage("failed", "stop")]))).toBe(false);
+    const stopped = foldFeed(stopping, [stage("failed", "stop")]);
+    expect(isStopping(stopped)).toBe(false);
+    expect(phaseOf(stopped, stopId), "a stop that moved the job is applied, even with no driver to tell").toMatchObject({ control: { phase: "applied" } });
   });
 });

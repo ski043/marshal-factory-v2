@@ -16,7 +16,7 @@ export interface AdvanceResult {
 export const MAX_STEPS_PER_RUN = 20;
 
 /** A wait this short (a pending turn about to run) sleeps in the run instead of leaving it to the cron's next minute. */
-export const SHORT_WAIT = { stepMs: 5_000, perRunMs: 60_000 } as const;
+export const SHORT_WAIT = { minMs: 250, stepMs: 5_000, perRunMs: 60_000 } as const;
 
 export async function advanceJob(deps: JobDeps, input: AdvanceInput): Promise<AdvanceResult> {
   let reads: RunMemory = freshRunMemory();
@@ -30,7 +30,7 @@ export async function advanceJob(deps: JobDeps, input: AdvanceInput): Promise<Ad
       n++;
       continue;
     }
-    const ms = step.until ? Math.max(0, step.until.getTime() - deps.clock().getTime()) : Infinity;
+    const ms = step.until ? Math.max(SHORT_WAIT.minMs, step.until.getTime() - deps.clock().getTime()) : Infinity;
     if (ms <= SHORT_WAIT.stepMs && slept + ms <= SHORT_WAIT.perRunMs) {
       await deps.sleep(ms);
       slept += ms;

@@ -10,7 +10,6 @@ export interface JobDeps {
   maxRunning: number;
   llmSettleMs: number;
   sandboxes: Pick<SandboxClient, "terminate">;
-  /** Uploads a control file into the turn's control directory (DriverHost.control). */
   deliverControl: (sandboxId: SandboxId, turn: TurnId, message: ControlMessage) => Promise<void>;
   /** Runs the turn's own loop in this run, which follows the driver to its end: runTurn's run was cancelled. */
   followTurn: (turn: TurnId) => Promise<void>;

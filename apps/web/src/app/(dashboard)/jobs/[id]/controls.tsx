@@ -190,7 +190,7 @@ export function JobControls({ job, view }: { job: string; view: JobView }) {
   if (!route && !stoppable) return null;
   return (
     <section aria-label="Controls" className="flex flex-col gap-3 rounded-lg border px-3 py-3">
-      {route ? <MessageBox key={route} job={job} route={route} /> : null}
+      {route ? <MessageBox job={job} route={route} /> : null}
       <div className="flex flex-wrap items-start justify-end gap-2">
         {canInterrupt(view) ? (
           <ControlButton key={latestTurn(view)?.id} job={job} action="interrupt" icon={CircleDotIcon} variant="outline">

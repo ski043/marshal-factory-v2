@@ -44,7 +44,7 @@ export type TimelineItem = { key: string; at: string } & (
 );
 
 /** A control's states on the page, from facts (contract §3.1): recorded, delivered, then applied, or settled with nothing to act on. */
-export type ControlPhase = "recorded" | "delivered" | "applied" | "no_turn" | "superseded";
+export type ControlPhase = "recorded" | "delivered" | "applied" | "no_turn" | "superseded_by_stop" | "superseded_by_interrupt";
 
 export interface ControlView {
   id: string;
@@ -139,7 +139,7 @@ export function messageRoute(view: JobView): MessageRoute | null {
   if (stopOf(view) || view.stage === "waiting" || view.stage === "merged" || view.stage === "failed") return null;
   const turn = latestTurn(view);
   if (!turn || turn.state === "pending" || turn.state === "running") return "steer";
-  return view.stage === "pr" ? "send_back" : "continue";
+  return view.stage === "pr" || turn.state === "done" ? "send_back" : "continue";
 }
 
 export const canInterrupt = (view: JobView): boolean => stopOf(view) === null && latestTurn(view)?.state === "running";
@@ -215,12 +215,11 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     const t = summary(id);
     if (t) t.pr = { result: null, retrying: false, ...t.pr, ...change };
   };
+  /** The row changes from its own control, so an older page whose view never saw control.requested still updates it. */
   const setControl = (id: string, change: (c: ControlView) => ControlView) => {
     const control = view.controls[id];
-    if (!control) return;
-    const changed = change(control);
-    view.controls[id] = changed;
-    update(`control:${id}`, (item) => (item.kind === "control" ? { ...item, control: changed } : item));
+    if (control) view.controls[id] = change(control);
+    update(`control:${id}`, (item) => (item.kind === "control" ? { ...item, control: change(item.control) } : item));
   };
   const advance = (phase: "delivered" | "applied", appliedAs: ControlView["appliedAs"] = null) => (c: ControlView): ControlView =>
     c.phase === "applied" || (phase === "delivered" && c.phase !== "recorded") ? c : { ...c, phase, appliedAs };
@@ -231,6 +230,10 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       view.repo = event.payload.repo;
       return add({ key, at, kind: "queued", title: event.payload.title, repo: event.payload.repo });
     case "job.stage_changed":
+      if (event.payload.cause === "stop" || event.payload.cause === "closed") {
+        const stop = stopOf(view);
+        if (stop) setControl(stop.id, advance("applied"));
+      }
       view.stage = event.payload.to;
       if (event.payload.to !== "waiting") view.question = null;
       else if (view.reported?.moveId === event.payload.move_id) view.question = view.reported.question;
@@ -284,7 +287,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "control.delivered":
       return setControl(event.payload.control_id, advance("delivered"));
     case "control.settled": {
-      const phase = event.payload.result === "no_turn" ? "no_turn" : "superseded";
+      const phase = event.payload.result;
       return setControl(event.payload.control_id, (c) => (c.phase === "applied" ? c : { ...c, phase }));
     }
     case "sandbox.released":
