@@ -484,7 +484,7 @@ class Step {
       if (phase.after.kind === "prompt") return this.cancel({ kind: "prompt", steers: [...phase.after.steers, steer] }, now);
       return this.notice("info", "steer_unapplied", `steer ${message.control_id} arrived after ${phase.after.controlId}; the turn is ending`);
     }
-    if (phase.kind === "cancelling" && phase.after.kind === "end" && phase.after.control === "stop") return;
+    if (phase.kind === "cancelling" && phase.after.kind === "end" && (phase.after.control === "stop" || message.control_id === DEADLINE_CONTROL_ID)) return;
     const superseded = phase.kind === "cancelling" && phase.after.kind === "prompt" ? phase.after.steers : this.takeEarlySteers();
     if (superseded.length > 0) this.notice("info", "steer_unapplied", `${message.type} ${message.control_id} supersedes steer ${superseded.map((s) => s.controlId).join(", ")}`);
     if (!prompted) {

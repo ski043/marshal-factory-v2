@@ -461,6 +461,12 @@ describe("driverStep steer and interrupt", () => {
     expect(outcomeOf({ stop: finished.payload.stop, stoppedBy: finished.payload.stopped_by })).toBe("done");
   });
 
+  test("a deadline stop during an interrupt's cancel keeps the interrupt, so a racing end_turn opens no PR", () => {
+    const h = new Harness().prompting();
+    h.feed(interrupt(), { kind: "control", message: { type: "stop", control_id: "deadline", reason: "deadline" }, now: 0 }, { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: interruptId } });
+  });
+
   test("a stop before the first prompt supersedes the early steers with a notice", () => {
     const h = new Harness();
     h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1), stopControl());
