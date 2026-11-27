@@ -12,17 +12,14 @@ export interface Annotation {
   message: string;
 }
 
-/** GitHub's reads after the PR, each under the narrowest grant. Only the PR's own reads fail outright without their grant. */
 export interface PrReader {
   pull(repo: RepoFullName, number: number): Promise<PullRead>;
   checks(repo: RepoFullName, sha: string): Promise<Readable<{ runs: CheckRunFact[]; statuses: CommitStatuses }>>;
-  /** The checks the base's rulesets require. A plan without rules reads as none required. */
   requiredChecks(repo: RepoFullName, branch: string): Promise<string[]>;
   reviews(repo: RepoFullName, number: number): Promise<Review[]>;
   files(repo: RepoFullName, number: number): Promise<{ files: PrSnapshot["files"]; truncated: boolean }>;
   annotations(repo: RepoFullName, checkRunId: number): Promise<Readable<Annotation[]>>;
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
-  /** GETs and token mints this reader made, for the per-run `github.reads` log line. */
   reads(): { gets: number; mints: number };
 }
 
@@ -60,7 +57,6 @@ export function prReader(app: GitHubApp, fetchFn: Fetch = fetch, retry: RetryPol
     let minted = tokens.get(key);
     if (!minted) {
       counts.mints++;
-      // A refused grant stays refused for the reader's life; any other failure is minted again on the next read.
       minted = app.token(repo, grant).then(
         (t) => t.token,
         (error: unknown) => {

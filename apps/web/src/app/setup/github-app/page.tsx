@@ -84,10 +84,7 @@ function StoredApp({ app, installations }: { app: GitHubAppInfo; installations: 
 
 const permissionName = (name: string) => `${PERMISSION_LABELS[name] ?? name} ${REQUIRED_APP_CONFIG.permissions[name as keyof typeof REQUIRED_APP_CONFIG.permissions]}`;
 
-/**
- * Each permission REQUIRED_APP_CONFIG names, on the App and on every installation. GitHub adds a permission to the App
- * at once, but an installation holds it only after its owner approves the change on GitHub.
- */
+/** GitHub adds a permission to the App at once, but an installation holds it only after its owner approves the change. */
 function Checklist({ app, installations, slug }: { app: AppConfig; installations: Installations; slug: string }) {
   const onApp = missingPermissions(app.permissions);
   const pending = installations.map((i) => ({ who: i.account?.login ?? `installation ${i.id}`, missing: missingPermissions(i.permissions) })).filter((i) => i.missing.length > 0);

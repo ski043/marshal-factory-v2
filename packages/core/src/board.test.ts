@@ -10,7 +10,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   repo: RepoFullName.parse("acme/web"),
   stage: "implementing",
   stageAt: new Date("2026-11-26T10:00:00Z"),
-  stageEventId: null,
+  stageCause: null,
   attempt: 1,
   costUsd: 0.12,
   pr: null,
@@ -83,7 +83,7 @@ describe("the board", () => {
   });
 
   test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {
-    const closed = boardCard(row({ stage: "failed", stageEventId: "closed:dashboard:j#1", turn: { kind: "start", state: "done", outcome: "interrupted", since } }));
+    const closed = boardCard(row({ stage: "failed", stageCause: "closed", turn: { kind: "start", state: "done", outcome: "interrupted", since } }));
     expect(closed.attention).toEqual({ kind: "closed" });
     expect(boardCard(row({ stage: "merged", observed: { state: "merged", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true } })).ci).toBeNull();
   });

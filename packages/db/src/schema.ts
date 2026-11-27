@@ -45,13 +45,11 @@ export const jobs = pgTable("jobs", {
   question: jsonb("question").$type<QuestionRow>(),
   /** When the one stop of the job was recorded (control.requested kind stop); the board shows Stopping until the job is terminal. */
   stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
-  /** The current attempt's PR as the reactor last observed it (pr.observed, merge.recorded). */
   prState: text("pr_state").$type<"open" | "closed" | "merged">(),
   checks: jsonb("checks").$type<Readable<ChecksAtHead>>(),
   prHeadOwned: boolean("pr_head_owned"),
 });
 
-/** One row per merged attempt (merge.recorded). */
 export const merges = pgTable(
   "merges",
   {

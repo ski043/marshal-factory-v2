@@ -402,7 +402,6 @@ function observation(over: Partial<PrObservation> = {}): PrObservation {
   };
 }
 
-/** The PR view after the reactor recorded this observation. */
 const recorded = (o: PrObservation): Pick<PrView, "observed"> => ({ observed: { fingerprint: fingerprintOf(snapshotOf(o)), state: o.state } });
 const read = (o: PrObservation, over: Partial<RunMemory> = {}): RunMemory => ({ ...fresh, pr: o, ...over });
 

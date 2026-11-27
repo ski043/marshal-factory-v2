@@ -1,6 +1,6 @@
 import type { JobId, RepoFullName } from "./ids";
 import { type ChecksAtHead, missingPermissionText, type Readable } from "./pr-view";
-import { type Stage, STAGES } from "./stages";
+import { type Stage, STAGES, type StoredCause } from "./stages";
 import { OUTCOMES, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
 
 /** One column per stage, in stage order. */
@@ -14,8 +14,7 @@ export interface BoardRow {
   repo: RepoFullName;
   stage: Stage;
   stageAt: Date;
-  /** The move that put the job in its stage, so a failed card can say why (closed:<job>#<attempt>). */
-  stageEventId: string | null;
+  stageCause: StoredCause | null;
   attempt: number;
   costUsd: number | null;
   pr: { number: number; url: string } | null;
@@ -23,7 +22,6 @@ export interface BoardRow {
   prFailure: string | null;
   question: string | null;
   stopRequested: boolean;
-  /** The attempt's PR as the reactor last observed it. */
   observed: { state: "open" | "closed" | "merged"; checks: Readable<ChecksAtHead>; headOwned: boolean } | null;
 }
 
@@ -37,10 +35,9 @@ export type Attention =
   | { kind: "closed" }
   | { kind: "handover"; reason: string };
 
-/** CI at the PR's head while the PR is open; a checks grant the installation lacks is a handover, never "no CI". */
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "observed" | "stageEventId"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "observed" | "stageCause"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
@@ -68,7 +65,7 @@ export function attentionOf(row: BoardRow): Attention | null {
   const outcome = row.turn?.outcome;
   const terminal = row.stage === "failed" || row.stage === "merged";
   if (row.stopRequested && !terminal) return { kind: "stopping" };
-  if (row.stage === "failed" && row.stageEventId?.startsWith("closed:")) return { kind: "closed" };
+  if (row.stage === "failed" && row.stageCause === "closed") return { kind: "closed" };
   if (row.stage === "failed" && outcome && OUTCOMES[outcome].state !== "done") return { kind: "failed", outcome };
   if (row.stage === "waiting" && row.question) return { kind: "question", text: row.question };
   if (row.stage === "waiting" && row.prFailure) return { kind: "pr_failed", reason: row.prFailure };
@@ -81,7 +78,7 @@ export function attentionOf(row: BoardRow): Attention | null {
 }
 
 export function boardCard(full: BoardRow): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, observed: _o, stageEventId: _e, ...row } = full;
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, observed: _o, stageCause: _c, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
   return { ...row, live, attention: attentionOf(full), ci: ciOf(full) };
 }

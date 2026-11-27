@@ -168,7 +168,6 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
   }
 }
 
-/** The stored GitHub App, for the ops tasks that read GitHub directly. */
 export async function withGitHubApp<T>(run: (app: ReturnType<typeof gitHubApp>) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, "DATABASE_URL", "FACTORY_ENCRYPTION_KEY");
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);

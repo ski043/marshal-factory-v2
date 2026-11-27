@@ -25,7 +25,6 @@ export interface PrHandoff {
   mode: "scratch" | "clone";
   text: { title: string; body: string };
   ownedHeads: string[];
-  /** The attempt's PR from an earlier turn: a follow-up turn reads it before it pushes, and never reopens a gone one. */
   prNumber: number | null;
   settled: PrSettled | null;
   superseded: boolean;
@@ -196,7 +195,6 @@ export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult, set
         const [job] = await tx.select({ stage: jobs.stage, stopped: jobs.stopRequestedAt, now: sql<Date>`now()` }).from(jobs).where(eq(jobs.id, h.job));
         if (!job) throw new Error(`job ${h.job} has no row`);
         // A PR that started before a stop keeps its result, but the stop owns the stage from then on.
-        // A gone PR moves nothing: the reactor reads the PR and settles the job from where it is.
         if (job.stage === stage || job.stopped !== null || (settled.kind === "failed" && settled.reason === "pr_gone")) return;
         await moveStage(tx, h.job, { stage, at: row?.createdAt ?? new Date(job.now), eventId: factoryEventId("pr_result", stage, h.turn), branch: h.head.branch });
       });

@@ -6,10 +6,6 @@ import { observePr } from "../job/observe";
 export const ObservePrInput = z.strictObject({ repo: RepoFullName, number: z.number().int().positive() });
 export type ObservePrInput = z.infer<typeof ObservePrInput>;
 
-/**
- * The reactor's read of one PR, for the root on Render: the observation, how each read grant mints, the App's own
- * permissions, and the GET count. Reads only. The grace for "no CI" counts from this read, as for a head never seen.
- */
 export async function observePrOps(app: GitHubApp, input: ObservePrInput, fetchFn: Fetch = fetch) {
   const reader = prReader(app, fetchFn);
   const observation = await observePr(reader, input.repo, input.number, { previous: null, seenAt: undefined, now: () => new Date() });

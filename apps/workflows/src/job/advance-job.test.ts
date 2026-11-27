@@ -473,7 +473,6 @@ describeDb("advanceJob against Postgres", () => {
 
   const HEAD = "d".repeat(40);
 
-  /** A job whose turn opened PR #1 at HEAD on a fake GitHub, and a reactor that reads it. */
   async function withPr() {
     const c = await claim();
     await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);

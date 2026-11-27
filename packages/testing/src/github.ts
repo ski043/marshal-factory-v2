@@ -69,13 +69,11 @@ export class FakeGitHub {
   /** The App's own permissions (GET /app). An installation holds its own set once its owner approves a change. */
   appPermissions: Permissions = { ...APP_PERMISSIONS };
   readonly installationPermissions = new Map<number, Permissions>();
-  /** Check runs and commit statuses by commit sha. */
   readonly checkRuns = new Map<string, FakeCheckRun[]>();
   readonly statuses = new Map<string, { context: string; state: "error" | "failure" | "pending" | "success" }[]>();
   readonly reviews = new Map<number, FakeReview[]>();
   readonly files = new Map<number, { filename: string; additions: number; deletions: number }[]>();
   readonly jobLogs = new Map<number, string>();
-  /** What GET /rules/branches answers: required check names, or a 403 with GitHub's plan message or another one. */
   rules: { required: string[] } | { refused: string } = { required: [] };
   /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */
   treeListingLimit = Number.POSITIVE_INFINITY;
@@ -137,7 +135,6 @@ export class FakeGitHub {
     return this.refs.get(`${pull.repo}#${pull.head}`) ?? "";
   }
 
-  /** The installation's permissions; a repo's installation without its own set holds what the App has. */
   granted(installation: number): Permissions {
     return this.installationPermissions.get(installation) ?? this.appPermissions;
   }

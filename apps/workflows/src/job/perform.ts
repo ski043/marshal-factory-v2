@@ -127,7 +127,6 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
   }
 }
 
-/** An observation is too large for a log line; its state, head and checks are what a reader of the logs needs. */
 function factLog(fact: Extract<JobStep, { kind: "record" }>["fact"]) {
   if (fact.kind !== "pr_observed" && fact.kind !== "human_merge") return fact;
   const { number, state, headSha, mergeable, checks } = fact.observation;

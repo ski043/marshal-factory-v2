@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { DEFAULT_NO_CI_GRACE_MS } from "./merge-decision";
 
-/** The grants a PR read mints; GitHub's own names stay in packages/github. */
 export const READ_GRANTS = ["prRead", "checksRead", "logs"] as const;
 export type ReadGrant = (typeof READ_GRANTS)[number];
 
@@ -13,7 +12,6 @@ const MissingPermission = z.strictObject({
 });
 export type MissingPermission = z.infer<typeof MissingPermission>;
 
-/** A read that ran, or one the installation may not make. A missing permission blocks only the reads behind its grant. */
 export type Readable<T> = { kind: "read"; value: T } | MissingPermission;
 
 const name = z.string().min(1).max(200);
@@ -35,7 +33,6 @@ const sha = z.string().regex(/^[0-9a-f]{40}$/);
 export const REVIEW_BODY_MAX = 2_000;
 export const PR_FILES_MAX = 300;
 
-/** Everything one read of a PR saw that a decision reads. Stored as pr.observed's payload; its time is the event's. */
 export const PrSnapshot = z.strictObject({
   number: z.number().int().positive(),
   state: z.enum(["open", "closed", "merged"]),
@@ -82,7 +79,6 @@ export interface CommitStatuses {
   statuses: readonly { context: string; state: string }[];
 }
 
-/** What GitHub reported on a commit. `required` is read only when nothing reported, so null means "not asked". */
 export interface CheckReport {
   runs: readonly CheckRunFact[];
   statuses: CommitStatuses;
@@ -97,10 +93,8 @@ const isBugbot = (run: CheckRunFact) => /bugbot/i.test(run.name);
 export const nothingReported = (report: Pick<CheckReport, "runs" | "statuses">) => report.runs.every(isBugbot) && report.statuses.totalCount === 0;
 
 /**
- * Every check run and commit status at the head, Bugbot's run aside (a port of V1's checkStateOf). Suites never count:
- * a foreign App's suite sits queued with no run. Statuses count only when GitHub lists some, since its combined state
- * reads pending with none. Nothing reported is pending for the grace after the head was first seen and none after it,
- * unless the base requires a check, which keeps it pending.
+ * Suites never count: a foreign App's suite sits queued with no run. Statuses count only when GitHub lists some, since
+ * its combined state reads pending with none.
  */
 export function classifyChecks(report: CheckReport, headSeenAt: Date, now: Date, graceMs = DEFAULT_NO_CI_GRACE_MS): ChecksAtHead {
   const checks = [
@@ -126,7 +120,6 @@ export function bugbotReviewOf(runs: readonly CheckRunFact[]): PrSnapshot["bugbo
   return failed ? { state: "failed", conclusion: failed.conclusion ?? "no conclusion" } : { state: "reviewed" };
 }
 
-/** Keys sorted, so the same values always give the same text whatever order a reader built them in. */
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object") {
@@ -140,14 +133,13 @@ const FNV_OFFSET = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;
 const MASK = 0xffffffffffffffffn;
 
-/** FNV-1a 64 over the canonical snapshot, 16 hex. Pure so the web bundle can import core. `at` is not in a snapshot. */
+/** Pure so the web bundle can import core. */
 export function fingerprintOf(snapshot: PrSnapshot): string {
   let hash = FNV_OFFSET;
   for (const byte of new TextEncoder().encode(canonical(snapshot))) hash = ((hash ^ BigInt(byte)) * FNV_PRIME) & MASK;
   return hash.toString(16).padStart(16, "0");
 }
 
-/** The card's words for a missing grant, so the board and the setup page say the same thing. */
 export const PERMISSION_LABELS: Readonly<Record<string, string>> = {
   contents: "Contents",
   pull_requests: "Pull requests",

@@ -19,7 +19,6 @@ export const MAX_STEPS_PER_RUN = 20;
 /** A wait this short (a pending turn about to run) sleeps in the run instead of leaving it to the cron's next minute. */
 export const SHORT_WAIT = { minMs: 250, stepMs: 5_000, perRunMs: 60_000 } as const;
 
-/** One reader per run, so its tokens and its read count span the run's steps. */
 export async function advanceJob(given: JobDeps, input: AdvanceInput): Promise<AdvanceResult> {
   let reader: PrReader | null = null;
   let made: Promise<PrReader | null> | undefined;

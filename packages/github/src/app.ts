@@ -12,7 +12,6 @@ export interface AppCredentials {
 type Level = "read" | "write";
 export type Permissions = Readonly<Partial<Record<"contents" | "pull_requests" | "checks" | "statuses" | "actions", Level>>>;
 
-/** Each call mints the narrowest grant it needs, so one permission the installation lacks blocks only the reads behind it. */
 export const GRANTS = {
   clone: { contents: "read" },
   push: { contents: "write" },

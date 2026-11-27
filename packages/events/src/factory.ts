@@ -147,7 +147,6 @@ export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
   pr_gone: "The factory settles the job from the PR's state on GitHub: Merged, or Closed on GitHub.",
 };
 
-/** The owner's question for a failure only a person can fix. pr_gone asks nothing: the reactor settles the job from the PR. */
 export const prFailureQuestion = (reason: StoredPrFailure, detail: string): string | null =>
   isRetriablePrFailure(reason) || reason === "pr_gone" ? null : `${PR_FAILURE_TEXT[reason]} (${detail}). ${PR_FAILURE_HINTS[reason]}`;
 

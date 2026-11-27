@@ -2,14 +2,11 @@ import { bugbotReviewOf, classifyChecks, nothingReported, type PrObservation, ty
 import type { PrReader } from "@factory/github";
 
 export interface ObserveOptions {
-  /** This run's earlier read: a mergeability re-read keeps the rest of it while the head is unchanged. */
   previous: PrObservation | null;
-  /** When the factory first saw each head; NO_CI_GRACE counts from there, or from this read for a head never seen. */
   seenAt: ReadonlyMap<string, Date> | undefined;
   now: () => Date;
 }
 
-/** Reads only (contract §5.1): the pull, the checks at its head, its reviews and files. Writes nothing. */
 export async function observePr(reader: PrReader, repo: RepoFullName, number: number, { previous, seenAt, now }: ObserveOptions): Promise<PrObservation> {
   const pull = await reader.pull(repo, number);
   if (previous && previous.number === number && previous.headSha === pull.headSha) return { ...previous, ...pull, at: now() };

@@ -1,4 +1,4 @@
-import type { BoardRow, ChecksAtHead, JobId, Readable, RepoFullName, Stage, TurnKind, TurnOutcome, TurnState } from "@factory/core";
+import { type BoardRow, causeOf, type ChecksAtHead, type JobId, type Readable, type RepoFullName, type Stage, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
 import { prDispatched, prFailed, prOpened, StoredPrFailure } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
@@ -52,7 +52,7 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
     repo: r.repo as RepoFullName,
     stage: r.stage,
     stageAt: new Date(r.stage_at),
-    stageEventId: r.stage_event_id,
+    stageCause: r.stage_event_id === null ? null : causeOf(r.stage_event_id),
     attempt: r.attempt,
     costUsd: r.cost_usd === null ? null : Number(r.cost_usd),
     pr: r.pr_number !== null && r.pr_url !== null ? { number: r.pr_number, url: r.pr_url } : null,

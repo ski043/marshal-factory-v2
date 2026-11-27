@@ -24,7 +24,6 @@ beforeEach(async () => {
 const reader = () => prReader(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch);
 
 test("a refused checksRead mint reads missing_permission while the PR still reads", async () => {
-  // The installation predates Commit statuses read: the App asks for it, the owner has not approved it yet.
   github.installationPermissions.set(INSTALLATION, { contents: "write", pull_requests: "write", checks: "read", metadata: "read" });
   const read = reader();
 
