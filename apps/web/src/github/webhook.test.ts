@@ -98,6 +98,12 @@ describeDb("POST /api/github/webhook", () => {
     expect((await handleGitHubWebhook(webhookRequest(SECRET, "check_run", checkCompleted), d)).status).toBe(503);
     const huge = new Request("http://factory.test/api/github/webhook", { method: "POST", headers: { "content-length": String(11 * 1024 * 1024) }, body: "{}" });
     expect((await handleGitHubWebhook(huge, deps().d)).status).toBe(413);
+    const chunk = new Uint8Array(1024 * 1024);
+    let sent = 0;
+    const endless = new ReadableStream<Uint8Array>({ pull: (c) => void (sent++ < 64 ? c.enqueue(chunk) : c.close()) });
+    const unannounced = new Request("http://factory.test/api/github/webhook", { method: "POST", body: endless, duplex: "half" } as RequestInit);
+    expect((await handleGitHubWebhook(unannounced, deps().d)).status, "a body with no length stops at the cap").toBe(413);
+    expect(sent).toBeLessThan(16);
   });
 
   test("a lost kick still answers 202: the wake row the delivery wrote stays due", async () => {

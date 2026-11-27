@@ -56,6 +56,8 @@ describe("parseDelivery", () => {
   test("a check that completed hints its head sha even when pull_requests is empty", () => {
     const parsed = delivered("check_run", { action: "completed", check_run: { head_sha: head, pull_requests: [] }, repository });
     expect(parsed).toMatchObject({ kind: "ok", delivery: { targets: { shas: [head], prNumbers: [], everyPrJob: false } } });
+    const moved = delivered("check_suite", { action: "completed", check_suite: { head_sha: head, pull_requests: [{ number: 9 }] }, repository });
+    expect(moved, "a listed PR is hinted by number, for a head pushed after the projection").toMatchObject({ delivery: { targets: { shas: [head], prNumbers: [9] } } });
     expect(delivered("check_run", { action: "created", check_run: { head_sha: head, pull_requests: [] }, repository }), "a started check changes nothing").toMatchObject({ delivery: { targets: null } });
   });
 

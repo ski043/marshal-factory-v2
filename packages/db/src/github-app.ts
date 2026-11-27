@@ -1,6 +1,6 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { Queryable } from "./pool";
+import type { Db, Queryable } from "./pool";
 import { githubApp } from "./schema";
 import { needsReseal, type SealingKeys, seal, unseal } from "./sealed";
 
@@ -86,4 +86,17 @@ export async function setWebhookSecret(db: Queryable, keys: SealingKeys, secret:
     .where(eq(githubApp.secrets, row.secrets))
     .returning({ secrets: githubApp.secrets });
   if (updated.length !== 1) throw new Error("github_app.secrets changed while the webhook secret was being set; run configureWebhook again");
+}
+
+/**
+ * One rotation at a time, GitHub's update included: two overlapping rotations could otherwise leave GitHub signing with
+ * one secret while the receiver checks the other. The lock's transaction stays open across `publish`; the seal commits
+ * on its own connection first, so GitHub never holds a secret the factory lacks.
+ */
+export async function rotateWebhookSecret<T>(db: Db, keys: SealingKeys, secret: string, publish: () => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('github_app.webhook_rotation'))`);
+    await setWebhookSecret(db, keys, secret);
+    return publish();
+  });
 }

@@ -15,8 +15,19 @@ const log = (msg: string, fields: Record<string, unknown>) => console.error(JSON
 
 async function readCapped(request: Request): Promise<Uint8Array | null> {
   if (Number(request.headers.get("content-length") ?? 0) > WEBHOOK_MAX_BYTES) return null;
-  const body = new Uint8Array(await request.arrayBuffer());
-  return body.byteLength > WEBHOOK_MAX_BYTES ? null : body;
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
+    size += read.value.byteLength;
+    if (size > WEBHOOK_MAX_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(read.value);
+  }
+  return Buffer.concat(chunks);
 }
 
 export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): Promise<Response> {

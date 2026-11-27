@@ -174,7 +174,7 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
 
 export async function withConfigureWebhookDeps<T>(run: (deps: ConfigureWebhookDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, "DATABASE_URL", "FACTORY_ENCRYPTION_KEY", "FACTORY_PUBLIC_URL");
-  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
   try {
     return await run({ db: database.db, keys: sealingKeysFrom(env), publicUrl: env.FACTORY_PUBLIC_URL as string });
   } finally {

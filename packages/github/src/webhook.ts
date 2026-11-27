@@ -37,9 +37,12 @@ const Head = z.object({ sha: GitSha });
 const PULL_ACTIONS = ["closed", "reopened", "synchronize", "edited", "ready_for_review", "converted_to_draft"];
 const REVIEW_ACTIONS = ["submitted", "dismissed"];
 
+/** Empty for a fork's PR, so the head sha maps too; a number still reaches a PR whose head moved past the projected one. */
+const Check = z.object({ head_sha: GitSha, pull_requests: z.array(z.object({ number: z.number().int().positive() })).default([]) });
+
 const PAYLOADS = {
-  check_run: z.object({ action: z.string(), check_run: z.object({ head_sha: GitSha }) }),
-  check_suite: z.object({ action: z.string(), check_suite: z.object({ head_sha: GitSha }) }),
+  check_run: z.object({ action: z.string(), check_run: Check }),
+  check_suite: z.object({ action: z.string(), check_suite: Check }),
   status: z.object({ sha: GitSha }),
   pull_request: z.object({ action: z.string(), number: z.number().int().positive(), pull_request: z.object({ head: z.object({ ref: z.string() }) }) }),
   pull_request_review: z.object({ action: z.string(), pull_request: z.object({ number: z.number().int().positive(), head: Head }), review: z.object({ state: z.string() }) }),
@@ -54,8 +57,8 @@ function targetsOf(event: Known, payload: Record<string, unknown>, repo: z.infer
     case "check_run":
     case "check_suite": {
       const p = PAYLOADS[event].parse(payload);
-      const sha = "check_run" in p ? p.check_run.head_sha : p.check_suite.head_sha;
-      return { targets: p.action === "completed" ? { ...none, shas: [sha] } : null, reviewState: null };
+      const check = "check_run" in p ? p.check_run : p.check_suite;
+      return { targets: p.action === "completed" ? { ...none, shas: [check.head_sha], prNumbers: check.pull_requests.map((pr) => pr.number) } : null, reviewState: null };
     }
     case "status":
       return { targets: { ...none, shas: [PAYLOADS.status.parse(payload).sha] }, reviewState: null };
