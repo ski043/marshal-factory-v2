@@ -87,6 +87,8 @@ export const workspacePrepared = defineEvent(
   z.strictObject({ path: z.string().min(1).max(300), base_sha: sha, mode: z.enum(["scratch", "clone"]) }),
 );
 
+export const baseRefreshed = defineEvent("attempt", "base.refreshed", 1, z.strictObject({ turn_id: TurnId, base_sha: sha }));
+
 export const turnStarted = defineEvent(
   "attempt",
   "turn.started",
@@ -108,7 +110,7 @@ export const prDispatched = defineEvent(
   z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId, generation: z.number().int().min(2).optional() }),
 );
 
-export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed", "no_changes", "pr_gone"] as const;
+export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed", "no_changes", "pr_gone", "base_not_merged", "unresolved_markers", "base_changes_workflows"] as const;
 export type PrFailure = (typeof PR_FAILURES)[number];
 export const PR_FAILURE_RETRIABLE = {
   no_github_app: true,
@@ -121,6 +123,9 @@ export const PR_FAILURE_RETRIABLE = {
   secret_in_changes: false,
   no_changes: false,
   pr_gone: false,
+  base_not_merged: false,
+  unresolved_markers: false,
+  base_changes_workflows: false,
 } as const satisfies Record<PrFailure, boolean>;
 /** Reasons no build writes any more, which stored rows still carry. */
 export const RETIRED_PR_FAILURES = ["workflow_files"] as const;
@@ -140,6 +145,9 @@ export const PR_FAILURE_TEXT: Record<StoredPrFailure, string> = {
   open_failed: "No PR: opening it failed on every try",
   no_changes: "No PR: the turn changed no files",
   pr_gone: "No push: the job's PR was merged or closed on GitHub",
+  base_not_merged: "No push: the branch does not contain the main the factory fetched, so the push would undo main's new commits",
+  unresolved_markers: "No push: the change still holds conflict markers",
+  base_changes_workflows: "No push: main changed .github/workflows since this PR's base, and the App cannot push a merge of it",
 };
 
 export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
@@ -154,6 +162,9 @@ export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
   secret_in_changes: "Remove the secret from the change and the PR text before anything is pushed.",
   no_changes: "The agent finished without editing any file. Tell it what to change.",
   pr_gone: "The factory settles the job from the PR's state on GitHub: Merged, or Closed on GitHub.",
+  base_not_merged: "Ask the agent to run git merge origin/main, resolve the conflicts and commit the merge.",
+  unresolved_markers: "Ask the agent to resolve every conflict and remove the <<<<<<< and >>>>>>> lines.",
+  base_changes_workflows: "Merge main into the branch yourself, or grant the App Workflows write.",
 };
 
 export const prFailureQuestion = (reason: StoredPrFailure, detail: string): string | null =>
@@ -166,7 +177,7 @@ export const prOpened = defineEvent(
   z.strictObject({ turn_id: TurnId, number: z.number().int().positive(), url: HttpsUrl, head_sha: sha }),
 );
 
-export const prPushing = defineEvent("attempt", "pr.pushing", 1, z.strictObject({ turn_id: TurnId, head_sha: sha }));
+export const prPushing = defineEvent("attempt", "pr.pushing", 1, z.strictObject({ turn_id: TurnId, head_sha: sha, base_sha: sha.optional() }));
 
 export const prFailed = defineEvent("attempt", "pr.failed", 1, z.strictObject({ turn_id: TurnId, reason: StoredPrFailure, detail: z.string().max(TITLE_MAX) }));
 

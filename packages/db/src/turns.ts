@@ -18,6 +18,7 @@ import {
 } from "@factory/core";
 import {
   agentUsage,
+  baseRefreshed,
   driverFinished,
   prDispatched,
   prFailed,
@@ -46,6 +47,7 @@ export type TurnFact =
   | { kind: "sandbox_reserved"; name: string }
   | { kind: "sandbox_attached"; name: string; sandboxId: SandboxId; snapshotId: SnapshotId }
   | { kind: "workspace_prepared"; path: string; baseSha: string; mode: "scratch" | "clone" }
+  | { kind: "base_refreshed"; baseSha: string }
   | { kind: "turn_started"; runId: string; sandboxId: SandboxId; deadline: Date }
   | { kind: "turn_ended"; outcome: TurnOutcome; lastSeq: number; costUsd: number | null }
   | { kind: "pr_dispatched"; requestSeq: number | null; runId: string; generation: number };
@@ -76,6 +78,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
       let requested: Pick<TurnProgress["turn"], "n" | "kind" | "prompt" | "model" | "resume"> | null = null;
       let life: TurnLife = { phase: "pending" };
       let prSettled = false;
+      let baseRefresh: TurnProgress["turn"]["baseRefresh"] = null;
       for (const fact of await readStream(tx, attemptStream(job, attempt), 0, 10_000)) {
         attemptVersion = fact.streamVersion;
         switch (fact.type) {
@@ -95,6 +98,11 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
           case turnRequested.type: {
             const { turn_id, n, kind, prompt, model, resume } = turnRequested.payload.parse(fact.payload);
             if (turn_id === turn) requested = { n, kind, prompt, model, resume: resume ? { sessionId: resume.session_id } : null };
+            break;
+          }
+          case baseRefreshed.type: {
+            const { turn_id, base_sha } = baseRefreshed.payload.parse(fact.payload);
+            if (turn_id === turn) baseRefresh = { sha: base_sha };
             break;
           }
           case turnStarted.type: {
@@ -151,6 +159,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
           prRequestSeq,
           prSettled,
           lastReport,
+          baseRefresh,
         },
       };
     },
@@ -169,6 +178,8 @@ function factEvent(p: TurnProgress, fact: TurnFact): NewEvent {
       return { type: sandboxAttached, source, payload: { name: fact.name, sandbox_id: fact.sandboxId, snapshot_id: fact.snapshotId }, idempotencyKey: `sandbox-attached:${of}` };
     case "workspace_prepared":
       return { type: workspacePrepared, source, payload: { path: fact.path, base_sha: fact.baseSha, mode: fact.mode }, idempotencyKey: `workspace-prepared:${of}` };
+    case "base_refreshed":
+      return { type: baseRefreshed, source, payload: { turn_id, base_sha: fact.baseSha }, idempotencyKey: `base-refreshed:${turn_id}` };
     case "turn_started":
       return {
         type: turnStarted,

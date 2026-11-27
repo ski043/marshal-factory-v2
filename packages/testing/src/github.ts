@@ -178,19 +178,21 @@ export class FakeGitHub {
     return sha;
   }
 
-  pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>, options: { message?: string; claimedAs?: Person; viaWebEditor?: boolean } = {}): string {
+  pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>, options: { message?: string; claimedAs?: Person; viaWebEditor?: boolean; realLocalSha?: string } = {}): string {
     const parent = this.refs.get(`${repo}#${branch}`) ?? this.refs.get(`${repo}#main`) ?? "";
     const tree = new Map(this.trees.get(this.commits.get(parent)?.tree ?? ""));
     for (const [path, file] of Object.entries(files)) tree.set(path, this.storeFile(file));
     const author = options.claimedAs ?? HUMAN;
-    const sha = this.storeCommit({
+    const commit: Commit = {
       tree: this.storeTree(tree),
       parents: [parent],
       message: options.message ?? "a human commit",
       author,
       committer: options.viaWebEditor ? WEB_FLOW : author,
       signer: options.viaWebEditor ? "web-flow" : null,
-    });
+    };
+    const sha = options.realLocalSha ?? this.storeCommit(commit);
+    if (options.realLocalSha) this.commits.set(options.realLocalSha, commit);
     this.refs.set(`${repo}#${branch}`, sha);
     return sha;
   }

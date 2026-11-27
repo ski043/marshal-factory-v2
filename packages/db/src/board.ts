@@ -27,6 +27,7 @@ interface Raw extends Record<string, unknown> {
   pr_state: "open" | "closed" | "merged" | null;
   checks: Readable<ChecksAtHead> | null;
   pr_head_owned: boolean | null;
+  pr_mergeable: "mergeable" | "conflicting" | "unknown" | null;
   rounds: LoopRounds;
   reviews: PrSnapshot["reviews"] | null;
   review_turns: { cause: unknown; at: string }[] | null;
@@ -34,7 +35,7 @@ interface Raw extends Record<string, unknown> {
 
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
-    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.rounds, rv.reviews, rt.review_turns,
+    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.rounds, rv.reviews, rt.review_turns,
       cost.usd as cost_usd, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
       j.question->>'text' as question, j.stop_requested_at is not null as stop_requested
@@ -72,7 +73,7 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
     prFailure: r.pr_failure === null ? null : StoredPrFailure.parse(r.pr_failure),
     question: r.question,
     stopRequested: r.stop_requested,
-    observed: r.pr_state && r.checks ? { state: r.pr_state, checks: r.checks, headOwned: r.pr_head_owned ?? true } : null,
+    observed: r.pr_state && r.checks ? { state: r.pr_state, checks: r.checks, headOwned: r.pr_head_owned ?? true, mergeable: r.pr_mergeable ?? "unknown" } : null,
     rounds: r.rounds,
     reviews: r.reviews ?? [],
     reviewTurns: (r.review_turns ?? []).map((t) => ({ cause: TurnCause.parse(t.cause), requestedAt: new Date(t.at) })),

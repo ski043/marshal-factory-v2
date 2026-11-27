@@ -77,7 +77,7 @@ export class ChangeSetRefused extends Error {
   override readonly name = "ChangeSetRefused";
 }
 
-export const ChangeSummary = z.union([z.strictObject({ files: z.number().int().nonnegative(), truncated: z.boolean() }), z.strictObject({ refused: z.string().max(2_000) })]);
+export const ChangeSummary = z.union([z.strictObject({ files: z.number().int().nonnegative(), truncated: z.boolean(), contains_base: z.boolean() }), z.strictObject({ refused: z.string().max(2_000) })]);
 
 export const ControlMessage = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("stop"), control_id: controlId, reason: z.enum(["deadline", "job_stopped"]) }),

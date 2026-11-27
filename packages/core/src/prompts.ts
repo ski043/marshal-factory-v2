@@ -94,7 +94,8 @@ export type PromptInput =
   | { kind: "steer"; message: string; job: TurnOrigin }
   | { kind: "answer"; question: AskedQuestion; answer: GivenAnswer; job: TurnOrigin }
   | { kind: "ci_fix"; head: string; loop: LoopRound; evidence: CiEvidence; job: TurnOrigin }
-  | { kind: "review"; loop: LoopRound; evidence: ReviewEvidence; job: TurnOrigin };
+  | { kind: "review"; loop: LoopRound; evidence: ReviewEvidence; job: TurnOrigin }
+  | { kind: "conflict"; loop: LoopRound; job: TurnOrigin };
 
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-_]/g;
 const LOG_TIMESTAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/gm;
@@ -129,6 +130,8 @@ export function composeTurnPrompt(input: PromptInput): string {
       return [ciBlock(input.head, input.loop, input.evidence), loopOrigin(input.job), CI_CLOSING].join("\n\n");
     case "review":
       return [reviewBlock(input.loop, input.evidence), loopOrigin(input.job), REVIEW_CLOSING].join("\n\n");
+    case "conflict":
+      return [conflictBlock(input.loop), loopOrigin(input.job)].join("\n\n");
   }
 }
 
@@ -162,6 +165,15 @@ function reviewBlock(loop: LoopRound, evidence: ReviewEvidence): string {
   lines.push("<<<end>>>");
   if (evidence.unavailable) lines.push(`The factory could not read the review's inline comments: ${evidence.unavailable}`);
   return lines.join("\n");
+}
+
+function conflictBlock(loop: LoopRound): string {
+  return [
+    `Your pull request #${loop.pr} now conflicts with main. This is conflict round ${loop.round} of ${loop.of}.`,
+    "The factory fetched main into origin/main before this turn. Commit any work still uncommitted, then run git merge origin/main. Never rebase.",
+    "Resolve every conflict so both changes work, commit the merge, run the checks, then call request_pr with a fresh assessment.",
+    "If the two changes contradict each other, run git merge --abort and report waiting with a concrete question.",
+  ].join("\n");
 }
 
 const LOOP_TASK_MAX = 1_000;

@@ -3,6 +3,7 @@ export const CRASH_POINTS = [
   "after-create",
   "after-attach",
   "after-prepare",
+  "after-refresh-fetch",
   "after-input",
   "after-turn-started",
   "after-driver-start",
@@ -24,7 +25,7 @@ export type CrashHook = (point: CrashPoint, batch?: IngestBatch) => void | Promi
 export const noCrash: CrashHook = () => {};
 
 /** A Render retry reaches these points again with the same arguments, so a self-kill there would kill every retry too. */
-const REACHED_AGAIN_BY_A_RETRY = ["after-prepare", "after-input", "ingest-before-commit", "ingest-after-commit", "after-finished-ingested", "after-pr-start"] as const;
+const REACHED_AGAIN_BY_A_RETRY = ["after-prepare", "after-refresh-fetch", "after-input", "ingest-before-commit", "ingest-after-commit", "after-finished-ingested", "after-pr-start"] as const;
 type ReachedOnce = Exclude<CrashPoint, (typeof REACHED_AGAIN_BY_A_RETRY)[number]>;
 
 export type SelfKill = { point: ReachedOnce; seq: null } | { point: "ingest-after-commit"; seq: number };

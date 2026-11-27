@@ -65,6 +65,7 @@ describeDb("jobs projection", () => {
       prState: null,
       checks: null,
       prHeadOwned: null,
+      prMergeable: null,
       rounds: { ciFix: 0, conflict: 0, review: 0 },
     });
 

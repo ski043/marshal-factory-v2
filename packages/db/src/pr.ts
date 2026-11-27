@@ -1,5 +1,5 @@
 import { type AttemptNumber, attemptBranch, factoryEventId, type JobId, PR_BODY_MAX, PR_TITLE_MAX, RepoFullName, type SandboxId, type Stage, type TurnId } from "@factory/core";
-import { clip, type PrFailure, prDispatched, prFailed, prOpened, prPushing, prRequested, sandboxAttached, TITLE_MAX, turnRequested, workspacePrepared } from "@factory/events";
+import { baseRefreshed, clip, type PrFailure, prDispatched, prFailed, prOpened, prPushing, prRequested, sandboxAttached, TITLE_MAX, turnRequested, workspacePrepared } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
 import type { Db, Queryable } from "./pool";
 import { type LogEvent, readStream } from "./read";
@@ -24,7 +24,9 @@ export interface PrHandoff {
   sandboxId: SandboxId;
   mode: "scratch" | "clone";
   text: { title: string; body: string };
-  ownedHeads: string[];
+  bases: string[];
+  baseRefreshed: boolean;
+  baseOfOwnedHead: Map<string, string>;
   prNumber: number | null;
   settled: PrSettled | null;
   superseded: boolean;
@@ -85,11 +87,17 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
   if (!job) throw new Error(`job ${input.job} has no row`);
 
   let sandboxId: SandboxId | null = null;
-  let workspace: { sha: string; mode: "scratch" | "clone" } | null = null;
+  let mode: "scratch" | "clone" | null = null;
   let n: number | null = null;
   let settled: PrSettled | null = null;
   let prNumber: number | null = null;
-  const ownedHeads: string[] = [];
+  const bases: string[] = [];
+  const baseOfOwnedHead = new Map<string, string>();
+  const latestBase = () => {
+    const base = bases.at(-1);
+    if (!base) throw new Error(`turn ${input.turn}'s attempt recorded a PR head before its workspace`);
+    return base;
+  };
   const facts = await readStream(db, attemptStream(input.job, input.attempt), 0, 10_000);
   for (const fact of facts) {
     switch (fact.type) {
@@ -97,28 +105,34 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
         sandboxId = sandboxAttached.payload.parse(fact.payload).sandbox_id;
         break;
       case workspacePrepared.type: {
-        const { base_sha, mode } = workspacePrepared.payload.parse(fact.payload);
-        workspace = { sha: base_sha, mode };
+        const prepared = workspacePrepared.payload.parse(fact.payload);
+        mode = prepared.mode;
+        bases.push(prepared.base_sha);
         break;
       }
+      case baseRefreshed.type:
+        bases.push(baseRefreshed.payload.parse(fact.payload).base_sha);
+        break;
       case turnRequested.type: {
         const requested = turnRequested.payload.parse(fact.payload);
         if (requested.turn_id === input.turn) n = requested.n;
         break;
       }
-      case prPushing.type:
-        ownedHeads.push(prPushing.payload.parse(fact.payload).head_sha);
+      case prPushing.type: {
+        const { head_sha, base_sha } = prPushing.payload.parse(fact.payload);
+        baseOfOwnedHead.set(head_sha, base_sha ?? latestBase());
         break;
+      }
       case prOpened.type: {
         const opened = prOpened.payload.parse(fact.payload);
-        ownedHeads.push(opened.head_sha);
+        if (!baseOfOwnedHead.has(opened.head_sha)) baseOfOwnedHead.set(opened.head_sha, latestBase());
         prNumber = opened.number;
         if (opened.turn_id === input.turn) settled = { kind: "opened", number: opened.number, url: opened.url, headSha: opened.head_sha };
         break;
       }
     }
   }
-  if (!sandboxId || !workspace || n === null) throw new Error(`turn ${input.turn} has no sandbox, workspace or request to open a PR from`);
+  if (!sandboxId || !mode || n === null) throw new Error(`turn ${input.turn} has no sandbox, workspace or request to open a PR from`);
 
   const request = input.requestSeq === null ? null : await requestAt(db, input.turn, input.requestSeq);
   return {
@@ -126,15 +140,17 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
     attempt: input.attempt,
     turn: input.turn,
     repo: RepoFullName.parse(job.repo),
-    base: { branch: BASE_BRANCH, sha: workspace.sha },
+    base: { branch: BASE_BRANCH, sha: latestBase() },
     head: { branch: attemptBranch(job.key, input.attempt) },
     sandboxId,
-    mode: workspace.mode,
+    mode,
     text: {
       title: clip(oneLine(request?.title ?? "") || oneLine(job.title), PR_TITLE_MAX),
       body: clip(request?.body.trim() || `Opened by Marshal Factory for ${job.key}, turn ${n}.`, PR_BODY_MAX),
     },
-    ownedHeads,
+    bases,
+    baseRefreshed: bases.length > 1,
+    baseOfOwnedHead,
     prNumber,
     settled,
     superseded: isSuperseded(facts, input.turn),
@@ -156,7 +172,7 @@ export type PrResult = { kind: "opened"; number: number; url: string; headSha: s
 
 export async function recordPrHead(db: Db, h: PrHandoff, headSha: string): Promise<void> {
   const stream = attemptStream(h.job, h.attempt);
-  const fact: NewEvent = { type: prPushing, source: "workflows", payload: { turn_id: h.turn, head_sha: headSha }, idempotencyKey: `pr-pushing:${h.turn}:${headSha}` };
+  const fact: NewEvent = { type: prPushing, source: "workflows", payload: { turn_id: h.turn, head_sha: headSha, base_sha: h.base.sha }, idempotencyKey: `pr-pushing:${h.turn}:${headSha}` };
   for (let tries = 1; ; tries++) {
     try {
       await db.transaction(async (tx) => {

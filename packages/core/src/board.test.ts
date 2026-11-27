@@ -75,7 +75,7 @@ describe("the board", () => {
 
   test("an open PR's checks show on the card, and a missing checks grant is a handover, never no CI", () => {
     const pr = { number: 7, url: "https://github.com/acme/web/pull/7" };
-    const at = (checks: NonNullable<BoardRow["observed"]>["checks"], headOwned = true) => boardCard(row({ stage: "pr", pr, observed: { state: "open", checks, headOwned } }));
+    const at = (checks: NonNullable<BoardRow["observed"]>["checks"], headOwned = true) => boardCard(row({ stage: "pr", pr, observed: { state: "open", checks, headOwned, mergeable: "mergeable" } }));
     expect(at({ kind: "read", value: { kind: "pending", names: ["test"] } }).ci).toEqual({ state: "running" });
     expect(at({ kind: "read", value: { kind: "success", names: ["test"] } }).ci).toEqual({ state: "passed" });
     expect(at({ kind: "read", value: { kind: "failure", failed: [{ name: "test", runId: 3 }] } }).ci).toEqual({ state: "failed", names: ["test"] });
@@ -85,15 +85,18 @@ describe("the board", () => {
     expect(at({ kind: "read", value: { kind: "success", names: [] } }, false).attention).toEqual({ kind: "handover", reason: "The branch has commits the factory did not make." });
   });
 
-  test("red CI after 3 fix rounds or past the spend cap is a handover with the reason, and a red PR with rounds left needs none", () => {
+  test("red CI after 3 fix rounds, a conflict after 3 conflict rounds, or spend past the cap is a handover with the reason, and rounds left need none", () => {
     const pr = { number: 7, url: "https://github.com/acme/web/pull/7" };
-    const red = { state: "open" as const, checks: { kind: "read" as const, value: { kind: "failure" as const, failed: [{ name: "test", runId: 3 }] } }, headOwned: true };
+    const red = { state: "open" as const, checks: { kind: "read" as const, value: { kind: "failure" as const, failed: [{ name: "test", runId: 3 }] } }, headOwned: true, mergeable: "mergeable" as const };
     const card = (over: Partial<BoardRow>, cap?: number) => boardCard(row({ stage: "pr", pr, observed: red, ...over }), cap);
     expect(card({ rounds: { ciFix: 2, conflict: 0, review: 0 } }).attention).toBeNull();
     expect(card({ rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention).toEqual({ kind: "handover", reason: "CI still fails after 3 fix rounds: test" });
     expect(card({ costUsd: 0.5 }, 0.25).attention).toEqual({ kind: "handover", reason: "This job has spent its $0.25 cap, so CI fixes stopped." });
     expect(card({ stage: "implementing", rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention, "a fix turn still at work is no handover").toBeNull();
     const green = { ...red, checks: { kind: "read" as const, value: { kind: "success" as const, names: ["test"] } } };
+    const conflicting = { ...green, mergeable: "conflicting" as const };
+    expect(card({ observed: conflicting, rounds: { ciFix: 0, conflict: 2, review: 0 } }).attention, "a conflict round left needs no handover").toBeNull();
+    expect(card({ observed: conflicting, rounds: { ciFix: 0, conflict: 3, review: 0 } }).attention).toEqual({ kind: "handover", reason: "The pull request still conflicts with main after 3 conflict rounds." });
     const asked = { id: 9, by: "jan", human: true, state: "changes_requested" as const, at: "2026-11-26T11:00:00.000Z", body: "Rename it." };
     const fiveDone = Array.from({ length: 5 }, (_, i) => ({ cause: { kind: "changes" as const, from: "review" as const, review: 100 + i }, requestedAt: new Date("2026-11-26T10:30:00Z") }));
     const atCap = { observed: green, rounds: { ciFix: 0, conflict: 0, review: 5 }, reviewTurns: fiveDone };
@@ -105,6 +108,6 @@ describe("the board", () => {
   test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {
     const closed = boardCard(row({ stage: "failed", stageCause: "closed", turn: { kind: "start", state: "done", outcome: "interrupted", since } }));
     expect(closed.attention).toEqual({ kind: "closed" });
-    expect(boardCard(row({ stage: "merged", observed: { state: "merged", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true } })).ci).toBeNull();
+    expect(boardCard(row({ stage: "merged", observed: { state: "merged", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true, mergeable: "unknown" } })).ci).toBeNull();
   });
 });

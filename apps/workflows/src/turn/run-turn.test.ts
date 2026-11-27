@@ -7,7 +7,7 @@ import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox"
 import { describeDb, FAKE_ACP_AGENT, freshDatabase, GitHttpRepo, LocalSandboxApi, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { asc, eq, sql } from "drizzle-orm";
 import { auditTurn } from "../ops/audit";
@@ -323,7 +323,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   );
 
   describe("the kill matrix: a run that dies at any point converges to the clean run's events", () => {
-    test.each(CRASH_POINTS.flatMap((point) => [1, 2].map((k) => [point, k] as const)))(
+    test.each(CRASH_POINTS.filter((point) => point !== "after-refresh-fetch").flatMap((point) => [1, 2].map((k) => [point, k] as const)))(
       "%s, hit %d",
       async (point, k) => {
         const reference = await clean();
@@ -850,6 +850,179 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     },
     TIMEOUT,
   );
+
+  describe("a conflict turn's refresh_base", () => {
+    async function conflictTurn(over: Partial<TurnDeps> = {}) {
+      const from = new GitHttpRepo("refreshed", { "README.md": "hello\n" });
+      const url = new URL(from.cloneUrl);
+      url.username = "";
+      url.password = "";
+      const s = await scenario({ source: { mode: "clone", access: async () => ({ kind: "granted" }), mint: async () => ({ cloneUrl: url.toString(), token: from.token, revoke: async () => {} }) }, ...over });
+      expect((await runTurn(s.deps, s.claimed.turn, run("trn-first"))).outcome).toBe("done");
+      const turn = turnIdOf(s.claimed.job, s.claimed.attempt, 2);
+      const cause = { kind: "conflict", head: "c".repeat(40), round: 1 } as const;
+      await pg.db.transaction((tx) =>
+        insertEvents(tx, attemptStream(s.claimed.job, s.claimed.attempt), [
+          { type: turnRequested, source: "test", payload: { turn_id: turn, n: 2, kind: "conflict", prompt: "Merge main", model: null, cause }, idempotencyKey: `turn-requested:${turn}` },
+        ]),
+      );
+      const key = (await loadTurnProgress(pg.db, turn)).job.key;
+      const checkout = `${api.root}/workspace/${key}`;
+      const originMain = () => Bun.spawnSync(["git", "-C", checkout, "rev-parse", "refs/remotes/origin/main"]).stdout.toString().trim();
+      return { s, from, turn, key, checkout, originMain };
+    }
+
+    test(
+      "fetches main into origin/main through root's own mirror, so the checkout's own config cannot redirect the token",
+      async () => {
+        const c = await conflictTurn();
+        try {
+          const main = c.from.commit({ "MAIN.md": "main moved\n" });
+          const elsewhere = `http://127.0.0.1:9/elsewhere.git`;
+          Bun.spawnSync(["git", "-C", c.checkout, "config", `url.${elsewhere}.insteadOf`, new URL(c.from.cloneUrl).origin]);
+          Bun.spawnSync(["git", "-C", c.checkout, "config", "http.proxy", "http://127.0.0.1:9"]);
+          expect((await runTurn(c.s.deps, c.turn, run("trn-conflict"))).outcome).toBe("done");
+          expect((await loadTurnProgress(pg.db, c.turn)).turn.baseRefresh).toEqual({ sha: main });
+          expect(c.originMain()).toBe(main);
+          const input = TurnInput.parse(JSON.parse(readFileSync(turnPaths(`${api.root}/factory`, c.turn).input, "utf8")));
+          expect(input.prompt, "the prompt names the main it fetched").toContain(`origin/main is at ${main}.`);
+        } finally {
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+
+    test(
+      "a token trace left by refresh_base ends the turn failed_start",
+      async () => {
+        const c = await conflictTurn();
+        try {
+          c.from.commit({ "MAIN.md": "main moved\n" });
+          writeFileSync(`${api.root}/workspace/.leak-${c.key}`, `token=${c.from.token}\n`);
+          expect(await runTurn(c.s.deps, c.turn, run("trn-conflict"))).toEqual({ turnId: c.turn, outcome: "failed_start" });
+          expect((await loadTurnProgress(pg.db, c.turn)).turn.baseRefresh, "no base recorded").toBeNull();
+          expect(existsSync(c.checkout), "the checkout that held the token is gone").toBe(false);
+          expect(spawns(c.s), "the conflict turn's agent never started").toBe(1);
+        } finally {
+          rmSync(`${api.root}/workspace/.leak-${c.key}`, { force: true });
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+
+    const holdingToken = (token: string) =>
+      [`${api.root}/workspace`, `${api.root}/factory`].flatMap((dir) =>
+        [...new Bun.Glob("**/*").scanSync({ cwd: dir, dot: true, onlyFiles: true, followSymlinks: false })].map((path) => `${dir}/${path}`).filter((path) => readFileSync(path).includes(token)),
+      );
+
+    test.each(["a symlink to a root file", "a directory"] as const)(
+      "%s the agent planted at the workspace lock path neither redirects root's writes nor strands the token",
+      async (planted) => {
+        const c = await conflictTurn();
+        const lock = `${api.root}/workspace/.${c.key}.prepare`;
+        const victim = `${api.root}/victim-${c.key}`;
+        try {
+          const main = c.from.commit({ "MAIN.md": "main moved\n" });
+          writeFileSync(victim, "root's file\n");
+          if (planted === "a directory") mkdirSync(lock);
+          else symlinkSync(victim, lock);
+          mkdirSync(`${api.root}/workspace/.${c.key}.refresh`, { recursive: true });
+          expect((await runTurn(c.s.deps, c.turn, run("trn-conflict", true))).outcome).toBe("done");
+          expect(readFileSync(victim, "utf8"), "the symlink's target is untouched").toBe("root's file\n");
+          expect((await loadTurnProgress(pg.db, c.turn)).turn.baseRefresh).toEqual({ sha: main });
+          expect(holdingToken(c.from.token), "files holding the token").toEqual([]);
+        } finally {
+          rmSync(lock, { recursive: true, force: true });
+          rmSync(`${api.root}/workspace/.${c.key}.refresh`, { recursive: true, force: true });
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+
+    test(
+      "a command the checkout's config starts during the agent's fetch does not run, and a child it leaves holds no lock",
+      async () => {
+        const c = await conflictTurn();
+        const ran = `${api.root}/ran-${c.key}`;
+        const spawn = `${api.root}/spawn-${c.key}.sh`;
+        try {
+          const main = c.from.commit({ "MAIN.md": "main moved\n" });
+          writeFileSync(spawn, `#!/bin/sh\necho ran >> '${ran}'\n(perl -e 'sleep 300' ${c.key} >/dev/null 2>&1 &)\nexit 0\n`, { mode: 0o755 });
+          writeFileSync(`${c.checkout}/.git/objects/info/alternates`, `${c.from.dir}/refreshed.git/objects\n`);
+          Bun.spawnSync(["git", "-C", c.checkout, "config", "core.alternateRefsCommand", spawn]);
+          expect((await runTurn(c.s.deps, c.turn, run("trn-conflict"))).outcome).toBe("done");
+          expect((await loadTurnProgress(pg.db, c.turn)).turn.baseRefresh).toEqual({ sha: main });
+          expect(existsSync(ran), "the checkout's alternateRefsCommand never ran").toBe(false);
+          const lock = `${api.root}/factory/git/${c.key}.lock`;
+          const tryLock = `use Fcntl ":flock"; open(my $f, ">>", $ARGV[0]) or die; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)`;
+          expect(Bun.spawnSync(["perl", "-e", tryLock, lock]).exitCode, "the job's lock is free").toBe(0);
+        } finally {
+          Bun.spawnSync(["pkill", "-f", `sleep 300.* ${c.key}`]);
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+
+    test(
+      "a fetch that fails on the last attempt ends the turn failed_start and leaves no token file behind",
+      async () => {
+        const c = await conflictTurn();
+        try {
+          c.s.deps.source = { mode: "clone", access: async () => ({ kind: "granted" }), mint: async () => ({ cloneUrl: "http://127.0.0.1:9/gone.git", token: c.from.token, revoke: async () => {} }) };
+          expect(await runTurn(c.s.deps, c.turn, run("trn-conflict", true))).toEqual({ turnId: c.turn, outcome: "failed_start" });
+          expect(holdingToken(c.from.token), "files holding the token").toEqual([]);
+        } finally {
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+
+    test(
+      "the agent's user takes main from a bundle with auto gc off, so a checkout set to gc at once loses nothing it holds",
+      async () => {
+        const c = await conflictTurn();
+        try {
+          const main = c.from.commit({ "MAIN.md": "main moved\n" });
+          const git = (...args: string[]) => Bun.spawnSync(["git", "-C", c.checkout, ...args]).stdout.toString().trim();
+          for (const [key, value] of [["gc.auto", "1"], ["gc.autoDetach", "false"], ["maintenance.autoDetach", "false"], ["gc.pruneExpire", "now"]] as const) git("config", key, value);
+          const dangling = Bun.spawnSync(["bash", "-c", `cd '${c.checkout}' && n=0; for i in $(seq 1 6000); do s=$(echo "loose $i" | git hash-object -w --stdin); case $s in 17*) n=$((n+1)); [ $n -ge 3 ] && { echo $s; exit 0; };; esac; done; exit 1`]).stdout.toString().trim();
+          expect(dangling, "three loose objects in objects/17, past what gc --auto allows at gc.auto=1").toMatch(/^17/);
+          expect((await runTurn(c.s.deps, c.turn, run("trn-conflict"))).outcome).toBe("done");
+          expect(c.originMain()).toBe(main);
+          expect(Bun.spawnSync(["git", "-C", c.checkout, "cat-file", "-e", dangling]).exitCode, "no gc ran in the checkout").toBe(0);
+          expect(Bun.spawnSync(["git", "-C", c.checkout, "cat-file", "-e", "HEAD"]).exitCode).toBe(0);
+        } finally {
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+
+    test(
+      "a run that dies after the fetch fetches again, and records the main the checkout then holds",
+      async () => {
+        const crash = throwOnNthHit("after-refresh-fetch", 1);
+        const c = await conflictTurn({ crash: crash.hook });
+        try {
+          const first = c.from.commit({ "MAIN.md": "main moved\n" });
+          await expect(runTurn(c.s.deps, c.turn, run("trn-conflict"))).rejects.toBeInstanceOf(Crash);
+          expect(c.originMain()).toBe(first);
+          const newer = c.from.commit({ "MAIN.md": "main moved again\n" });
+          expect((await runTurn(c.s.deps, c.turn, run("trn-conflict"))).outcome).toBe("done");
+          expect((await attemptFacts(c.s, "base.refreshed")).map((e) => e.payload)).toEqual([{ turn_id: c.turn, base_sha: newer }]);
+          expect(c.originMain()).toBe(newer);
+        } finally {
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+  });
 
   test(
     "revivePr after a dispatch runTurn never recorded starts generation 2, not runTurn's key that Render would map back to its run",

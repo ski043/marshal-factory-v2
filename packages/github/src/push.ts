@@ -27,7 +27,7 @@ type Commit = z.infer<typeof Commit>;
 
 const Ref = z.object({ ref: z.string(), object: z.object({ sha: GitSha, type: z.string() }) });
 const Created = z.object({ sha: GitSha });
-const Tree = z.object({ tree: z.array(z.object({ type: z.string(), sha: GitSha })), truncated: z.boolean() });
+const Tree = z.object({ tree: z.array(z.object({ path: z.string(), mode: z.string(), type: z.string(), sha: GitSha })), truncated: z.boolean() });
 
 const BLOB_UPLOADS = 8;
 const INLINE_MAX_BYTES = 128 * 1024;
@@ -47,8 +47,8 @@ function madeByApp(commit: Commit, botLogin: string): boolean {
 }
 
 export interface BranchHeads {
-  /** The heads this attempt recorded: its `pr.pushing` and `pr.opened` shas. */
-  owned: readonly string[];
+  baseOfOwned: ReadonlyMap<string, string>;
+  bases: readonly string[];
   /** Records a new commit as the attempt's own before the branch moves to it. */
   record: (sha: string) => Promise<void>;
 }
@@ -67,7 +67,7 @@ export interface PushInput {
   retry?: RetryPolicy;
 }
 
-export type PushRefusal = "empty" | "truncated" | "github_files" | "secret_in_changes" | "head_unknown";
+export type PushRefusal = "empty" | "truncated" | "github_files" | "unresolved_markers" | "secret_in_changes" | "head_unknown" | "base_changes_workflows";
 export type Refused = { kind: "refused"; reason: PushRefusal; detail: string };
 export type PushResult = { kind: "pushed"; headSha: string; commit: "created" | "unchanged" } | Refused;
 
@@ -80,8 +80,11 @@ export function refusalOf(changes: ChangeSet, text: readonly string[], secrets: 
   if (leaks.length > 0) return { kind: "refused", reason: "secret_in_changes", detail: leaks.join("; ") };
   const github = gitHubPaths(changes);
   if (github.length > 0) return { kind: "refused", reason: "github_files", detail: `Files under .github: ${github.join(", ")}` };
+  const marked = changes.markers;
+  if (marked.length > 0) return { kind: "refused", reason: "unresolved_markers", detail: `Conflict markers in ${marked.slice(0, 20).join(", ")}` };
   return null;
 }
+
 
 function secretsIn(changes: ChangeSet, text: readonly string[], secrets: readonly Secret[]): string[] {
   const leaks: string[] = [];
@@ -132,34 +135,78 @@ export async function pushChanges(fetchFn: Fetch, token: string, input: PushInpu
     gitHubCall(fetchFn, { method, path: `${repoPath(repo)}/git${path}`, authorization: `token ${token}`, body }, schema, input.retry);
   const ref = `heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
 
-  const known = new Set([input.baseSha, ...heads.owned]);
+  const bases = new Set([input.baseSha, ...heads.bases]);
+  const known = new Set([...bases, ...heads.baseOfOwned.keys()]);
   const current = await readRef(call, ref, branch);
   const head = current ? await call("GET", `/commits/${current}`, Commit) : null;
   const ours = current === null || known.has(current);
   const unknown = { kind: "refused", reason: "head_unknown", detail: `refs/heads/${branch} points at ${current}, which this factory did not record` } as const;
-  if (head && !ours && !(await appMadeForThisSet(head, changes, known, input.botLogin))) return unknown;
+  if (head && !ours && !(await appMadeForThisSet(head, changes, { known, baseOfOwned: heads.baseOfOwned, bases }, input.botLogin))) return unknown;
+  // A head built on an older base gets a merge commit: a resolved tree on one parent would conflict again on GitHub.
+  const builtOn = current === null ? undefined : heads.baseOfOwned.get(current);
+  const mergesNewBase = builtOn !== undefined && builtOn !== input.baseSha;
+  const parents = current === null ? [input.baseSha] : mergesNewBase ? [current, input.baseSha] : [current];
 
   const base = await call("GET", `/commits/${input.baseSha}`, Commit);
+  if (head && mergesNewBase) {
+    const workflows = await workflowsChanged(call, head.tree.sha, base.tree.sha);
+    if (workflows.length > 0) return workflowsRefusal(workflows.join(", "));
+  }
   const tree = await buildTree(call, changes, base.tree.sha, head?.tree.sha ?? base.tree.sha);
   if (typeof tree !== "string") return tree;
-  if (head && head.tree.sha === tree) return { kind: "pushed", headSha: head.sha, commit: "unchanged" };
+  if (head && head.tree.sha === tree && parents.length === 1) return { kind: "pushed", headSha: head.sha, commit: "unchanged" };
   if (!ours) return unknown;
 
   const commit = await call("POST", "/commits", Created, {
     message: `${input.title}\n\n${DIGEST_TRAILER}: ${changeSetDigest(changes)}`,
     tree,
-    parents: [current ?? input.baseSha],
+    parents,
   });
   await heads.record(commit.sha);
-  if (current) await call("PATCH", `/refs/${ref}`, Ref, { sha: commit.sha, force: false });
+  if (current) {
+    try {
+      await call("PATCH", `/refs/${ref}`, Ref, { sha: commit.sha, force: false });
+    } catch (error) {
+      // A tree listing GitHub cut short hides the change from the check above; its refusal says the same.
+      if (error instanceof GitHubError && error.status === 422 && /workflow/i.test(error.message)) return workflowsRefusal(".github/workflows");
+      throw error;
+    }
+  }
   else await call("POST", "/refs", Ref, { ref: `refs/heads/${branch}`, sha: commit.sha });
   return { kind: "pushed", headSha: commit.sha, commit: "created" };
 }
 
-async function appMadeForThisSet(head: Commit, changes: ChangeSet, known: ReadonlySet<string>, botLogin: () => Promise<string>): Promise<boolean> {
-  const parent = head.parents.length === 1 ? head.parents[0]?.sha : undefined;
-  return trailerOf(head.message) === changeSetDigest(changes) && parent !== undefined && known.has(parent) && madeByApp(head, await botLogin());
+async function appMadeForThisSet(
+  head: Commit,
+  changes: ChangeSet,
+  recorded: { known: ReadonlySet<string>; baseOfOwned: ReadonlyMap<string, string>; bases: ReadonlySet<string> },
+  botLogin: () => Promise<string>,
+): Promise<boolean> {
+  const [first, second, ...more] = head.parents.map((p) => p.sha);
+  if (first === undefined || more.length > 0) return false;
+  const onKnownParent = second === undefined && recorded.known.has(first);
+  const mergeOfRecordedBase = second !== undefined && recorded.baseOfOwned.has(first) && recorded.bases.has(second);
+  return (onKnownParent || mergeOfRecordedBase) && trailerOf(head.message) === changeSetDigest(changes) && madeByApp(head, await botLogin());
 }
+
+/**
+ * The App holds no Workflows permission, so GitHub refuses a ref move whose commit changes .github/workflows against its
+ * first parent, which a merge of a main that changed them does. Empty when a listing was cut short.
+ */
+async function workflowsChanged(call: Call, from: string, to: string): Promise<string[]> {
+  const [before, after] = await Promise.all([from, to].map((tree) => call("GET", `/trees/${tree}?recursive=1`, Tree)));
+  if (!before || !after || before.truncated || after.truncated) return [];
+  const workflows = (listing: z.output<typeof Tree>) =>
+    new Map(listing.tree.filter((e) => e.type === "blob" && e.path.startsWith(".github/workflows/")).map((e) => [e.path, `${e.mode} ${e.sha}`]));
+  const [a, b] = [workflows(before), workflows(after)];
+  return [...new Set([...a.keys(), ...b.keys()])].filter((path) => a.get(path) !== b.get(path)).sort();
+}
+
+const workflowsRefusal = (paths: string): Refused => ({
+  kind: "refused",
+  reason: "base_changes_workflows",
+  detail: `main changed ${paths} since this PR's base, and the App may not push a merge of it`,
+});
 
 async function readRef(call: Call, ref: string, branch: string) {
   try {

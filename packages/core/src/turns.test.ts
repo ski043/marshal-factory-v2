@@ -77,6 +77,7 @@ describe("turn outcomes", () => {
         prRequestSeq: 8,
         prSettled: false,
         lastReport: "verifying",
+        baseRefresh: null,
       },
     };
     expect(nextTurnStep(ended)).toEqual({ kind: "finished", outcome: "interrupted" });

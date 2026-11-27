@@ -17,7 +17,7 @@ import {
   type TurnPaths,
   turnPaths,
 } from "../protocol";
-import { collectChanges } from "./changes";
+import { collectChanges, containsBase } from "./changes";
 import { claimTurn, ownerState, selfOwner } from "./claim";
 import { CLAUDE, type HarnessProfile } from "./claude";
 import { follow } from "./follow";
@@ -118,9 +118,11 @@ function changes(paths: TurnPaths, baseSha: string | undefined) {
   if (!baseSha || !/^[0-9a-f]{40}$/.test(baseSha)) throw new Error("changes needs the base sha");
   const input = readInput(paths);
   if (input === "missing" || "invalid" in input) throw new Error(`input.json is ${input === "missing" ? "missing" : "invalid"}`);
+  const workspace = workspaceOf(input);
+  const user = agentUser(harnessProfile());
   let set: ReturnType<typeof collectChanges>;
   try {
-    set = collectChanges(workspaceOf(input), agentUser(harnessProfile()), baseSha, {
+    set = collectChanges(workspace, user, baseSha, {
       maxFiles: flag("--max-files"),
       maxBytes: flag("--max-bytes"),
       maxFileBytes: flag("--max-file-bytes"),
@@ -132,7 +134,7 @@ function changes(paths: TurnPaths, baseSha: string | undefined) {
   const draft = `${paths.changes}.${process.pid}`;
   writeFileSync(draft, JSON.stringify(set), { mode: 0o600 });
   renameSync(draft, paths.changes);
-  return { files: set.files.length, truncated: set.truncated };
+  return { files: set.files.length, truncated: set.truncated, contains_base: containsBase(workspace, user, baseSha) };
 }
 
 /** Test and local-sandbox overrides; production sets none. */
