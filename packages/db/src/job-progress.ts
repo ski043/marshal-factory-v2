@@ -2,6 +2,7 @@ import {
   type Answer,
   AttemptNumber,
   attemptBranch,
+  clipText,
   type ControlId,
   type ControlState,
   type JobId,
@@ -225,11 +226,14 @@ async function steeringOf(tx: Queryable, ids: readonly TurnId[]): Promise<Map<Tu
   return steering;
 }
 
+/** merge.recorded keeps `by` to the event catalog's name length. */
+const MERGED_BY_MAX = 100;
+
 function jobFactEvent(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" }>): NewEvent {
   const job = p.job.id;
   if (fact.kind === "human_merge") {
     const { number, mergedSha, mergedBy } = fact.observation;
-    return { type: mergeRecorded, source: "workflows", payload: { attempt: p.attempt.n, number, sha: mergedSha, via: "human", by: mergedBy }, idempotencyKey: `merge-recorded:${job}#${p.attempt.n}` };
+    return { type: mergeRecorded, source: "workflows", payload: { attempt: p.attempt.n, number, sha: mergedSha, via: "human", by: mergedBy && (clipText(mergedBy, MERGED_BY_MAX) || null) }, idempotencyKey: `merge-recorded:${job}#${p.attempt.n}` };
   }
   return jobFact(p, fact);
 }

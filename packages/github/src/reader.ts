@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type AppCredentials, gitHubApp, GrantMissing } from "./app";
 import { type Fetch, GITHUB_API, GitHubError, gitHubCall, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
 
-export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number | null };
+export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number | null; baseBranch: string };
 export type Review = PrSnapshot["reviews"][number];
 export interface Annotation {
   path: string;
@@ -51,7 +51,8 @@ const Annotations = z.array(z.object({ path: z.string(), start_line: z.number(),
 const NO_RULES_PLAN = /Upgrade to GitHub Pro/i;
 const REVIEW_STATES = { APPROVED: "approved", CHANGES_REQUESTED: "changes_requested", COMMENTED: "commented", DISMISSED: "dismissed" } as const;
 const PAGE = 100;
-const label = (text: string) => clipText(text, SNAPSHOT_LIMITS.name);
+/** A name the snapshot requires non-empty; one that was only NUL or lone surrogates reads as a placeholder. */
+const label = (text: string) => clipText(text, SNAPSHOT_LIMITS.name) || "(unnamed)";
 
 /** Builds its own App on a counting fetch, so `reads()` covers every call the reader causes. */
 export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, retry: RetryPolicy = RATE_LIMIT_RETRY): PrReader {
@@ -119,6 +120,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
         mergedBy: pull.merged && pull.merged_by ? label(pull.merged_by.login) : null,
         mergeable: pull.mergeable === null ? "unknown" : pull.mergeable ? "mergeable" : "conflicting",
         changedFiles: pull.changed_files ?? null,
+        baseBranch: pull.base.ref,
       };
     },
     checks: (repo, sha) =>
@@ -151,7 +153,10 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     },
     async files(repo, number) {
       const batch = await get(repo, "prRead", `/pulls/${number}/files?per_page=${SNAPSHOT_LIMITS.files}`, Files);
-      return batch.map((f) => ({ path: clipText(f.filename, SNAPSHOT_LIMITS.path), additions: f.additions, deletions: f.deletions }));
+      return batch.flatMap((f) => {
+        const path = clipText(f.filename, SNAPSHOT_LIMITS.path);
+        return path ? [{ path, additions: f.additions, deletions: f.deletions }] : [];
+      });
     },
     annotations: (repo, checkRunId) =>
       readable(async () => {

@@ -101,3 +101,20 @@ test("names and paths longer than a snapshot holds are clipped, so the observati
   expect(checks.kind === "read" && checks.value.runs[0]?.name.length).toBe(SNAPSHOT_LIMITS.name);
   expect((await read.files(repo, 1))[0]?.path.length).toBe(SNAPSHOT_LIMITS.path);
 });
+
+test("a name GitHub sends as only NUL or lone surrogates reads as a placeholder, and such a path is dropped", async () => {
+  github.checkRuns.set(head, [{ id: 5, name: "\u0000", status: "completed", conclusion: "failure", app: "github-actions" }]);
+  github.statuses.set(head, [{ context: "\ud800", state: "pending" }]);
+  github.files.set(1, [{ filename: "\u0000", additions: 1, deletions: 0 }, { filename: "ok.ts", additions: 1, deletions: 0 }]);
+  const read = reader();
+  const checks = await read.checks(repo, head);
+  expect(checks.kind === "read" && [checks.value.runs[0]?.name, checks.value.statuses.statuses[0]?.context]).toEqual(["(unnamed)", "(unnamed)"]);
+  expect(await read.files(repo, 1)).toEqual([{ path: "ok.ts", additions: 1, deletions: 0 }]);
+});
+
+test("the rules are asked for the raw base branch, not the clipped label", async () => {
+  const branch = `release/${"r".repeat(250)}`;
+  github.pull(1).base = branch;
+  const pull = await reader().pull(repo, 1);
+  expect([pull.baseBranch, pull.baseRef.length]).toEqual([branch, SNAPSHOT_LIMITS.name]);
+});

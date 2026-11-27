@@ -144,7 +144,7 @@ export function bugbotReviewOf(runs: readonly CheckRunFact[]): PrSnapshot["bugbo
   const bugbot = runs.filter(isBugbot);
   if (bugbot.length === 0 || bugbot.some((run) => run.status !== "completed")) return { state: "pending" };
   const failed = bugbot.find((run) => !BUGBOT_REVIEWED.has(run.conclusion ?? ""));
-  return failed ? { state: "failed", conclusion: failed.conclusion ?? "no conclusion" } : { state: "reviewed" };
+  return failed ? { state: "failed", conclusion: clipText(failed.conclusion ?? "", SNAPSHOT_LIMITS.name) || "no conclusion" } : { state: "reviewed" };
 }
 
 function canonical(value: unknown): string {

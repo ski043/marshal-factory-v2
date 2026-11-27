@@ -473,7 +473,7 @@ describe("settling from the PR", () => {
 
   test("a failed job whose PR cannot be read is polled only until its 30 days end", () => {
     const stopped = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { released: true, turns: [turn({ state: "cancelled" })] }, pr: prView() });
-    const unreadable = { ...fresh, prUnreadable: "GitHub answered 404" };
+    const unreadable = { ...fresh, prUnreadable: { reason: "GitHub answered 404", retryMs: JOB_LIMITS.quietPrPollMs } };
     const now = after(3_600_000);
     expect(nextJobStep(stopped, unreadable, now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "pr" });
     expect(nextJobStep(stopped, unreadable, after(JOB_LIMITS.failedPrWatchMs - 60_000))).toEqual({ kind: "wait", until: after(JOB_LIMITS.failedPrWatchMs), on: "pr" });

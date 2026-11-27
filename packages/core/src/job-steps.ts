@@ -100,7 +100,8 @@ export interface RunMemory {
   followedTurns: ReadonlySet<TurnId>;
   pr: PrObservation | null;
   unknownRereads: number;
-  prUnreadable: string | null;
+  /** A PR read that failed this run, and when to try again: a minute for a transient failure, the quiet poll otherwise. */
+  prUnreadable: { reason: string; retryMs: number } | null;
   githubGets: number;
 }
 
@@ -328,7 +329,7 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
   const watchEnd = p.job.stage === "failed" ? p.job.stageAt.getTime() + JOB_LIMITS.failedPrWatchMs : Infinity;
   // The wake at the window's end still reads once, so a merge in its last 10 minutes is seen.
   const poll = (ms: number) => (now.getTime() >= watchEnd ? null : wait(new Date(Math.min(watchEnd, now.getTime() + ms)), "pr"));
-  if (reads.prUnreadable) return poll(JOB_LIMITS.quietPrPollMs);
+  if (reads.prUnreadable) return poll(reads.prUnreadable.retryMs);
   const read = reads.pr;
   if (!read || read.number !== pr.number) {
     // A head that moved under a re-read needs a full read the run's budget may no longer cover.

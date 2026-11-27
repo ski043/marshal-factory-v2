@@ -1,8 +1,8 @@
 import { agentQuestionId, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
-import type { ParsedLine } from "@factory/events";
+import { type ParsedLine, prOpened } from "@factory/events";
 import { prReader } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -532,6 +532,39 @@ describeDb("advanceJob against Postgres", () => {
     expect(stored?.observation.reviews[0]?.body).toBe(`${"x".repeat(998)}…`);
     expect(stored?.observation.files[0]?.path).toBe("src/ab.ts");
     expect((await jobRow(c))?.checks).toEqual({ kind: "read", value: { kind: "pending", names: ["test "] } });
+  });
+
+  /** A reader whose every mint GitHub refuses the way it does for a suspended installation. */
+  const suspended = (github: FakeGitHub) => async () =>
+    prReader({ appId: github.appId, privateKey: github.privateKey }, async (url, init) =>
+      url.endsWith("/access_tokens") ? Response.json({ message: "This installation has been suspended" }, { status: 403 }) : github.fetch(url, init),
+    );
+
+  test("a stopped job whose installation is suspended waits instead of throwing, and stops polling after its 30 days", async () => {
+    const { c, github, deps: d } = await withPr();
+    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "pr" });
+    const refused = { ...d, prReader: suspended(github) };
+    const now = new Date();
+    expect(await advanceJob({ ...refused, clock: () => now }, { job: c.job })).toMatchObject({ waiting: "pr" });
+    const [wake] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(wake?.wakeAt?.getTime(), "a refusal waits the quiet poll").toBe(now.getTime() + JOB_LIMITS.quietPrPollMs);
+    const later = new Date(now.getTime() + JOB_LIMITS.failedPrWatchMs + 24 * 3_600_000);
+    expect(await advanceJob({ ...refused, clock: () => later }, { job: c.job })).toMatchObject({ waiting: "settled" });
+    const [after] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(after?.wakeAt).toBeNull();
+  });
+
+  test("a waiting job with an answer starts its turn while its PR cannot be read", async () => {
+    const w = await waitingJob();
+    await pg.db.transaction((tx) =>
+      insertEvents(tx, `attempt:${w.job}#1`, [{ type: prOpened, source: "test", payload: { turn_id: w.turn, number: 1, url: "https://github.com/acme/web/pull/1", head_sha: HEAD }, idempotencyKey: `pr-opened:${w.turn}` }]),
+    );
+    const github = new FakeGitHub();
+    github.seedRepo("acme/web", { "README.md": "hi\n" });
+    const { deps: d } = deps(undefined, suspended(github));
+    await advanceJob(d, { job: w.job });
+    expect((await turnsOf(w.job)).find((t) => t.n === 2)).toMatchObject({ kind: "answer" });
   });
 
   test("a checks grant the installation lacks reads missing_permission on the jobs row, never no CI", async () => {

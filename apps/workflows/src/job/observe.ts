@@ -8,12 +8,12 @@ export interface ObserveOptions {
 
 /** At most GITHUB_READS.fullObserve requests: the rules are read only once nothing reported past the grace, the one case they decide. */
 export async function observePr(reader: PrReader, repo: RepoFullName, number: number, { seenAt, now }: ObserveOptions): Promise<PrObservation> {
-  const { changedFiles, ...pull } = await reader.pull(repo, number);
+  const { changedFiles, baseBranch, ...pull } = await reader.pull(repo, number);
   const [checks, reviews, files] = await Promise.all([reader.checks(repo, pull.headSha), reader.reviews(repo, number), reader.files(repo, number)]);
   const at = now();
   const headSeenAt = seenAt?.get(pull.headSha) ?? at;
   const pastGrace = at.getTime() - headSeenAt.getTime() >= DEFAULT_NO_CI_GRACE_MS;
-  const required = checks.kind === "read" && nothingReported(checks.value) && pastGrace ? await reader.requiredChecks(repo, pull.baseRef) : null;
+  const required = checks.kind === "read" && nothingReported(checks.value) && pastGrace ? await reader.requiredChecks(repo, baseBranch) : null;
   const classified: PrSnapshot["checks"] = checks.kind === "read" ? { kind: "read", value: classifyChecks({ ...checks.value, required }, headSeenAt, at) } : checks;
   return fitSnapshot({
     ...pull,
@@ -29,6 +29,6 @@ export async function observePr(reader: PrReader, repo: RepoFullName, number: nu
 
 /** The pull alone, for a mergeability GitHub had not computed. Null when the head moved: that needs a full read. */
 export async function rereadPull(reader: PrReader, repo: RepoFullName, previous: PrObservation, now: () => Date): Promise<PrObservation | null> {
-  const { changedFiles: _, ...pull } = await reader.pull(repo, previous.number);
+  const { changedFiles: _c, baseBranch: _b, ...pull } = await reader.pull(repo, previous.number);
   return pull.headSha === previous.headSha ? { ...previous, ...pull, at: now() } : null;
 }

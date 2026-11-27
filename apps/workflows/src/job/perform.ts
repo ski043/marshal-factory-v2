@@ -1,4 +1,4 @@
-import { causeKey, type ControlState, type JobProgress, type JobStep, type RunMemory } from "@factory/core";
+import { causeKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type RunMemory } from "@factory/core";
 import { dispatchFirstPr, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import type { ControlMessage } from "@factory/driver/host";
 import { GitHubError, GrantMissing } from "@factory/github";
@@ -118,6 +118,17 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       return reads;
     }
     case "record": {
+      if (step.fact.kind === "pr_observed") {
+        // GitHub's text is the one input here no type fully bounds; an observation that cannot be stored is an unreadable PR.
+        const fact = step.fact;
+        const stored = await recordJobFact(deps.db, p, fact).catch((error: unknown) => {
+          deps.log("reactor could not store the PR observation", { job: p.job.id, fact: factLog(fact), error: classify(error).detail });
+          return null;
+        });
+        if (stored === null) return { ...reads, prUnreadable: { reason: "the observation could not be stored", retryMs: JOB_LIMITS.quietPrPollMs } };
+        deps.log("reactor recorded a fact", { job: p.job.id, fact: factLog(fact), recorded: stored });
+        return reads;
+      }
       const recorded = await recordJobFact(deps.db, p, step.fact);
       deps.log("reactor recorded a fact", { job: p.job.id, fact: factLog(step.fact), recorded });
       const settles = step.fact.kind === "job_settled" || step.fact.kind === "human_merge";
@@ -135,17 +146,24 @@ function factLog(fact: Extract<JobStep, { kind: "record" }>["fact"]) {
 
 async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { kind: "observe_pr" }>, reads: RunMemory): Promise<RunMemory> {
   const reader = await deps.prReader();
-  if (!reader) return { ...reads, prUnreadable: "no GitHub App is set up" };
+  if (!reader) return { ...reads, prUnreadable: { reason: "no GitHub App is set up", retryMs: JOB_LIMITS.quietPrPollMs } };
   try {
     const pr = step.only && reads.pr ? await rereadPull(reader, p.job.repo, reads.pr, deps.clock) : await observePr(reader, p.job.repo, step.number, { seenAt: p.pr?.headSeenAt, now: deps.clock });
     const githubGets = reader.reads().gets;
     deps.log("reactor observed the PR", { job: p.job.id, number: step.number, only: step.only, githubGets, ...(pr ? { state: pr.state, headSha: pr.headSha, mergeable: pr.mergeable, checks: pr.checks } : { headMoved: true }) });
     return { ...reads, pr, githubGets, unknownRereads: reads.unknownRereads + (step.only ? 1 : 0) };
   } catch (error) {
-    const unreadable =
-      error instanceof GrantMissing ? error.message : error instanceof GitHubError && error.status === 404 ? `GitHub answered 404 for ${error.path}: the App lost the repo or the PR` : null;
-    if (!unreadable) throw error;
-    deps.log("reactor cannot read the PR", { job: p.job.id, number: step.number, reason: unreadable });
+    // No PR read may block the job: a refusal (suspended installation, renamed repo, a lost grant) and an outage both
+    // leave this run's other steps to run, and the read is tried again later, within the failed job's 30 days.
+    const transient = isOutage(error);
+    const unreadable = { reason: error instanceof GrantMissing ? error.message : classify(error).detail, retryMs: transient ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs };
+    deps.log("reactor cannot read the PR", { job: p.job.id, number: step.number, transient, ...unreadable });
     return { ...reads, prUnreadable: unreadable, githubGets: reader.reads().gets };
   }
+}
+
+/** GitHub down or slow (5xx, a rate limit the retries outlasted, a network failure), as opposed to GitHub refusing the read. */
+function isOutage(error: unknown): boolean {
+  if (error instanceof GitHubError) return error.status >= 500 || error.status === 429;
+  return error instanceof TypeError || (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError"));
 }
