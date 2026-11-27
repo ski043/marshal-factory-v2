@@ -2,7 +2,7 @@ import { LocalTime } from "@/components/local-time";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { RecentDelivery } from "@factory/db";
-import { missingEvents, REQUIRED_APP_CONFIG, WEBHOOK_PATH } from "@factory/github";
+import { missingEvents, noHookStep, REQUIRED_APP_CONFIG, webhookUrl } from "@factory/github";
 import { randomUUID } from "node:crypto";
 import { configureWebhook } from "./actions";
 
@@ -11,10 +11,13 @@ export interface WebhookView {
   slug: string;
   secretStored: boolean;
   events: readonly string[] | null;
+  /** What GET /app/hook/config answered: GitHub has a hook URL only once the App's settings hold one. */
+  hook: { kind: "set"; url: string } | { kind: "missing" } | { kind: "unknown" };
   deliveries: readonly RecentDelivery[];
 }
 
-export function WebhookSection({ origin, slug, secretStored, events, deliveries }: WebhookView) {
+export function WebhookSection({ origin, slug, secretStored, events, hook, deliveries }: WebhookView) {
+  const url = webhookUrl(origin);
   const missing = events ? missingEvents(events) : null;
   const settings = `https://github.com/settings/apps/${encodeURIComponent(slug)}`;
   return (
@@ -25,11 +28,18 @@ export function WebhookSection({ origin, slug, secretStored, events, deliveries 
       </p>
       <p className="flex flex-wrap items-center gap-2 text-sm" data-secret={secretStored ? "present" : "missing"}>
         Secret: {secretStored ? <Badge variant="secondary">stored, hidden</Badge> : <Badge variant="outline">none</Badge>}
-        <span className="break-all text-muted-foreground">
-          URL: {origin}
-          {WEBHOOK_PATH}
-        </span>
+        <span className="break-all text-muted-foreground">URL: {url}</span>
       </p>
+      {hook.kind === "missing" && (
+        <p className="rounded-lg bg-muted px-3 py-2 text-sm" data-hook="missing" role="status">
+          {noHookStep(slug, origin)}
+        </p>
+      )}
+      {hook.kind === "set" && hook.url !== url && (
+        <p className="text-sm" data-hook="elsewhere">
+          GitHub sends this App's deliveries to <span className="break-all">{hook.url || "no URL"}</span>. Press Configure webhook to point it here.
+        </p>
+      )}
       <form action={configureWebhook}>
         <input type="hidden" name="requestId" value={randomUUID()} />
         <Button type="submit">{secretStored ? "Rotate the webhook secret" : "Configure webhook"}</Button>

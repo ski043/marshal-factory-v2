@@ -1,6 +1,6 @@
 import { type GitHubAppInfo, gitHubAppCredentials, recentDeliveries, storedGitHubApp, webhookSecret } from "@factory/db";
 import { PERMISSION_LABELS } from "@factory/core";
-import { type AppConfig, appManifest, gitHubApp, type Installations, installUrl, MANIFEST_FORM_URL, missingPermissions, REQUIRED_APP_CONFIG } from "@factory/github";
+import { type AppConfig, appManifest, type HookConfig, gitHubApp, type Installations, installUrl, MANIFEST_FORM_URL, missingPermissions, REQUIRED_APP_CONFIG } from "@factory/github";
 import { randomBytes } from "node:crypto";
 import { authConfig } from "../../../auth";
 import { issueStateNonce, manifestState } from "../../../github-app";
@@ -17,7 +17,7 @@ const RESULTS: Record<string, string> = {
   missing_code: "GitHub sent no code back, so nothing was saved. Start again from this page.",
   code_rejected: "GitHub rejected the code. It is single-use and expires after an hour. Start again from this page.",
   wrong_owner: "The App GitHub created belongs to another account than the signed-in owner, so nothing was saved. Delete that App on GitHub and start again from this page.",
-  webhook_started: "Configure webhook started. Reload in a few seconds to see the secret stored.",
+  webhook_started: "Configure webhook started. Reload in a few seconds: the secret shows as stored once GitHub accepted it.",
   webhook_not_started: "Configure webhook could not reach Render, so nothing changed. Try again in a minute.",
 };
 
@@ -54,15 +54,15 @@ function CreateApp({ state }: { state: string }) {
   );
 }
 
-type InstallationCheck = { kind: "listed"; app: AppConfig; installations: Installations } | { kind: "unreachable"; error: string };
+type InstallationCheck = { kind: "listed"; app: AppConfig; installations: Installations; hook: HookConfig | null } | { kind: "unreachable"; error: string };
 
 async function installationsOf(): Promise<InstallationCheck> {
   try {
     const credentials = await gitHubAppCredentials(db().db, sealingKey());
     if (!credentials) return { kind: "unreachable", error: "the App's credentials are missing" };
     const app = gitHubApp(credentials);
-    const [config, installations] = await Promise.all([app.config(), app.installations()]);
-    return { kind: "listed", app: config, installations };
+    const [config, installations, hook] = await Promise.all([app.config(), app.installations(), app.hook()]);
+    return { kind: "listed", app: config, installations, hook };
   } catch (error) {
     return { kind: "unreachable", error: error instanceof Error ? error.message : String(error) };
   }
@@ -74,6 +74,7 @@ async function StoredApp({ app, installations }: { app: GitHubAppInfo; installat
     slug: app.slug,
     secretStored: (await webhookSecret(db().db, sealingKey())) !== null,
     events: installations.kind === "listed" ? installations.app.events : null,
+    hook: installations.kind === "listed" ? (installations.hook ? ({ kind: "set", url: installations.hook.url } as const) : ({ kind: "missing" } as const)) : ({ kind: "unknown" } as const),
     deliveries: await recentDeliveries(db().db, 10),
   };
   return (

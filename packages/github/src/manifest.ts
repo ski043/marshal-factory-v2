@@ -7,6 +7,12 @@ export const SETUP_PATH = "/setup/github-app";
 export const CALLBACK_PATH = `${SETUP_PATH}/callback`;
 export const WEBHOOK_PATH = "/api/github/webhook";
 
+export const webhookUrl = (publicUrl: string) => new URL(WEBHOOK_PATH, publicUrl).toString();
+
+/** What the operator does first on an App created without a webhook: no API creates the hook. */
+export const noHookStep = (slug: string, publicUrl: string) =>
+  `The App has no webhook yet. In the App's settings (https://github.com/settings/apps/${encodeURIComponent(slug)}) set the Webhook URL to ${webhookUrl(publicUrl)}, tick Active, save, then press Configure webhook again.`;
+
 export function appManifest(baseUrl: string, suffix: string) {
   const origin = new URL(baseUrl).origin;
   return {
