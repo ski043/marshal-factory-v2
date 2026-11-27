@@ -1,4 +1,4 @@
-import type { BoardRow, JobId, RepoFullName, Stage, TurnKind, TurnOutcome, TurnState } from "@factory/core";
+import type { BoardRow, ChecksAtHead, JobId, Readable, RepoFullName, Stage, TurnKind, TurnOutcome, TurnState } from "@factory/core";
 import { prDispatched, prFailed, prOpened, StoredPrFailure } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
@@ -12,6 +12,7 @@ interface Raw extends Record<string, unknown> {
   repo: string;
   stage: Stage;
   stage_at: Date | string;
+  stage_event_id: string | null;
   attempt: number;
   pr_number: number | null;
   pr_url: string | null;
@@ -23,11 +24,14 @@ interface Raw extends Record<string, unknown> {
   pr_failure: string | null;
   question: string | null;
   stop_requested: boolean;
+  pr_state: "open" | "closed" | "merged" | null;
+  checks: Readable<ChecksAtHead> | null;
+  pr_head_owned: boolean | null;
 }
 
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
-    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.attempt, j.pr_number, j.pr_url,
+    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned,
       cost.usd as cost_usd, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
       j.question->>'text' as question, j.stop_requested_at is not null as stop_requested
@@ -48,6 +52,7 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
     repo: r.repo as RepoFullName,
     stage: r.stage,
     stageAt: new Date(r.stage_at),
+    stageEventId: r.stage_event_id,
     attempt: r.attempt,
     costUsd: r.cost_usd === null ? null : Number(r.cost_usd),
     pr: r.pr_number !== null && r.pr_url !== null ? { number: r.pr_number, url: r.pr_url } : null,
@@ -55,5 +60,6 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
     prFailure: r.pr_failure === null ? null : StoredPrFailure.parse(r.pr_failure),
     question: r.question,
     stopRequested: r.stop_requested,
+    observed: r.pr_state && r.checks ? { state: r.pr_state, checks: r.checks, headOwned: r.pr_head_owned ?? true } : null,
   }));
 }

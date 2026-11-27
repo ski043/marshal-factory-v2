@@ -14,6 +14,7 @@ const card = (n: number, over: Partial<BoardCard> = {}): BoardCard => ({
   pr: null,
   live: null,
   attention: null,
+  ci: null,
   ...over,
 });
 

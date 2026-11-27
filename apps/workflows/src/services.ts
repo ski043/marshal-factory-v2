@@ -168,6 +168,19 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
   }
 }
 
+/** The stored GitHub App, for the ops tasks that read GitHub directly. */
+export async function withGitHubApp<T>(run: (app: ReturnType<typeof gitHubApp>) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "FACTORY_ENCRYPTION_KEY");
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
+  try {
+    const credentials = await gitHubAppCredentials(database.db, sealingKeysFrom(env));
+    if (!credentials) throw new Refused("no GitHub App is set up");
+    return await run(gitHubApp(credentials));
+  } finally {
+    await database.end();
+  }
+}
+
 export async function withReconcileDeps<T>(run: (deps: ReconcileDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, "DATABASE_URL", "RENDER_API_KEY");
   const apiKey = env.RENDER_API_KEY as string;

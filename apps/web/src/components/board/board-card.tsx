@@ -1,7 +1,7 @@
 "use client";
 
 import type { BoardCard as Card } from "@factory/core";
-import { GitPullRequestIcon, MessageCircleQuestionIcon } from "lucide-react";
+import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, GitPullRequestClosedIcon, GitPullRequestIcon, MessageCircleQuestionIcon } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { Spinner } from "@/components/ui/spinner";
@@ -29,6 +29,15 @@ function Attention({ card }: { card: Card }) {
     );
   }
   if (attention.kind === "interrupted") return <p className="text-xs text-muted-foreground">Interrupted. Send a message to continue.</p>;
+  if (attention.kind === "closed") {
+    return (
+      <p className="flex items-center gap-1 text-xs text-muted-foreground">
+        <GitPullRequestClosedIcon aria-hidden className="size-3 shrink-0" />
+        Closed on GitHub
+      </p>
+    );
+  }
+  if (attention.kind === "handover") return <p className="line-clamp-2 text-xs text-warning">{attention.reason}</p>;
   if (attention.kind === "question") {
     return (
       <p className="flex gap-1 text-xs text-warning">
@@ -39,6 +48,40 @@ function Attention({ card }: { card: Card }) {
   }
   const reason = StoredPrFailure.safeParse(attention.reason);
   return <p className="line-clamp-2 text-xs text-warning">{reason.success ? PR_FAILURE_HINTS[reason.data] : "The PR could not be opened."}</p>;
+}
+
+function Ci({ ci }: { ci: Card["ci"] }) {
+  if (!ci) return null;
+  if (ci.state === "running") {
+    return (
+      <p className="flex items-center gap-1 text-xs text-muted-foreground">
+        <CircleDashedIcon aria-hidden className="size-3 shrink-0 animate-spin [animation-duration:3s] motion-reduce:animate-none" />
+        CI running
+      </p>
+    );
+  }
+  if (ci.state === "passed") {
+    return (
+      <p className="flex items-center gap-1 text-xs text-success">
+        <CircleCheckIcon aria-hidden className="size-3 shrink-0" />
+        CI passed
+      </p>
+    );
+  }
+  if (ci.state === "failed") {
+    return (
+      <p className="flex items-center gap-1 text-xs text-destructive">
+        <CircleXIcon aria-hidden className="size-3 shrink-0" />
+        <span className="truncate">CI failed: {ci.names.join(", ")}</span>
+      </p>
+    );
+  }
+  return (
+    <p className="flex items-center gap-1 text-xs text-muted-foreground">
+      <CircleMinusIcon aria-hidden className="size-3 shrink-0" />
+      No CI ran on this repo
+    </p>
+  );
 }
 
 export function BoardCard({ card, now, movedAt }: { card: Card; now: number | null; movedAt: number | undefined }) {
@@ -69,6 +112,7 @@ export function BoardCard({ card, now, movedAt }: { card: Card; now: number | nu
       <p className="line-clamp-2 font-medium leading-snug text-pretty">{card.title}</p>
       <p className="truncate font-mono text-xs text-muted-foreground">{card.repo}</p>
       <Attention card={card} />
+      <Ci ci={card.ci} />
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         {card.live?.state === "running" ? <Spinner className="size-3 shrink-0" aria-label="Working" /> : null}
         <span className="shrink-0 font-mono">{card.key}</span>

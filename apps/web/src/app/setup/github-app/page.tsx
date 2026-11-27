@@ -1,5 +1,6 @@
 import { type GitHubAppInfo, gitHubAppCredentials, storedGitHubApp } from "@factory/db";
-import { appManifest, gitHubApp, type Installations, installUrl, MANIFEST_FORM_URL } from "@factory/github";
+import { PERMISSION_LABELS } from "@factory/core";
+import { type AppConfig, appManifest, gitHubApp, type Installations, installUrl, MANIFEST_FORM_URL, missingPermissions, REQUIRED_APP_CONFIG } from "@factory/github";
 import { randomBytes } from "node:crypto";
 import { authConfig } from "../../../auth";
 import { issueStateNonce, manifestState } from "../../../github-app";
@@ -42,7 +43,7 @@ function CreateApp({ state }: { state: string }) {
     <form method="post" action={`${MANIFEST_FORM_URL}?state=${encodeURIComponent(state)}`}>
       <p>
         The factory pushes branches and opens PRs as its own GitHub App. GitHub creates it under your account with read and write access to contents and
-        pull requests, and read access to checks. Nothing is installed until you pick repositories in the next step.
+        pull requests, and read access to checks, commit statuses and Actions. Nothing is installed until you pick repositories in the next step.
       </p>
       <input type="hidden" name="manifest" value={JSON.stringify(manifest)} />
       <button type="submit">Create GitHub App</button>
@@ -50,13 +51,15 @@ function CreateApp({ state }: { state: string }) {
   );
 }
 
-type InstallationCheck = { kind: "listed"; installations: Installations } | { kind: "unreachable"; error: string };
+type InstallationCheck = { kind: "listed"; app: AppConfig; installations: Installations } | { kind: "unreachable"; error: string };
 
 async function installationsOf(): Promise<InstallationCheck> {
   try {
     const credentials = await gitHubAppCredentials(db().db, sealingKey());
     if (!credentials) return { kind: "unreachable", error: "the App's credentials are missing" };
-    return { kind: "listed", installations: await gitHubApp(credentials).installations() };
+    const app = gitHubApp(credentials);
+    const [config, installations] = await Promise.all([app.config(), app.installations()]);
+    return { kind: "listed", app: config, installations };
   } catch (error) {
     return { kind: "unreachable", error: error instanceof Error ? error.message : String(error) };
   }
@@ -73,7 +76,46 @@ function StoredApp({ app, installations }: { app: GitHubAppInfo; installations: 
       {installations.kind === "listed" && installations.installations.length > 0 && (
         <p>Installed on {installations.installations.map((installation) => installation.account?.login ?? `installation ${installation.id}`).join(", ")}.</p>
       )}
+      {installations.kind === "listed" && <Checklist app={installations.app} installations={installations.installations} slug={app.slug} />}
       <a href={installUrl(app.slug)}>Install on repositories</a>
     </section>
+  );
+}
+
+const permissionName = (name: string) => `${PERMISSION_LABELS[name] ?? name} ${REQUIRED_APP_CONFIG.permissions[name as keyof typeof REQUIRED_APP_CONFIG.permissions]}`;
+
+/**
+ * Each permission REQUIRED_APP_CONFIG names, on the App and on every installation. GitHub adds a permission to the App
+ * at once, but an installation holds it only after its owner approves the change on GitHub.
+ */
+function Checklist({ app, installations, slug }: { app: AppConfig; installations: Installations; slug: string }) {
+  const onApp = missingPermissions(app.permissions);
+  const pending = installations.map((i) => ({ who: i.account?.login ?? `installation ${i.id}`, missing: missingPermissions(i.permissions) })).filter((i) => i.missing.length > 0);
+  const complete = onApp.length === 0 && pending.length === 0;
+  return (
+    <div data-checklist={complete ? "complete" : "missing"}>
+      <h2>Permissions</h2>
+      <ul>
+        {Object.keys(REQUIRED_APP_CONFIG.permissions).map((name) => {
+          const missing = onApp.includes(name as (typeof onApp)[number]) || pending.some((i) => i.missing.includes(name as (typeof onApp)[number]));
+          return (
+            <li key={name} data-permission={name} data-state={missing ? "missing" : "present"}>
+              {missing ? "Missing" : "Present"}: {permissionName(name)}
+            </li>
+          );
+        })}
+      </ul>
+      {onApp.length > 0 && (
+        <p>
+          The App lacks {onApp.map(permissionName).join(", ")}. Add {onApp.length === 1 ? "it" : "them"} under <a href={`https://github.com/settings/apps/${encodeURIComponent(slug)}/permissions`}>Permissions & events</a> on GitHub.
+        </p>
+      )}
+      {pending.map((i) => (
+        <p key={i.who}>
+          The installation on {i.who} has not approved {i.missing.map(permissionName).join(", ")}. Its owner approves the change from GitHub's installation settings.
+        </p>
+      ))}
+      {complete && <p>Every permission the factory needs is present on the App and on every installation.</p>}
+    </div>
   );
 }
