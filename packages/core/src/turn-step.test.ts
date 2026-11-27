@@ -21,6 +21,7 @@ function progress(over: Over = {}): TurnProgress {
       kind: "start",
       prompt: "p",
       model: null,
+      resume: null,
       life: { phase: "running", deadline },
       ingestedSeq: 7,
       finished: null,

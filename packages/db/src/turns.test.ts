@@ -19,6 +19,7 @@ import { VersionConflict } from "./store";
 import { jobStream, turnStream } from "./streams";
 import { appendTurnLines, turnHead } from "./turn-log";
 import { loadPrHandoff, recordPrResult } from "./pr";
+import { requestTurn } from "./requests";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
 const repo = RepoFullName.parse("acme/web");
@@ -375,6 +376,23 @@ describeDb("turn storage on Postgres", () => {
       expect(await revivePr(pg.db, tasks, c.turn)).toBe("waiting");
       expect(tasks.keys).toEqual([]);
       expect(await prFacts(c)).toEqual([]);
+    });
+
+    test("revivePr refuses an older turn once a later turn was requested, even one requested while it waited on the run", async () => {
+      const c = await endedTurn();
+      const h = await handoff(c);
+      await dispatchPr(c, 1);
+      await recordPrResult(pg.db, h, { kind: "failed", reason: "not_installed", detail: "install the App" }, "trn-pr-1");
+      const tasks = starter(async () => {
+        const p = await loadTurnProgress(pg.db, c.turn);
+        const at = { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } };
+        const later = { kind: "steer", cause: { kind: "follow_up", after: c.turn }, prompt: "go on", model: null, resume: "previous" } as const;
+        expect(await pg.db.transaction((tx) => requestTurn(tx, at, later))).toMatchObject({ kind: "requested", n: 2 });
+        return "succeeded";
+      });
+      expect(await revivePr(pg.db, tasks, c.turn)).toBe("superseded");
+      expect(tasks.keys).toEqual([]);
+      expect((await prFacts(c)).filter((f) => f.type === "pr.dispatched")).toHaveLength(1);
     });
 
     test("a Retry PR run that fails for the same reason records its own pr.failed, and a run that opens the PR moves the job to pr", async () => {

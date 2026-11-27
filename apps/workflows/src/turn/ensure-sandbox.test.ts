@@ -37,6 +37,7 @@ const progress = (key: string): TurnProgress => ({
     kind: "start",
     prompt: "x",
     model: null,
+    resume: null,
     life: { phase: "pending" },
     ingestedSeq: 0,
     finished: null,

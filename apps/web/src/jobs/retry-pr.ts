@@ -9,6 +9,8 @@ export interface RetryPrDeps {
 
 export type RetryPrResult = { kind: "retrying" } | { kind: "refused"; reason: string };
 
+const SUPERSEDED = "A later turn replaced this one, so its PR is no longer retried.";
+
 const refused = (reason: string): RetryPrResult => ({ kind: "refused", reason });
 
 export async function retryPr(deps: RetryPrDeps, turn: TurnId): Promise<RetryPrResult> {
@@ -17,8 +19,9 @@ export async function retryPr(deps: RetryPrDeps, turn: TurnId): Promise<RetryPrR
     throw error;
   });
   if (latest === null) return refused("This job has no such turn.");
-  if (!latest) return refused("A later turn replaced this one, so its PR is no longer retried.");
+  if (!latest) return refused(SUPERSEDED);
   const revived = await revivePr(deps.db, await deps.tasks(), turn);
+  if (revived === "superseded") return refused(SUPERSEDED);
   if (revived === "done") return refused("The PR is already open.");
   if (revived === "not_done") return refused("This turn did not finish, so it has no PR to retry.");
   if (revived === "waiting") return refused("The agent asked a question in this turn, so it opens no PR. Answer it instead.");
