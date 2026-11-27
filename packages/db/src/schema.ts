@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { BaseSnapshotBuildId, ChecksAtHead, LoopRounds, ProvisionHash, Readable, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
+import type { BaseSnapshotBuildId, ChecksAtHead, DecisionRow, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
 import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core";
@@ -52,6 +52,8 @@ export const jobs = pgTable("jobs", {
   prHeadOwned: boolean("pr_head_owned"),
   prMergeable: text("pr_mergeable").$type<"mergeable" | "conflicting" | "unknown">(),
   rounds: jsonb("rounds").$type<LoopRounds>().notNull().default(sql`'{"ciFix":0,"conflict":0,"review":0}'::jsonb`),
+  decision: jsonb("decision").$type<DecisionRow>(),
+  merging: text("merging"),
 });
 
 export const merges = pgTable(
@@ -64,6 +66,9 @@ export const merges = pgTable(
     via: text("via").$type<"human" | "factory">().notNull(),
     by: text("by"),
     at: timestamp("at", { withTimezone: true }).notNull(),
+    headSha: text("head_sha"),
+    method: text("method").$type<MergeMethod>(),
+    trigger: text("trigger").$type<MergeTrigger>(),
   },
   (t) => [primaryKey({ columns: [t.job, t.attempt] })],
 );

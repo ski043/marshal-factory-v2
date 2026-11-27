@@ -4,6 +4,9 @@ import {
   answerText,
   type ControlKind,
   controlOf,
+  type DecisionRow,
+  type EffectResult,
+  jobActions,
   factoryQuestionId,
   isAfter,
   JOB_START,
@@ -92,6 +95,7 @@ export interface JobView {
   received: Record<string, { turn: TurnId; seq: number }>;
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
+  merge: MergeView;
   items: TimelineItem[];
   hasOlder: boolean;
   cursor: string;
@@ -100,7 +104,17 @@ export interface JobView {
   unloadedUpdates: FeedEvent[];
 }
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export interface MergeView {
+  prState: "open" | "closed" | "merged" | null;
+  decision: DecisionRow | null;
+  merging: string | null;
+}
+
+const NO_MERGE: MergeView = { prState: null, decision: null, merging: null };
+
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+
+export const mergeOffer = (view: JobView) => jobActions({ stage: view.stage, stopRequested: stopOf(view) !== null, ...view.merge }).merge;
 
 export const TIMELINE_WINDOW = 200;
 export const MESSAGE_TEXT_MAX = 64_000;
@@ -294,10 +308,37 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return setControl(event.payload.control_id, (c) => (c.phase === "applied" ? c : { ...c, phase }));
     }
     case "pr.observed":
+      view.merge = { ...view.merge, prState: event.payload.observation.state };
       if (event.payload.observation.state !== "closed") return;
       return add({ key, at, kind: "notice", turn: null, level: "warn", text: `PR #${event.payload.observation.number} was closed on GitHub.` });
+    case "merge.decided": {
+      const { head_sha, outcome, blockers, reasons } = event.payload;
+      const merging = view.merge.merging?.includes(`:${head_sha}:`) ? view.merge.merging : null;
+      view.merge = { ...view.merge, decision: { headSha: head_sha, outcome, blockers, reasons }, merging };
+      return add({ key, at, kind: "notice", turn: null, level: outcome === "handover" ? "warn" : "info", text: decisionText(outcome, head_sha, blockers[0] ?? reasons[0]) });
+    }
+    case "merge.approved": {
+      const { head_sha, by, request_id } = event.payload;
+      view.merge = { ...view.merge, merging: `approval:${head_sha}:${request_id}` };
+      return add({ key, at, kind: "notice", turn: null, level: "info", text: `${by} pressed Merge at ${head_sha.slice(0, 7)}.` });
+    }
+    case "effect.started":
+      if (event.payload.args.op === "merge_pr") view.merge = { ...view.merge, merging: event.payload.effect_id };
+      return;
+    case "effect.finished": {
+      const { effect_id, result } = event.payload;
+      if (view.merge.merging === effect_id) view.merge = { ...view.merge, merging: null };
+      const text = effectText(result);
+      return text ? add({ key, at, kind: "notice", turn: null, level: result.kind === "blocked" || result.kind === "refused" ? "warn" : "info", text }) : undefined;
+    }
+    case "effect.failed": {
+      const { effect_id, error, next_at } = event.payload;
+      if (next_at === null && view.merge.merging === effect_id) view.merge = { ...view.merge, merging: null };
+      return add({ key, at, kind: "notice", turn: null, level: next_at ? "warn" : "error", text: next_at ? `A GitHub write failed and is retried: ${error}` : `A GitHub write gave up: ${error}` });
+    }
     case "merge.recorded": {
       const { number, via, by } = event.payload;
+      view.merge = { ...view.merge, prState: "merged", merging: null };
       return add({ key, at, kind: "notice", turn: null, level: "info", text: via === "human" ? `PR #${number} was merged on GitHub${by ? ` by ${by}` : ""}.` : `PR #${number} was merged.` });
     }
     case "sandbox.released":
@@ -377,6 +418,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return notice("info", resumed ? `Resumed session ${session_id}.` : later ? `New session ${session_id} (the old one could not be loaded).` : `New session ${session_id}.`);
     }
     case "attempt.started":
+      view.merge = NO_MERGE;
+      return;
     case "delivery.recorded":
     case "sandbox.reserved":
     case "sandbox.attached":
@@ -394,6 +437,35 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       const unhandled: never = event;
       throw new Error(`the timeline has no row for ${(unhandled as { type: string }).type}`);
     }
+  }
+}
+
+function decisionText(outcome: DecisionRow["outcome"], head: string, why: string | undefined): string {
+  const at = head.slice(0, 7);
+  switch (outcome) {
+    case "merge":
+      return `The factory decided to merge ${at}.`;
+    case "would_merge":
+      return `Would merge ${at}. Autonomy is trial, so the owner presses Merge.`;
+    case "pending":
+      return `Waiting at ${at}${why ? `: ${why}` : "."}`;
+    case "handover":
+      return `Handed over at ${at}${why ? `: ${why}` : "."}`;
+  }
+}
+
+function effectText(result: EffectResult): string | null {
+  switch (result.kind) {
+    case "merged":
+      return null;
+    case "head_moved":
+      return "The head moved before the merge, so nothing was merged.";
+    case "blocked":
+      return `GitHub refused the merge: ${result.message}`;
+    case "refused":
+      return `Not merged: ${result.reasons.join(" ")}`;
+    case "commented":
+      return result.action === "created" ? "Posted the status comment on the PR." : "Updated the status comment on the PR.";
   }
 }
 

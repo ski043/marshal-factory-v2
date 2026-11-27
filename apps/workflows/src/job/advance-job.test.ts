@@ -49,6 +49,8 @@ describeDb("advanceJob against Postgres", () => {
     const delivered: { turn: TurnId; message: ControlMessage }[] = [];
     const d: JobDeps = {
       db: pg.db,
+      runId: "trn-reactor",
+      autonomy: "auto",
       tasks,
       maxRunning: NO_LIMIT,
       spendCapUsd: 60,

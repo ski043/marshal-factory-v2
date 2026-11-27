@@ -1,9 +1,11 @@
 import { type CheckRunFact, clipText, type ReviewComment, type CommitStatuses, type PrSnapshot, type Readable, type ReadGrant, type RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
 import { z } from "zod";
-import { type AppCredentials, gitHubApp, GrantMissing } from "./app";
+import { type AppCredentials, type Grant, gitHubApp, GrantMissing } from "./app";
+import { upsertComment } from "./comments";
 import { type Fetch, GITHUB_API, GitHubError, gitHubCall, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
+import { type GrantCall, type MergeAnswer, type MergePin, mergePull } from "./merge";
 
-export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number | null; baseBranch: string };
+export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number | null; baseBranch: string; title: string };
 export type Review = PrSnapshot["reviews"][number];
 export interface Annotation {
   path: string;
@@ -31,7 +33,8 @@ export interface PrReader {
   annotations(repo: RepoFullName, checkRunId: number): Promise<Readable<Annotation[]>>;
   reviewComments(repo: RepoFullName, number: number, review: number): Promise<ReviewComment[]>;
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
-  /** Every HTTP request this reader made, its App's installation lookups and token mints included. */
+  merge(repo: RepoFullName, number: number, pin: MergePin): Promise<MergeAnswer>;
+  upsertComment(repo: RepoFullName, number: number, marker: string, body: string, botLogin: string): Promise<{ commentId: number; action: "created" | "edited" }>;
   reads(): { gets: number; posts: number; requests: number };
 }
 
@@ -44,6 +47,7 @@ const Pull = z.object({
   merged_by: z.object({ login: z.string() }).nullish(),
   mergeable: z.boolean().nullable(),
   user: z.object({ login: z.string() }),
+  title: z.string(),
   head: z.object({ sha: z.string() }),
   base: z.object({ ref: z.string() }),
   changed_files: z.number().int().nonnegative().nullish(),
@@ -98,7 +102,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     return id;
   };
   const tokens = new Map<string, Promise<string>>();
-  const token = (repo: RepoFullName, grant: ReadGrant) => {
+  const token = (repo: RepoFullName, grant: Grant) => {
     const key = `${repo}#${grant}`;
     let minted = tokens.get(key);
     if (!minted) {
@@ -116,10 +120,11 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     }
     return minted;
   };
-  const get = async <S extends z.ZodType>(repo: RepoFullName, grant: ReadGrant, path: string, schema: S) => {
+  const call: GrantCall = async (repo, grant, request, schema) => {
     const authorization = `token ${await token(repo, grant)}`;
-    return gitHubCall(counted, { method: "GET", path: `${repoPath(repo)}${path}`, authorization }, schema, retry);
+    return gitHubCall(counted, { ...request, path: `${repoPath(repo)}${request.path}`, authorization }, schema, retry);
   };
+  const get = <S extends z.ZodType>(repo: RepoFullName, grant: ReadGrant, path: string, schema: S) => call(repo, grant, { method: "GET", path }, schema);
   const readable = async <T>(read: () => Promise<T>): Promise<Readable<T>> => {
     try {
       return { kind: "read", value: await read() };
@@ -144,6 +149,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
         mergeable: pull.mergeable === null ? "unknown" : pull.mergeable ? "mergeable" : "conflicting",
         changedFiles: pull.changed_files ?? null,
         baseBranch: pull.base.ref,
+        title: pull.title,
       };
     },
     checks: (repo, sha) =>
@@ -214,6 +220,8 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
         if (!response.ok) throw new GitHubError(response.status, "GET", path, "");
         return (await response.text()).split("\n").slice(-lines).join("\n");
       }),
+    merge: (repo, number, pin) => mergePull(call, repo, number, pin),
+    upsertComment: (repo, number, marker, body, botLogin) => upsertComment(call, repo, number, marker, body, botLogin),
     reads: () => ({ ...counts }),
   };
 }

@@ -276,11 +276,12 @@ describe("the report socket and report-mcp", () => {
   }
 
   test("report-mcp lists both tools with flat object schemas and turns a call into 'Recorded as event N.'", async () => {
+    const assessment = { recommendation: "merge", interpretation: "Add hello.txt.", assumptions: [], confidence: { confident: true }, screenshots: [{ file: "a.png", caption: "the page" }] };
     const [init, list, call, invalid] = await mcp(turnPaths.socket, [
       { id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "1" } } },
       { method: "notifications/initialized" },
       { id: 2, method: "tools/list", params: {} },
-      { id: 3, method: "tools/call", params: { name: "request_pr", arguments: { title: "Add hello", body: "b" } } },
+      { id: 3, method: "tools/call", params: { name: "request_pr", arguments: { title: "Add hello", body: "b", assessment } } },
       { id: 4, method: "tools/call", params: { name: "report_stage", arguments: { stage: "nonsense", summary: "x" } } },
     ]);
     expect(init).toMatchObject({ id: 1, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } });
@@ -292,7 +293,10 @@ describe("the report socket and report-mcp", () => {
     const text = (r: Record<string, unknown> | undefined) => (r?.result as { content: { text: string }[] }).content[0]?.text;
     const seq = logLines(turnPaths).at(-1)?.seq;
     expect(text(call)).toBe(`Recorded as event ${seq}.`);
-    expect(logLines(turnPaths).at(-1)).toMatchObject({ event: { type: "pr.requested", payload: { title: "Add hello", body: "b" } } });
+    expect(logLines(turnPaths).at(-1), "the assessment is recorded normalized, without screenshots").toMatchObject({
+      event: { type: "pr.requested", payload: { title: "Add hello", body: "b", assessment: { recommendation: "merge", interpretation: "Add hello.txt.", assumptions: [], confidence: { confident: true } } } },
+    });
+    expect(tools.find((t) => t.name === "request_pr")?.inputSchema).toMatchObject({ required: ["title", "body", "assessment"] });
     expect(invalid?.result).toMatchObject({ isError: true });
     expect(text(invalid)).toMatch(/^Invalid arguments/);
   });

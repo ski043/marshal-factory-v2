@@ -25,6 +25,7 @@ export class GitHubError extends Error {
     readonly method: string,
     readonly path: string,
     detail: string,
+    readonly githubMessage: string | null = null,
   ) {
     super(`GitHub ${method} ${path} returned ${status}${detail ? `: ${detail}` : ""}`);
     this.name = "GitHubError";
@@ -37,7 +38,7 @@ export class UnexpectedBody extends Error {
 }
 
 export interface GitHubRequest {
-  method: "GET" | "POST" | "PATCH" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
   authorization?: string;
   body?: unknown;
@@ -93,7 +94,9 @@ export async function gitHubCall<S extends z.ZodType>(fetchFn: Fetch, request: G
     const text = await response.text();
     if (response.ok) return parsed(request, schema, text);
     const wait = rateLimitWaitMs(response, text, attempt, retry.now());
-    if (wait === null || attempt >= retry.attempts || wait > retry.maxWaitMs) throw new GitHubError(response.status, request.method, request.path, errorDetail(text));
+    if (wait === null || attempt >= retry.attempts || wait > retry.maxWaitMs) {
+      throw new GitHubError(response.status, request.method, request.path, errorDetail(text), ErrorBody.safeParse(safeJson(text)).data?.message ?? null);
+    }
     await retry.sleep(wait);
   }
 }

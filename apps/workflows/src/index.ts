@@ -39,9 +39,9 @@ task({ name: "openPr", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.ope
   withPrDeps(async (deps) => openPr(deps, OpenPrInput.parse(input), await beginTaskAttempt(deps.db, "openPr", ctx.metadata.taskRunId))),
 );
 
-task({ name: "advanceJob", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.advanceJob, retry: RETRY.advanceJob }, (_ctx, input: unknown) => {
+task({ name: "advanceJob", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.advanceJob, retry: RETRY.advanceJob }, (ctx, input: unknown) => {
   const parsed = AdvanceInput.parse(input);
-  return withJobDeps(parsed.ops?.crashAt ? jobCrashAt(parsed.ops.crashAt) : noJobCrash, (deps) => advanceJob(deps, parsed));
+  return withJobDeps(ctx.metadata.taskRunId ?? `local:${randomUUID()}`, parsed.ops?.crashAt ? jobCrashAt(parsed.ops.crashAt) : noJobCrash, (deps) => advanceJob(deps, parsed));
 });
 
 task({ name: "reconcile", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.reconcile, retry: RETRY.reconcile }, (_ctx, input: unknown) =>

@@ -31,10 +31,10 @@ export async function advanceJob(given: JobDeps, input: AdvanceInput): Promise<A
 }
 
 async function advance(deps: JobDeps, input: AdvanceInput): Promise<AdvanceResult> {
-  let reads: RunMemory = freshRunMemory();
+  let reads: RunMemory = freshRunMemory(deps.runId);
   let slept = 0;
   for (let n = 0; n < MAX_STEPS_PER_RUN; ) {
-    const progress = await loadJobProgress(deps.db, input.job, deps.maxRunning, input.ops?.spendCapUsd ?? deps.spendCapUsd);
+    const progress = await loadJobProgress(deps.db, input.job, deps.maxRunning, input.ops?.spendCapUsd ?? deps.spendCapUsd, deps.autonomy);
     const step = nextJobStep(progress, reads, deps.clock());
     const waited = step.kind === "wait" ? { on: step.on, ...(step.handover ? { handover: step.handover } : {}) } : {};
     deps.log("job step", { job: input.job, step: step.kind, ...waited, jobVersion: progress.job.version, wakeVersion: progress.wake.version });

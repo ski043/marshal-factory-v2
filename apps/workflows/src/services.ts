@@ -1,4 +1,4 @@
-import { JOB_LIMITS, jobSpendCapUsd, LLM_TOKEN_PATTERN, maxRunningJobs, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
+import { factoryAutonomy, JOB_LIMITS, jobSpendCapUsd, LLM_TOKEN_PATTERN, maxRunningJobs, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
 import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnToken, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { driverHost } from "@factory/driver/host";
@@ -143,7 +143,7 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
 }
 
 /** advanceJob follows a stopped turn itself (its runTurn run was cancelled), so it carries what runTurn's loop needs. */
-export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (deps: JobDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, ...TURN_ENV);
   const apiKey = env.RENDER_API_KEY as string;
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
@@ -152,6 +152,8 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
   try {
     return await run({
       db: database.db,
+      runId,
+      autonomy: factoryAutonomy(env),
       tasks,
       maxRunning: maxRunningJobs(env),
       spendCapUsd: jobSpendCapUsd(env, JOB_LIMITS.jobSpendUsd),

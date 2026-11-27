@@ -20,6 +20,8 @@ export const GRANTS = {
   prRead: { pull_requests: "read", contents: "read" },
   checksRead: { checks: "read", statuses: "read" },
   logs: { actions: "read" },
+  merge: { contents: "write" },
+  comment: { pull_requests: "write" },
 } as const satisfies Record<string, Permissions>;
 export type Grant = keyof typeof GRANTS;
 

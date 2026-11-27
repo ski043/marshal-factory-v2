@@ -1,6 +1,12 @@
 import {
   type Answer,
   AttemptNumber,
+  type Autonomy,
+  type EffectId,
+  type EffectView,
+  type MergeApproval,
+  type MergeAssessment,
+  type RecordedDecision,
   attemptBranch,
   clipText,
   type ControlId,
@@ -24,21 +30,29 @@ import {
 } from "@factory/core";
 import {
   answerRecorded,
+  clip,
   controlDelivered,
   controlReceived,
   controlRequested,
   controlSettled,
+  effectFailed,
+  effectFinished,
+  effectStarted,
   jobStageChanged,
+  mergeApproved,
+  mergeDecided,
   mergeRecorded,
   promptSent,
   prDispatched,
   prObserved,
   prOpened,
   prPushing,
+  prRequested,
   prRetryRequested,
   sandboxAttached,
   sandboxReleased,
   sandboxReserved,
+  TITLE_MAX,
   turnDispatched,
   turnEnded,
   turnRequested,
@@ -61,7 +75,7 @@ const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opene
 
 export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | ReactorFact;
 
-export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCapUsd: number = JOB_LIMITS.jobSpendUsd): Promise<JobProgress> {
+export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCapUsd: number = JOB_LIMITS.jobSpendUsd, autonomy: Autonomy = "auto"): Promise<JobProgress> {
   return db.transaction(
     async (tx) => {
       const [row] = await tx
@@ -80,6 +94,13 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
       const controls = new Map<ControlId, ControlState>();
       let observed: PrView["observed"] = null;
       let merge: JobProgress["merge"] = null;
+      let decision: RecordedDecision | null = null;
+      const approvals: MergeApproval[] = [];
+      const effects = new Map<EffectId, EffectView>();
+      const settleEffect = (id: EffectId, state: EffectView["state"]) => {
+        const view = effects.get(id);
+        if (view) effects.set(id, { ...view, state });
+      };
       const observedHeads: { sha: string; at: Date }[] = [];
       const changeControl = (id: ControlId, change: Partial<ControlState>) => {
         const control = controls.get(id);
@@ -107,11 +128,26 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
         } else if (fact.type === prObserved.type) {
           const { attempt: of, fingerprint, observation } = prObserved.payload.parse(fact.payload);
           if (of !== attempt) continue;
-          observed = { fingerprint, state: observation.state };
+          observed = { fingerprint, state: observation.state, author: observation.author };
           observedHeads.push({ sha: observation.headSha, at: fact.createdAt });
         } else if (fact.type === mergeRecorded.type) {
-          const { attempt: of, via } = mergeRecorded.payload.parse(fact.payload);
-          if (of === attempt) merge = { via };
+          const { attempt: of, via, sha } = mergeRecorded.payload.parse(fact.payload);
+          if (of === attempt) merge = { via, sha };
+        } else if (fact.type === mergeDecided.type) {
+          const { attempt: of, head_sha, outcome, blockers, reasons, waiting_on, fingerprint } = mergeDecided.payload.parse(fact.payload);
+          if (of === attempt) decision = { headSha: head_sha, outcome, blockers, reasons, waitingOn: waiting_on, fingerprint, seq: fact.streamVersion };
+        } else if (fact.type === mergeApproved.type) {
+          const { attempt: of, head_sha, by, request_id } = mergeApproved.payload.parse(fact.payload);
+          if (of === attempt) approvals.push({ requestId: request_id, headSha: head_sha, by });
+        } else if (fact.type === effectStarted.type) {
+          const { effect_id, args, attempt: n, run_id, lease_until } = effectStarted.payload.parse(fact.payload);
+          effects.set(effect_id, { effect: args, state: { state: "in_flight", attempt: n, runId: run_id, leaseUntil: new Date(lease_until) } });
+        } else if (fact.type === effectFinished.type) {
+          const { effect_id, attempt: n, result } = effectFinished.payload.parse(fact.payload);
+          settleEffect(effect_id, { state: "done", attempt: n, result });
+        } else if (fact.type === effectFailed.type) {
+          const { effect_id, attempt: n, error, next_at } = effectFailed.payload.parse(fact.payload);
+          settleEffect(effect_id, next_at ? { state: "retry", attempt: n, nextAt: new Date(next_at), error } : { state: "gave_up", attempt: n, error });
         }
       }
 
@@ -120,6 +156,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
       const turns = new Map<TurnId, TurnView>();
       let prNumber: number | null = null;
       const ownedHeads = new Set<string>();
+      const turnOfHead = new Map<string, TurnId>();
       const headSeenAt = new Map<string, Date>();
       const seeHead = (sha: string, at: Date) => {
         const first = headSeenAt.get(sha);
@@ -165,15 +202,17 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
             break;
           }
           case prPushing.type: {
-            const { head_sha } = prPushing.payload.parse(fact.payload);
+            const { head_sha, turn_id } = prPushing.payload.parse(fact.payload);
             ownedHeads.add(head_sha);
+            turnOfHead.set(head_sha, turn_id);
             seeHead(head_sha, fact.createdAt);
             break;
           }
           case prOpened.type: {
-            const { number, head_sha } = prOpened.payload.parse(fact.payload);
+            const { number, head_sha, turn_id } = prOpened.payload.parse(fact.payload);
             prNumber = number;
             ownedHeads.add(head_sha);
+            turnOfHead.set(head_sha, turn_id);
             seeHead(head_sha, fact.createdAt);
             break;
           }
@@ -184,6 +223,8 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
       const liveId = [...turns.values()].find((t) => t.state === "pending" || t.state === "running")?.id;
       const [head] = liveId ? await tx.select({ at: events.createdAt }).from(events).where(eq(events.stream, turnStream(liveId))).orderBy(desc(events.streamVersion)).limit(1) : [];
       const steering = await steeringOf(tx, [...turns.keys()]);
+      const assessed = await assessmentsOf(tx, [...new Set(turnOfHead.values())]);
+      const assessments = new Map([...turnOfHead].map(([head, turn]) => [head, assessed.get(turn) ?? null]));
       const views = [...turns.values()].map((t) => ({
         ...t,
         lastFactAt: t.id === liveId && head && head.at > t.lastFactAt ? head.at : t.lastFactAt,
@@ -202,12 +243,36 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
         intents: { prRetries, answers, controls: all.filter((c) => c.kind !== "stop"), stop: all.find((c) => c.kind === "stop") ?? null },
         capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
         spend: { usd: Number(spent?.usd ?? 0), capUsd: spendCapUsd },
-        pr: prNumber === null ? null : { number: prNumber, ownedHeads, headSeenAt, observed },
+        pr: prNumber === null ? null : { number: prNumber, ownedHeads, headSeenAt, observed, assessments },
         merge,
+        policy: { autonomy },
+        decision,
+        approvals,
+        effects,
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
+}
+
+async function assessmentsOf(tx: Queryable, ids: readonly TurnId[]): Promise<Map<TurnId, MergeAssessment>> {
+  const assessed = new Map<TurnId, MergeAssessment>();
+  if (ids.length === 0) return assessed;
+  const rows = await tx
+    .select({ stream: events.stream, payload: events.payload })
+    .from(events)
+    .where(and(inArray(events.stream, ids.map(turnStream)), eq(events.type, prRequested.type)))
+    .orderBy(asc(events.seq));
+  for (const row of rows) {
+    const { assessment } = prRequested.payload.parse(row.payload);
+    const turn = row.stream.slice("turn:".length) as TurnId;
+    if (assessment) {
+      const { notes, confidence, ...rest } = assessment;
+      assessed.set(turn, { ...rest, confidence: confidence.reason ? { confident: confidence.confident, reason: confidence.reason } : { confident: confidence.confident }, ...(notes ? { notes } : {}) });
+    }
+    else assessed.delete(turn);
+  }
+  return assessed;
 }
 
 type Steering = Pick<TurnView, "controls" | "lastSteerPromptSeq">;
@@ -229,14 +294,16 @@ async function steeringOf(tx: Queryable, ids: readonly TurnId[]): Promise<Map<Tu
   return steering;
 }
 
+/** One merge per attempt, whoever made it: the factory's merge effect and the human-merge observer share this key. */
+export const mergeRecordedKey = (p: Pick<JobProgress, "job" | "attempt">) => `merge-recorded:${p.job.id}#${p.attempt.n}`;
+
 /** merge.recorded keeps `by` to the event catalog's name length. */
 const MERGED_BY_MAX = 100;
 
 function jobFactEvent(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" }>): NewEvent {
-  const job = p.job.id;
   if (fact.kind === "human_merge") {
     const { number, mergedSha, mergedBy } = fact.observation;
-    return { type: mergeRecorded, source: "workflows", payload: { attempt: p.attempt.n, number, sha: mergedSha, via: "human", by: mergedBy && (clipText(mergedBy, MERGED_BY_MAX) || null) }, idempotencyKey: `merge-recorded:${job}#${p.attempt.n}` };
+    return { type: mergeRecorded, source: "workflows", payload: { attempt: p.attempt.n, number, sha: mergedSha, via: "human", by: mergedBy && (clipText(mergedBy, MERGED_BY_MAX) || null) }, idempotencyKey: mergeRecordedKey(p) };
   }
   return jobFact(p, fact);
 }
@@ -250,6 +317,15 @@ function jobFact(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" | 
       return { type: controlDelivered, source: "workflows", payload: { control_id: fact.control, turn_id: fact.turn }, idempotencyKey: `control-delivered:${job}:${fact.control}:${fact.turn}` };
     case "control_settled":
       return { type: controlSettled, source: "workflows", payload: { control_id: fact.control, result: fact.result }, idempotencyKey: `control-settled:${job}:${fact.control}` };
+    case "merge_decided": {
+      const { verdict } = fact;
+      return {
+        type: mergeDecided,
+        source: "workflows",
+        payload: { attempt: p.attempt.n, head_sha: fact.headSha, outcome: verdict.outcome, blockers: verdict.blockers.slice(0, 20).map((b) => clip(b, TITLE_MAX)), reasons: verdict.reasons.slice(0, 20).map((r) => clip(r, TITLE_MAX)), waiting_on: verdict.waitingOn, autonomy: p.policy.autonomy, fingerprint: fact.fingerprint },
+        idempotencyKey: `merge-decided:${job}#${p.attempt.n}:${p.job.version}:${fact.fingerprint}`,
+      };
+    }
     case "pr_observed": {
       const { at: _, ...observation } = fact.observation;
       return {

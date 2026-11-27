@@ -155,6 +155,13 @@
       "when": 1795763346921,
       "tag": "0021_jobs_pr_mergeable",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1795765531714,
+      "tag": "0022_merges_factory",
+      "breakpoints": true
     }
   ]
 }

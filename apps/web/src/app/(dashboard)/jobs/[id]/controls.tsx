@@ -2,7 +2,7 @@
 
 import { ANSWER_TEXT_MAX, answerText, MESSAGE_TEXT_MAX } from "@factory/core";
 import { PR_FAILURE_HINTS } from "@factory/events";
-import { CircleDotIcon, MessageCircleQuestionIcon, RotateCcwIcon, SendIcon, SquareIcon } from "lucide-react";
+import { CircleDotIcon, GitMergeIcon, MessageCircleQuestionIcon, RotateCcwIcon, SendIcon, SquareIcon } from "lucide-react";
 import { useActionState, useState } from "react";
 import {
   AlertDialog,
@@ -17,8 +17,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { type AnswerState, answerQuestion, type ControlFormState, controlJob, retryPr } from "../../../../jobs/actions";
-import { canInterrupt, type GivenAnswer, isStopping, type JobView, latestTurn, type MessageRoute, messageRoute, type OpenQuestion, retriablePrTurn, stopOf } from "../../../../live/timeline";
+import { type AnswerState, answerQuestion, approveMerge, type ControlFormState, controlJob, type MergeFormState, retryPr } from "../../../../jobs/actions";
+import { canInterrupt, type GivenAnswer, isStopping, type JobView, latestTurn, mergeOffer, type MessageRoute, messageRoute, type OpenQuestion, retriablePrTurn, stopOf } from "../../../../live/timeline";
 
 function RetryPr({ turn }: { turn: string }) {
   const [state, action, pending] = useActionState(retryPr, { error: null });
@@ -246,5 +246,65 @@ export function JobControls({ job, view }: { job: string; view: JobView }) {
         {stoppable ? <StopButton job={job} /> : null}
       </div>
     </section>
+  );
+}
+
+function MergeButton({ job, headSha }: { job: string; headSha: string }) {
+  const [requestId] = useState(() => crypto.randomUUID());
+  const [state, action, pending] = useActionState<MergeFormState, FormData>(approveMerge, { kind: "idle" });
+  return (
+    <form action={action} className="flex flex-col items-end gap-1">
+      <input type="hidden" name="job" value={job} />
+      <input type="hidden" name="headSha" value={headSha} />
+      <input type="hidden" name="requestId" value={requestId} />
+      <Button type="submit" size="sm" disabled={pending || state.kind === "recorded"} className="press">
+        {pending || state.kind === "recorded" ? <Spinner data-icon="inline-start" /> : <GitMergeIcon data-icon="inline-start" />}
+        Merge
+      </Button>
+      {state.kind === "error" ? (
+        <p className="text-xs text-destructive" aria-live="polite">
+          {state.message}
+        </p>
+      ) : null}
+    </form>
+  );
+}
+
+const OUTCOME_TITLE = { merge: "Merging", would_merge: "Would merge", pending: "Waiting", handover: "Handed over" } as const;
+
+export function MergePanel({ job, view }: { job: string; view: JobView }) {
+  const { decision, merging, prState } = view.merge;
+  if (view.stage !== "pr" || prState !== "open" || !decision) return null;
+  const offer = mergeOffer(view);
+  const handover = decision.outcome === "handover";
+  return (
+    <section aria-label="Merge" className={`flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-sm ${handover ? "border-warning/40 bg-warning/5" : ""}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <p className="font-medium">
+            {merging ? "Merging" : OUTCOME_TITLE[decision.outcome]} <span className="font-mono text-xs font-normal text-muted-foreground">{decision.headSha.slice(0, 7)}</span>
+          </p>
+          {decision.outcome === "would_merge" && !merging ? <p className="text-pretty text-muted-foreground">Nothing blocks this merge. Autonomy is trial, so the factory waits for you.</p> : null}
+        </div>
+        {offer ? <MergeButton key={`${offer.headSha}:${merging ?? ""}`} job={job} headSha={offer.headSha} /> : null}
+      </div>
+      {decision.blockers.length > 0 ? <ReasonList title="Blocks any merge" items={decision.blockers} tone="text-destructive" /> : null}
+      {decision.reasons.length > 0 ? <ReasonList title={offer ? "Your Merge overrules" : "The factory does not merge on its own"} items={decision.reasons} tone="text-warning" /> : null}
+    </section>
+  );
+}
+
+function ReasonList({ title, items, tone }: { title: string; items: string[]; tone: string }) {
+  return (
+    <div className="flex flex-col gap-0.5">
+      <p className="text-xs font-medium text-muted-foreground">{title}</p>
+      <ul className={`flex flex-col gap-0.5 text-xs ${tone}`}>
+        {items.map((item) => (
+          <li key={item} className="break-words text-pretty">
+            {item}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }

@@ -1,11 +1,16 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { agentQuestionId, canTurnTransition, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, canTurnTransition, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
   attemptStarted,
   controlRequested,
+  effectFailed,
+  effectFinished,
+  effectStarted,
   jobClaimed,
   jobStageChanged,
+  mergeApproved,
+  mergeDecided,
   mergeRecorded,
   prFailed,
   prFailureQuestion,
@@ -71,7 +76,7 @@ const jobsProjection: Projection = {
       case attemptStarted.type: {
         const key = parseStream(event.stream);
         if (key.kind !== "attempt") throw new ProjectionError(`${event.type} belongs on an attempt stream, not ${event.stream}`);
-        await updated(tx.update(jobs).set({ attempt: key.attempt, rounds: NO_ROUNDS }).where(eq(jobs.id, key.job)).returning({ id: jobs.id }));
+        await updated(tx.update(jobs).set({ attempt: key.attempt, rounds: NO_ROUNDS, decision: null, merging: null }).where(eq(jobs.id, key.job)).returning({ id: jobs.id }));
         return;
       }
       case turnRequested.type: {
@@ -99,8 +104,33 @@ const jobsProjection: Projection = {
         return;
       }
       case mergeRecorded.type:
-        await updated(tx.update(jobs).set({ prState: "merged" }).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
+        await updated(tx.update(jobs).set({ prState: "merged", merging: null }).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
         return;
+      case mergeDecided.type: {
+        const { attempt, head_sha, outcome, blockers, reasons } = mergeDecided.payload.parse(event.payload);
+        const job = JobId.parse(event.job);
+        const ofThisHead = sql`case when ${jobs.merging} like ${`merge:${job}:${head_sha}:%`} then ${jobs.merging} end`;
+        await tx.update(jobs).set({ decision: { headSha: head_sha, outcome, blockers, reasons }, merging: ofThisHead }).where(and(eq(jobs.id, job), eq(jobs.attempt, attempt)));
+        return;
+      }
+      case mergeApproved.type: {
+        const { attempt, head_sha, request_id } = mergeApproved.payload.parse(event.payload);
+        const job = JobId.parse(event.job);
+        await tx.update(jobs).set({ merging: mergeEffectId(job, head_sha, { approval: request_id }) }).where(and(eq(jobs.id, job), eq(jobs.attempt, attempt)));
+        return;
+      }
+      case effectStarted.type: {
+        const { effect_id, args } = effectStarted.payload.parse(event.payload);
+        if (args.op === "merge_pr") await tx.update(jobs).set({ merging: effect_id }).where(eq(jobs.id, JobId.parse(event.job)));
+        return;
+      }
+      case effectFinished.type:
+      case effectFailed.type: {
+        const ended = event.type === effectFinished.type ? effectFinished.payload.parse(event.payload) : effectFailed.payload.parse(event.payload);
+        if ("next_at" in ended && ended.next_at !== null) return;
+        await tx.update(jobs).set({ merging: null }).where(and(eq(jobs.id, JobId.parse(event.job)), eq(jobs.merging, ended.effect_id)));
+        return;
+      }
       case prFailed.type: {
         const { turn_id, reason, detail } = prFailed.payload.parse(event.payload);
         const text = prFailureQuestion(reason, detail);
@@ -216,8 +246,8 @@ const mergesProjection: Projection = {
   table: "merges",
   async apply(tx, event) {
     if (event.type !== mergeRecorded.type) return;
-    const { attempt, number, sha, via, by } = mergeRecorded.payload.parse(event.payload);
-    await tx.insert(merges).values({ job: JobId.parse(event.job), attempt, number, sha, via, by, at: event.createdAt });
+    const { attempt, number, sha, via, by, head_sha, method, trigger } = mergeRecorded.payload.parse(event.payload);
+    await tx.insert(merges).values({ job: JobId.parse(event.job), attempt, number, sha, via, by, at: event.createdAt, headSha: head_sha ?? null, method: method ?? null, trigger: trigger ?? null });
   },
 };
 

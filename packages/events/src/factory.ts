@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { ANSWER_TEXT_MAX, AttemptNumber, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { ANSWER_TEXT_MAX, AttemptNumber, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -231,10 +231,68 @@ export const prObserved = defineEvent(
   z.strictObject({ attempt: AttemptNumber, fingerprint: z.string().regex(/^[0-9a-f]{16}$/), head_owned: z.boolean(), observation: PrSnapshot }),
 );
 
-/** The attempt's PR was merged. `via: "human"` is a merge on GitHub the reactor observed (§5.6). Key `merge-recorded:<job>#<attempt>`. */
+/**
+ * The attempt's PR was merged. `via: "human"` is a merge on GitHub the reactor observed (§5.6); `via: "factory"` is the merge_pr
+ * effect's, with the head it pinned, its method and its trigger. Key `merge-recorded:<job>#<attempt>`, so an attempt records one
+ * merge whoever made it. `sha` is the merge commit on main.
+ */
 export const mergeRecorded = defineEvent(
   "job",
   "merge.recorded",
   1,
-  z.strictObject({ attempt: AttemptNumber, number: z.number().int().positive(), sha: sha.nullable(), via: z.enum(["human", "factory"]), by: name.nullable() }),
+  z.strictObject({
+    attempt: AttemptNumber,
+    number: z.number().int().positive(),
+    sha: sha.nullable(),
+    via: z.enum(["human", "factory"]),
+    by: name.nullable(),
+    head_sha: sha.optional(),
+    method: z.enum(MERGE_METHODS).optional(),
+    trigger: z.enum(MERGE_TRIGGERS).optional(),
+  }),
+);
+
+const reasonList = z.array(z.string().max(TITLE_MAX)).max(20);
+
+/**
+ * The merge decision at a head (contract §6.5). `blockers` are fact blockers: the owner's Merge is offered only when it is
+ * empty. `reasons` are policy reasons the owner overrules. Key `merge-decided:<job>#<attempt>:<job stream version>:<fingerprint>`,
+ * recorded only when the fingerprint differs from the attempt's last decision, so A, B, A records A twice.
+ */
+export const mergeDecided = defineEvent(
+  "job",
+  "merge.decided",
+  1,
+  z.strictObject({
+    attempt: AttemptNumber,
+    head_sha: sha,
+    outcome: z.enum(DECISION_OUTCOMES),
+    blockers: reasonList,
+    reasons: reasonList,
+    waiting_on: z.array(name).max(10),
+    autonomy: z.enum(AUTONOMY_LEVELS),
+    fingerprint: z.string().regex(/^[0-9a-f]{16}$/),
+  }),
+);
+
+/** The owner's Merge press for a head. Key `approve:<job>:<request_id>`; recordIntent admits it only when jobActions offers Merge. */
+export const mergeApproved = defineEvent("job", "merge.approved", 1, z.strictObject({ attempt: AttemptNumber, head_sha: sha, by: name, request_id: z.uuid() }));
+
+/** Written before the outside call, fenced by the job version: one performer per attempt. Key `effect:<id>#<attempt>`. */
+export const effectStarted = defineEvent(
+  "job",
+  "effect.started",
+  1,
+  z.strictObject({ effect_id: EffectId, args: Effect, attempt: z.number().int().positive(), run_id: id, lease_until: z.iso.datetime({ offset: true }) }),
+);
+
+/** Once per effect, with its domain facts in the same transaction. Key `effect-finished:<id>`. */
+export const effectFinished = defineEvent("job", "effect.finished", 1, z.strictObject({ effect_id: EffectId, attempt: z.number().int().positive(), result: EffectResult }));
+
+/** A transient failure; `next_at: null` means the effect gave up. Key `effect-failed:<id>#<attempt>`. */
+export const effectFailed = defineEvent(
+  "job",
+  "effect.failed",
+  1,
+  z.strictObject({ effect_id: EffectId, attempt: z.number().int().positive(), error: z.string().max(TITLE_MAX), next_at: z.iso.datetime({ offset: true }).nullable() }),
 );

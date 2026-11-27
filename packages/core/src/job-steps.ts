@@ -1,6 +1,9 @@
+import type { MergeAssessment } from "./assessment";
 import type { ControlId, ControlKind } from "./controls";
+import { commentEffectId, type Effect, EffectId, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt } from "./effects";
 import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
-import { type FailedCheck, fingerprintOf, type PrObservation, type PrSnapshot } from "./pr-view";
+import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeVerdict, refusedReason } from "./merge-decision";
+import { type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
 import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
 import { type CiEvidence, composeTurnPrompt, EVIDENCE_MAX, type ReviewEvidence, reviewEvidenceOf } from "./prompts";
@@ -33,6 +36,8 @@ export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } 
  * lookup, the pull, check runs, statuses, reviews, one page of files and the rules. A pull re-read costs one.
  */
 export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * EVIDENCE_MAX.checks, reviewEvidence: 1 } as const;
+
+export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, pr_comment: 1 };
 
 export interface TurnView {
   id: TurnId;
@@ -74,7 +79,21 @@ export interface PrView {
   number: number;
   ownedHeads: ReadonlySet<string>;
   headSeenAt: ReadonlyMap<string, Date>;
-  observed: { fingerprint: string; state: PrSnapshot["state"] } | null;
+  observed: { fingerprint: string; state: PrSnapshot["state"]; author: string } | null;
+  assessments: ReadonlyMap<string, MergeAssessment | null>;
+}
+
+export interface RecordedDecision extends MergeVerdict {
+  headSha: string;
+  fingerprint: string;
+  /** The merge.decided's job stream version, so a decision that returns to an earlier outcome is commented again. */
+  seq: number;
+}
+
+export interface MergeApproval {
+  requestId: string;
+  headSha: string;
+  by: string;
 }
 
 export interface JobProgress {
@@ -93,7 +112,11 @@ export interface JobProgress {
   capacity: { ahead: number; max: number };
   spend: { usd: number; capUsd: number };
   pr: PrView | null;
-  merge: { via: "human" | "factory" } | null;
+  merge: { via: "human" | "factory"; sha: string | null } | null;
+  policy: { autonomy: Autonomy };
+  decision: RecordedDecision | null;
+  approvals: readonly MergeApproval[];
+  effects: ReadonlyMap<EffectId, EffectView>;
 }
 
 export interface RunMemory {
@@ -108,11 +131,14 @@ export interface RunMemory {
   unknownRereads: number;
   /** A PR read that failed this run, and when to try again: a minute for a transient failure, the quiet poll otherwise. */
   prUnreadable: { reason: string; retryMs: number } | null;
+  /** When this run's last full read of the PR was taken; null before one. */
+  prReadAt: Date | null;
   githubGets: number;
   evidence: EvidenceRead | null;
+  runId: string;
 }
 
-export const freshRunMemory = (): RunMemory => ({
+export const freshRunMemory = (runId = "local"): RunMemory => ({
   triedRetries: new Set(),
   checkedPrDispatch: new Set(),
   runs: new Map(),
@@ -121,8 +147,10 @@ export const freshRunMemory = (): RunMemory => ({
   pr: null,
   unknownRereads: 0,
   prUnreadable: null,
+  prReadAt: null,
   githubGets: 0,
   evidence: null,
+  runId,
 });
 
 export type EvidenceNeed =
@@ -133,7 +161,7 @@ export type Evidence = { kind: "ci"; ci: CiEvidence } | { kind: "review"; review
 
 export type EvidenceRead = { key: string; read: Evidence } | { key: string; failed: "refused" | "outage"; reason: string };
 
-export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr";
+export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr" | "effect";
 
 export interface TurnMove {
   stage: Stage;
@@ -157,6 +185,8 @@ export type JobStep =
   | { kind: "observe_pr"; number: number; only: "mergeability" | null }
   | { kind: "collect_evidence"; need: EvidenceNeed }
   | { kind: "request_stop"; reason: "pr_closed" }
+  | { kind: "cancel_effect"; effect: Effect; attempt: number; reason: string }
+  | { kind: "perform_effect"; effect: Effect; attempt: number; fresh: boolean; gate: (MergeInput & { observed: PrObservation }) | null }
   | { kind: "record"; fact: ReactorFact }
   | { kind: "wait"; until: Date | null; on: WaitReason; handover?: string };
 
@@ -164,7 +194,8 @@ export type ReactorFact =
   | { kind: "control_settled"; control: ControlId; result: ControlSettle }
   | { kind: "job_settled"; cause: "stop" | "closed" }
   | { kind: "pr_observed"; observation: PrObservation; fingerprint: string; headOwned: boolean }
-  | { kind: "human_merge"; observation: PrObservation };
+  | { kind: "human_merge"; observation: PrObservation }
+  | { kind: "merge_decided"; headSha: string; verdict: MergeVerdict; fingerprint: string };
 
 type Wait = Extract<JobStep, { kind: "wait" }>;
 
@@ -337,8 +368,9 @@ export const snapshotOf = ({ at: _, ...snapshot }: PrObservation): PrSnapshot =>
 
 const canReread = (reads: RunMemory) => reads.unknownRereads < MERGEABILITY_POLL.rereads && reads.githubGets < GITHUB_READS.perRun;
 
+/** A hint after the run's full read makes it stale; a mergeability re-read refreshes only the pull, so it never counts as newer. */
 const currentRead = (p: JobProgress, reads: RunMemory): PrObservation | null =>
-  reads.pr && !(p.wake.hintedAt && reads.pr.at < p.wake.hintedAt) ? reads.pr : null;
+  reads.pr && !(p.wake.hintedAt && (reads.prReadAt ?? reads.pr.at) < p.wake.hintedAt) ? reads.pr : null;
 
 const mergeabilityDue = (p: JobProgress, pr: PrObservation, reads: RunMemory, now: Date) =>
   p.job.stage === "pr" && pr.state === "open" && pr.mergeable === "unknown" && canReread(reads) && now.getTime() >= pr.at.getTime() + MERGEABILITY_POLL.everyMs;
@@ -358,7 +390,7 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
   if (mergeabilityDue(p, read, reads, now)) return { kind: "observe_pr", number: pr.number, only: "mergeability" };
   const fingerprint = fingerprintOf(snapshotOf(read));
   if (fingerprint !== pr.observed?.fingerprint) return { kind: "record", fact: { kind: "pr_observed", observation: read, fingerprint, headOwned: pr.ownedHeads.has(read.headSha) } };
-  if (read.state === "merged") return p.merge ? null : { kind: "record", fact: { kind: "human_merge", observation: read } };
+  if (read.state === "merged") return p.merge || openMergeEffect(p) ? null : { kind: "record", fact: { kind: "human_merge", observation: read } };
   if (read.state === "closed") return p.job.stage === "failed" || p.intents.stop ? null : { kind: "request_stop", reason: "pr_closed" };
   return p.job.stage === "pr" ? null : poll(JOB_LIMITS.quietPrPollMs);
 }
@@ -366,15 +398,117 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
 export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const read = currentRead(p, reads);
   if (p.job.stage !== "pr" || !p.pr || !read || read.state !== "open" || p.live || p.intents.stop) return null;
-  if (read.checks.kind === "missing_permission" || !p.pr.ownedHeads.has(read.headSha)) return wait(later(now, JOB_LIMITS.quietPrPollMs), "owner");
-  const loop = decideConflict(p, read, now) ?? decideCiFix(p, read, reads, now) ?? decideReview(p, read, reads, now);
-  if (loop) return loop;
-  if (read.mergeable === "unknown") {
-    return canReread(reads) ? wait(new Date(read.at.getTime() + MERGEABILITY_POLL.everyMs), "mergeability") : wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
+  if (p.pr.ownedHeads.has(read.headSha) && read.checks.kind === "read") {
+    const loop = decideConflict(p, read, now) ?? decideCiFix(p, read, reads, now) ?? decideReview(p, read, reads, now);
+    if (loop) return loop;
   }
+  if (read.mergeable === "unknown" && canReread(reads)) return wait(new Date(read.at.getTime() + MERGEABILITY_POLL.everyMs), "mergeability");
+  const verdict = decideMerge(mergeInputOf(p, read, now));
+  const fingerprint = hashOf({ headSha: read.headSha, ...verdict });
+  if (p.decision?.fingerprint !== fingerprint) return { kind: "record", fact: { kind: "merge_decided", headSha: read.headSha, verdict, fingerprint } };
+  if (read.mergeable === "unknown") return wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
   const seenAt = p.pr.headSeenAt.get(read.headSha) ?? read.at;
-  const busy = read.checks.value.kind === "pending" || now.getTime() - seenAt.getTime() < JOB_LIMITS.freshHeadMs;
-  return busy ? wait(later(now, JOB_LIMITS.busyPrPollMs), "ci") : wait(later(now, JOB_LIMITS.quietPrPollMs), "owner");
+  if (p.pr.ownedHeads.has(read.headSha) && read.checks.kind === "read" && read.checks.value.kind === "pending") return wait(later(now, JOB_LIMITS.busyPrPollMs), "ci");
+  const quiet = wait(later(now, now.getTime() - seenAt.getTime() < JOB_LIMITS.freshHeadMs ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs), "owner");
+  const why = verdict.outcome === "handover" ? (verdict.blockers[0] ?? verdict.reasons[0]) : undefined;
+  return why ? { ...quiet, handover: why } : quiet;
+}
+
+export function mergeInputOf(p: JobProgress, read: PrObservation, now: Date): MergeInput {
+  const seenAt = p.pr?.headSeenAt.get(read.headSha) ?? read.at;
+  return {
+    pr: read,
+    headOwned: p.pr?.ownedHeads.has(read.headSha) ?? false,
+    assessment: p.pr?.assessments.get(read.headSha) ?? null,
+    limits: loopReasons(p, read),
+    refused: refusedAt(p, read.headSha),
+    autonomy: p.policy.autonomy,
+    waitedMs: now.getTime() - seenAt.getTime(),
+  };
+}
+
+function refusedAt(p: JobProgress, head: string): string | null {
+  let why: string | null = null;
+  for (const v of p.effects.values()) {
+    if (v.effect.op !== "merge_pr" || v.effect.headSha !== head || v.state.state !== "done") continue;
+    const result = v.state.result;
+    if (result.kind === "blocked") why = refusedReason(result.message);
+    else if (result.kind === "refused") why = refusedReason(result.reasons.join(" "));
+  }
+  return why;
+}
+
+export const STOPPED_MERGE = "The job was stopped, so the factory did not merge.";
+
+const openMergeEffect = (p: JobProgress) => [...p.effects.values()].find((v) => v.effect.op === "merge_pr" && isOpenEffect(v)) ?? null;
+
+export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const waits: Wait[] = [];
+  const read = currentRead(p, reads);
+  const affordable = (op: Effect["op"]) => reads.githubGets + EFFECT_GETS[op] <= GITHUB_READS.perRun;
+  const perform = (effect: Effect, attempt: number, fresh: boolean): JobStep | null => {
+    if (!affordable(effect.op)) {
+      waits.push(wait(later(now, JOB_LIMITS.busyPrPollMs), "effect"));
+      return null;
+    }
+    if (effect.op !== "merge_pr") return { kind: "perform_effect", effect, attempt, fresh, gate: null };
+    if (!read || read.number !== effect.number) return null;
+    return { kind: "perform_effect", effect, attempt, fresh, gate: { ...mergeInputOf(p, read, now), observed: read } };
+  };
+  const open = [...p.effects.values()].filter((v) => isOpenEffect(v) && !(v.effect.op === "merge_pr" && p.merge));
+  for (const v of open.sort((a, b) => Number(b.effect.op === "merge_pr") - Number(a.effect.op === "merge_pr"))) {
+    const next = nextEffectAttempt(v.state, reads.runId, now);
+    // No new merge attempt after a stop (contract §3.4); a replay of this run's own attempt still completes.
+    const halted = v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
+    if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) {
+      // An attempt may have reached GitHub before the stop: only a current read says whether it landed, so without one it waits.
+      if (!read || read.number !== v.effect.number) continue;
+      const landed = v.effect.op === "merge_pr" && read.state === "merged" && mergedByFactory(read, v.effect);
+      if (!landed) return { kind: "cancel_effect", effect: v.effect, attempt: v.state.attempt, reason: STOPPED_MERGE };
+      const step = perform(v.effect, next.kind === "perform" ? next.attempt : v.state.attempt + 1, next.kind === "perform" ? next.fresh : true);
+      if (step) return step;
+      continue;
+    }
+    if (next.kind === "wait") waits.push(wait(next.until, "effect"));
+    if (next.kind !== "perform") continue;
+    const step = perform(v.effect, next.attempt, next.fresh);
+    if (step) return step;
+  }
+  const merge = wantedMerge(p, read);
+  if (merge && !openMergeEffect(p)) {
+    const step = perform(merge, 1, true);
+    if (step) return step;
+  }
+  const comment = wantedComment(p);
+  if (comment && !p.effects.has(comment.id)) {
+    const step = perform(comment, 1, true);
+    if (step) return step;
+  }
+  return waits.reduce<Wait | null>((min, w) => (!min || (w.until && min.until && w.until < min.until) ? w : min), null);
+}
+
+function wantedMerge(p: JobProgress, read: PrObservation | null): Effect | null {
+  if (p.merge || p.job.stage !== "pr" || p.intents.stop || !p.pr || !read || read.state !== "open" || read.number !== p.pr.number) return null;
+  // GitHub computes mergeability in seconds: the press waits for it instead of being spent on a refusal.
+  if (read.mergeable === "unknown") return null;
+  const head = read.headSha;
+  const base = { op: "merge_pr", number: read.number, headSha: head, method: MERGE_METHOD } as const;
+  const approval = p.approvals.find((a) => a.headSha === head && !p.effects.has(mergeEffectId(p.job.id, head, { approval: a.requestId })));
+  if (approval) return { ...base, id: mergeEffectId(p.job.id, head, { approval: approval.requestId }), via: "owner", approval: approval.requestId };
+  const auto = mergeEffectId(p.job.id, head, "auto");
+  if (p.decision?.headSha === head && p.decision.outcome === "merge" && !p.effects.has(auto)) return { ...base, id: auto, via: "auto", approval: null };
+  return null;
+}
+
+export function wantedComment(p: JobProgress): Extract<Effect, { op: "pr_comment" }> | null {
+  if (!p.pr) return null;
+  const number = p.pr.number;
+  if (p.merge?.via === "factory" && p.merge.sha) return { op: "pr_comment", id: commentEffectId(p.job.id, number, `merged-${p.merge.sha}`), number, event: "merged", cause: p.merge.sha };
+  const d = p.decision;
+  if (p.merge || !d) return null;
+  if (p.intents.stop) return { op: "pr_comment", id: commentEffectId(p.job.id, number, "stopped"), number, event: "stopped", cause: "stopped" };
+  if (d.outcome !== "handover" && d.outcome !== "would_merge") return null;
+  return { op: "pr_comment", id: commentEffectId(p.job.id, number, `decided-${d.seq}`), number, event: "decided", cause: d.fingerprint };
 }
 
 export type LoopKind = "ci_fix" | "conflict" | "review";
@@ -395,14 +529,25 @@ export const CONFLICT_GAVE_UP = `The pull request still conflicts with main afte
 
 export const ciGaveUp = (failing: readonly string[]) => `CI still fails after ${JOB_LIMITS.ciFixRounds} fix rounds${failing.length > 0 ? `: ${failing.join(", ")}` : "."}`;
 
-export function loopLimitOf(p: Pick<JobProgress, "spend" | "attempt">, kind: LoopKind, failing: readonly string[] = []): string | null {
-  if (p.spend.usd >= p.spend.capUsd) return `This job has spent ${usd(p.spend.usd)}, at or over its ${usd(p.spend.capUsd)} cap.`;
-  if (p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt) return `This attempt reached ${JOB_LIMITS.turnsPerAttempt} turns.`;
-  if (roundsOf(p.attempt.turns, kind) < ROUNDS[kind]) return null;
-  return kind === "ci_fix" ? ciGaveUp(failing) : kind === "conflict" ? CONFLICT_GAVE_UP : REVIEW_GAVE_UP;
-}
+export const loopLimitOf = (p: Pick<JobProgress, "spend" | "attempt">, kind: LoopKind): boolean =>
+  p.spend.usd >= p.spend.capUsd || p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt || roundsOf(p.attempt.turns, kind) >= ROUNDS[kind];
 
-const handover = (now: Date, reason: string): Wait => ({ ...wait(later(now, JOB_LIMITS.quietPrPollMs), "owner"), handover: reason });
+const hadRoundAt = (p: JobProgress, kind: "ci_fix" | "conflict", head: string) => p.attempt.turns.some((t) => t.cause.kind === kind && t.cause.head === head);
+
+export function loopReasons(p: JobProgress, read: PrObservation): string[] {
+  const head = read.headSha;
+  const failing = read.checks.kind === "read" && read.checks.value.kind === "failure" ? read.checks.value.failed.map((f) => f.name) : null;
+  const conflicting = read.mergeable === "conflicting";
+  const reasons: string[] = [];
+  if (p.spend.usd >= p.spend.capUsd) reasons.push(`This job has spent ${usd(p.spend.usd)}, at or over its ${usd(p.spend.capUsd)} cap.`);
+  if (p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt) reasons.push(`This attempt reached ${JOB_LIMITS.turnsPerAttempt} turns.`);
+  if (failing && hadRoundAt(p, "ci_fix", head)) reasons.push(`CI still fails at ${head.slice(0, 7)}, which already had its fix round: ${failing.join(", ")}`);
+  else if (roundsOf(p.attempt.turns, "ci_fix") >= ROUNDS.ci_fix) reasons.push(failing ? ciGaveUp(failing) : `The CI fix loop used all ${ROUNDS.ci_fix} rounds.`);
+  if (conflicting && hadRoundAt(p, "conflict", head)) reasons.push(`The pull request still conflicts with main at ${head.slice(0, 7)}, which already had its conflict round.`);
+  else if (roundsOf(p.attempt.turns, "conflict") >= ROUNDS.conflict) reasons.push(conflicting ? CONFLICT_GAVE_UP : `The conflict loop used all ${ROUNDS.conflict} rounds.`);
+  if (roundsOf(p.attempt.turns, "review") >= ROUNDS.review) reasons.push(pendingReviewOf(read.reviews, p.attempt.turns) ? REVIEW_GAVE_UP : `The review loop used all ${ROUNDS.review} rounds.`);
+  return reasons;
+}
 
 interface LoopPlan {
   kindOf: TurnKind;
@@ -427,10 +572,7 @@ function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now:
   if (read.checks.kind !== "read" || read.checks.value.kind !== "failure") return null;
   const failed = read.checks.value.failed;
   const head = read.headSha;
-  const names = failed.map((f) => f.name);
-  if (p.attempt.turns.some((t) => t.cause.kind === "ci_fix" && t.cause.head === head)) return handover(now, `CI still fails at ${head.slice(0, 7)}, which already had its fix round: ${names.join(", ")}`);
-  const limit = loopLimitOf(p, "ci_fix", names);
-  if (limit) return handover(now, limit);
+  if (hadRoundAt(p, "ci_fix", head) || loopLimitOf(p, "ci_fix")) return null;
   const round = roundsOf(p.attempt.turns, "ci_fix") + 1;
   const cause: TurnCause = { kind: "ci_fix", head, round };
   const loop = { pr: read.number, round, of: JOB_LIMITS.ciFixRounds };
@@ -449,9 +591,7 @@ function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now:
 function decideConflict(p: JobProgress, read: PrObservation, now: Date): JobStep | null {
   if (read.mergeable !== "conflicting") return null;
   const head = read.headSha;
-  if (p.attempt.turns.some((t) => t.cause.kind === "conflict" && t.cause.head === head)) return handover(now, `The pull request still conflicts with main at ${head.slice(0, 7)}, which already had its conflict round.`);
-  const limit = loopLimitOf(p, "conflict");
-  if (limit) return handover(now, limit);
+  if (hadRoundAt(p, "conflict", head) || loopLimitOf(p, "conflict")) return null;
   if (p.capacity.ahead >= p.capacity.max) return wait(later(now, JOB_LIMITS.slotPollMs), "slot");
   const round = roundsOf(p.attempt.turns, "conflict") + 1;
   return {
@@ -488,9 +628,7 @@ export function pendingReviewOf(reviews: readonly Review[], turns: readonly Pick
 
 function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
   const review = pendingReviewOf(read.reviews, p.attempt.turns);
-  if (!review) return null;
-  const limit = loopLimitOf(p, "review");
-  if (limit) return handover(now, limit);
+  if (!review || loopLimitOf(p, "review")) return null;
   const cause: TurnCause = { kind: "changes", from: "review", review: review.id };
   const loop = { pr: read.number, round: roundsOf(p.attempt.turns, "review") + 1, of: JOB_LIMITS.reviewRounds };
   return requestWithEvidence(p, reads, now, {
@@ -518,6 +656,7 @@ export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobSte
     () => decideQuestion(p, now),
     () => decideStart(p, now),
     () => decidePr(p, reads, now),
+    () => decideEffects(p, reads, now),
   ];
   for (const decide of deciders) {
     const step = decide();

@@ -195,7 +195,7 @@ describeDb("requestTurn on Postgres", () => {
     const evidence = { key: `ci_fix:${head}`, read: { kind: "ci" as const, ci: { checks: [], unread: [untrusted("test", 200, 1)], unavailable: null } } };
     const reactor = async () => {
       const p = await loadJobProgress(pg.db, c.job, NO_LIMIT);
-      const observed = { ...p, pr: p.pr && { ...p.pr, observed: { fingerprint: fingerprintOf(snapshotOf(red)), state: "open" as const } } };
+      const observed = { ...p, pr: p.pr && { ...p.pr, observed: { fingerprint: fingerprintOf(snapshotOf(red)), state: "open" as const, author: red.author } } };
       const step = nextJobStep(observed, { ...freshRunMemory(), pr: red, evidence }, now);
       if (step.kind !== "request_turn") throw new Error(`expected request_turn, got ${JSON.stringify(step)}`);
       return { p, step };
