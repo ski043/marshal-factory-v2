@@ -292,9 +292,7 @@ describeDb("the merge, revert and comment effects", () => {
     const crashing = { ...deps, crash: (point: string) => (point === "after-revert-created" ? Promise.reject(new Crashed(point)) : undefined) };
     await expect(advanceJob(crashing, { job: c.job })).rejects.toBeInstanceOf(Crashed);
     const [revert] = reverts(github, mergeId);
-    const extra = Array.from({ length: 100 }, (_, i) => ({ filename: `page-one-${i}.txt`, additions: 1, deletions: 0 }));
-    github.files.set(1, [...extra, { filename: "hello.txt", additions: 1, deletions: 0 }]);
-    github.files.set(revert?.number ?? 0, [...extra, { filename: "hello.txt", additions: 0, deletions: 1 }, { filename: ".github/workflows/ci.yml", additions: 1, deletions: 0 }]);
+    github.files.set(revert?.number ?? 0, [{ filename: "hello.txt", additions: 0, deletions: 1 }, { filename: ".github/workflows/ci.yml", additions: 1, deletions: 0 }]);
     for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(deps, { job: c.job });
     expect(github.merges.map((m) => m.number), "nothing but the original merged").toEqual([1]);
     expect(await watchEnds(c)).toMatchObject([{ state: "revert_failed", retry: false, revert_number: 2, detail: "The revert PR #2 touches files #1 did not: .github/workflows/ci.yml." }]);
@@ -350,5 +348,16 @@ describeDb("the merge, revert and comment effects", () => {
     expect(github.graphqlOps.filter((op) => op === "RevertPull"), "the factory opened its own revert").toHaveLength(1);
     expect(github.merges.map((m) => m.number), "the foreign PR never merged").toEqual([1, 3]);
     expect(await watchEnds(c)).toMatchObject([{ state: "reverted", revert_number: 3 }]);
+  });
+
+  test("a revert past one page of files is refused, never assumed a subset, so every merge_revert run stays within 8 GETs", async () => {
+    const { c, github, deps, mergeSha } = await mergedByOwner();
+    github.files.set(1, Array.from({ length: 100 }, (_, i) => ({ filename: `f${i}.txt`, additions: 1, deletions: 0 })));
+    redMain(github, mergeSha);
+    const gets: number[] = [];
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(gotGets(deps, gets), { job: c.job });
+    expect(await watchEnds(c)).toMatchObject([{ state: "revert_failed", detail: "#1 or its revert #2 changes more files than the factory can check in one run, so a human merges the revert." }]);
+    expect(github.merges).toHaveLength(1);
+    expect(Math.max(...gets)).toBeLessThanOrEqual(8);
   });
 });

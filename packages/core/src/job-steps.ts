@@ -38,14 +38,17 @@ export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } 
  */
 export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * EVIDENCE_MAX.checks, reviewEvidence: 1 } as const;
 
-/** merge_revert's in-run reads of a revert PR whose mergeability GitHub is still computing; then it retries as an effect. */
-export const MERGE_REVERT_POLL = { reads: 3, everyMs: 5_000 } as const;
+/**
+ * merge_revert's in-run reads of a revert PR whose mergeability GitHub is still computing, after which it retries as an
+ * effect, and the pages of each file list it reads for the subset check.
+ */
+export const MERGE_REVERT_POLL = { reads: 3, everyMs: 5_000, filePages: 1 } as const;
 
 /**
  * The most GETs an effect makes, so it starts only in a run that can afford it. merge_revert makes the installation
  * lookup, up to MERGE_REVERT_POLL.reads pull reads, both file lists, and one re-read after a refused PUT.
  */
-export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, revert_pr: 2, merge_revert: 1 + MERGE_REVERT_POLL.reads + 2 + 1, pr_comment: 1 };
+export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, revert_pr: 2, merge_revert: 1 + MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_POLL.filePages + 1, pr_comment: 1 };
 
 /** The installation lookup, check runs and statuses at the merge, and on a failure the compared commit's parent and its checks. */
 export const OBSERVE_MAIN_GETS = 6;

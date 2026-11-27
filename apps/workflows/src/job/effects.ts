@@ -99,8 +99,10 @@ async function mergeRevert(ctx: EffectContext, e: EffectOf<"merge_revert">): Pro
   if (pull.state !== "open") return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} was closed.`] };
   if (pull.mergeable === "unknown") throw sleepTimeout();
   if (pull.mergeable === "conflicting") return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} conflicts with main.`] };
-  const [original, revert] = await Promise.all([reader.allFiles(repo, e.number), reader.allFiles(repo, e.revertNumber)]);
-  const extra = revert.filter((path) => !original.includes(path));
+  // One page per list keeps the run within its 8 GETs; a list past it cannot be checked, so it is refused, never assumed.
+  const [original, revert] = await Promise.all([reader.allFiles(repo, e.number, MERGE_REVERT_POLL.filePages), reader.allFiles(repo, e.revertNumber, MERGE_REVERT_POLL.filePages)]);
+  if (!original.complete || !revert.complete) return { kind: "refused", reasons: [`#${e.number} or its revert #${e.revertNumber} changes more files than the factory can check in one run, so a human merges the revert.`] };
+  const extra = revert.paths.filter((path) => !original.paths.includes(path));
   if (extra.length > 0) return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} touches files #${e.number} did not: ${extra.slice(0, 5).join(", ")}${extra.length > 5 ? ` and ${extra.length - 5} more` : ""}.`] };
   const message = `Reverted by Marshal Factory: main went red at ${short(e.redSha)} (${e.failed.join(", ")}).`;
   const answer = await reader.merge(repo, e.revertNumber, { sha: pull.headSha, method: e.method, message });

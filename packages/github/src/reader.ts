@@ -36,8 +36,8 @@ export interface PrReader {
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
   merge(repo: RepoFullName, number: number, pin: MergePin): Promise<MergeAnswer>;
   upsertComment(repo: RepoFullName, number: number, marker: string, body: string, botLogin: string): Promise<{ commentId: number; action: "created" | "edited" }>;
-  /** Every changed file's path, page after page, where `files` keeps only the first page for a snapshot. */
-  allFiles(repo: RepoFullName, number: number): Promise<string[]>;
+  /** Changed files' paths, page after page up to `maxPages`; `complete` says whether that read them all. */
+  allFiles(repo: RepoFullName, number: number, maxPages?: number): Promise<{ paths: string[]; complete: boolean }>;
   commitParents(repo: RepoFullName, sha: string): Promise<string[]>;
   branchHead(repo: RepoFullName, branch: string): Promise<string>;
   revertTarget(repo: RepoFullName, number: number): Promise<RevertTarget>;
@@ -235,14 +235,14 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
       }),
     merge: (repo, number, pin) => mergePull(call, repo, number, pin),
     upsertComment: (repo, number, marker, body, botLogin) => upsertComment(call, repo, number, marker, body, botLogin),
-    async allFiles(repo, number) {
+    async allFiles(repo, number, maxPages = FILE_PAGES_MAX) {
       const paths: string[] = [];
-      for (let page = 1; page <= FILE_PAGES_MAX; page++) {
+      for (let page = 1; page <= Math.min(maxPages, FILE_PAGES_MAX); page++) {
         const batch = await get(repo, "prRead", `/pulls/${number}/files?per_page=${PAGE}&page=${page}`, Files);
         paths.push(...batch.map((f) => f.filename));
-        if (batch.length < PAGE) break;
+        if (batch.length < PAGE) return { paths, complete: true };
       }
-      return paths;
+      return { paths, complete: false };
     },
     commitParents: async (repo, sha) => (await get(repo, "prRead", `/git/commits/${sha}`, Commit)).parents.map((p) => p.sha),
     branchHead: async (repo, branch) => (await get(repo, "prRead", `/git/ref/heads/${encodeURIComponent(branch)}`, Ref)).object.sha,
