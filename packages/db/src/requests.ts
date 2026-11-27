@@ -1,12 +1,14 @@
 import { type AttemptNumber, causeKey, type JobId, type Stage, type TurnCause, type TurnId, type TurnKind, type TurnOutcome, turnOpensPr } from "@factory/core";
-import { prDispatched, prFailed, prOpened, stageReported, turnEnded, turnRequested } from "@factory/events";
+import { stageReported, turnEnded, turnRequested } from "@factory/events";
 import { and, desc, eq, isNotNull } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
 import type { Tx } from "./pool";
+import { prStateOf } from "./pr";
 import { readStream } from "./read";
 import { events, turns } from "./schema";
 import { append, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
+import { wakeJob } from "./wakes";
 
 export interface TurnRequest {
   kind: TurnKind;
@@ -34,7 +36,6 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
   const facts = await readStream(tx, stream, 0, 10_000);
   const requested: { turn: TurnId; n: number; cause: string }[] = [];
   const outcomes = new Map<TurnId, TurnOutcome>();
-  const pr = new Map<TurnId, "in_flight" | "settled">();
   for (const fact of facts) {
     if (fact.type === turnRequested.type) {
       const { turn_id, n, cause = { kind: "start" } } = turnRequested.payload.parse(fact.payload);
@@ -42,9 +43,7 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
     } else if (fact.type === turnEnded.type) {
       const { turn_id, outcome } = turnEnded.payload.parse(fact.payload);
       outcomes.set(turn_id, outcome);
-    } else if (fact.type === prDispatched.type) pr.set(prDispatched.payload.parse(fact.payload).turn_id, "in_flight");
-    else if (fact.type === prOpened.type) pr.set(prOpened.payload.parse(fact.payload).turn_id, "settled");
-    else if (fact.type === prFailed.type) pr.set(prFailed.payload.parse(fact.payload).turn_id, "settled");
+    }
   }
 
   const key = causeKey(request.cause);
@@ -52,10 +51,12 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
   if (prior) return { kind: "already", turn: prior.turn };
   const blocksNextTurn = async (turn: TurnId) => {
     const outcome = outcomes.get(turn);
-    if (!outcome || pr.get(turn) === "in_flight") return true;
-    return outcome === "done" && !pr.has(turn) && turnOpensPr({ lastReport: await lastReport(tx, turn) });
+    const pr = prStateOf(facts, turn);
+    if (!outcome || pr === "in_flight") return true;
+    return outcome === "done" && pr === "none" && turnOpensPr({ lastReport: await lastReport(tx, turn) });
   };
-  for (const t of requested) if (await blocksNextTurn(t.turn)) return { kind: "busy", turn: t.turn };
+  const latest = requested.at(-1);
+  if (latest && (await blocksNextTurn(latest.turn))) return { kind: "busy", turn: latest.turn };
   if ((facts.at(-1)?.streamVersion ?? 0) !== at.attempt.version) return { kind: "conflict" };
 
   const n = Math.max(0, ...requested.map((t) => t.n)) + 1;
@@ -75,6 +76,7 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
       expectedVersion: at.attempt.version,
     });
     if (!row?.inserted) return { kind: "already", turn: turnRequested.payload.parse(row?.payload).turn_id };
+    await wakeJob(tx, job);
   } catch (error) {
     if (error instanceof VersionConflict && error.stream === stream) return { kind: "conflict" };
     throw error;

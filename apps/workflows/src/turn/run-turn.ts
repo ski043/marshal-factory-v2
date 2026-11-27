@@ -1,5 +1,5 @@
-import { nextTurnStep, OUTCOMES, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
-import { closeLlmAccess, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
+import { nextTurnStep, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
+import { closeLlmAccess, kickJob, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
 import { driverHost, type TurnInputFields, turnInputIssue } from "@factory/driver/host";
 import { classify, type Failure } from "../failure";
 import type { OpenPrInput } from "../pr/open-pr";
@@ -19,7 +19,7 @@ export async function runTurn(deps: TurnDeps, turnId: TurnId, attempt: TaskAttem
     const progress = await loadTurnProgress(deps.db, turnId);
     const step = nextTurnStep(progress);
     if (step.kind === "finished") {
-      if (OUTCOMES[step.outcome].failsJobWith) await releaseSandbox(deps, progress);
+      await kickJob(deps.tasks, progress.job.id, { cause: "turn", id: turnId });
       return { turnId, outcome: step.outcome };
     }
     deps.log("turn step", { turn: turnId, run: attempt.runId, step: step.kind, head: progress.turn.ingestedSeq, attemptVersion: progress.attemptVersion });
@@ -69,15 +69,6 @@ async function afterStepFailed(deps: TurnDeps, p: TurnProgress, step: ActiveStep
       await recordPrResult(deps.db, handoff, { kind: "failed", reason: "open_failed", detail: `the openPr task could not be started: ${failure.detail}` }, null);
       return;
     }
-  }
-}
-
-async function releaseSandbox(deps: TurnDeps, p: TurnProgress): Promise<void> {
-  if (deps.keepSandbox || p.sandbox.state !== "attached") return;
-  try {
-    await deps.sandboxes.terminate(p.sandbox.sandboxId);
-  } catch (error) {
-    deps.log("could not terminate the ended turn's sandbox; its timeout ends it", { turn: p.turn.id, sandboxId: p.sandbox.sandboxId, error: String(error) });
   }
 }
 

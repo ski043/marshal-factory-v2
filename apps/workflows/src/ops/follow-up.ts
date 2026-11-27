@@ -1,5 +1,5 @@
 import { attemptBranch, composeTurnPrompt, type TaskStarter, TurnId } from "@factory/core";
-import { type Db, dispatchTurn, loadTurnProgress, requestTurn, schema } from "@factory/db";
+import { type Db, dispatchTurn, kickJob, loadTurnProgress, requestTurn, schema } from "@factory/db";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -8,6 +8,7 @@ export const FollowUpInput = z.strictObject({
   turn: TurnId,
   prompt: z.string().min(1).max(4_000),
   breakResume: z.boolean().optional(),
+  dispatchBy: z.enum(["ops", "reactor"]).optional(),
 });
 
 const MAX_CONFLICTS = 3;
@@ -27,7 +28,8 @@ export async function smokeFollowUp(db: Db, tasks: TaskStarter, input: z.infer<t
     );
     if (result.kind === "conflict" && tries < MAX_CONFLICTS) continue;
     if (result.kind !== "requested" && !(result.kind === "already" && (await loadTurnProgress(db, result.turn)).turn.life.phase === "pending")) return { after: input.turn, ...result };
-    const { runId } = await dispatchTurn(db, tasks, result.turn, { ops: { keepSandbox: true } });
+    if (input.dispatchBy === "reactor") return { after: input.turn, ...result, kicked: await kickJob(tasks, p.job.id, { cause: "intent", id: `follow-up:${result.turn}` }) };
+    const { runId } = await dispatchTurn(db, tasks, result.turn);
     return { after: input.turn, ...result, runId };
   }
 }

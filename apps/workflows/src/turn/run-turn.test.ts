@@ -101,7 +101,6 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "scratch" },
       crash: noCrash,
-      keepSandbox: false,
       clock: () => new Date(),
       timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 4, batchMs: 20 },
       log: () => {},
@@ -140,7 +139,8 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
 
   async function settleScratchPr(c: Claimed) {
     const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
-    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "scratch_workspace", detail: "the base exists only in the sandbox" }, "trn-pr-scratch");
+    const [dispatched] = (await readStream(pg.db, `attempt:${c.job}#${c.attempt}`)).filter((e) => e.type === "pr.dispatched");
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "scratch_workspace", detail: "the base exists only in the sandbox" }, (dispatched?.payload as { run_id: string }).run_id);
   }
 
   const audit = (s: Scenario) => auditTurn({ db: pg.db, sandboxes: s.deps.sandboxes, driver: s.deps.driver }, s.claimed.turn);
@@ -165,7 +165,10 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       expect(report.jobStage).toBe("verifying");
       expect(created).toBe(1);
       expect(spawns(s)).toBe(1);
-      expect(s.deps.tasks.starts).toEqual([{ task: "openPr", key: `openPr:${s.claimed.turn}` }]);
+      expect(s.deps.tasks.starts).toEqual([
+        { task: "openPr", key: `openPr:${s.claimed.turn}` },
+        { task: "advanceJob", key: `advanceJob:${s.claimed.job}:turn:${s.claimed.turn}` },
+      ]);
       expect(events.filter((line) => line.startsWith("attempt"))).toEqual([
         "attempt 1 attempt.started",
         "attempt 2 turn.requested",
@@ -332,7 +335,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         expect((await audit(s)).failures).toEqual([]);
         expect(api.created.length - created, "one sandbox created").toBe(1);
         expect(spawns(s), "one agent spawned").toBe(1);
-        expect(new Set(s.deps.tasks.starts.map((start) => start.key)), "one openPr key").toEqual(new Set([`openPr:${s.claimed.turn}`]));
+        expect(new Set(s.deps.tasks.starts.map((start) => start.key)), "one openPr key and one kick key").toEqual(new Set([`openPr:${s.claimed.turn}`, `advanceJob:${s.claimed.job}:turn:${s.claimed.turn}`]));
       },
       TIMEOUT,
     );
@@ -399,7 +402,8 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       expect(api.created.length - created, "no sandbox").toBe(0);
       const [job] = await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, s.claimed.job));
       expect(job).toMatchObject({ stage: "failed", stageEventId: `turn_failed:${s.claimed.turn}` });
-      expect(s.deps.tasks.starts).toEqual([]);
+      const kick = { task: "advanceJob", key: `advanceJob:${s.claimed.job}:turn:${s.claimed.turn}` };
+      expect(s.deps.tasks.starts, "each run kicks the reactor under one key, and starts nothing else").toEqual([kick, kick]);
     },
     TIMEOUT,
   );
@@ -416,7 +420,6 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
             const owner = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/owner.json`, "utf8")) as { pid: number };
             process.kill(owner.pid, "SIGKILL");
           },
-          keepSandbox: true,
         },
         { agentDelayMs: 50 },
       );
@@ -428,7 +431,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const report = await audit(s);
       expect(report.failures).toEqual([]);
       expect(report.types["driver.finished"]).toBeUndefined();
-      expect(s.deps.tasks.starts, "a failed turn opens no PR").toEqual([]);
+      expect(s.deps.tasks.starts.filter((start) => start.task === "openPr"), "a failed turn opens no PR").toEqual([]);
     },
     TIMEOUT,
   );
@@ -604,7 +607,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     "a run revived past the hard deadline while its driver still runs ingests what it wrote and ends stopped_deadline with the driver gone",
     async () => {
       let now = Date.now();
-      const s = await scenario({ clock: () => new Date(now), crash: throwOnNthHit("after-driver-start", 1).hook, keepSandbox: true }, { agentDelayMs: 2_000 });
+      const s = await scenario({ clock: () => new Date(now), crash: throwOnNthHit("after-driver-start", 1).hook }, { agentDelayMs: 2_000 });
       await expect(runTurn(s.deps, s.claimed.turn, run("trn-first"))).rejects.toBeInstanceOf(Crash);
       now += 4 * 3_600_000;
       expect((await untilReturns(s.deps, s.claimed.turn)).result.outcome).toBe("stopped_deadline");
@@ -640,7 +643,8 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         append(tx, `attempt:${job}#1`, [{ type: turnRequested, source: "test", payload: { turn_id: turn, n: 2, kind: "start", prompt: "x".repeat(16_000), model: null }, idempotencyKey: `turn-requested:${turn}` }]),
       );
       expect(await runTurn(s.deps, turn, run("trn-long"))).toEqual({ turnId: turn, outcome: "failed_start" });
-      expect(await liveSandboxes(s), "a failed turn's sandbox is terminated").toEqual([]);
+      expect(await liveSandboxes(s), "the reactor, not runTurn, releases a failed turn's sandbox").toHaveLength(1);
+      expect(s.deps.tasks.starts).toEqual([{ task: "advanceJob", key: `advanceJob:${job}:turn:${turn}` }]);
     },
     TIMEOUT,
   );
@@ -755,7 +759,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   );
 
   test(
-    "a deadline stop the sandbox won't take still ends the turn stopped_deadline at the hard deadline, and terminates the sandbox",
+    "a deadline stop the sandbox won't take still ends the turn stopped_deadline at the hard deadline",
     async () => {
       let now = Date.now();
       const noControl = refusing({
@@ -765,7 +769,6 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       await expect(runTurn(s.deps, s.claimed.turn, run("trn-first"))).rejects.toBeInstanceOf(Crash);
       now += 4 * 3_600_000;
       expect((await untilReturns(s.deps, s.claimed.turn)).result.outcome).toBe("stopped_deadline");
-      expect(await liveSandboxes(s), "terminated").toEqual([]);
     },
     TIMEOUT,
   );
@@ -773,7 +776,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   test(
     "a driver.finished line the ingester rejects ends the turn failed_protocol once the follower reaches it, not at the deadline",
     async () => {
-      const s = await scenario({ crash: throwOnNthHit("after-driver-start", 1).hook, keepSandbox: true });
+      const s = await scenario({ crash: throwOnNthHit("after-driver-start", 1).hook });
       await expect(runTurn(s.deps, s.claimed.turn, run("trn-first"))).rejects.toBeInstanceOf(Crash);
       await untilDriverFinished(s);
       writeFileSync(logOf(s), readFileSync(logOf(s), "utf8").replace(/("type":"driver\.finished".*?"stop":)"[a-z_]+"/, '$1"bogus"'));
@@ -794,7 +797,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       expect(await attemptFacts(s, "pr.failed"), "the started openPr is not settled as failed").toEqual([]);
       expect(await runTurn(s.deps, s.claimed.turn, run("trn-retry"))).toEqual({ turnId: s.claimed.turn, outcome: "done" });
       expect((await attemptFacts(s, "pr.dispatched")).map((e) => e.payload)).toMatchObject([{ run_id: "trn-1" }]);
-      expect(s.deps.tasks.starts.map((start) => start.key)).toEqual([`openPr:${s.claimed.turn}`, `openPr:${s.claimed.turn}`]);
+      expect(s.deps.tasks.starts.map((start) => start.key)).toEqual([`openPr:${s.claimed.turn}`, `openPr:${s.claimed.turn}`, `advanceJob:${s.claimed.job}:turn:${s.claimed.turn}`]);
     },
     TIMEOUT,
   );
@@ -804,7 +807,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     async (last) => {
       const s = await scenario();
       let starts = 0;
-      s.deps.tasks.start = async () => (starts++, Promise.reject(status(400)));
+      s.deps.tasks.start = async (task) => (task === "openPr" && starts++, Promise.reject(status(400)));
       expect(await runTurn(s.deps, s.claimed.turn, run("trn-refused", last))).toEqual({ turnId: s.claimed.turn, outcome: "done" });
       expect((await attemptFacts(s, "pr.failed")).map((e) => e.payload)).toMatchObject([{ reason: "open_failed" }]);
       expect(starts).toBe(1);
@@ -818,7 +821,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const s = await scenario({ crash: throwOnNthHit("after-pr-start", 1).hook });
       await expect(runTurn(s.deps, s.claimed.turn, run("trn-last", true))).rejects.toBeInstanceOf(Crash);
       expect(await revivePr(pg.db, s.deps.tasks, s.claimed.turn)).toEqual({ dispatched: 2, runId: "trn-2" });
-      expect(s.deps.tasks.starts.map((start) => start.key)).toEqual([`openPr:${s.claimed.turn}`, `openPr:${s.claimed.turn}:2`]);
+      expect(s.deps.tasks.starts.filter((start) => start.task === "openPr").map((start) => start.key)).toEqual([`openPr:${s.claimed.turn}`, `openPr:${s.claimed.turn}:2`]);
       expect((await attemptFacts(s, "pr.dispatched")).map((e) => e.payload)).toMatchObject([{ run_id: "trn-2", generation: 2 }]);
     },
     TIMEOUT,

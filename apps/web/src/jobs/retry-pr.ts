@@ -1,5 +1,6 @@
 import type { TaskStarter, TurnId } from "@factory/core";
-import { type Db, isLatestTurn, revivePr, UnknownTurn } from "@factory/db";
+import { type Db, isLatestTurn, type PrRetryBlock, submitIntent, turnHome, UnknownTurn } from "@factory/db";
+import { randomUUID } from "node:crypto";
 import { PR_FAILURE_HINTS } from "../live/format";
 
 export interface RetryPrDeps {
@@ -13,18 +14,25 @@ const SUPERSEDED = "A later turn replaced this one, so its PR is no longer retri
 
 const refused = (reason: string): RetryPrResult => ({ kind: "refused", reason });
 
-export async function retryPr(deps: RetryPrDeps, turn: TurnId): Promise<RetryPrResult> {
-  const latest = await isLatestTurn(deps.db, turn).catch((error: unknown) => {
-    if (error instanceof UnknownTurn) return null;
-    throw error;
-  });
-  if (latest === null) return refused("This job has no such turn.");
-  if (!latest) return refused(SUPERSEDED);
-  const revived = await revivePr(deps.db, await deps.tasks(), turn);
-  if (revived === "superseded") return refused(SUPERSEDED);
-  if (revived === "done") return refused("The PR is already open.");
-  if (revived === "not_done") return refused("This turn did not finish, so it has no PR to retry.");
-  if (revived === "waiting") return refused("The agent asked a question in this turn, so it opens no PR. Answer it instead.");
-  if (typeof revived === "object" && "refused" in revived) return refused(`A retry cannot fix this. ${PR_FAILURE_HINTS[revived.refused]}`);
-  return { kind: "retrying" };
+function blockText(block: PrRetryBlock): string {
+  if (typeof block === "object") return `A retry cannot fix this. ${PR_FAILURE_HINTS[block.refused]}`;
+  switch (block) {
+    case "superseded":
+      return SUPERSEDED;
+    case "done":
+      return "The PR is already open.";
+    case "not_done":
+      return "This turn did not finish, so it has no PR to retry.";
+    case "waiting":
+      return "The agent asked a question in this turn, so it opens no PR. Answer it instead.";
+  }
+}
+
+export async function retryPr(deps: RetryPrDeps, turn: TurnId, by: string): Promise<RetryPrResult> {
+  const home = await turnHome(deps.db, turn).catch((error: unknown) => (error instanceof UnknownTurn ? null : Promise.reject(error)));
+  if (!home) return refused("This job has no such turn.");
+  if (!(await isLatestTurn(deps.db, turn))) return refused(SUPERSEDED);
+  const submitted = await submitIntent(deps.db, deps.tasks, home.job, { kind: "retry_pr", turn, by, requestId: randomUUID() });
+  if (submitted.ok) return { kind: "retrying" };
+  return refused(submitted.refusal === "job_unknown" ? "This job has no such turn." : blockText(submitted.block));
 }

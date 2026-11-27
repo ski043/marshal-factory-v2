@@ -249,3 +249,9 @@ export const taskAttempts = pgTable(
   },
   (t) => [index("task_attempts_last_at").on(t.lastAt)],
 );
+
+export const jobWakes = pgTable("job_wakes", {
+  job: text("job").primaryKey(),
+  wakeAt: timestamp("wake_at", { withTimezone: true }),
+  version: bigint("version", { mode: "number" }).notNull(),
+});

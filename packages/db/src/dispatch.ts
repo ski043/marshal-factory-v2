@@ -1,4 +1,4 @@
-import { decidePrRevive, decideRevive, type LastDispatch, type Revive, type TaskStarter, type TurnId, turnOpensPr, turnStateOf } from "@factory/core";
+import { decidePrRevive, decideRevive, type LastDispatch, type Revive, type TaskStarter, type TurnId, turnOpensPr, type TurnProgress, turnStateOf } from "@factory/core";
 import { isRetriablePrFailure, prDispatched, prFailed, prOpened, type StoredPrFailure, turnDispatched, turnRequested } from "@factory/events";
 import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "./pool";
@@ -41,7 +41,7 @@ export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Prom
   return { dispatched: decision.generation, runId };
 }
 
-export type PrRevival = "done" | "alive" | "not_done" | "waiting" | "superseded" | { refused: StoredPrFailure } | { dispatched: number; runId: string };
+export type PrRevival = PrRetryBlock | "alive" | { dispatched: number; runId: string };
 
 function prFactsOf(facts: readonly LogEvent[], turn: TurnId) {
   let lastDispatch: LastDispatch = null;
@@ -67,17 +67,31 @@ function prFactsOf(facts: readonly LogEvent[], turn: TurnId) {
   return { lastDispatch, opened, failure, superseded };
 }
 
+export type PrRetryBlock = "not_done" | "waiting" | "superseded" | "done" | { refused: StoredPrFailure };
+
+function retryBlock(p: TurnProgress, facts: ReturnType<typeof prFactsOf>): PrRetryBlock | null {
+  if (p.turn.life.phase !== "ended" || p.turn.life.outcome !== "done") return "not_done";
+  if (!turnOpensPr(p.turn)) return "waiting";
+  if (facts.superseded) return "superseded";
+  if (facts.opened) return "done";
+  if (facts.failure && !isRetriablePrFailure(facts.failure)) return { refused: facts.failure };
+  return null;
+}
+
+export async function prRetryBlock(db: Db, turn: TurnId): Promise<PrRetryBlock | null> {
+  const progress = await loadTurnProgress(db, turn);
+  return retryBlock(progress, prFactsOf(await readStream(db, attemptStream(progress.job.id, progress.attempt), 0, 10_000), turn));
+}
+
 export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promise<PrRevival> {
   const progress = await loadTurnProgress(db, turn);
-  if (progress.turn.life.phase !== "ended" || progress.turn.life.outcome !== "done") return "not_done";
-  if (!turnOpensPr(progress.turn)) return "waiting";
   const stream = attemptStream(progress.job.id, progress.attempt);
   const { lastDispatch } = prFactsOf(await readStream(db, stream, 0, 10_000), turn);
   const run = lastDispatch ? await tasks.status(lastDispatch.runId) : null;
   const settled = prFactsOf(await readStream(db, stream, 0, 10_000), turn);
   if ((settled.lastDispatch?.generation ?? 0) > (lastDispatch?.generation ?? 0)) return "alive";
-  if (settled.superseded) return "superseded";
-  if (!settled.opened && settled.failure && !isRetriablePrFailure(settled.failure)) return { refused: settled.failure };
+  const block = retryBlock(progress, settled);
+  if (block) return block;
   const decision = decidePrRevive({ opened: settled.opened, lastDispatch }, run);
   if (decision.kind !== "dispatch") return decision.kind;
   const generation = decision.generation;
@@ -87,6 +101,7 @@ export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promis
   // The run it just started may record its first fact at the same version.
   for (let p = progress, tries = 1; (await recordTurnFact(db, p, fact)) === "conflict"; tries++) {
     if (tries >= 3) throw new Error(`could not record pr.dispatched generation ${generation} for turn ${turn} (run ${runId}): the attempt stream moved ${tries} times`);
+    if (prFactsOf(await readStream(db, stream, 0, 10_000), turn).superseded) return "superseded";
     p = await loadTurnProgress(db, turn);
   }
   return { dispatched: generation, runId };

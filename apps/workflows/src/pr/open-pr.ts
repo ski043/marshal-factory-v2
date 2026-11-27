@@ -1,5 +1,5 @@
-import { AttemptNumber, JobId, type TaskAttempt, TurnId } from "@factory/core";
-import { type Db, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult } from "@factory/db";
+import { AttemptNumber, JobId, type TaskAttempt, type TaskStarter, TurnId } from "@factory/core";
+import { type Db, kickJob, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult, Superseded } from "@factory/db";
 import { driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { GitHubError, type PrOutcome, type PullRequests } from "@factory/github";
 import type { SandboxClient } from "@factory/sandbox";
@@ -19,6 +19,7 @@ export type PrCrashPoint = (typeof PR_CRASH_POINTS)[number];
 
 export interface PrDeps {
   db: Db;
+  tasks: TaskStarter;
   sandboxes: SandboxClient;
   driver: DriverHostOptions;
   pullRequests: (turn: TurnId) => Promise<PullRequests | null>;
@@ -26,20 +27,32 @@ export interface PrDeps {
   log: (msg: string, fields?: Record<string, unknown>) => void;
 }
 
-export type OpenPrRun = PrResult | { kind: "already"; settled: PrSettled };
+export type OpenPrRun = PrResult | { kind: "already"; settled: PrSettled } | { kind: "superseded" };
 
 export async function openPr(deps: PrDeps, input: OpenPrInput, attempt: TaskAttempt): Promise<OpenPrRun> {
   const handoff = await loadPrHandoff(deps.db, { job: input.job, attempt: input.attempt, turn: input.turn_id, requestSeq: input.request_seq });
   if (handoff.settled) return { kind: "already", settled: handoff.settled };
-  const settle = async (result: PrResult) => {
+  const superseded = (): OpenPrRun => {
+    deps.log("openPr refused: a later turn was requested", { turn: input.turn_id, run: attempt.runId });
+    return { kind: "superseded" };
+  };
+  if (handoff.superseded) return superseded();
+  const settle = async (result: PrResult): Promise<OpenPrRun> => {
+    try {
+      await recordPrResult(deps.db, handoff, result, attempt.runId);
+    } catch (error) {
+      if (error instanceof Superseded) return superseded();
+      throw error;
+    }
     deps.log("openPr settled", { turn: input.turn_id, result: result.kind, ...(result.kind === "failed" ? { reason: result.reason } : {}) });
-    await recordPrResult(deps.db, handoff, result, attempt.runId);
+    await kickJob(deps.tasks, input.job, { cause: "pr", id: `${input.turn_id}:${attempt.runId}` });
     return result;
   };
   let result: PrResult;
   try {
     result = await attemptPr(deps, handoff);
   } catch (error) {
+    if (error instanceof Superseded) return superseded();
     const failure = classify(error);
     deps.log("openPr failed", { turn: input.turn_id, run: attempt.runId, failure: failure.kind, lastAttempt: attempt.last, detail: failure.detail });
     if (failure.kind === "transient" && !attempt.last) throw error;

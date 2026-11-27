@@ -45,7 +45,6 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "scratch" },
       crash: noCrash,
-      keepSandbox: true,
       clock: () => new Date(),
       timings: TURN_TIMINGS,
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "turn", msg, ...fields })),

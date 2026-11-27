@@ -1,4 +1,4 @@
-import { AttemptNumber, attemptBranch, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, type TaskStarter, type TurnId } from "@factory/core";
+import { AttemptNumber, attemptBranch, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
 import {
   append,
   appendTurnLines,
@@ -18,7 +18,7 @@ import {
   turnHead,
   turnIdOf,
 } from "@factory/db";
-import { type StageReport, turnRequested } from "@factory/events";
+import { type StageReport, turnDispatched, turnRequested } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
 import { gitHubApp, pullRequests } from "@factory/github";
@@ -90,7 +90,8 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     const byTurn = `n=$(cat '${counter}' 2>/dev/null || echo 0); echo $((n + 1)) > '${counter}'; case $n in ${edits.map((e, i) => `${i}) ${e};;`).join(" ")} esac`;
     const starts: unknown[][] = [];
     const tasks: TaskStarter = {
-      async start(_task, args) {
+      async start(task, args) {
+        if (task !== "openPr") return { runId: `trn-${task}` };
         starts.push(args);
         return { runId: `trn-pr-${starts.length}` };
       },
@@ -114,7 +115,6 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "clone", access: async () => ({ kind: "granted" }), mint: async () => ({ cloneUrl: credentialFree(origin.cloneUrl), token: origin.token, revoke: async () => {} }) },
       crash: noCrash,
-      keepSandbox: false,
       clock: () => new Date(),
       timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 50, batchMs: 20 },
       log: () => {},
@@ -124,6 +124,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     const input = OpenPrInput.parse(starts[0]?.[0]);
     const prDeps = (crash: PrDeps["crash"] = () => {}, fetchFn = github.fetch): PrDeps => ({
       db: pg.db,
+      tasks: deps.tasks,
       sandboxes,
       driver: deps.driver,
       pullRequests: async () => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: fetchFn }), fetchFn),
@@ -468,9 +469,33 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       const down: typeof github.fetch = async (url, init) => (url.endsWith("/pulls") ? Response.json({ message: "Server Error" }, { status: 502 }) : github.fetch(url, init));
       await expect(openPr(prDeps(undefined, down), input, { runId: "trn-pr", last: true })).rejects.toThrow("returned 502");
 
+      const racing = {
+        start: async (task: TaskName, args: unknown[], key: string) => {
+          const started = await tasks.start(task, args, key);
+          await pg.db.transaction((tx) => append(tx, `attempt:${claimed.job}#${claimed.attempt}`, [{ type: turnDispatched, source: "test", payload: { turn_id: claimed.turn, generation: 7, run_id: "trn-noise" }, idempotencyKey: `noise:${claimed.job}` }]));
+          return started;
+        },
+        status: async (): Promise<RunStatus> => "failed",
+      };
+      const revived = await revivePr(pg.db, racing, claimed.turn);
+      expect(revived).toMatchObject({ dispatched: 2 });
+      const dispatched = (await facts(claimed.job, "pr.dispatched")).map((e) => e.payload as { generation?: number; run_id: string });
+      expect(dispatched.map((d) => d.generation ?? 1)).toEqual([1, 2]);
+      expect(dispatched.at(-1)?.run_id).toBe(typeof revived === "object" && "runId" in revived ? revived.runId : "");
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a turn requested while revivePr starts generation 2 leaves that dispatch unrecorded, and the started openPr pushes nothing",
+    async () => {
+      const { claimed, input, github, prDeps, tasks, starts } = await openPrInputAfterTurn("printf 'HELLO\\n' > README.md");
+      const down: typeof github.fetch = async (url, init) => (url.endsWith("/pulls") ? Response.json({ message: "Server Error" }, { status: 502 }) : github.fetch(url, init));
+      await expect(openPr(prDeps(undefined, down), input, { runId: "trn-pr", last: true })).rejects.toThrow("returned 502");
+
       const next = turnIdOf(claimed.job, claimed.attempt, 2);
       const racing = {
-        start: async (task: "runTurn" | "openPr", args: unknown[], key: string) => {
+        start: async (task: TaskName, args: unknown[], key: string) => {
           const started = await tasks.start(task, args, key);
           await pg.db.transaction((tx) =>
             append(tx, `attempt:${claimed.job}#${claimed.attempt}`, [
@@ -481,11 +506,13 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
         },
         status: async (): Promise<RunStatus> => "failed",
       };
-      const revived = await revivePr(pg.db, racing, claimed.turn);
-      expect(revived).toMatchObject({ dispatched: 2 });
-      const dispatched = (await facts(claimed.job, "pr.dispatched")).map((e) => e.payload as { generation?: number; run_id: string });
-      expect(dispatched.map((d) => d.generation ?? 1)).toEqual([1, 2]);
-      expect(dispatched.at(-1)?.run_id).toBe(typeof revived === "object" && "runId" in revived ? revived.runId : "");
+      expect(await revivePr(pg.db, racing, claimed.turn)).toBe("superseded");
+      expect((await facts(claimed.job, "pr.dispatched")).map((e) => (e.payload as { generation?: number }).generation ?? 1)).toEqual([1]);
+
+      const pushed = await facts(claimed.job, "pr.pushing");
+      expect(await openPr(prDeps(), OpenPrInput.parse(starts.at(-1)?.[0]), attempt)).toEqual({ kind: "superseded" });
+      expect(await facts(claimed.job, "pr.pushing"), "no new head pushed").toEqual(pushed);
+      expect(await facts(claimed.job, "pr.opened")).toEqual([]);
     },
     TIMEOUT,
   );

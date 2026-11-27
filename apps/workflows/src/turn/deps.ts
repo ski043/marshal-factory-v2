@@ -51,7 +51,6 @@ export interface TurnDeps {
   workspace: { rootInSandbox: string; user: string | null };
   source: WorkspaceSource;
   crash: CrashHook;
-  keepSandbox: boolean;
   clock: () => Date;
   timings: TurnTimings;
   log: (msg: string, fields?: Record<string, unknown>) => void;

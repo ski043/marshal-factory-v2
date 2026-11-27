@@ -3,6 +3,8 @@ import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnTo
 import { migrate } from "@factory/db/migrate";
 import { cloneAccess, gitHubApp, GitHubError, pullRequests, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
+import type { JobCrashHook } from "./job/crash";
+import type { JobDeps } from "./job/deps";
 import type { PrDeps } from "./pr/open-pr";
 import type { CrashHook } from "./turn/crash";
 import { Refused } from "./failure";
@@ -64,10 +66,9 @@ export function cloneSource(db: Db, env: Env): WorkspaceSource {
 export interface RunOptions {
   crash: CrashHook;
   workspace?: WorkspaceSource["mode"];
-  keepSandbox?: boolean;
 }
 
-export async function withTurnDeps<T>({ crash, workspace = "clone", keepSandbox = false }: RunOptions, run: (deps: TurnDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+export async function withTurnDeps<T>({ crash, workspace = "clone" }: RunOptions, run: (deps: TurnDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, "DATABASE_URL", "RENDER_API_KEY", "FACTORY_PUBLIC_URL", "FACTORY_ENCRYPTION_KEY");
   const apiKey = env.RENDER_API_KEY as string;
   const sealingKeys = sealingKeysFrom(env);
@@ -88,7 +89,6 @@ export async function withTurnDeps<T>({ crash, workspace = "clone", keepSandbox 
       workspace: { rootInSandbox: "/workspace", user: "runner" },
       source: workspace === "clone" ? cloneSource(database.db, env) : { mode: "scratch" },
       crash,
-      keepSandbox,
       clock: () => new Date(),
       timings: TURN_TIMINGS,
       log,
@@ -105,6 +105,7 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
   try {
     return await run({
       db: database.db,
+      tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
       sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
       driver: {},
       async pullRequests(turn) {
@@ -114,6 +115,24 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
       },
       crash: () => {},
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "pr", msg, ...fields })),
+    });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "RENDER_API_KEY");
+  const apiKey = env.RENDER_API_KEY as string;
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
+  try {
+    return await run({
+      db: database.db,
+      tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
+      sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
+      crash,
+      clock: () => new Date(),
+      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reactor", msg, ...fields })),
     });
   } finally {
     await database.end();

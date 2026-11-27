@@ -1,5 +1,8 @@
 export * from "./base-snapshots";
-export { dispatchTurn, isLatestTurn, type PrRevival, revivalDecision, revivePr, reviveTurn } from "./dispatch";
+export { dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivalDecision, revivePr, reviveTurn } from "./dispatch";
+export { type Intent, type IntentRefusal, type IntentResult, type IntentState, recordIntent, submitIntent } from "./intents";
+export { type JobFact, loadJobProgress, recordJobFact } from "./job-progress";
+export { kickJob, scheduleWake, wakeJob } from "./wakes";
 export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
 export { BOARD_LIMIT, listBoard } from "./board";
 export { claimJob, type Claimed, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";
@@ -16,6 +19,6 @@ export * as schema from "./schema";
 export * from "./streams";
 export { append, type Appended, type AppendOptions, MAX_PAYLOAD_BYTES, type NewEvent, VersionConflict } from "./store";
 export * from "./github-app";
-export { BASE_BRANCH, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult } from "./pr";
+export { BASE_BRANCH, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult, Superseded } from "./pr";
 export { needsReseal, type SealingKeys, sealingKeysFrom, seal, unseal } from "./sealed";
 export { beginTaskAttempt } from "./task-attempts";

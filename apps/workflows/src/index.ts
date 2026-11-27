@@ -8,8 +8,10 @@ import { auditTurn } from "./ops/audit";
 import { ControlInput, controlTurn } from "./ops/control";
 import { FollowUpInput, smokeFollowUp } from "./ops/follow-up";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
+import { AdvanceInput, advanceJob } from "./job/advance-job";
+import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
-import { withPrDeps, withTurnDeps } from "./services";
+import { withJobDeps, withPrDeps, withTurnDeps } from "./services";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -17,11 +19,11 @@ task({ name: "ping", plan: "starter" }, () => ({ ok: true, runtime: `bun ${Bun.v
 
 task({ name: "buildBaseSnapshot", plan: "starter", timeoutSeconds: 3_600 }, (ctx) => runBuildBaseSnapshot(ctx.metadata.taskRunId ?? `local:${randomUUID()}`));
 
-const RunOps = z.strictObject({ crashAt: z.string(), workspace: z.literal("scratch"), keepSandbox: z.literal(true) }).partial().optional();
+const RunOps = z.strictObject({ crashAt: z.string(), workspace: z.literal("scratch") }).partial().optional();
 
 task({ name: "runTurn", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.runTurn, retry: RETRY.runTurn }, (ctx, turnId: string, ops?: unknown) => {
-  const { crashAt, workspace, keepSandbox } = RunOps.parse(ops) ?? {};
-  const options = { crash: crashAt ? selfKillAt(parseSelfKill(crashAt)) : noCrash, ...(workspace ? { workspace } : {}), ...(keepSandbox ? { keepSandbox } : {}) };
+  const { crashAt, workspace } = RunOps.parse(ops) ?? {};
+  const options = { crash: crashAt ? selfKillAt(parseSelfKill(crashAt)) : noCrash, ...(workspace ? { workspace } : {}) };
   return withTurnDeps(options, async (deps) => runTurn(deps, TurnId.parse(turnId), await beginTaskAttempt(deps.db, "runTurn", ctx.metadata.taskRunId)));
 });
 
@@ -32,6 +34,11 @@ task({ name: "revivePr", plan: "starter" }, (_ctx, turnId: string) => withTurnDe
 task({ name: "openPr", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.openPr, retry: RETRY.openPr }, (ctx, input: unknown) =>
   withPrDeps(async (deps) => openPr(deps, OpenPrInput.parse(input), await beginTaskAttempt(deps.db, "openPr", ctx.metadata.taskRunId))),
 );
+
+task({ name: "advanceJob", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.advanceJob, retry: RETRY.advanceJob }, (_ctx, input: unknown) => {
+  const parsed = AdvanceInput.parse(input);
+  return withJobDeps(parsed.ops?.crashAt ? jobCrashAt(parsed.ops.crashAt) : noJobCrash, (deps) => advanceJob(deps, parsed));
+});
 
 task({ name: "smokeTurn", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeTurn(deps.db, deps.tasks, SmokeInput.parse(input))));
 

@@ -1,15 +1,16 @@
 import { RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { type AgentEvent, type ParsedLine, turnRequested } from "@factory/events";
+import { type AgentEvent, type ParsedLine, prPushing, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { type Claimed, claimJob } from "./jobs";
 import { migrate } from "./migrate";
-import { loadPrHandoff, recordPrResult } from "./pr";
+import { loadPrHandoff, recordPrHead, recordPrResult, Superseded } from "./pr";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { requestTurn, type TurnRequest } from "./requests";
+import * as schema from "./schema";
 import { attemptStream } from "./streams";
 import { appendTurnLines } from "./turn-log";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
@@ -146,5 +147,66 @@ describeDb("requestTurn on Postgres", () => {
     expect(same).toEqual({ kind: "already", turn: won.kind === "requested" ? won.turn : c.turn });
     expect(other).toEqual({ kind: "conflict" });
     expect((await requestedTurns(c)).map((t) => t.n)).toEqual([1, 2]);
+  });
+
+  async function retriableFailure(c: Claimed) {
+    await finish(c.turn, "sess-1", { stage: "verifying", summary: "checks pass" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
+    const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "install the App" }, "trn-pr-1");
+    return handoff;
+  }
+
+  test("recordPrHead refuses a turn that a later turn superseded after its openPr loaded the handoff, before the ref moves", async () => {
+    const c = await claim();
+    const handoff = await retriableFailure(c);
+    expect(handoff.superseded).toBe(false);
+    expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+    await expect(recordPrHead(pg.db, handoff, "d".repeat(40))).rejects.toBeInstanceOf(Superseded);
+    expect((await readStream(pg.db, attemptStream(c.job, c.attempt))).filter((e) => e.type === prPushing.type)).toEqual([]);
+    expect((await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null })).superseded).toBe(true);
+  });
+
+  test("a pushing openPr of the latest turn returns busy, so no turn starts under its push", async () => {
+    const c = await claim();
+    const handoff = await retriableFailure(c);
+    await recordPrHead(pg.db, handoff, "d".repeat(40));
+    expect(await request(c.turn)).toEqual({ kind: "busy", turn: c.turn });
+  });
+
+  test("recordPrResult refuses a superseded turn's result and leaves the stage to the later turn", async () => {
+    const c = await claim();
+    const handoff = await retriableFailure(c);
+    expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+    const [before] = await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
+    await expect(recordPrResult(pg.db, handoff, { kind: "opened", number: 7, url: "https://github.com/acme/web/pull/7", headSha: "d".repeat(40) }, "trn-pr-2")).rejects.toBeInstanceOf(Superseded);
+    expect((await readStream(pg.db, attemptStream(c.job, c.attempt))).filter((e) => e.type === "pr.opened")).toEqual([]);
+    expect(await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job))).toEqual(before ? [before] : []);
+  });
+
+  test("a pr.dispatched recorded after its run's pr.opened leaves the turn settled, and a requested turn wakes the job", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1", { stage: "verifying", summary: "checks pass" });
+    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "opened", number: 7, url: "https://github.com/acme/web/pull/7", headSha: "d".repeat(40) }, "trn-pr-1");
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
+    const woken = (await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job)))[0]?.version ?? 0;
+    expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+    expect((await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job)))[0]?.version).toBe(woken + 1);
+  });
+
+  test("a retried openPr that fails before its pr.dispatched is recorded leaves the turn settled, so the next turn may start", async () => {
+    const c = await claim();
+    const handoff = await retriableFailure(c);
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "still not installed" }, "trn-pr-2");
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-2", generation: 2 });
+    expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+  });
+
+  test("a retried openPr that pushes and fails before its pr.dispatched is recorded leaves the turn settled", async () => {
+    const c = await claim();
+    const handoff = await retriableFailure(c);
+    await recordPrHead(pg.db, handoff, "d".repeat(40));
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "still not installed" }, "trn-pr-2");
+    expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
   });
 });
