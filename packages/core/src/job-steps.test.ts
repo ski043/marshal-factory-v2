@@ -704,6 +704,9 @@ describe("merge effects", () => {
     const leased = (runId: string, leaseUntil: Date): [EffectId, EffectView] => [ownerMerge("r1").id, { effect: ownerMerge("r1"), state: { state: "in_flight", attempt: 1, runId, leaseUntil } }];
     expect(decideEffects(atPr({ intents: { stop }, effects: new Map([leased(fresh.runId, after(JOB_LIMITS.freshHeadMs + 120_000))]) }), read(green), now), "this run's replay after a crash").toMatchObject({ kind: "perform_effect", attempt: 1, fresh: false });
     expect(decideEffects(atPr({ intents: { stop }, effects: new Map([leased("other-run", after(0))]) }), read(green), now), "another run's expired lease").toMatchObject({ kind: "cancel_effect", attempt: 1 });
+    expect(decideEffects(atPr(failed), fresh, now), "with no current read it neither cancels nor merges").toBeNull();
+    const landed = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "marshal-factory[bot]" });
+    expect(decideEffects(atPr(failed), read(landed), now), "a read that shows our merge finishes the attempt merged").toMatchObject({ kind: "perform_effect", attempt: 2, fresh: true, effect: { op: "merge_pr" } });
   });
 
   test("an owner approval waits while GitHub computes mergeability, then merges", () => {

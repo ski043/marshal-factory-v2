@@ -461,8 +461,9 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
     // No new merge attempt after a stop (contract §3.4); a replay of this run's own attempt still completes.
     const halted = v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
     if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) {
-      // An attempt that reached GitHub before the stop finishes to its result: the read shows our merge, and no PUT follows.
-      const landed = v.effect.op === "merge_pr" && read?.state === "merged" && mergedByFactory(read, v.effect);
+      // An attempt may have reached GitHub before the stop: only a current read says whether it landed, so without one it waits.
+      if (!read || read.number !== v.effect.number) continue;
+      const landed = v.effect.op === "merge_pr" && read.state === "merged" && mergedByFactory(read, v.effect);
       if (!landed) return { kind: "cancel_effect", effect: v.effect, attempt: v.state.attempt, reason: STOPPED_MERGE };
       const step = perform(v.effect, next.kind === "perform" ? next.attempt : v.state.attempt + 1, next.kind === "perform" ? next.fresh : true);
       if (step) return step;
