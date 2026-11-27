@@ -1,6 +1,6 @@
 import { attemptBranch, RepoFullName } from "@factory/core";
 import { EVENT_SPECS, parseLine } from "@factory/events";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -33,7 +33,7 @@ describeDb("the job feed on Postgres", () => {
   });
 
   async function recordedTurn() {
-    const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" });
+    const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_reserved", name: "fx-test" });
     await pg.db.transaction(async (tx) => {
       await appendTurnLines(tx, { job: c.job, turn: c.turn }, TURN_LINES);
@@ -73,7 +73,7 @@ describeDb("the job feed on Postgres", () => {
   });
 
   test("a row this build cannot parse reads as an unreadable notice in its place, and the feed reads on past it", async () => {
-    const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo, claimedBy: "owner" });
+    const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
     const stream = `job:${c.job}`;
     await pg.db.execute(sql`insert into events (stream, stream_version, job, type, version, source, payload) values (${stream}, 2, ${c.job}, 'job.renamed', 1, 'test', '{}')`);
     await pg.db.execute(sql`insert into events (stream, stream_version, job, type, version, source, payload) values (${stream}, 3, ${c.job}, 'job.stage_changed', 1, 'test', '{"from":"queued"}')`);

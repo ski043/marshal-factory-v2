@@ -1,4 +1,4 @@
-import { LLM_TOKEN_PATTERN, type RepoFullName, type TurnId } from "@factory/core";
+import { LLM_TOKEN_PATTERN, maxRunningJobs, type RepoFullName, type TurnId } from "@factory/core";
 import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnToken, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { cloneAccess, gitHubApp, GitHubError, pullRequests, type Secret } from "@factory/github";
@@ -82,6 +82,7 @@ export async function withTurnDeps<T>({ crash, workspace = "clone" }: RunOptions
       groupId: await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID),
       provisionHash: baseProvision().hash,
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
+      maxRunning: maxRunningJobs(env),
       networkPolicy: jobEgress(baseUrl),
       sandboxEnv: {},
       llm: { baseUrl, tokenFor: (turn) => llmTurnToken(sealingKeys, turn), openCallWaitMs: LLM_SETTLE_MS },
@@ -129,6 +130,7 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
     return await run({
       db: database.db,
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
+      maxRunning: maxRunningJobs(env),
       sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
       crash,
       clock: () => new Date(),

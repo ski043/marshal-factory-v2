@@ -11,8 +11,11 @@ import { STAGE_META } from "./stage-meta";
 const TERMINAL_LIMIT = 20;
 const TERMINAL: ReadonlySet<Stage> = new Set(["merged", "failed"]);
 
-export function Column({ stage, cards, now, movedAt }: { stage: Stage; cards: Card[]; now: number | null; movedAt: ReadonlyMap<JobId, number> }) {
+const queuedOldestFirst = (stage: Stage, newestFirst: Card[]) => (stage === "queued" ? [...newestFirst].reverse() : newestFirst);
+
+export function Column({ stage, cards: arrived, now, movedAt }: { stage: Stage; cards: Card[]; now: number | null; movedAt: ReadonlyMap<JobId, number> }) {
   const [all, setAll] = useState(false);
+  const cards = queuedOldestFirst(stage, arrived);
   const capped = TERMINAL.has(stage) && !all && cards.length > TERMINAL_LIMIT;
   const shown = capped ? cards.slice(0, TERMINAL_LIMIT) : cards;
   const meta = STAGE_META[stage];

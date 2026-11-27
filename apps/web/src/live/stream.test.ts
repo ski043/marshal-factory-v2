@@ -2,7 +2,7 @@ import { formatCursor, isAfter, JOB_START, jobId, parseCursor, RepoFullName } fr
 import { appendTurnLines, type Claimed, claimJob, createDatabase, type Database, type FeedEvent, readJobFeed, schema } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ParsedLine } from "@factory/events";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
@@ -92,15 +92,15 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
     ...over,
   });
 
-  function open(c: Claimed, { headers = {}, after, ...over }: { headers?: Record<string, string>; after?: string; timing?: FeedTiming } & Partial<StreamDeps> = {}) {
+  function open(c: Started<Claimed>, { headers = {}, after, ...over }: { headers?: Record<string, string>; after?: string; timing?: FeedTiming } & Partial<StreamDeps> = {}) {
     const abort = new AbortController();
     const url = `http://factory.test/api/jobs/${encodeURIComponent(c.job)}/stream${after ? `?after=${after}` : ""}`;
     const response = streamJob(new Request(url, { headers: { cookie, ...headers }, signal: abort.signal }), encodeURIComponent(c.job), deps(over));
     return { response, abort };
   }
 
-  const claim = () => claimJob(db.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
-  const append = (c: Claimed, from: number, to: number) =>
+  const claim = () => claimJob(db.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
+  const append = (c: Started<Claimed>, from: number, to: number) =>
     db.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, Array.from({ length: to - from + 1 }, (_, i) => notice(from + i))));
 
   async function drain(next: ReturnType<typeof frames>, n: number) {

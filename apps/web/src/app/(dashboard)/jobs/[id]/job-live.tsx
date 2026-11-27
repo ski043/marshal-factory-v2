@@ -7,6 +7,7 @@ import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { cn } from "@/lib/utils";
 import { canResume, resumeTurn } from "../../../../jobs/actions";
 import { formatUsd, outcomeText, STATE_TEXT } from "../../../../live/format";
@@ -70,7 +71,7 @@ function Header({ view, status, resume }: { view: JobView; status: FeedStatus; r
       </div>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
         <StageBadge stage={view.stage} />
-        <TurnStatus turn={turn} repo={view.repo} />
+        {!turn && view.stage === "queued" ? <WaitingForSlot /> : <TurnStatus turn={turn} repo={view.repo} />}
         <span className="tabular-nums">{cost === null ? "No cost yet" : formatUsd(cost)}</span>
         {view.repo ? (
           <Badge variant="outline" className="font-mono">

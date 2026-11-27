@@ -18,7 +18,7 @@ export const MAX_STEPS_PER_RUN = 20;
 export async function advanceJob(deps: JobDeps, input: AdvanceInput): Promise<AdvanceResult> {
   let reads: RunMemory = { triedRetries: new Set() };
   for (let n = 0; n < MAX_STEPS_PER_RUN; n++) {
-    const progress = await loadJobProgress(deps.db, input.job);
+    const progress = await loadJobProgress(deps.db, input.job, deps.maxRunning);
     const step = nextJobStep(progress, reads, deps.clock());
     deps.log("job step", { job: input.job, step: step.kind, jobVersion: progress.job.version, wakeVersion: progress.wake.version });
     if (step.kind !== "wait") {

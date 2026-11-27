@@ -1,8 +1,9 @@
-import { AttemptNumber, type JobId, jobId, RepoFullName, Source, TurnId, TurnKind } from "@factory/core";
-import { attemptStarted, clip, jobClaimed, MODEL_MAX, TASK_MAX, TITLE_MAX, turnRequested } from "@factory/events";
+import { AttemptNumber, type JobId, jobId, RepoFullName, Source, TurnId } from "@factory/core";
+import { attemptStarted, clip, jobClaimed, MODEL_MAX, TASK_MAX, TITLE_MAX } from "@factory/events";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { Db } from "./pool";
+import { requestTurn } from "./requests";
 import { append } from "./store";
 import { attemptStream, jobStream } from "./streams";
 
@@ -30,33 +31,35 @@ export const JobDraft = z.strictObject({
   repo: RepoFullName,
   claimedBy: z.string().min(1),
   model: z.string().min(1).max(MODEL_MAX).nullish(),
-  kind: TurnKind.optional(),
 });
 export type JobDraft = z.input<typeof JobDraft>;
 
 export interface Claimed {
   job: JobId;
   attempt: AttemptNumber;
-  turn: TurnId;
+  turn: TurnId | null;
 }
 
-export async function claimJob(db: Db, input: JobDraft): Promise<Claimed> {
+export async function claimJob(db: Db, input: JobDraft, max: number): Promise<Claimed> {
   const draft = JobDraft.parse(input);
   const job = jobId(draft.source, draft.externalId);
   const attempt = AttemptNumber.parse(1);
-  const turn = turnIdOf(job, attempt, 1);
   const title = clip(draft.task.trim().split("\n")[0] || draft.task.trim(), TITLE_MAX);
-  await db.transaction(async (tx) => {
+  const turn = await db.transaction(async (tx) => {
     await append(tx, jobStream(job), [{ type: jobClaimed, source: draft.claimedBy, payload: { key: jobKeyOf(job), title, repo: draft.repo, task: draft.task }, idempotencyKey: `job-claimed:${job}` }]);
-    await append(tx, attemptStream(job, attempt), [
-      { type: attemptStarted, source: draft.claimedBy, payload: {}, idempotencyKey: `attempt-started:${job}#${attempt}` },
-      {
-        type: turnRequested,
-        source: draft.claimedBy,
-        payload: { turn_id: turn, n: 1, kind: draft.kind ?? "start", prompt: draft.task, model: draft.model ?? null },
-        idempotencyKey: `turn-requested:${turn}`,
-      },
-    ]);
+    const [started] = await append(tx, attemptStream(job, attempt), [{ type: attemptStarted, source: draft.claimedBy, payload: {}, idempotencyKey: `attempt-started:${job}#${attempt}` }]);
+    const at = { job: { id: job }, attempt: { n: attempt, version: started?.streamVersion ?? 0 } };
+    const result = await requestTurn(tx, at, { kind: "start", cause: { kind: "start" }, prompt: draft.task, model: draft.model ?? null, resume: "previous" }, max);
+    switch (result.kind) {
+      case "requested":
+      case "already":
+      case "busy":
+        return result.turn;
+      case "no_slot":
+        return null;
+      case "conflict":
+        throw new Error(`job ${job} changed while it was claimed`);
+    }
   });
   return { job, attempt, turn };
 }

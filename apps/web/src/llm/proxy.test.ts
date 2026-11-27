@@ -1,7 +1,7 @@
 import { llmCostNanoUsd, llmReserveNanoUsd, NO_LLM_USAGE, RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
 import { claimJob, closeLlmAccess, createDatabase, type Database, llmTurnToken, loadTurnProgress, recordTurnFact, schema, sealingKeysFrom, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -83,7 +83,7 @@ describeDb("the LLM proxy", () => {
   const sandboxId = SandboxId.parse("sbx-proxy1");
   const deadline = new Date(Date.now() + 3 * 3_600_000);
   async function runningTurn(): Promise<TurnId> {
-    const { turn } = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
+    const { turn } = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-proxy" },
       { kind: "sandbox_attached", name: "fx-proxy", sandboxId, snapshotId: SnapshotId.parse("snp-proxy1") },

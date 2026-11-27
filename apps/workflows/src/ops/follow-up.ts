@@ -13,7 +13,7 @@ export const FollowUpInput = z.strictObject({
 
 const MAX_CONFLICTS = 3;
 
-export async function smokeFollowUp(db: Db, tasks: TaskStarter, input: z.infer<typeof FollowUpInput>) {
+export async function smokeFollowUp(db: Db, tasks: TaskStarter, input: z.infer<typeof FollowUpInput>, maxRunning: number) {
   for (let tries = 1; ; tries++) {
     const p = await loadTurnProgress(db, input.turn);
     const [job] = await db.select({ task: schema.jobs.task, title: schema.jobs.title }).from(schema.jobs).where(eq(schema.jobs.id, p.job.id));
@@ -24,6 +24,7 @@ export async function smokeFollowUp(db: Db, tasks: TaskStarter, input: z.infer<t
         tx,
         { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } },
         { kind: "steer", cause: { kind: "follow_up", after: input.turn }, prompt, model: p.turn.model, resume: input.breakResume ? { sessionId: randomUUID() } : "previous" },
+        maxRunning,
       ),
     );
     if (result.kind === "conflict" && tries < MAX_CONFLICTS) continue;

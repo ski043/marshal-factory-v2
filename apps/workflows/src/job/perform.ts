@@ -1,11 +1,17 @@
 import type { JobProgress, JobStep, RunMemory } from "@factory/core";
-import { dispatchTurn, recordJobFact, revivePr } from "@factory/db";
+import { dispatchTurn, recordJobFact, requestTurn, revivePr } from "@factory/db";
 import type { JobDeps } from "./deps";
 
 type ActiveStep = Exclude<JobStep, { kind: "wait" }>;
 
 export async function performJobStep(deps: JobDeps, p: JobProgress, step: ActiveStep, reads: RunMemory): Promise<RunMemory> {
   switch (step.kind) {
+    case "request_turn": {
+      const request = { kind: step.kindOf, cause: step.cause, prompt: step.prompt, model: null, resume: "previous" } as const;
+      const result = await deps.db.transaction((tx) => requestTurn(tx, p, request, deps.maxRunning));
+      deps.log("reactor requested a turn", { job: p.job.id, cause: step.cause.kind, result: result.kind });
+      return reads;
+    }
     case "dispatch_turn": {
       const { runId } = await dispatchTurn(deps.db, deps.tasks, step.turn);
       deps.log("reactor dispatched a turn", { job: p.job.id, turn: step.turn, runId });

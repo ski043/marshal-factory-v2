@@ -1,6 +1,6 @@
 import { RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
 import { type AgentEvent, type ParsedLine, prPushing, turnRequested } from "@factory/events";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
@@ -30,7 +30,7 @@ describeDb("requestTurn on Postgres", () => {
     await database?.drop();
   });
 
-  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Say the word", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
+  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Say the word", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
 
   type Report = Extract<AgentEvent, { type: "stage.reported" }>["payload"];
   const WAITING: Report = { stage: "waiting", summary: "said the word", question: { text: "Anything else?", options: ["no", "yes"] } };
@@ -60,8 +60,8 @@ describeDb("requestTurn on Postgres", () => {
   }
 
   const followUp = (after: TurnId): TurnRequest => ({ kind: "steer", cause: { kind: "follow_up", after }, prompt: "what was the word?", model: null, resume: "previous" });
-  const request = async (after: TurnId) => pg.db.transaction(async (tx) => requestTurn(tx, await at(after), followUp(after)));
-  const requestedTurns = async (c: Claimed) => (await readStream(pg.db, attemptStream(c.job, c.attempt))).filter((e) => e.type === turnRequested.type).map((e) => turnRequested.payload.parse(e.payload));
+  const request = async (after: TurnId) => pg.db.transaction(async (tx) => requestTurn(tx, await at(after), followUp(after), NO_LIMIT));
+  const requestedTurns = async (c: Started<Claimed>) => (await readStream(pg.db, attemptStream(c.job, c.attempt))).filter((e) => e.type === turnRequested.type).map((e) => turnRequested.payload.parse(e.payload));
 
   test("a new cause creates turn n + 1, resuming the latest earlier session", async () => {
     const c = await claim();
@@ -110,14 +110,14 @@ describeDb("requestTurn on Postgres", () => {
     const c = await claim();
     const stale = await at(c.turn);
     await finish(c.turn, "sess-1");
-    expect(await pg.db.transaction((tx) => requestTurn(tx, stale, followUp(c.turn)))).toEqual({ kind: "conflict" });
+    expect(await pg.db.transaction((tx) => requestTurn(tx, stale, followUp(c.turn), NO_LIMIT))).toEqual({ kind: "conflict" });
     expect(await requestedTurns(c)).toHaveLength(1);
   });
 
   test("an explicit session id is frozen as given", async () => {
     const c = await claim();
     await finish(c.turn, "sess-1");
-    const result = await pg.db.transaction(async (tx) => requestTurn(tx, await at(c.turn), { ...followUp(c.turn), resume: { sessionId: "not-a-session" } }));
+    const result = await pg.db.transaction(async (tx) => requestTurn(tx, await at(c.turn), { ...followUp(c.turn), resume: { sessionId: "not-a-session" } }, NO_LIMIT));
     expect(result).toMatchObject({ kind: "requested", resume: { sessionId: "not-a-session" } });
   });
 
@@ -128,14 +128,14 @@ describeDb("requestTurn on Postgres", () => {
     const { promise: released, resolve: release } = Promise.withResolvers<void>();
     const { promise: inserted, resolve: firstInserted } = Promise.withResolvers<void>();
     const first = pg.db.transaction(async (tx) => {
-      const result = await requestTurn(tx, loaded, followUp(c.turn));
+      const result = await requestTurn(tx, loaded, followUp(c.turn), NO_LIMIT);
       firstInserted();
       await released;
       return result;
     });
     await inserted;
-    const sameCause = pg.db.transaction((tx) => requestTurn(tx, loaded, followUp(c.turn)));
-    const otherCause = pg.db.transaction((tx) => requestTurn(tx, loaded, { ...followUp(c.turn), cause: { kind: "follow_up", after: TurnId.parse("turn_other") } }));
+    const sameCause = pg.db.transaction((tx) => requestTurn(tx, loaded, followUp(c.turn), NO_LIMIT));
+    const otherCause = pg.db.transaction((tx) => requestTurn(tx, loaded, { ...followUp(c.turn), cause: { kind: "follow_up", after: TurnId.parse("turn_other") } }, NO_LIMIT));
     const waiting = async () => (await pg.db.execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]?.n ?? 0;
     for (let polls = 0; (await waiting()) < 2; polls++) {
       if (polls > 400) throw new Error("the two later callers never waited on the first insert");
@@ -145,11 +145,42 @@ describeDb("requestTurn on Postgres", () => {
     const [won, same, other] = await Promise.all([first, sameCause, otherCause]);
     expect(won).toMatchObject({ kind: "requested", n: 2 });
     expect(same).toEqual({ kind: "already", turn: won.kind === "requested" ? won.turn : c.turn });
-    expect(other).toEqual({ kind: "conflict" });
+    expect(other, "the lock serializes the callers, so the second cause sees the first's live turn").toEqual({ kind: "busy", turn: won.kind === "requested" ? won.turn : c.turn });
     expect((await requestedTurns(c)).map((t) => t.n)).toEqual([1, 2]);
   });
 
-  async function retriableFailure(c: Claimed) {
+  test("two transactions racing for the last slot give one requested and one no_slot", async () => {
+    const live = async () => (await pg.db.execute<{ n: number }>(sql`select count(distinct job)::int as n from turns where state in ('pending', 'running')`)).rows[0]?.n ?? 0;
+    const queued = async () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, await live());
+    const [a, b] = [await queued(), await queued()];
+    expect([a.turn, b.turn], "both claims found every slot taken").toEqual([null, null]);
+    const max = (await live()) + 1;
+    const start = (c: Claimed) => ({ job: { id: c.job }, attempt: { n: c.attempt, version: 1 } });
+    const startTurn: TurnRequest = { kind: "start", cause: { kind: "start" }, prompt: "Wait for a slot", model: null, resume: "previous" };
+
+    const { promise: released, resolve: release } = Promise.withResolvers<void>();
+    const { promise: counted, resolve: firstCounted } = Promise.withResolvers<void>();
+    const first = pg.db.transaction(async (tx) => {
+      const result = await requestTurn(tx, start(a), startTurn, max);
+      firstCounted();
+      await released;
+      return result;
+    });
+    await counted;
+    const second = pg.db.transaction((tx) => requestTurn(tx, start(b), startTurn, max));
+    const waitingOnLock = async () => (await pg.db.execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event = 'advisory'`)).rows[0]?.n ?? 0;
+    for (let polls = 0; (await Promise.race([second.then(() => true), Bun.sleep(5).then(() => false)])) === false && (await waitingOnLock()) < 1; polls++) {
+      if (polls > 400) throw new Error("the second request neither finished nor waited");
+    }
+    release();
+    const results = await Promise.all([first, second]);
+    expect(results.map((r) => r.kind)).toEqual(["requested", "no_slot"]);
+    expect(await live()).toBe(max);
+    const turns = async (c: Claimed) => pg.db.select({ id: schema.turns.id }).from(schema.turns).where(eq(schema.turns.job, c.job));
+    expect([(await turns(a)).length, (await turns(b)).length]).toEqual([1, 0]);
+  });
+
+  async function retriableFailure(c: Started<Claimed>) {
     await finish(c.turn, "sess-1", { stage: "verifying", summary: "checks pass" });
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
     const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });

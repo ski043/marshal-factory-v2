@@ -44,6 +44,7 @@ export interface TurnDeps {
   groupId: SandboxGroupId;
   provisionHash: ProvisionHash;
   tasks: TaskStarter;
+  maxRunning: number;
   networkPolicy: NetworkPolicy;
   sandboxEnv: Record<string, string>;
   llm: LlmAccess;

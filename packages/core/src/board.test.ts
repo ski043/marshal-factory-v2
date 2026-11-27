@@ -47,4 +47,9 @@ describe("the board", () => {
   test("the card carries no turn row, only live and attention", () => {
     expect(Object.keys(boardCard(row())).sort()).toEqual(["attempt", "attention", "costUsd", "id", "key", "live", "pr", "repo", "stage", "stageAt", "title"]);
   });
+
+  test("a queued job with no turn is waiting for a slot; once it has a turn it is not", () => {
+    expect(boardCard(row({ stage: "queued" })).attention).toEqual({ kind: "slot" });
+    expect(boardCard(row({ stage: "queued", turn: { kind: "start", state: "pending", outcome: null, since } })).attention).toBeNull();
+  });
 });

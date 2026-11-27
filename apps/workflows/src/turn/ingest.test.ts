@@ -2,7 +2,7 @@ import { RepoFullName } from "@factory/core";
 import { type Claimed, claimJob, createDatabase, type Database, type Db, jobKeyOf, readJob, readStream, schema, turnHead } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type AgentEvent, encodeLine } from "@factory/events";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
@@ -26,9 +26,9 @@ describeDb("TurnIngester on Postgres", () => {
     await database?.drop();
   });
 
-  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo: RepoFullName.parse("acme/web"), claimedBy: "test" });
+  const claim = () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "t", repo: RepoFullName.parse("acme/web"), claimedBy: "test" }, NO_LIMIT).then(started);
 
-  function ingester(c: Claimed, { after = 0, crash = noCrash, db = pg.db, batchLines = 50 }: { after?: number; crash?: CrashHook; db?: Db; batchLines?: number } = {}) {
+  function ingester(c: Started<Claimed>, { after = 0, crash = noCrash, db = pg.db, batchLines = 50 }: { after?: number; crash?: CrashHook; db?: Db; batchLines?: number } = {}) {
     const aborts: number[] = [];
     const sink = new TurnIngester({
       db,

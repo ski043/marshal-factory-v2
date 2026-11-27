@@ -20,7 +20,7 @@ export interface BoardRow {
   prFailure: string | null;
 }
 
-export type Attention = { kind: "failed"; outcome: TurnOutcome } | { kind: "pr_failed"; reason: string };
+export type Attention = { kind: "failed"; outcome: TurnOutcome } | { kind: "pr_failed"; reason: string } | { kind: "slot" };
 
 export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
@@ -32,6 +32,7 @@ export function attentionOf(row: BoardRow): Attention | null {
   const outcome = row.turn?.outcome;
   if (row.stage === "failed" && outcome && OUTCOMES[outcome].state !== "done") return { kind: "failed", outcome };
   if (row.stage === "waiting" && row.prFailure) return { kind: "pr_failed", reason: row.prFailure };
+  if (row.stage === "queued" && !row.turn) return { kind: "slot" };
   return null;
 }
 

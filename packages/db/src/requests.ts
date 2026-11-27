@@ -1,14 +1,14 @@
-import { type AttemptNumber, causeKey, type JobId, type Stage, type TurnCause, type TurnId, type TurnKind, type TurnOutcome, turnOpensPr } from "@factory/core";
+import { type AttemptNumber, causeKey, type JobId, type Stage, type TaskStarter, type TurnCause, type TurnId, type TurnKind, type TurnOutcome, turnOpensPr } from "@factory/core";
 import { stageReported, turnEnded, turnRequested } from "@factory/events";
-import { and, desc, eq, isNotNull } from "drizzle-orm";
+import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
-import type { Tx } from "./pool";
+import type { Queryable, Tx } from "./pool";
 import { prStateOf } from "./pr";
 import { readStream } from "./read";
 import { events, turns } from "./schema";
-import { append, VersionConflict } from "./store";
+import { insertEvents, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
-import { wakeJob } from "./wakes";
+import { kickJob, wakeJob } from "./wakes";
 
 export interface TurnRequest {
   kind: TurnKind;
@@ -27,9 +27,51 @@ export type TurnRequestResult =
   | { kind: "requested"; turn: TurnId; n: number; resume: { sessionId: string } | null }
   | { kind: "already"; turn: TurnId }
   | { kind: "busy"; turn: TurnId }
+  | { kind: "no_slot" }
   | { kind: "conflict" };
 
-export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): Promise<TurnRequestResult> {
+const pendingTurnCanStart = sql`(t.run_id is not null or j.stage not in ('failed', 'merged'))`;
+
+export async function otherLiveJobs(db: Queryable, except: JobId | null): Promise<number> {
+  const { rows } = await db.execute<{ n: number }>(sql`
+    select count(distinct t.job)::int as n from turns t join jobs j on j.id = t.job
+    where (t.state = 'running' or (t.state = 'pending' and ${pendingTurnCanStart})) and t.job is distinct from ${except}::text`);
+  return rows[0]?.n ?? 0;
+}
+
+const waitingForSlot = sql`waiting as (
+  select j.id, j.stage_at from jobs j
+  where j.stage = 'queued' and j.attempt > 0 and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt))`;
+
+export async function jobsAhead(db: Queryable, job: JobId): Promise<number> {
+  const { rows } = await db.execute<{ n: number }>(sql`
+    with ${waitingForSlot}, me_waiting as (select stage_at, id from waiting where id = ${job})
+    select count(*)::int as n from waiting older join me_waiting me on (older.stage_at, older.id) < (me.stage_at, me.id)`);
+  const olderWaiters = rows[0]?.n ?? 0;
+  return (await otherLiveJobs(db, job)) + olderWaiters;
+}
+
+export async function jobsWaitingForSlot(db: Queryable, max: number): Promise<JobId[]> {
+  const free = max - (await otherLiveJobs(db, null));
+  if (free <= 0) return [];
+  const { rows } = await db.execute<{ id: JobId }>(sql`with ${waitingForSlot} select id from waiting order by stage_at, id limit ${free}`);
+  return rows.map((r) => r.id);
+}
+
+export async function kickWaitingJobs(db: Queryable, tasks: TaskStarter, max: number, slotFreedOrRefused: TurnId | JobId): Promise<void> {
+  for (const waiting of await jobsWaitingForSlot(db, max)) await kickJob(tasks, waiting, { cause: "slot", id: slotFreedOrRefused });
+}
+
+/** origin/main's turn.requested schema is strict and has neither field, so a start turn with no resume leaves both out. */
+const phaseOneReadable = (cause: TurnCause, resume: { sessionId: string } | null) => ({
+  ...(cause.kind === "start" ? {} : { cause }),
+  ...(resume ? { resume: { session_id: resume.sessionId } } : {}),
+});
+
+const CAPACITY_LOCK = sql`select pg_advisory_xact_lock(hashtext('factory:turn-capacity'))`;
+
+export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, max: number): Promise<TurnRequestResult> {
+  await tx.execute(CAPACITY_LOCK);
   const job = at.job.id;
   const attempt = at.attempt.n;
   const stream = attemptStream(job, attempt);
@@ -57,6 +99,10 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
   };
   const latest = requested.at(-1);
   if (latest && (await blocksNextTurn(latest.turn))) return { kind: "busy", turn: latest.turn };
+  if ((await jobsAhead(tx, job)) >= max) {
+    await wakeJob(tx, job);
+    return { kind: "no_slot" };
+  }
   if ((facts.at(-1)?.streamVersion ?? 0) !== at.attempt.version) return { kind: "conflict" };
 
   const n = Math.max(0, ...requested.map((t) => t.n)) + 1;
@@ -68,11 +114,10 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest): 
     kind: request.kind,
     prompt: request.prompt,
     model: request.model,
-    cause: request.cause,
-    resume: resume ? { session_id: resume.sessionId } : null,
+    ...phaseOneReadable(request.cause, resume),
   };
   try {
-    const [row] = await append(tx, stream, [{ type: turnRequested, source: "factory", payload, idempotencyKey: `turn-requested:${job}#${attempt}:${key}` }], {
+    const [row] = await insertEvents(tx, stream, [{ type: turnRequested, source: "factory", payload, idempotencyKey: `turn-requested:${job}#${attempt}:${key}` }], {
       expectedVersion: at.attempt.version,
     });
     if (!row?.inserted) return { kind: "already", turn: turnRequested.payload.parse(row?.payload).turn_id };

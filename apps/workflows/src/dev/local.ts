@@ -1,4 +1,4 @@
-import { SandboxGroupId, TurnId } from "@factory/core";
+import { maxRunningJobs, SandboxGroupId, TurnId } from "@factory/core";
 import { baseSnapshotStore, createDatabase, reviveTurn, beginTaskAttempt, llmTurnToken, sealingKeysFrom } from "@factory/db";
 import { loadDriverBundle } from "@factory/driver/host";
 import { baseProvision, renderTasks, type SandboxApi, SandboxClient } from "@factory/sandbox";
@@ -34,6 +34,7 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
       groupId: GROUP,
       provisionHash: hash,
       tasks: renderTasks("local-dev", process.env.FACTORY_WORKFLOW_SLUG ?? "local", { localDev: true }),
+      maxRunning: maxRunningJobs(process.env),
       networkPolicy: { type: "allow-all" },
       sandboxEnv: {
         FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `FAKE_ACP_DELAY_MS=${DELAY_MS} exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),

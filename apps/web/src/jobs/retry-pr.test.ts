@@ -2,7 +2,7 @@ import { RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, 
 import { claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, readStream, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { PrFailure } from "@factory/events";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { retryPr } from "./retry-pr";
@@ -36,7 +36,7 @@ describeDb("Retry PR", () => {
 
   const sandboxId = SandboxId.parse("sbx-retry");
   async function failedPr(reason: PrFailure) {
-    const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" });
+    const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-retry" },
       { kind: "sandbox_attached", name: "fx-retry", sandboxId, snapshotId: SnapshotId.parse("snp-retry") },

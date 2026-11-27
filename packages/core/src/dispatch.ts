@@ -57,7 +57,15 @@ export const TASK_ATTEMPT_RETENTION_MS = Math.max(...(Object.keys(RETRY) as Task
 /** `n` counts from 1; Render runs a task 1 + maxRetries times. */
 export const taskAttempt = (task: TaskName, runId: string, n: number): TaskAttempt => ({ runId, last: n > RETRY[task].maxRetries });
 
-export type KickReason = { cause: "intent" | "turn" | "pr"; id: string };
+export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot"; id: string };
 
 /** One advanceJob run per reason: Render returns the first run for a repeated key. */
 export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}:${r.cause}:${r.id}`;
+
+const MAX_RUNNING_SETTING = "FACTORY_MAX_RUNNING_JOBS";
+export const DEFAULT_MAX_RUNNING = 3;
+
+export function maxRunningJobs(env: Record<string, string | undefined>): number {
+  const value = Number(env[MAX_RUNNING_SETTING]);
+  return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_MAX_RUNNING;
+}

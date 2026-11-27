@@ -1,29 +1,11 @@
 import { AttemptNumber, attemptBranch, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import {
-  append,
-  appendTurnLines,
-  claimJob,
-  createDatabase,
-  type Database,
-  llmTurnToken,
-  loadPrHandoff,
- 
- 
-  moveStage,
-  readStream,
- 
-  revivePr,
-  schema,
-  sealingKeysFrom,
-  turnHead,
-  turnIdOf,
-} from "@factory/db";
+import { append, appendTurnLines, claimJob, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, moveStage, readStream, revivePr, schema, sealingKeysFrom, turnHead, turnIdOf } from "@factory/db";
 import { type StageReport, turnDispatched, turnRequested } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
 import { gitHubApp, pullRequests } from "@factory/github";
 import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox";
-import { describeDb, FAKE_ACP_AGENT, FakeGitHub, freshDatabase, GitHttpRepo, LocalSandboxApi, type TestDatabase } from "@factory/testing";
+import { describeDb, FAKE_ACP_AGENT, FakeGitHub, freshDatabase, GitHttpRepo, LocalSandboxApi, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
@@ -104,6 +86,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       groupId: GROUP,
       provisionHash: baseProvision().hash,
       tasks,
+      maxRunning: NO_LIMIT,
       networkPolicy: { type: "allow-all" },
       sandboxEnv: {
         FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `${byTurn}; exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
@@ -119,7 +102,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 50, batchMs: 20 },
       log: () => {},
     };
-    const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: REPO, claimedBy: "test" });
+    const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: REPO, claimedBy: "test" }, NO_LIMIT).then(started);
     expect((await runTurn(deps, claimed.turn, { runId: "trn-turn", last: false })).outcome).toBe("done");
     const input = OpenPrInput.parse(starts[0]?.[0]);
     const prDeps = (crash: PrDeps["crash"] = () => {}, fetchFn = github.fetch): PrDeps => ({
@@ -135,7 +118,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     const nextTurn = async (n: number) => {
       const turn = turnIdOf(claimed.job, claimed.attempt, n);
       await pg.db.transaction((tx) =>
-        append(tx, `attempt:${claimed.job}#1`, [{ type: turnRequested, source: "test", payload: { turn_id: turn, n, kind: "answer", prompt: "Go on", model: null }, idempotencyKey: `turn-requested:${turn}` }]),
+        insertEvents(tx, `attempt:${claimed.job}#1`, [{ type: turnRequested, source: "test", payload: { turn_id: turn, n, kind: "answer", prompt: "Go on", model: null }, idempotencyKey: `turn-requested:${turn}` }]),
       );
       expect((await runTurn(deps, turn, { runId: `trn-turn-${n}`, last: false })).outcome).toBe("done");
       return OpenPrInput.parse(starts.at(-1)?.[0]);
@@ -498,7 +481,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
         start: async (task: TaskName, args: unknown[], key: string) => {
           const started = await tasks.start(task, args, key);
           await pg.db.transaction((tx) =>
-            append(tx, `attempt:${claimed.job}#${claimed.attempt}`, [
+            insertEvents(tx, `attempt:${claimed.job}#${claimed.attempt}`, [
               { type: turnRequested, source: "test", payload: { turn_id: next, n: 2, kind: "answer", prompt: "and a test", model: null }, idempotencyKey: `turn-requested:${next}` },
             ]),
           );

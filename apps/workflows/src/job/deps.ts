@@ -6,6 +6,7 @@ import type { JobCrashHook } from "./crash";
 export interface JobDeps {
   db: Db;
   tasks: TaskStarter;
+  maxRunning: number;
   sandboxes: Pick<SandboxClient, "terminate">;
   crash: JobCrashHook;
   clock: () => Date;

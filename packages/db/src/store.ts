@@ -13,6 +13,7 @@ import {
   sandboxReleased,
   sandboxReserved,
   turnEnded,
+  turnRequested,
   turnStarted,
   workspacePrepared,
 } from "@factory/events";
@@ -72,6 +73,7 @@ const OWNERS: ReadonlyMap<string, string> = new Map([
   [prPushing.type, "recordPrHead"],
   [prRetryRequested.type, "recordIntent"],
   [sandboxReleased.type, "recordJobFact"],
+  [turnRequested.type, "requestTurn"],
 ]);
 
 /**

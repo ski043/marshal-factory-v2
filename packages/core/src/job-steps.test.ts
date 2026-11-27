@@ -11,16 +11,17 @@ function turn(over: Partial<TurnView> = {}): TurnView {
   return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, pr: "none", prDispatchSeq: null, ...over };
 }
 
-type Over = { job?: Partial<JobProgress["job"]>; attempt?: Partial<JobProgress["attempt"]>; intents?: JobProgress["intents"] };
+type Over = { job?: Partial<JobProgress["job"]>; attempt?: Partial<JobProgress["attempt"]>; intents?: JobProgress["intents"]; capacity?: JobProgress["capacity"] };
 
 function progress(over: Over = {}): JobProgress {
   const turns = over.attempt?.turns ?? [turn()];
   return {
-    job: { id: JobId.parse("dashboard:j1"), stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
+    job: { id: JobId.parse("dashboard:j1"), task: "Create hello.txt", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
     wake: { version: 2 },
     attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, ...over.attempt, turns },
     live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
     intents: over.intents ?? { prRetries: [] },
+    capacity: over.capacity ?? { ahead: 0, max: 3 },
   };
 }
 
@@ -77,6 +78,18 @@ describe("nextJobStep", () => {
     expect(nextJobStep(progress({ job: stopped, attempt: { ...released, turns: [failedPr] }, intents: retries }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
     const later = turn({ id: TurnId.parse("turn_2"), n: 2, state: "done" });
     expect(nextJobStep(progress({ job: { stage: "waiting" }, attempt: { turns: [failedPr, later] }, intents: retries }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
+  });
+
+  test("a queued job with no turn requests the start turn when a slot is free, and polls every 30 s while none is", () => {
+    const queued = { job: { stage: "queued", stageCause: null }, attempt: { sandbox: { state: "none", name: "fx-a" }, turns: [] } } as const;
+    const start: JobStep = { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: "Create hello.txt" };
+    expect(nextJobStep(progress({ ...queued, capacity: { ahead: 2, max: 3 } }), fresh, after(1_000))).toEqual(start);
+    expect(nextJobStep(progress({ ...queued, capacity: { ahead: 3, max: 3 } }), fresh, after(1_000))).toEqual({ kind: "wait", until: after(1_000 + JOB_LIMITS.slotPollMs), on: "slot" });
+    expect(nextJobStep(progress({ job: { stage: "queued", stageCause: null }, attempt: { turns: [turn({ state: "running" })] } }), fresh, after(1_000)), "a queued job with a turn is not waiting for a slot").toEqual({
+      kind: "wait",
+      until: null,
+      on: "turn",
+    });
   });
 
   test("many retry_pr intents give one revive_pr for the newest, and none once this run tried it", () => {
