@@ -5,7 +5,7 @@ import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { AnswerInput, JobStateInput, jobState, smokeAnswer } from "./question";
+import { AnswerInput, ControlOpsInput, JobStateInput, jobState, smokeAnswer, smokeControl } from "./question";
 
 const sandboxId = SandboxId.parse("sbx-opsq1");
 
@@ -77,5 +77,23 @@ describeDb("jobState and smokeAnswer on Postgres", () => {
       answer: { questionId: w.question, option: 1, text: "keep it short", by: "ops" },
     });
     expect(() => AnswerInput.parse({ job: w.job, questionId: w.question })).toThrow("Pick an option or write an answer.");
+  });
+
+  test("smokeControl records a stop once through the job page's path, and jobState shows it with the slot count and the run id", async () => {
+    const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "ops" }, NO_LIMIT));
+    const kicks: string[] = [];
+    const tasks: TaskStarter = { start: async (task, _args, key) => (kicks.push(`${task}:${key}`), { runId: "run-1" }), status: async () => "succeeded", cancel: async () => "canceled" as const };
+    const stop = (fields: Record<string, unknown> = {}) => smokeControl(pg.db, tasks, ControlOpsInput.parse({ job: c.job, action: "stop", ...fields }));
+    const first = await stop();
+    expect(first).toMatchObject({ ok: true, job: c.job, action: "stop", intent: `control-stop:${c.job}`, kicked: true });
+    expect(await stop(), "a second stop returns the first").toMatchObject({ ok: true, intent: first.ok ? first.intent : "" });
+    expect(await smokeControl(pg.db, tasks, ControlOpsInput.parse({ turn: c.turn, action: "message", text: "go on" }))).toMatchObject({ ok: false, refusal: "already_stopped" });
+    expect(() => ControlOpsInput.parse({ job: c.job, turn: c.turn, action: "stop" })).toThrow();
+
+    const state = await jobState(pg.db, JobStateInput.parse({ job: c.job }), 3);
+    expect(state.controls).toEqual([expect.objectContaining({ kind: "stop", reason: "owner", delivered: null, applied: null, settled: null })]);
+    expect(state.stopRequestedAt).toBe(state.controls[0]!.recordedAt);
+    expect(state.slots).toMatchObject({ max: 3 });
+    expect(state.turns[0]).toMatchObject({ id: c.turn, runId: null, generation: null });
   });
 });
