@@ -146,3 +146,48 @@ describeDb("recordIntent answers on Postgres", () => {
     });
   });
 });
+
+describeDb("recordIntent merge approvals on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 6);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const HEAD = "a".repeat(40);
+  async function decidedJob(blockers: string[] = []) {
+    const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
+    await pg.db.update(jobs).set({ stage: "pr", prState: "open", decision: { headSha: HEAD, outcome: blockers.length ? "handover" : "would_merge", blockers, reasons: [] } }).where(eq(jobs.id, c.job));
+    return c;
+  }
+  const approve = (job: JobId, requestId = randomUUID(), headSha = HEAD) => recordIntent(pg.db, job, { kind: "approve_merge", headSha, by: "jan", requestId });
+  const approvals = async (job: JobId) => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "merge.approved");
+
+  test("a second approval while the first is open returns not_allowed", async () => {
+    const c = await decidedJob();
+    const results = await Promise.all([approve(c.job), approve(c.job)]);
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(results.find((r) => !r.ok)).toEqual({ ok: false, refusal: "not_allowed", merge: "not_offered" });
+    expect(await approvals(c.job)).toHaveLength(1);
+    const [row] = await pg.db.select({ merging: jobs.merging }).from(jobs).where(eq(jobs.id, c.job));
+    expect(row?.merging).toMatch(new RegExp(`^merge:${c.job}:${HEAD}:`));
+  });
+
+  test("the same press twice records one approval, and a decision with fact blockers or another head offers no Merge", async () => {
+    const c = await decidedJob();
+    const requestId = randomUUID();
+    expect(await approve(c.job, requestId)).toEqual({ ok: true, intent: `approve:${c.job}:${requestId}` });
+    expect(await approve(c.job, requestId)).toEqual({ ok: true, intent: `approve:${c.job}:${requestId}` });
+    expect(await approvals(c.job)).toHaveLength(1);
+    const blocked = await decidedJob(["A check failed on the latest commit."]);
+    expect(await approve(blocked.job)).toEqual({ ok: false, refusal: "not_allowed", merge: "not_offered" });
+    const moved = await decidedJob();
+    expect(await approve(moved.job, randomUUID(), "b".repeat(40))).toEqual({ ok: false, refusal: "not_allowed", merge: "head_moved" });
+  });
+});

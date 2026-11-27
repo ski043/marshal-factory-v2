@@ -67,6 +67,8 @@ describeDb("jobs projection", () => {
       prHeadOwned: null,
       prMergeable: null,
       rounds: { ciFix: 0, conflict: 0, review: 0 },
+      decision: null,
+      merging: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);

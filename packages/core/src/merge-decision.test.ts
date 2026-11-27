@@ -4,7 +4,7 @@ import { decideMerge, effectiveAutonomy, factBlockers, FOREIGN_HEAD, MERGE_AUTON
 
 const HEAD = "a".repeat(40);
 const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
-const success = { kind: "read", value: { kind: "success", names: ["test"] } } as const;
+const success: MergeInput["pr"]["checks"] = { kind: "read", value: { kind: "success", names: ["test"] } };
 
 const input = (over: Partial<MergeInput> = {}, pr: Partial<MergeInput["pr"]> = {}): MergeInput => ({
   pr: { headSha: HEAD, draft: false, mergeable: "mergeable", checks: success, baseRef: "main", reviews: [], files: [{ path: "hello.txt", additions: 1, deletions: 0 }], filesTruncated: false, ...pr },

@@ -5,7 +5,8 @@ import { fingerprintOf, type PrObservation } from "./pr-view";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
 import { type ControlState, decideEffects, freshRunMemory, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
-import { type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
+import type { MergeAssessment } from "./assessment";
+import { commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
 import { FOREIGN_HEAD, MERGE_AUTONOMY_CAP } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
 
@@ -404,7 +405,7 @@ describe("nextJobStep", () => {
 });
 
 const HEAD = "a".repeat(40);
-const confident = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } } as const;
+const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
 const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, ownedHeads: new Set([HEAD]), headSeenAt: new Map([[HEAD, stageAt]]), observed: null, assessments: new Map([[HEAD, confident]]), ...over });
 
 function observation(over: Partial<PrObservation> = {}): PrObservation {
@@ -698,7 +699,7 @@ describe("merge effects", () => {
 
   test("the status comment follows the latest decision and the factory's merge, under one marker id per cause", () => {
     const decision = { headSha: HEAD, outcome: "would_merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "1".repeat(16) };
-    expect(wantedComment(atPr({ decision }))).toEqual({ op: "pr_comment", id: `comment:${job}:7:decided-${"1".repeat(16)}`, number: 7, event: "decided", cause: "1".repeat(16) });
+    expect(wantedComment(atPr({ decision }))).toEqual({ op: "pr_comment", id: commentEffectId(job, 7, `decided-${"1".repeat(16)}`), number: 7, event: "decided", cause: "1".repeat(16) });
     expect(wantedComment(atPr({ decision: { ...decision, outcome: "pending" } }))).toBeNull();
     expect(wantedComment(atPr({ decision, merge: { via: "factory", sha: "b".repeat(40) } }))).toMatchObject({ event: "merged", cause: "b".repeat(40) });
   });

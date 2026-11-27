@@ -16,7 +16,7 @@ import { GitHubError, GrantMissing, jobCommentMarker, prTitle, type PrReader } f
 import type { JobDeps } from "./deps";
 import { readFailureOf } from "./read-failure";
 
-interface EffectContext {
+export interface EffectContext {
   deps: JobDeps;
   p: JobProgress;
   reader: PrReader;
