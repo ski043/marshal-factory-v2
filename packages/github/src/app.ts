@@ -109,7 +109,8 @@ export function gitHubApp(credentials: AppCredentials, options: GitHubAppOptions
         if (!(error instanceof GitHubError) || error.status !== 422) throw error;
         const held = (await installationOf(repo)).permissions;
         const lacking = Object.entries(permissions).filter(([perm, level]) => held[perm] !== level && held[perm] !== "write").map(([perm]) => perm);
-        throw new GrantMissing(grant, lacking.length > 0 ? lacking : Object.keys(permissions), error.message);
+        if (lacking.length === 0) throw error;
+        throw new GrantMissing(grant, lacking, error.message);
       }
       assertGranted(grant, permissions, minted.permissions);
       return { token: minted.token, expiresAt: new Date(minted.expires_at) };

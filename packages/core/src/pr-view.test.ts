@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_NO_CI_GRACE_MS } from "./merge-decision";
-import { type CheckReport, classifyChecks, fingerprintOf, missingPermissionText, type PrSnapshot } from "./pr-view";
+import { type CheckReport, classifyChecks, fingerprintOf, fitSnapshot, missingPermissionText, PrSnapshot, SNAPSHOT_LIMITS, SNAPSHOT_MAX_BYTES } from "./pr-view";
 
 const seen = new Date("2026-11-27T10:00:00Z");
 const at = (ms: number) => new Date(seen.getTime() + ms);
@@ -74,4 +74,31 @@ describe("fingerprintOf", () => {
 test("a missing checksRead grant names Checks read and what the installation lacks", () => {
   expect(missingPermissionText({ grant: "checksRead", needs: ["checks"] })).toBe("The App needs Checks read");
   expect(missingPermissionText({ grant: "checksRead", needs: ["statuses"] })).toBe("The App needs Checks read (missing: Commit statuses read)");
+});
+
+describe("fitSnapshot", () => {
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+  const crowded = (char: string) =>
+    snapshot({
+      files: Array.from({ length: SNAPSHOT_LIMITS.files }, (_, i) => ({ path: `${i}${char.repeat(Math.floor((SNAPSHOT_LIMITS.path - 4) / char.length))}`, additions: 1, deletions: 0 })),
+      reviews: Array.from({ length: SNAPSHOT_LIMITS.reviews }, (_, i) => ({ id: i + 1, by: "jan", human: true, state: "commented" as const, at: "2026-11-27T10:00:00.000Z", body: char.repeat(Math.floor(SNAPSHOT_LIMITS.reviewBody / char.length)) })),
+    });
+
+  test.each([
+    ["CJK", "漢"],
+    ["escape-heavy", '\\"'],
+    ["control characters", "\u0001"],
+  ])("a %s snapshot at every per-field limit is cut to fit the byte budget and still parses", (_name, char) => {
+    const full = crowded(char);
+    expect(bytes(full)).toBeGreaterThan(SNAPSHOT_MAX_BYTES);
+    expect(PrSnapshot.safeParse(full).success, "over the budget it does not parse").toBe(false);
+    const fit = fitSnapshot(full);
+    expect(bytes(fit)).toBeLessThanOrEqual(SNAPSHOT_MAX_BYTES);
+    expect(PrSnapshot.parse(fit)).toEqual(fit);
+    expect(fit.filesTruncated).toBe(true);
+  });
+
+  test("a snapshot that fits is unchanged", () => {
+    expect(fitSnapshot(snapshot())).toEqual(snapshot());
+  });
 });

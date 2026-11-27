@@ -15,7 +15,7 @@ export type MissingPermission = z.infer<typeof MissingPermission>;
 export type Readable<T> = { kind: "read"; value: T } | MissingPermission;
 
 /** What one pr.observed may hold, so a busy PR stays under the event payload cap. Readers clip to these. */
-export const SNAPSHOT_LIMITS = { name: 200, path: 300, reviewBody: 1_000, reviews: 50, files: 300 } as const;
+export const SNAPSHOT_LIMITS = { name: 200, path: 300, reviewBody: 1_000, reviews: 50, files: 100 } as const;
 export const clipText = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
 
 const name = z.string().min(1).max(SNAPSHOT_LIMITS.name);
@@ -34,6 +34,10 @@ export type ChecksAtHead = z.infer<typeof ChecksAtHead>;
 export const ReadableChecks = z.union([z.strictObject({ kind: z.literal("read"), value: ChecksAtHead }), MissingPermission]);
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
+
+/** Half the event store's 256 KB payload cap, which counts UTF-8 bytes of the JSON, not UTF-16 units. */
+export const SNAPSHOT_MAX_BYTES = 128 * 1024;
+const snapshotBytes = (snapshot: unknown) => new TextEncoder().encode(JSON.stringify(snapshot)).length;
 
 export const PrSnapshot = z.strictObject({
   number: z.number().int().positive(),
@@ -65,8 +69,19 @@ export const PrSnapshot = z.strictObject({
     .max(SNAPSHOT_LIMITS.reviews),
   files: z.array(z.strictObject({ path: z.string().min(1).max(SNAPSHOT_LIMITS.path), additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative() })).max(SNAPSHOT_LIMITS.files),
   filesTruncated: z.boolean(),
-});
+}).refine((snapshot) => snapshotBytes(snapshot) <= SNAPSHOT_MAX_BYTES, `a PR snapshot is at most ${SNAPSHOT_MAX_BYTES} bytes of JSON`);
 export type PrSnapshot = z.infer<typeof PrSnapshot>;
+
+/**
+ * Drops the newest-last files and the oldest reviews, halving each until the JSON fits. Every other field is bounded
+ * well under the budget (50 check names of 200 characters, at most 6 bytes each escaped), so emptying both always fits.
+ */
+export function fitSnapshot<S extends PrSnapshot>(snapshot: S): S {
+  let fit = snapshot;
+  while (snapshotBytes(fit) > SNAPSHOT_MAX_BYTES && fit.files.length > 0) fit = { ...fit, files: fit.files.slice(0, Math.floor(fit.files.length / 2)), filesTruncated: true };
+  while (snapshotBytes(fit) > SNAPSHOT_MAX_BYTES && fit.reviews.length > 0) fit = { ...fit, reviews: fit.reviews.slice(Math.ceil(fit.reviews.length / 2)) };
+  return fit;
+}
 export type PrObservation = PrSnapshot & { at: Date };
 
 export interface CheckRunFact {

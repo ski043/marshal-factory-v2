@@ -21,7 +21,7 @@ beforeEach(async () => {
   });
 });
 
-const reader = () => prReader(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch);
+const reader = () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch);
 
 test("a refused checksRead mint reads missing_permission while the PR still reads", async () => {
   github.installationPermissions.set(INSTALLATION, { contents: "write", pull_requests: "write", checks: "read", metadata: "read" });
@@ -35,7 +35,7 @@ test("a refused checksRead mint reads missing_permission while the PR still read
     detail: expect.stringContaining("not granted to this installation"),
   });
   expect(await read.checks(repo, head)).toMatchObject({ kind: "missing_permission" });
-  expect(read.reads().mints).toBe(2);
+  expect(read.reads()).toMatchObject({ posts: 2 });
 });
 
 test("check runs and statuses read at the head with their own grant", async () => {
@@ -68,7 +68,7 @@ test("mergeability GitHub has not computed reads unknown", async () => {
   expect((await reader().pull(repo, 1)).mergeable).toBe("conflicting");
 });
 
-test("reviews keep humans apart from bots, and files page up to the cap", async () => {
+test("reviews keep humans apart from bots, and files read one page of 100 in one GET", async () => {
   github.reviews.set(1, [
     { id: 1, login: "jan", type: "User", state: "CHANGES_REQUESTED", body: "rename it", submittedAt: "2026-11-27T10:00:00Z" },
     { id: 2, login: "cursor[bot]", type: "Bot", state: "COMMENTED", body: "", submittedAt: "2026-11-27T10:01:00Z" },
@@ -79,8 +79,9 @@ test("reviews keep humans apart from bots, and files page up to the cap", async 
     { id: 1, by: "jan", human: true, state: "changes_requested", at: "2026-11-27T10:00:00.000Z", body: "rename it" },
     { id: 2, by: "cursor[bot]", human: false, state: "commented", at: "2026-11-27T10:01:00.000Z", body: "" },
   ]);
+  const gets = read.reads().gets;
   const { files, truncated } = await read.files(repo, 1);
-  expect([files.length, truncated]).toEqual([300, true]);
+  expect([files.length, truncated, read.reads().gets - gets]).toEqual([SNAPSHOT_LIMITS.files, true, 1]);
 });
 
 test("a job log tail reads under the logs grant, and without Actions read says so", async () => {

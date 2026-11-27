@@ -4,7 +4,7 @@ import type { ControlMessage } from "@factory/driver/host";
 import { GitHubError, GrantMissing } from "@factory/github";
 import { classify } from "../failure";
 import type { JobDeps } from "./deps";
-import { observePr } from "./observe";
+import { observePr, rereadPull } from "./observe";
 
 /** A PR-closed stop ends the turn the way an interrupt does, so it goes up as a cancel (its id is an interrupt id). */
 export function controlFile(control: ControlState): ControlMessage {
@@ -137,14 +137,15 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
   const reader = await deps.prReader();
   if (!reader) return { ...reads, prUnreadable: "no GitHub App is set up" };
   try {
-    const pr = await observePr(reader, p.job.repo, step.number, { previous: step.only ? reads.pr : null, seenAt: p.pr?.headSeenAt, now: deps.clock });
-    deps.log("reactor observed the PR", { job: p.job.id, number: step.number, only: step.only, state: pr.state, headSha: pr.headSha, mergeable: pr.mergeable, checks: pr.checks });
-    return { ...reads, pr, unknownRereads: reads.unknownRereads + (step.only ? 1 : 0) };
+    const pr = step.only && reads.pr ? await rereadPull(reader, p.job.repo, reads.pr, deps.clock) : await observePr(reader, p.job.repo, step.number, { seenAt: p.pr?.headSeenAt, now: deps.clock });
+    const githubGets = reader.reads().gets;
+    deps.log("reactor observed the PR", { job: p.job.id, number: step.number, only: step.only, githubGets, ...(pr ? { state: pr.state, headSha: pr.headSha, mergeable: pr.mergeable, checks: pr.checks } : { headMoved: true }) });
+    return { ...reads, pr, githubGets, unknownRereads: reads.unknownRereads + (step.only ? 1 : 0) };
   } catch (error) {
     const unreadable =
       error instanceof GrantMissing ? error.message : error instanceof GitHubError && error.status === 404 ? `GitHub answered 404 for ${error.path}: the App lost the repo or the PR` : null;
     if (!unreadable) throw error;
     deps.log("reactor cannot read the PR", { job: p.job.id, number: step.number, reason: unreadable });
-    return { ...reads, prUnreadable: unreadable };
+    return { ...reads, prUnreadable: unreadable, githubGets: reader.reads().gets };
   }
 }

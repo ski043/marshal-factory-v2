@@ -3,7 +3,7 @@ import { appendTurnLines, type Claimed, claimJob, endLostTurn, jobsWaitingForSlo
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
 import type { ParsedLine } from "@factory/events";
-import { gitHubApp, prReader } from "@factory/github";
+import { prReader } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -482,7 +482,7 @@ describeDb("advanceJob against Postgres", () => {
     github.refs.set("acme/web#factory/pr-1", HEAD);
     github.pulls.push({ repo: "acme/web", number: 1, head: "factory/pr-1", base: "main", title: "t", body: "", state: "open", merged: null, draft: false, mergeable: true, author: github.bot.name });
     const logs: { msg: string; fields: Record<string, unknown> | undefined }[] = [];
-    const reader = async () => prReader(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch);
+    const reader = async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch);
     const made = deps(undefined, reader);
     return { c, github, logs, ...made, deps: { ...made.deps, log: (msg: string, fields?: Record<string, unknown>) => void logs.push({ msg, fields }) } };
   }
@@ -503,6 +503,23 @@ describeDb("advanceJob against Postgres", () => {
     const reads = logs.filter((l) => l.msg === "github.reads").map((l) => l.fields?.gets as number);
     expect(reads).toHaveLength(3);
     expect(Math.max(...reads)).toBeLessThanOrEqual(8);
+  });
+
+  test.each([
+    ["a fresh head", 0, 2],
+    ["a head past the no-CI grace, which also reads the rules", JOB_LIMITS.freshHeadMs, 1],
+  ] as const)("a PR with nothing reported and mergeability GitHub never computes stays within 8 GETs per run: %s", async (_case, aheadMs, rereads) => {
+    const { c, github, deps: d, logs } = await withPr();
+    github.pull(1).mergeable = null;
+    let t = Date.now() + aheadMs;
+    const before = github.calls.length;
+    expect(await advanceJob({ ...d, clock: () => new Date(t), sleep: async (ms) => void (t += ms) }, { job: c.job })).toMatchObject({ waiting: "mergeability" });
+    const calls = github.calls.slice(before);
+    const [logged] = logs.filter((l) => l.msg === "github.reads").map((l) => l.fields);
+    expect(logged, "the log counts every request, the installation lookup and the mints included").toEqual({ job: c.job, gets: calls.filter((x) => x.method === "GET").length, posts: calls.filter((x) => x.method === "POST").length, requests: calls.length });
+    expect(logged?.gets).toBe(8);
+    expect(calls.filter((x) => x.method === "GET" && x.path.endsWith("/pulls/1")).length, "the full read's pull plus the re-reads the budget leaves").toBe(1 + rereads);
+    expect(calls.filter((x) => x.path.endsWith("/installation")).length, "one installation lookup per run").toBe(1);
   });
 
   test("a checks grant the installation lacks reads missing_permission on the jobs row, never no CI", async () => {

@@ -23,6 +23,12 @@ export const JOB_LIMITS = {
 /** GitHub answers `mergeable: null` while it computes. */
 export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } as const;
 
+/**
+ * GitHub requests one reactor run may make (the perf budget), and the most a full read of a PR costs: the installation
+ * lookup, the pull, check runs, statuses, reviews, one page of files and the rules. A pull re-read costs one.
+ */
+export const GITHUB_READS = { perRun: 8, fullObserve: 7 } as const;
+
 export interface TurnView {
   id: TurnId;
   n: number;
@@ -95,6 +101,7 @@ export interface RunMemory {
   pr: PrObservation | null;
   unknownRereads: number;
   prUnreadable: string | null;
+  githubGets: number;
 }
 
 export const freshRunMemory = (): RunMemory => ({
@@ -106,6 +113,7 @@ export const freshRunMemory = (): RunMemory => ({
   pr: null,
   unknownRereads: 0,
   prUnreadable: null,
+  githubGets: 0,
 });
 
 export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr";
@@ -309,25 +317,29 @@ const later = (now: Date, ms: number) => new Date(now.getTime() + ms);
 
 export const snapshotOf = ({ at: _, ...snapshot }: PrObservation): PrSnapshot => snapshot;
 
+const canReread = (reads: RunMemory) => reads.unknownRereads < MERGEABILITY_POLL.rereads && reads.githubGets < GITHUB_READS.perRun;
+
 const mergeabilityDue = (p: JobProgress, pr: PrObservation, reads: RunMemory, now: Date) =>
-  p.job.stage === "pr" && pr.state === "open" && pr.mergeable === "unknown" && reads.unknownRereads < MERGEABILITY_POLL.rereads && now.getTime() >= pr.at.getTime() + MERGEABILITY_POLL.everyMs;
+  p.job.stage === "pr" && pr.state === "open" && pr.mergeable === "unknown" && canReread(reads) && now.getTime() >= pr.at.getTime() + MERGEABILITY_POLL.everyMs;
 
 export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const pr = p.pr;
   if (!pr || p.job.stage === "merged" || p.live || p.attempt.turns.at(-1)?.pr === "dispatched") return null;
-  if (reads.prUnreadable) return wait(later(now, JOB_LIMITS.quietPrPollMs), "pr");
+  const watchEnd = p.job.stage === "failed" ? p.job.stageAt.getTime() + JOB_LIMITS.failedPrWatchMs : Infinity;
+  if (now.getTime() >= watchEnd) return null;
+  const poll = (ms: number) => wait(new Date(Math.min(watchEnd, now.getTime() + ms)), "pr");
+  if (reads.prUnreadable) return poll(JOB_LIMITS.quietPrPollMs);
   const read = reads.pr;
-  if (!read || read.number !== pr.number) return { kind: "observe_pr", number: pr.number, only: null };
+  if (!read || read.number !== pr.number) {
+    // A head that moved under a re-read needs a full read the run's budget may no longer cover.
+    return reads.githubGets + GITHUB_READS.fullObserve <= GITHUB_READS.perRun ? { kind: "observe_pr", number: pr.number, only: null } : poll(JOB_LIMITS.busyPrPollMs);
+  }
   if (mergeabilityDue(p, read, reads, now)) return { kind: "observe_pr", number: pr.number, only: "mergeability" };
   const fingerprint = fingerprintOf(snapshotOf(read));
   if (fingerprint !== pr.observed?.fingerprint) return { kind: "record", fact: { kind: "pr_observed", observation: read, fingerprint, headOwned: pr.ownedHeads.has(read.headSha) } };
   if (read.state === "merged") return p.merge ? null : { kind: "record", fact: { kind: "human_merge", observation: read } };
   if (read.state === "closed") return p.job.stage === "failed" || p.intents.stop ? null : { kind: "request_stop", reason: "pr_closed" };
-  if (p.job.stage === "failed") {
-    const until = p.job.stageAt.getTime() + JOB_LIMITS.failedPrWatchMs;
-    return now.getTime() < until ? wait(new Date(Math.min(until, now.getTime() + JOB_LIMITS.quietPrPollMs)), "pr") : null;
-  }
-  return p.job.stage === "pr" ? null : wait(later(now, JOB_LIMITS.quietPrPollMs), "pr");
+  return p.job.stage === "pr" ? null : poll(JOB_LIMITS.quietPrPollMs);
 }
 
 export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
@@ -335,7 +347,7 @@ export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep |
   if (p.job.stage !== "pr" || !p.pr || !read || read.state !== "open" || p.live || p.intents.stop) return null;
   if (read.checks.kind === "missing_permission" || !p.pr.ownedHeads.has(read.headSha)) return wait(later(now, JOB_LIMITS.quietPrPollMs), "owner");
   if (read.mergeable === "unknown") {
-    return reads.unknownRereads < MERGEABILITY_POLL.rereads ? wait(new Date(read.at.getTime() + MERGEABILITY_POLL.everyMs), "mergeability") : wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
+    return canReread(reads) ? wait(new Date(read.at.getTime() + MERGEABILITY_POLL.everyMs), "mergeability") : wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
   }
   const seenAt = p.pr.headSeenAt.get(read.headSha) ?? read.at;
   const busy = read.checks.value.kind === "pending" || now.getTime() - seenAt.getTime() < JOB_LIMITS.freshHeadMs;

@@ -112,7 +112,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       sandboxes,
       driver: deps.driver,
       pullRequests: async () => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: fetchFn }), fetchFn),
-      prReader: async () => prReader(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: fetchFn }), fetchFn),
+      prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, fetchFn),
       crash,
       log: () => {},
     });

@@ -1,20 +1,21 @@
-import { bugbotReviewOf, classifyChecks, nothingReported, type PrObservation, type PrSnapshot, type RepoFullName } from "@factory/core";
+import { bugbotReviewOf, classifyChecks, DEFAULT_NO_CI_GRACE_MS, fitSnapshot, nothingReported, type PrObservation, type PrSnapshot, type RepoFullName } from "@factory/core";
 import type { PrReader } from "@factory/github";
 
 export interface ObserveOptions {
-  previous: PrObservation | null;
   seenAt: ReadonlyMap<string, Date> | undefined;
   now: () => Date;
 }
 
-export async function observePr(reader: PrReader, repo: RepoFullName, number: number, { previous, seenAt, now }: ObserveOptions): Promise<PrObservation> {
+/** At most GITHUB_READS.fullObserve requests: the rules are read only once nothing reported past the grace, the one case they decide. */
+export async function observePr(reader: PrReader, repo: RepoFullName, number: number, { seenAt, now }: ObserveOptions): Promise<PrObservation> {
   const pull = await reader.pull(repo, number);
-  if (previous && previous.number === number && previous.headSha === pull.headSha) return { ...previous, ...pull, at: now() };
   const [checks, reviews, files] = await Promise.all([reader.checks(repo, pull.headSha), reader.reviews(repo, number), reader.files(repo, number)]);
   const at = now();
-  const required = checks.kind === "read" && nothingReported(checks.value) ? await reader.requiredChecks(repo, pull.baseRef) : null;
-  const classified: PrSnapshot["checks"] = checks.kind === "read" ? { kind: "read", value: classifyChecks({ ...checks.value, required }, seenAt?.get(pull.headSha) ?? at, at) } : checks;
-  return {
+  const headSeenAt = seenAt?.get(pull.headSha) ?? at;
+  const pastGrace = at.getTime() - headSeenAt.getTime() >= DEFAULT_NO_CI_GRACE_MS;
+  const required = checks.kind === "read" && nothingReported(checks.value) && pastGrace ? await reader.requiredChecks(repo, pull.baseRef) : null;
+  const classified: PrSnapshot["checks"] = checks.kind === "read" ? { kind: "read", value: classifyChecks({ ...checks.value, required }, headSeenAt, at) } : checks;
+  return fitSnapshot({
     ...pull,
     at,
     checks: classified,
@@ -22,5 +23,11 @@ export async function observePr(reader: PrReader, repo: RepoFullName, number: nu
     reviews,
     files: files.files,
     filesTruncated: files.truncated,
-  };
+  });
+}
+
+/** The pull alone, for a mergeability GitHub had not computed. Null when the head moved: that needs a full read. */
+export async function rereadPull(reader: PrReader, repo: RepoFullName, previous: PrObservation, now: () => Date): Promise<PrObservation | null> {
+  const pull = await reader.pull(repo, previous.number);
+  return pull.headSha === previous.headSha ? { ...previous, ...pull, at: now() } : null;
 }

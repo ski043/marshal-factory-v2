@@ -3,7 +3,7 @@ import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnTo
 import { migrate } from "@factory/db/migrate";
 import { driverHost } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
-import { cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, type Secret } from "@factory/github";
+import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
@@ -69,7 +69,7 @@ export function cloneSource(db: Db, env: Env): WorkspaceSource {
 
 export async function readerOf(db: Db, env: Env) {
   const credentials = await gitHubAppCredentials(db, sealingKeysFrom(env));
-  return credentials ? prReader(gitHubApp(credentials)) : null;
+  return credentials ? prReader(credentials) : null;
 }
 
 export interface RunOptions {
@@ -168,13 +168,13 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
   }
 }
 
-export async function withGitHubApp<T>(run: (app: ReturnType<typeof gitHubApp>) => Promise<T>, env: Env = process.env): Promise<T> {
+export async function withGitHubApp<T>(run: (credentials: AppCredentials) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, "DATABASE_URL", "FACTORY_ENCRYPTION_KEY");
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
   try {
     const credentials = await gitHubAppCredentials(database.db, sealingKeysFrom(env));
     if (!credentials) throw new Refused("no GitHub App is set up");
-    return await run(gitHubApp(credentials));
+    return await run(credentials);
   } finally {
     await database.end();
   }

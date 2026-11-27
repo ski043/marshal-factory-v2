@@ -1,7 +1,7 @@
 import { RepoFullName } from "@factory/core";
 import { FakeGitHub } from "@factory/testing";
 import { beforeEach, expect, test } from "bun:test";
-import { cloneAccess, gitHubApp } from "./app";
+import { cloneAccess, gitHubApp, GrantMissing } from "./app";
 
 const repo = RepoFullName.parse("ski043/marshal-factory-demo");
 let github: FakeGitHub;
@@ -63,4 +63,14 @@ test("an installation holding an admin permission the factory never asks for sti
   github.installationPermissions.set(77, { ...github.appPermissions, organization_custom_properties: "admin" });
   expect(await app().installationId(repo)).toBe(77);
   expect((await app().installations())[0]?.permissions).toMatchObject({ organization_custom_properties: "admin" });
+});
+
+test("a 422 on the mint while the installation holds every permission of the grant is GitHub's error, not a missing permission", async () => {
+  const refusing: typeof github.fetch = async (url, init) =>
+    url.endsWith("/access_tokens") ? Response.json({ message: "Validation Failed", errors: [{ code: "custom", message: "repositories are invalid" }] }, { status: 422 }) : github.fetch(url, init);
+  const minted = app(refusing).token(repo, "checksRead");
+  await expect(minted).rejects.toThrow("returned 422");
+  await expect(minted).rejects.not.toBeInstanceOf(GrantMissing);
+  github.installationPermissions.set(77, { contents: "write", pull_requests: "write", checks: "read", metadata: "read" });
+  await expect(app(refusing).token(repo, "checksRead")).rejects.toMatchObject({ name: "GrantMissing", needs: ["statuses"] });
 });
