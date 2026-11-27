@@ -140,6 +140,28 @@ describeDb("the merge, revert and comment effects", () => {
     expect(github.pull(1).state).toBe("open");
   });
 
+  test("a 502 to a merge that landed, then a Stop: the attempt finishes merged, recorded as the factory's, with its comment", async () => {
+    const { c, github, deps } = await withGreenPr();
+    let ahead = 0;
+    const at = { ...deps, clock: () => new Date(Date.now() + ahead) };
+    await advanceJob(at, { job: c.job });
+    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
+    github.lostMergeAnswers.push(502);
+    await advanceJob(at, { job: c.job });
+    expect(github.merges, "GitHub merged though it answered 502").toHaveLength(1);
+    expect(await jobFacts(c, "merge.recorded")).toHaveLength(0);
+    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "jan", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    ahead = 60 * 60_000;
+    await advanceJob(at, { job: c.job });
+    await advanceJob(at, { job: c.job });
+    expect(puts(github), "no PUT after the stop").toHaveLength(1);
+    expect((await jobFacts(c, "merge.recorded")).map((e) => e.payload)).toMatchObject([{ via: "factory", by: null, sha: github.merges[0]?.sha, trigger: "owner" }]);
+    expect((await jobFacts(c, "effect.finished")).map((e) => e.payload).filter((r) => (r as { effect_id: string }).effect_id.startsWith("merge:"))).toMatchObject([{ result: { kind: "merged", mergeSha: github.merges[0]?.sha } }]);
+    const [row] = await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
+    expect(row?.stage).toBe("merged");
+    expect(github.comments.filter((cm) => cm.body.includes(jobCommentMarker(c.job)))).toMatchObject([{ body: expect.stringContaining("Merged at") }]);
+  });
+
   test("an owner merge_pr on a no-CI head at a round cap merges, and an auto merge_pr on it returns refused", async () => {
     const { c, github, deps, reader } = await withGreenPr();
     github.checkRuns.set(HEAD, []);

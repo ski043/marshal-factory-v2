@@ -1,6 +1,6 @@
 import type { MergeAssessment } from "./assessment";
 import type { ControlId, ControlKind } from "./controls";
-import { commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergeEffectId, nextEffectAttempt, revertEffectId, revertMergeEffectId } from "./effects";
+import { commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, revertEffectId, revertMergeEffectId } from "./effects";
 import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
 import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeMethod, type MergeVerdict, refusedReason } from "./merge-decision";
 import { type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
@@ -500,7 +500,15 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
     const next = nextEffectAttempt(v.state, reads.runId, now);
     // No new merge attempt after a stop (contract §3.4); a replay of this run's own attempt still completes.
     const halted = v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
-    if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) return { kind: "cancel_effect", effect: v.effect, attempt: v.state.attempt, reason: STOPPED_MERGE };
+    if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) {
+      // An attempt may have reached GitHub before the stop: only a current read says whether it landed, so without one it waits.
+      if (!read || read.number !== v.effect.number) continue;
+      const landed = v.effect.op === "merge_pr" && read.state === "merged" && mergedByFactory(read, v.effect);
+      if (!landed) return { kind: "cancel_effect", effect: v.effect, attempt: v.state.attempt, reason: STOPPED_MERGE };
+      const step = perform(v.effect, next.kind === "perform" ? next.attempt : v.state.attempt + 1, next.kind === "perform" ? next.fresh : true);
+      if (step) return step;
+      continue;
+    }
     if (next.kind === "wait") waits.push(wait(next.until, "effect"));
     if (next.kind !== "perform") continue;
     const step = perform(v.effect, next.attempt, next.fresh);

@@ -96,4 +96,8 @@ export function nextEffectAttempt(s: EffectState, runId: string, now: Date): Eff
   }
 }
 
+/** Merged at the pinned head by the App, which authored the PR: a human's merge of the same head stays the observer's to record. */
+export const mergedByFactory = (pull: { headSha: string; mergedSha: string | null; mergedBy: string | null; author: string }, e: Pick<EffectOf<"merge_pr">, "headSha">) =>
+  pull.headSha === e.headSha && pull.mergedSha !== null && pull.mergedBy === pull.author;
+
 export const isOpenEffect = (v: Pick<EffectView, "state">) => v.state.state === "in_flight" || v.state.state === "retry";
