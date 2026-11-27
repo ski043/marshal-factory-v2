@@ -18,7 +18,7 @@ async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<Job
       or (${t.everyPrJob}::boolean and stage = 'pr')))
     or (stage = 'merged' and exists (
       select 1 from merges m where m.job = jobs.id and m.attempt = jobs.attempt and m.via = 'factory'
-        and (m.watch_state is null or m.watch_state = 'retrying')
+        and (m.watch_state is null and m.at > now() - interval '61 minutes' or m.watch_state = 'retrying')
         and (m.sha in ${list(t.shas)} or ${t.everyPrJob}::boolean))))
     order by id limit ${DELIVERY_JOBS_MAX}`);
   return rows.map((r) => r.id);

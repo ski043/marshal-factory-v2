@@ -4,7 +4,7 @@ import { type AppCredentials, type Grant, gitHubApp, GrantMissing } from "./app"
 import { upsertComment } from "./comments";
 import { type Fetch, GITHUB_API, GitHubError, gitHubCall, gitHubGraphQL, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
 import { type GrantCall, type MergeAnswer, type MergePin, mergePull } from "./merge";
-import { findRevert, type GraphQLCall, type RevertPull, type RevertTarget, revertPullRequest, revertTarget } from "./revert";
+import { type FindRevert, findRevert, type GraphQLCall, type RevertPull, type RevertTarget, revertPullRequest, revertTarget } from "./revert";
 
 export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number | null; baseBranch: string; title: string };
 export type Review = PrSnapshot["reviews"][number];
@@ -42,7 +42,7 @@ export interface PrReader {
   branchHead(repo: RepoFullName, branch: string): Promise<string>;
   revertTarget(repo: RepoFullName, number: number): Promise<RevertTarget>;
   revert(repo: RepoFullName, target: Pick<RevertTarget, "id">, text: { title: string; body: string }): Promise<RevertPull>;
-  findRevert(repo: RepoFullName, number: number, marker: string, anyBranch?: boolean): Promise<(RevertPull & { author: string | null }) | null>;
+  findRevert(repo: RepoFullName, number: number, marker: string, options?: FindRevert): Promise<(RevertPull & { author: string | null }) | null>;
   reads(): { gets: number; posts: number; requests: number };
 }
 
@@ -248,7 +248,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     branchHead: async (repo, branch) => (await get(repo, "prRead", `/git/ref/heads/${encodeURIComponent(branch)}`, Ref)).object.sha,
     revertTarget: (repo, number) => revertTarget(graphql, repo, number),
     revert: (repo, target, text) => revertPullRequest(graphql, repo, target, text),
-    findRevert: (repo, number, marker, anyBranch) => findRevert(call, repo, number, marker, anyBranch),
+    findRevert: (repo, number, marker, options) => findRevert(call, repo, number, marker, options),
     reads: () => ({ ...counts }),
   };
 }

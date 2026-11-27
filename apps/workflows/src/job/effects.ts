@@ -68,8 +68,10 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
 async function revertPr(ctx: EffectContext, e: EffectOf<"revert_pr">): Promise<EffectResultOf<"revert_pr">> {
   const { reader, p, deps } = ctx;
   const repo = p.job.repo;
-  const marker = revertMarker(e.mergeId);
-  const found = await reader.findRevert(repo, e.number, marker);
+  const bot = p.pr?.observed?.author;
+  if (!bot?.endsWith("[bot]")) return { kind: "refused", reasons: ["The factory has not observed its own PR's author, so it cannot tell its revert PR from another."] };
+  const marker = revertMarker(e.mergeId, e.retry);
+  const found = await reader.findRevert(repo, e.number, marker, { author: bot });
   if (found) return { kind: "revert_opened", number: found.number, found: true };
   const target = await reader.revertTarget(repo, e.number);
   if (!target.merged) return { kind: "refused", reasons: [`#${e.number} is not merged, so there is nothing to revert.`] };

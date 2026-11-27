@@ -24,7 +24,7 @@ export const Effect = z.discriminatedUnion("op", [
     via: z.enum(MERGE_TRIGGERS),
     approval: z.string().max(200).nullable(),
   }),
-  z.strictObject({ op: z.literal("revert_pr"), id: EffectId, mergeId: z.string().min(1).max(200), number: z.number().int().positive(), redSha: sha, failed: checkNames }),
+  z.strictObject({ op: z.literal("revert_pr"), id: EffectId, mergeId: z.string().min(1).max(200), retry: z.boolean(), number: z.number().int().positive(), redSha: sha, failed: checkNames }),
   z.strictObject({
     op: z.literal("merge_revert"),
     id: EffectId,

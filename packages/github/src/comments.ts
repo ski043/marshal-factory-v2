@@ -3,8 +3,8 @@ import { z } from "zod";
 import type { GrantCall } from "./merge";
 
 export const jobCommentMarker = (job: string) => `<!-- factory:job:${job} -->`;
-/** The body marker `revert_pr` finds its revert PR by after a crash (contract §7). */
-export const revertMarker = (mergeId: string) => `<!-- factory:revert:${mergeId} -->`;
+/** The body marker `revert_pr` finds its revert PR by after a crash (contract §7). The owner's retry opens a fresh one. */
+export const revertMarker = (mergeId: string, retry: boolean) => `<!-- factory:revert:${mergeId}${retry ? ":retry" : ""} -->`;
 
 const Comment = z.object({ id: z.number().int().positive(), body: z.string().nullish(), user: z.object({ login: z.string() }).nullable() });
 const PAGE = 100;

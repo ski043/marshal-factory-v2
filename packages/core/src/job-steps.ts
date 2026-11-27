@@ -608,7 +608,7 @@ export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): Jo
   }
   const openRevert = (redSha: string, failed: string[]): JobStep => {
     if (!affordable(EFFECT_GETS.revert_pr)) return overBudget;
-    const effect: EffectOf<"revert_pr"> = { op: "revert_pr", id: revertEffectId(m.id, retry), mergeId: m.id, number: m.number, redSha, failed };
+    const effect: EffectOf<"revert_pr"> = { op: "revert_pr", id: revertEffectId(m.id, retry), mergeId: m.id, retry, number: m.number, redSha, failed };
     return { kind: "perform_effect", effect, attempt: 1, fresh: true, gate: null };
   };
   if (retry) {
@@ -619,6 +619,8 @@ export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): Jo
   const compare = comparedCommitOf({ method: m.method, mainBefore: m.mainBefore });
   if (!compare) return end("expired", "A rebase merge without main's earlier head cannot be judged, so nothing is reverted.", null);
   const read = reads.main?.mergeId === m.id ? reads.main : null;
+  // Only the window is judged: a merge whose watch never ended, such as one from before this code, is not reverted later.
+  if (!read && now >= watchUntil(m)) return end("expired", "The watch window ended before main was judged, so nothing is reverted.", null);
   const hinted = p.wake.hintedAt !== null && read !== null && ("main" in read ? read.main.at : read.at) < p.wake.hintedAt;
   if (!read || hinted) return affordable(OBSERVE_MAIN_GETS) ? { kind: "observe_main", mergeId: m.id, sha: m.sha, compare } : overBudget;
   if ("failed" in read) {

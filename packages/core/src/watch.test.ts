@@ -38,6 +38,8 @@ describe("decideWatch", () => {
       detail: `main-only, test already failed at ${OLD_MAIN.slice(0, 7)}, before this merge.`,
     });
     expect(decideWatch(merge, red, null, minutes(5)), "a red main is never judged without the compared commit").toEqual({ kind: "wait", until: minutes(6) });
+    const late = { ...red, at: minutes(60) };
+    expect(decideWatch(merge, late, at(OLD_MAIN, read({ kind: "success", names: ["test"] })), minutes(60)), "a red read after the window reverts nothing").toMatchObject({ kind: "end", state: "expired" });
 
     const unreadable = at(MERGE, { kind: "missing_permission", grant: "checksRead", needs: ["checks"], detail: "422" });
     expect(decideWatch(merge, unreadable, null, minutes(5))).toEqual({ kind: "end", state: "expired", detail: "The App needs Checks read, so the factory cannot judge main and never reverts on a guess." });

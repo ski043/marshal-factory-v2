@@ -54,6 +54,7 @@ export function decideWatch(m: Pick<WatchedMerge, "at">, main: MainObservation, 
     if (now < until) return { kind: "wait", until: new Date(Math.min(until.getTime(), now.getTime() + WATCH.pollMs)) };
     return { kind: "end", state: "expired", detail: checks.kind === "none" ? "No CI ran on main within the watch, so nothing is reverted." : "Main's checks did not finish within the watch." };
   }
+  if (main.at >= until) return { kind: "end", state: "expired", detail: "Main was read red only after the watch ended, so nothing is reverted." };
   if (!compared) return { kind: "wait", until: new Date(now.getTime() + WATCH.pollMs) };
   const before = new Set(failingNames(compared.checks));
   const failed = failingNames(main.checks);

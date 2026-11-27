@@ -758,6 +758,7 @@ describe("the watch after a factory merge", () => {
     expect(nextJobStep(p, read, now)).toEqual({ kind: "wait", until: new Date(now.getTime() + 60_000), on: "watch" });
     expect(nextJobStep({ ...p, wake: { ...p.wake, hintedAt: new Date(now.getTime() + 1) } }, read, now), "a check_run on main after the read").toMatchObject({ kind: "observe_main" });
     expect(nextJobStep(commented(merged({ method: "rebase", mainBefore: "c".repeat(40) })), fresh, now)).toMatchObject({ compare: { kind: "sha", sha: "c".repeat(40) } });
+    expect(nextJobStep(p, fresh, after(61 * 60_000)), "a merge whose watch never ended, woken after its window, is not read or reverted").toMatchObject({ kind: "record", fact: { kind: "watch_ended", state: "expired" } });
   });
 
   test("a red main opens revert_pr, then merge_revert once its PR exists, and the revert's end is final without a retry", () => {

@@ -228,7 +228,7 @@ describeDb("the merge, revert and comment effects", () => {
   }
 
   const redMain = (github: FakeGitHub, mergeSha: string) => github.checkRuns.set(mergeSha, [{ id: 40, name: "main-only", status: "completed", conclusion: "failure", app: "github-actions" }]);
-  const reverts = (github: FakeGitHub, mergeId: string) => github.pulls.filter((pr) => pr.body.includes(revertMarker(mergeId)));
+  const reverts = (github: FakeGitHub, mergeId: string, retry = false) => github.pulls.filter((pr) => pr.body.includes(revertMarker(mergeId, retry)));
   const watchEnds = async (c: Started<Claimed>) => (await jobFacts(c, "watch.ended")).map((e) => e.payload);
   const gotGets = (deps: JobDeps, gets: number[]): JobDeps => ({ ...deps, log: (msg, fields) => void (msg === "github.reads" && gets.push(fields?.gets as number)) });
 
@@ -268,14 +268,13 @@ describeDb("the merge, revert and comment effects", () => {
     expect(await watchEnds(c)).toMatchObject([{ state: "revert_failed", retry: false, revert_number: 2, detail: "The revert PR #2 touches files #1 did not: .github/workflows/ci.yml." }]);
     expect(await advanceJob(deps, { job: c.job }), "no automatic retry").toMatchObject({ waiting: "settled" });
 
-    github.files.set(revert?.number ?? 0, [...extra, { filename: "hello.txt", additions: 0, deletions: 1 }]);
     const requestId = randomUUID();
     expect(await recordIntent(pg.db, c.job, { kind: "retry_revert", by: "jan", requestId })).toMatchObject({ ok: true });
     expect(await recordIntent(pg.db, c.job, { kind: "retry_revert", by: "jan", requestId: randomUUID() }), "one retry per merge").toMatchObject({ ok: false, refusal: "not_allowed", revert: "already_retried" });
     for (let run = 0; run < 3 && (await watchEnds(c)).length === 1; run++) await advanceJob(deps, { job: c.job });
-    expect((await watchEnds(c)).at(-1)).toMatchObject({ state: "reverted", retry: true, revert_number: 2 });
-    expect(reverts(github, mergeId), "the retry found the same revert PR").toHaveLength(1);
-    expect(github.merges.map((m) => m.number)).toEqual([1, 2]);
+    expect((await watchEnds(c)).at(-1)).toMatchObject({ state: "reverted", retry: true, revert_number: 3 });
+    expect([reverts(github, mergeId).map((pr) => pr.number), reverts(github, mergeId, true).map((pr) => pr.number)], "the retry opens a fresh revert PR").toEqual([[2], [3]]);
+    expect(github.merges.map((m) => m.number)).toEqual([1, 3]);
   });
 
   test("a revert's merge is never watched", async () => {
@@ -307,5 +306,17 @@ describeDb("the merge, revert and comment effects", () => {
     github.checkRuns.set(mergeSha, [{ id: 42, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
     expect(await advanceJob(deps, { job: c.job })).toMatchObject({ waiting: "settled" });
     expect(await watchEnds(c)).toMatchObject([{ state: "green", compared_sha: null }]);
+  });
+
+  test("a PR someone else opened with the revert marker is never adopted as the revert", async () => {
+    const { c, github, deps, mergeSha, mergeId } = await mergedByOwner();
+    redMain(github, mergeSha);
+    github.refs.set(`${repo}#someone/fake-revert`, "e".repeat(40));
+    github.pulls.push({ repo, number: 2, head: "someone/fake-revert", base: "main", title: "Revert", body: revertMarker(mergeId, false), state: "open", merged: null, draft: false, mergeable: true, author: "mallory" });
+    github.files.set(2, [{ filename: "hello.txt", additions: 5, deletions: 0 }]);
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(deps, { job: c.job });
+    expect(github.graphqlOps.filter((op) => op === "RevertPull"), "the factory opened its own revert").toHaveLength(1);
+    expect(github.merges.map((m) => m.number), "the foreign PR never merged").toEqual([1, 3]);
+    expect(await watchEnds(c)).toMatchObject([{ state: "reverted", revert_number: 3 }]);
   });
 });

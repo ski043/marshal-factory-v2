@@ -95,9 +95,18 @@ export async function revertPullRequest(graphql: GraphQLCall, repo: RepoFullName
   return { number: pull.number, url: pull.url, headRef: pull.headRefName };
 }
 
-/** A revert of `number` among the newest PRs: one whose body carries `marker`, or with `anyBranch` also GitHub's own revert branch `revert-<n>-…`. */
-export async function findRevert(call: GrantCall, repo: RepoFullName, number: number, marker: string, anyBranch = false): Promise<(RevertPull & { author: string | null }) | null> {
+export interface FindRevert {
+  /** Also GitHub's own revert branch `revert-<n>-…`, which a human's Revert button opens. */
+  anyBranch?: boolean;
+  /** Only a PR this login opened: anyone can paste a marker into a body. */
+  author?: string;
+}
+
+/** A revert of `number` among the newest PRs: one whose body carries `marker`, narrowed by `options`. */
+export async function findRevert(call: GrantCall, repo: RepoFullName, number: number, marker: string, options: FindRevert = {}): Promise<(RevertPull & { author: string | null }) | null> {
   const pulls = await call(repo, "prRead", { method: "GET", path: `/pulls?state=all&sort=created&direction=desc&per_page=${FIND_WINDOW}` }, Listed);
-  const found = pulls.find((p) => p.number !== number && (p.body?.includes(marker) || (anyBranch && p.head.ref.startsWith(`revert-${number}-`))));
+  const found = pulls.find(
+    (p) => p.number !== number && (options.author === undefined || p.user?.login === options.author) && (p.body?.includes(marker) || (options.anyBranch && p.head.ref.startsWith(`revert-${number}-`))),
+  );
   return found ? { number: found.number, url: found.html_url, headRef: found.head.ref, author: found.user?.login ?? null } : null;
 }
