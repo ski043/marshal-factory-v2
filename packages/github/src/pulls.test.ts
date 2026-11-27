@@ -38,7 +38,7 @@ const heads = (owned: readonly string[] = [], bases: readonly string[] = [], bas
 const writesOf = () => github.writes().map((call) => `${call.method} ${call.path.replace(`/repos/${repo}`, "")}`);
 const posts = (path: string) => writesOf().filter((call) => call === `POST ${path}`).length;
 
-const changes = (files: ChangeSet["files"], extra: Partial<ChangeSet> = {}): ChangeSet => ({ baseSha, files, truncated: false, ...extra });
+const changes = (files: ChangeSet["files"], extra: Partial<ChangeSet> = {}): ChangeSet => ({ baseSha, files, truncated: false, markers: [], ...extra });
 
 const firstChange = () =>
   changes([
@@ -250,6 +250,8 @@ test("conflict markers are refused as unresolved_markers", async () => {
   expect(github.writes(), "refused before GitHub is called").toEqual([]);
   const fixture = changes([{ path: "README.md", mode: "100644", contentBase64: b64(resolved) }], { markers: [] });
   expect(await prs.openOrUpdate(target, fixture, heads()), "marker lines the driver found on the base too are pushed").toMatchObject({ kind: "pr" });
+  const { markers: _, ...unchecked } = marked;
+  await expect(prs.openOrUpdate(target, unchecked, heads()), "a change set no driver checked for markers is not pushed").rejects.toThrow();
 });
 
 test("a digest trailer counts only as the commit message's last line", async () => {
@@ -340,7 +342,7 @@ test("a branch head in the shape GitHub gave the App's real commit 4b95343 is th
     baseSha: realBase,
     branch: "factory/d-zjz6mfwm",
     title: 'Add hello.txt containing "hi"',
-    changes: { baseSha: realBase, files: [{ path: "hello.txt", mode: "100644", contentBase64: b64("hi\n") }], truncated: false },
+    changes: { baseSha: realBase, files: [{ path: "hello.txt", mode: "100644", contentBase64: b64("hi\n") }], truncated: false, markers: [] },
     heads: { baseOfOwned: new Map(), bases: [], record: async () => {} },
     botLogin: async () => "marshal-factory-9f4514[bot]",
   });

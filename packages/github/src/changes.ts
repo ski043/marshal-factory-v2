@@ -28,7 +28,7 @@ export const ChangeSet = z
     files: z.array(ChangedFile).max(CHANGE_LIMITS.maxFiles).readonly(),
     truncated: z.boolean(),
     /** Written files that add conflict marker lines the base does not hold; the driver compares each with its base blob. */
-    markers: z.array(RepoPath).max(CHANGE_LIMITS.maxFiles).readonly().optional(),
+    markers: z.array(RepoPath).max(CHANGE_LIMITS.maxFiles).readonly(),
   })
   .refine((set) => new Set(set.files.map((file) => file.path)).size === set.files.length, "a path appears twice")
   .refine((set) => set.files.every((file) => sizeOf(file) <= CHANGE_LIMITS.maxFileBytes), `a file is larger than ${CHANGE_LIMITS.maxFileBytes} bytes`)
