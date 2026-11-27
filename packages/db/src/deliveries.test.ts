@@ -1,5 +1,5 @@
-import { AttemptNumber, type JobId, jobId, reportMoveId, TurnId } from "@factory/core";
-import { attemptStarted, jobClaimed, prOpened } from "@factory/events";
+import { AttemptNumber, factoryEventId, type JobId, jobId, reportMoveId, TurnId } from "@factory/core";
+import { attemptStarted, jobClaimed, mergeRecorded, prOpened, watchEnded } from "@factory/events";
 import { parseDelivery } from "@factory/github";
 import { describeDb, freshDatabase, signWebhook, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -116,5 +116,28 @@ describeDb("recordDelivery on Postgres", () => {
     expect(newest).toMatchObject({ id: review.id, event: "pull_request_review.submitted (changes_requested)", verdict: "no job", jobs: 0 });
     expect(next).toMatchObject({ id: ignored.id, event: "issues.labeled", verdict: "ignored" });
     expect(next!.ms).toBeGreaterThanOrEqual(40);
+  });
+
+  test("a merged job is hinted by its merge commit and by a push to main only while its watch is open", async () => {
+    const r = repo();
+    const mergeSha = "9".repeat(40);
+    const watched = await job(r, { number: 10, head: "a".repeat(40) });
+    const byHuman = await job(r, { number: 11, head: "b".repeat(40) });
+    const merge = (id: JobId, via: "factory" | "human", sha: string) =>
+      pg.db.transaction(async (tx) => {
+        await append(tx, jobStream(id), [{ type: mergeRecorded, source, payload: { attempt: 1, number: 10, sha, via, by: null } }]);
+        await moveStage(tx, id, { stage: "merged", at: new Date(), eventId: factoryEventId("merged", sha) });
+      });
+    await merge(watched, "factory", mergeSha);
+    await merge(byHuman, "human", "8".repeat(40));
+    const check = (sha: string) => delivery("check_run", { action: "completed", check_run: { head_sha: sha, pull_requests: [] } }, r);
+    expect(await recordDelivery(pg.db, check(mergeSha), new Date()), "main's check at the merge commit").toEqual({ duplicate: false, jobs: [watched] });
+    expect(await recordDelivery(pg.db, check("8".repeat(40)), new Date()), "a human merge is not watched").toEqual({ duplicate: false, jobs: [] });
+    expect(await recordDelivery(pg.db, delivery("push", { ref: "refs/heads/main", after: "7".repeat(40) }, r), new Date())).toEqual({ duplicate: false, jobs: [watched] });
+
+    await pg.db.transaction((tx) =>
+      insertEvents(tx, jobStream(watched), [{ type: watchEnded, source, payload: { merge_id: `${watched}#1`, state: "green", retry: false, compared_sha: null, detail: "green", revert_number: null } }]),
+    );
+    expect(await recordDelivery(pg.db, check(mergeSha), new Date()), "an ended watch takes no hints").toEqual({ duplicate: false, jobs: [] });
   });
 });

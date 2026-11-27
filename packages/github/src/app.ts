@@ -22,7 +22,7 @@ export const GRANTS = {
   logs: { actions: "read" },
   merge: { contents: "write" },
   comment: { pull_requests: "write" },
-  // revertPullRequest writes the revert branch and opens the PR; GitHub documents no permission for it, so P2-17's spike proves this pair.
+  // revertPullRequest writes the revert branch and opens the PR. GitHub documents no permission for it; P2-17's spike proved this pair for merge, squash and rebase.
   revert: { contents: "write", pull_requests: "write" },
 } as const satisfies Record<string, Permissions>;
 export type Grant = keyof typeof GRANTS;

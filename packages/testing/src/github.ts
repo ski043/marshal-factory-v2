@@ -317,9 +317,16 @@ export class FakeGitHub {
     if (this.mergeRefusal) throw new Refusal(405, this.mergeRefusal);
     const failure = this.mergeFailures.shift();
     if (failure) throw new Refusal(failure, "Server Error");
-    const sha = createHash("sha1").update(`merge ${number} ${this.merges.length}`).digest("hex");
+    // Like GitHub, the merge lands on the base branch: a commit whose first parent is the base's head before it.
+    const base = this.refs.get(`${repo}#${pull.base}`) ?? "";
+    const head = this.commits.get(this.refs.get(`${repo}#${pull.head}`) ?? "");
+    const tree = head?.tree ?? this.commits.get(base)?.tree ?? this.storeTree(new Map());
+    const method = String(body.merge_method ?? "merge") as "merge" | "squash" | "rebase";
+    const parents = method === "merge" ? [base, this.refs.get(`${repo}#${pull.head}`) ?? ""] : [base];
+    const sha = this.storeCommit({ tree, parents, message: String(body.commit_message ?? ""), author: this.bot, committer: WEB_FLOW, signer: "web-flow" });
+    this.refs.set(`${repo}#${pull.base}`, sha);
     pull.state = "closed";
-    pull.merged = { sha, by: this.bot.name, method: String(body.merge_method ?? "merge") as "merge" | "squash" | "rebase" };
+    pull.merged = { sha, by: this.bot.name, method };
     this.merges.push({ number, sha, method: String(body.merge_method), title: body.commit_title === undefined ? `${pull.title} (#${number})` : String(body.commit_title), message: String(body.commit_message) });
     return [200, { sha, merged: true, message: "Pull Request successfully merged" }];
   }
@@ -399,7 +406,10 @@ export class FakeGitHub {
       if (this.revertRefusal) return refused(this.revertRefusal.type, this.revertRefusal.message);
       if (!original.merged) return refused("UNPROCESSABLE", "Pull request must be merged to be reverted");
       const head = `revert-${original.number}-${original.head}`;
-      this.refs.set(`${repo}#${head}`, sha1(`revert ${original.merged.sha} ${this.serial++}`));
+      const merge = this.commits.get(original.merged.sha);
+      const main = this.refs.get(`${repo}#${original.base}`) ?? "";
+      const restored = this.commits.get(merge?.parents[0] ?? "")?.tree ?? this.commits.get(main)?.tree ?? this.storeTree(new Map());
+      this.refs.set(`${repo}#${head}`, this.storeCommit({ tree: restored, parents: [main], message: `Revert "${original.title}"`, author: this.bot, committer: WEB_FLOW, signer: "web-flow" }));
       const pull: Pull = { repo, number: this.pulls.length + 1, head, base: original.base, title: input.title ?? `Revert "${original.title}"`, body: input.body ?? "", state: "open", merged: null, draft: false, mergeable: true, author: this.bot.name };
       this.pulls.push(pull);
       this.files.set(pull.number, (this.files.get(original.number) ?? []).map((f) => ({ filename: f.filename, additions: f.deletions, deletions: f.additions })));
