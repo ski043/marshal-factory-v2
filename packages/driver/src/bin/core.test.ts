@@ -1,5 +1,5 @@
-import { controlIdOf, outcomeOf, TurnId } from "@factory/core";
-import { type AgentEvent, parseLine } from "@factory/events";
+import { controlIdOf, outcomeOf, steerPrompt, TurnId } from "@factory/core";
+import { type AgentEvent, parseLine, TEXT_MAX } from "@factory/events";
 import { readAcpFixture } from "@factory/testing";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -329,10 +329,29 @@ describe("driverStep steer and interrupt", () => {
     });
     const session = (h.events[0] as Extract<AgentEvent, { type: "session.ready" }>).payload.session_id;
     expect(flow).toEqual(["prompt.sent turn", `prompt ${session}`, `cancel ${session}`, "prompt.sent steer", `prompt ${session}`]);
-    expect(h.events.find((e) => e.type === "prompt.sent" && e.payload.source === "steer")).toMatchObject({ payload: { input_id: steerId(1), text: "steer 1" } });
-    expect(lastPrompt(h).params).toEqual({ sessionId: session, prompt: [{ type: "text", text: "steer 1" }] });
+    expect(h.events.find((e) => e.type === "prompt.sent" && e.payload.source === "steer")).toMatchObject({ payload: { input_id: steerId(1), text: steerPrompt(["steer 1"]) } });
+    expect(lastPrompt(h).params).toEqual({ sessionId: session, prompt: [{ type: "text", text: steerPrompt(["steer 1"]) }] });
     expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn", stopped_by: null } });
     expect(h.requests("session/new")).toHaveLength(1);
+  });
+
+  test("the steer prompt tells the agent its step was cut only to deliver the message, and to carry on with the task", () => {
+    const h = new Harness().prompting();
+    h.feed(steer(1), cancelled(3));
+    const text = (lastPrompt(h).params as { prompt: { text: string }[] }).prompt[0]?.text ?? "";
+    expect(text).toContain("it was not a refusal");
+    expect(text).toContain("continue your task from where you were, redoing any step that was cut off");
+    expect(text).toContain("Do not report waiting because of the interruption.");
+    expect(text.endsWith("The owner's message:\n> steer 1")).toBe(true);
+  });
+
+  test("a steer at TEXT_MAX still reaches the agent whole, and its prompt.sent stays within TEXT_MAX", () => {
+    const h = new Harness().prompting();
+    const long = "y".repeat(TEXT_MAX);
+    h.feed({ kind: "control", message: { type: "steer", control_id: steerId(1), message: long }, now: 0 }, cancelled(3));
+    const sent = h.events.find((e) => e.type === "prompt.sent" && e.payload.source === "steer");
+    expect(sent?.type === "prompt.sent" && sent.payload.text.length).toBeLessThanOrEqual(TEXT_MAX);
+    expect((lastPrompt(h).params as { prompt: { text: string }[] }).prompt[0]?.text).toBe(steerPrompt([long]));
   });
 
   test("two steers during one cancel give one prompt that applies both", () => {
@@ -341,8 +360,8 @@ describe("driverStep steer and interrupt", () => {
     expect(h.out.filter((o) => o.kind === "acp.notify")).toHaveLength(1);
     h.feed(cancelled(3));
     expect(sources(h)).toEqual(["turn", "steer"]);
-    expect(h.events.filter((e) => e.type === "prompt.sent").at(-1)).toMatchObject({ payload: { input_id: steerId(2), text: "steer 1\n\nsteer 2" } });
-    expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ type: "text", text: "steer 1\n\nsteer 2" }] } });
+    expect(h.events.filter((e) => e.type === "prompt.sent").at(-1)).toMatchObject({ payload: { input_id: steerId(2), text: steerPrompt(["steer 1", "steer 2"]) } });
+    expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ type: "text", text: steerPrompt(["steer 1", "steer 2"]) }] } });
     h.feed({ kind: "acp.response", request: 4, result: { stopReason: "end_turn" } });
     expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn" } });
   });
@@ -352,7 +371,7 @@ describe("driverStep steer and interrupt", () => {
     h.feed(steer(1), cancelled(3), steer(2), cancelled(4));
     expect(sources(h)).toEqual(["turn", "steer", "steer"]);
     expect(h.out.filter((o) => o.kind === "acp.notify")).toHaveLength(2);
-    expect(lastPrompt(h)).toMatchObject({ request: 5, params: { prompt: [{ text: "steer 2" }] } });
+    expect(lastPrompt(h)).toMatchObject({ request: 5, params: { prompt: [{ text: steerPrompt(["steer 2"]) }] } });
   });
 
   test.each([
@@ -384,7 +403,7 @@ describe("driverStep steer and interrupt", () => {
     expect(h.feed({ kind: "tick", now: 250 })).toEqual([{ kind: "acp.notify", method: "session/cancel", params: { sessionId: "s1" } }]);
     h.feed(cancelled(3));
     expect(sources(h)).toEqual(["turn", "steer"]);
-    expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ text: "steer 1\n\nsteer 2" }] } });
+    expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ text: steerPrompt(["steer 1", "steer 2"]) }] } });
   });
 
   test("an interrupt after the first prompt but before the early steers went out supersedes them with a notice", () => {
@@ -403,7 +422,7 @@ describe("driverStep steer and interrupt", () => {
     h.feed({ kind: "acp.response", request: 0, result: {} }, { kind: "acp.response", request: 1, result: { sessionId: "s1" } }, { kind: "acp.response", request: 2, result: {} });
     h.feed(steer(2), { kind: "tick", now: 250 }, cancelled(3));
     expect(sources(h)).toEqual(["turn", "steer"]);
-    expect(lastPrompt(h)).toMatchObject({ params: { prompt: [{ text: "steer 1\n\nsteer 2" }] } });
+    expect(lastPrompt(h)).toMatchObject({ params: { prompt: [{ text: steerPrompt(["steer 1", "steer 2"]) }] } });
   });
 
   test("a cancel finishes stopped with the interrupt id", () => {
@@ -479,7 +498,7 @@ describe("driverStep steer and interrupt", () => {
     h.feed({ kind: "acp.response", request: 0, result: {} }, { kind: "acp.response", request: 1, result: { sessionId: "s1" } }, { kind: "acp.response", request: 2, result: {} });
     h.feed({ kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
     expect(sources(h)).toEqual(["turn", "steer"]);
-    expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ text: "steer 1" }] } });
+    expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ text: steerPrompt(["steer 1"]) }] } });
   });
 
   test("driver.finished counts the tokens of every prompt in the turn", () => {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { composeTurnPrompt, ORIGIN_TASK_MAX, turnPrompt } from "./prompts";
+import { composeTurnPrompt, ORIGIN_TASK_MAX, steerPrompt, turnPrompt } from "./prompts";
 import { TURN_KINDS } from "./turns";
 
 describe("turnPrompt", () => {
@@ -42,5 +42,13 @@ describe("composeTurnPrompt", () => {
     expect(prompt).toContain("factory/d-abc");
     expect(prompt).toEndWith("report waiting with one more concrete question.");
     expect(composeTurnPrompt({ kind: "answer", question, answer: { option: null, text: "neither, use cap" }, job })).toContain("Answer:\n> neither, use cap");
+  });
+});
+
+describe("steerPrompt", () => {
+  test("merged steers are quoted in the order they were sent, after the frame that says to continue", () => {
+    const prompt = steerPrompt(["Also add a README.", "Use two spaces,\nnot tabs."]);
+    expect(prompt.startsWith("The owner sent you a message while you were working.")).toBe(true);
+    expect(prompt.endsWith("The owner's messages, in the order they were sent:\n> Also add a README.\n\n> Use two spaces,\n> not tabs.")).toBe(true);
   });
 });

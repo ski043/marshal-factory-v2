@@ -1,4 +1,4 @@
-import { CONTROL_FILE_TYPE, controlKindOf, DEADLINE_CONTROL_ID, StopReason } from "@factory/core";
+import { CONTROL_FILE_TYPE, controlKindOf, DEADLINE_CONTROL_ID, steerPrompt, StopReason } from "@factory/core";
 import { type AgentEvent, clip, codePointCut, ID_MAX, MESSAGE_PART_MAX, PATH_MAX, PREVIEW_MAX, SUMMARY_MAX, TEXT_MAX, TITLE_MAX } from "@factory/events";
 import { z } from "zod";
 import type { ControlMessage, ReportRequest, TurnInput } from "../protocol";
@@ -265,7 +265,7 @@ class Step {
   }
 
   private steerPrompt(sessionId: string, steers: readonly Steer[]) {
-    const text = steers.map((s) => s.text).join("\n\n");
+    const text = steerPrompt(steers.map((s) => s.text));
     const last = steers.at(-1) as Steer;
     this.endMessage();
     this.emit({ type: "prompt.sent", payload: { input_id: clip(last.controlId, ID_MAX), source: "steer", text: clip(text, TEXT_MAX) } });
