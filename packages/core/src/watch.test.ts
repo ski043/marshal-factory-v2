@@ -72,6 +72,10 @@ describe("decideWatch", () => {
     expect(decideWatch(merge, cancelled, null, minutes(2))).toEqual({ kind: "wait", until: minutes(3) });
     const rerun = mainObservationOf(MERGE, { kind: "read", value: { runs: [run("ci", "completed", "cancelled", 1), run("ci", "in_progress", null, 2)], statuses } }, mergedAt, minutes(2));
     expect([rerun.checks, rerun.pending]).toEqual([read({ kind: "pending", names: ["ci"] }), ["ci"]]);
+    expect(cancelled.pending, "a name with only a cancelled run has no verdict yet").toEqual(["ci"]);
+
+    const cancelledBefore = mainObservationOf(OLD_MAIN, { kind: "read", value: { runs: [run("ci", "completed", "cancelled", 5), run("deploy", "waiting", null, 6)], statuses } }, mergedAt, minutes(2));
+    expect(decideWatch(merge, at(MERGE, failing("ci")), cancelledBefore, minutes(2)), "ci cancelled at the commit before is no evidence it passed there").toEqual({ kind: "wait", until: minutes(3) });
 
     const before = mainObservationOf(OLD_MAIN, { kind: "read", value: { runs: [run("ci", "completed", "success", 3), run("deploy", "waiting", null, 4)], statuses: { totalCount: 1, statuses: [{ context: "vercel", state: "pending" }] } } }, mergedAt, minutes(2));
     expect(decideWatch(merge, at(MERGE, failing("ci")), before, minutes(2)), "ci passed before; a deploy awaiting approval and a pending status decide nothing").toEqual({ kind: "revert", failed: ["ci"] });

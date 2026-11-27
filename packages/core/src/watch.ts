@@ -16,7 +16,8 @@ export interface MainObservation {
 export function mainObservationOf(sha: string, report: Readable<Pick<CheckReport, "runs" | "statuses">>, mergedAt: Date, now: Date): MainObservation {
   if (report.kind !== "read") return { sha, checks: report, pending: [], at: now };
   const runs = report.value.runs.filter((run) => run.conclusion !== "cancelled");
-  const pending = [...runs.filter((run) => run.status !== "completed").map((run) => run.name), ...report.value.statuses.statuses.filter((st) => st.state === "pending").map((st) => st.context)];
+  const onlyCancelled = report.value.runs.filter((run) => run.conclusion === "cancelled" && !runs.some((other) => other.name === run.name)).map((run) => run.name);
+  const pending = [...runs.filter((run) => run.status !== "completed").map((run) => run.name), ...onlyCancelled, ...report.value.statuses.statuses.filter((st) => st.state === "pending").map((st) => st.context)];
   return { sha, checks: { kind: "read", value: classifyChecks({ runs, statuses: report.value.statuses, required: null }, mergedAt, now) }, pending: [...new Set(pending)], at: now };
 }
 
