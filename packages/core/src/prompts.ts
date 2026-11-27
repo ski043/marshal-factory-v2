@@ -51,7 +51,6 @@ const STEER_FRAME = [
   "Apply the message and continue your task from where you were, redoing any step that was cut off. Do not report waiting because of the interruption.",
 ].join("\n");
 
-/** The prompt a running turn gets when the owner steers it; several steers merge in the order they were sent. */
 export function steerPrompt(messages: readonly string[]): string {
   const block = messages.length === 1 ? ["The owner's message:", quote(messages[0] as string)] : ["The owner's messages, in the order they were sent:", messages.map(quote).join("\n\n")];
   return [STEER_FRAME, "", ...block].join("\n");
