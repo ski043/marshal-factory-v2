@@ -101,6 +101,35 @@ export async function gitHubCall<S extends z.ZodType>(fetchFn: Fetch, request: G
   }
 }
 
+/** GraphQL answers 200 with `errors` for a refusal such as FORBIDDEN or NOT_FOUND; `messages` are GitHub's verbatim. */
+export class GraphQLRefused extends Error {
+  override readonly name = "GraphQLRefused";
+  constructor(
+    readonly operation: string,
+    readonly errors: readonly { type: string | null; message: string }[],
+  ) {
+    super(`GitHub GraphQL ${operation} answered: ${errors.map((e) => (e.type ? `${e.type}: ${e.message}` : e.message)).join("; ")}`);
+  }
+  get rateLimited() {
+    return this.errors.some((e) => e.type === "RATE_LIMITED");
+  }
+}
+
+const GraphQLErrors = z.array(z.object({ type: z.string().nullish(), message: z.string() }));
+
+export async function gitHubGraphQL<S extends z.ZodType>(
+  fetchFn: Fetch,
+  authorization: string,
+  request: { operation: string; query: string; variables: Record<string, unknown> },
+  data: S,
+  retry: RetryPolicy = RATE_LIMIT_RETRY,
+): Promise<z.output<S>> {
+  const body = { operationName: request.operation, query: request.query, variables: request.variables };
+  const answer = await gitHubCall(fetchFn, { method: "POST", path: "/graphql", authorization, body }, z.object({ data: z.unknown(), errors: GraphQLErrors.optional() }), retry);
+  if (answer.errors?.length) throw new GraphQLRefused(request.operation, answer.errors.map((e) => ({ type: e.type ?? null, message: e.message })));
+  return parsed({ method: "POST", path: `/graphql ${request.operation}` }, data, JSON.stringify(answer.data));
+}
+
 function parsed<S extends z.ZodType>(request: GitHubRequest, schema: S, text: string): z.output<S> {
   const result = schema.safeParse(safeJson(text));
   if (!result.success) throw new UnexpectedBody(`GitHub ${request.method} ${request.path} returned an unexpected body: ${z.prettifyError(result.error)}`);

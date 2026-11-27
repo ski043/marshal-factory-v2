@@ -2,8 +2,9 @@ import { type CheckRunFact, clipText, type ReviewComment, type CommitStatuses, t
 import { z } from "zod";
 import { type AppCredentials, type Grant, gitHubApp, GrantMissing } from "./app";
 import { upsertComment } from "./comments";
-import { type Fetch, GITHUB_API, GitHubError, gitHubCall, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
+import { type Fetch, GITHUB_API, GitHubError, gitHubCall, gitHubGraphQL, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
 import { type GrantCall, type MergeAnswer, type MergePin, mergePull } from "./merge";
+import { findRevert, type GraphQLCall, type RevertPull, type RevertTarget, revertPullRequest, revertTarget } from "./revert";
 
 export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number | null; baseBranch: string; title: string };
 export type Review = PrSnapshot["reviews"][number];
@@ -35,6 +36,9 @@ export interface PrReader {
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
   merge(repo: RepoFullName, number: number, pin: MergePin): Promise<MergeAnswer>;
   upsertComment(repo: RepoFullName, number: number, marker: string, body: string, botLogin: string): Promise<{ commentId: number; action: "created" | "edited" }>;
+  revertTarget(repo: RepoFullName, number: number): Promise<RevertTarget>;
+  revert(repo: RepoFullName, target: Pick<RevertTarget, "id">, text: { title: string; body: string }): Promise<RevertPull>;
+  findRevert(repo: RepoFullName, number: number, marker: string): Promise<RevertPull | null>;
   reads(): { gets: number; posts: number; requests: number };
 }
 
@@ -124,6 +128,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     const authorization = `token ${await token(repo, grant)}`;
     return gitHubCall(counted, { ...request, path: `${repoPath(repo)}${request.path}`, authorization }, schema, retry);
   };
+  const graphql: GraphQLCall = async (repo, grant, request, data) => gitHubGraphQL(counted, `token ${await token(repo, grant)}`, request, data, retry);
   const get = <S extends z.ZodType>(repo: RepoFullName, grant: ReadGrant, path: string, schema: S) => call(repo, grant, { method: "GET", path }, schema);
   const readable = async <T>(read: () => Promise<T>): Promise<Readable<T>> => {
     try {
@@ -222,6 +227,9 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
       }),
     merge: (repo, number, pin) => mergePull(call, repo, number, pin),
     upsertComment: (repo, number, marker, body, botLogin) => upsertComment(call, repo, number, marker, body, botLogin),
+    revertTarget: (repo, number) => revertTarget(graphql, repo, number),
+    revert: (repo, target, text) => revertPullRequest(graphql, repo, target, text),
+    findRevert: (repo, number, marker) => findRevert(call, repo, number, marker),
     reads: () => ({ ...counts }),
   };
 }

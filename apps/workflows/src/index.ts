@@ -11,6 +11,7 @@ import { FollowUpInput, smokeFollowUp } from "./ops/follow-up";
 import { ObservePrInput, observePrOps } from "./ops/observe-pr";
 import { AnswerInput, ControlOpsInput, JobStateInput, jobState, smokeAnswer, smokeControl } from "./ops/question";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
+import { SpikeRevertInput, spikeRevert } from "./ops/spike-revert";
 import { AdvanceInput, advanceJob } from "./job/advance-job";
 import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
@@ -65,6 +66,8 @@ task({ name: "smokeAnswer", plan: "starter" }, (_ctx, input: unknown) => withTur
 task({ name: "smokeControl", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeControl(deps.db, deps.tasks, ControlOpsInput.parse(input))));
 
 task({ name: "observePr", plan: "starter" }, (_ctx, input: unknown) => withGitHubApp((app) => observePrOps(app, ObservePrInput.parse(input))));
+
+task({ name: "spikeRevert", plan: "starter", timeoutSeconds: 300 }, (_ctx, input: unknown) => withGitHubApp((app) => spikeRevert(app, SpikeRevertInput.parse(input))));
 
 task({ name: "configureWebhook", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.configureWebhook, retry: RETRY.configureWebhook }, () =>
   withConfigureWebhookDeps((deps) => configureWebhook(deps)),

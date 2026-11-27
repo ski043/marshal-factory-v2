@@ -14,7 +14,7 @@ export type FakePull = {
   title: string;
   body: string;
   state: "open" | "closed";
-  merged: { sha: string; by: string } | null;
+  merged: { sha: string; by: string; method?: "merge" | "squash" | "rebase" } | null;
   draft: boolean;
   /** What GitHub's `mergeable` says: null while it computes. */
   mergeable: boolean | null;
@@ -106,6 +106,12 @@ export class FakeGitHub {
   rules: { required: string[] } | { refused: string } = { required: [] };
   readonly merges: { number: number; sha: string; method: string; title: string; message: string }[] = [];
   mergeRefusal: string | null = null;
+  /** The repository's allowed merge methods, as GraphQL's `*Allowed` fields answer them. */
+  mergeMethods = { merge: true, squash: true, rebase: true };
+  /** An error GraphQL's revertPullRequest answers (on a 200) instead of opening the revert. */
+  revertRefusal: { type: string; message: string } | null = null;
+  /** The operationName of every GraphQL call, in order. */
+  readonly graphqlOps: string[] = [];
   readonly comments: { id: number; number: number; body: string; type: "User" | "Bot" }[] = [];
   /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */
   treeListingLimit = Number.POSITIVE_INFINITY;
@@ -156,10 +162,10 @@ export class FakeGitHub {
     this.pull(number).state = "closed";
   }
 
-  mergePull(number: number, by = "a-reviewer") {
+  mergePull(number: number, by = "a-reviewer", method: "merge" | "squash" | "rebase" = "squash") {
     const pull = this.pull(number);
     pull.state = "closed";
-    pull.merged = { sha: createHash("sha1").update(`merge ${number}`).digest("hex"), by };
+    pull.merged = { sha: createHash("sha1").update(`merge ${number}`).digest("hex"), by, method };
   }
 
   headOf(number: number): string {
@@ -266,6 +272,7 @@ export class FakeGitHub {
       if (!this.tokens.delete(authorization.replace(/^token /, ""))) throw new Refusal(401, "Bad credentials");
       return [204, undefined];
     }
+    if (method === "POST" && at("/graphql")) return this.graphql(body, authorization);
     if (method === "GET" && (match = at("/repos/*/*/installation"))) {
       this.verifyJwt(authorization);
       const id = this.installations.get(`${match[0]}/${match[1]}`);
@@ -306,7 +313,7 @@ export class FakeGitHub {
     if (this.mergeRefusal) throw new Refusal(405, this.mergeRefusal);
     const sha = createHash("sha1").update(`merge ${number} ${this.merges.length}`).digest("hex");
     pull.state = "closed";
-    pull.merged = { sha, by: this.bot.name };
+    pull.merged = { sha, by: this.bot.name, method: String(body.merge_method ?? "merge") as "merge" | "squash" | "rebase" };
     this.merges.push({ number, sha, method: String(body.merge_method), title: body.commit_title === undefined ? `${pull.title} (#${number})` : String(body.commit_title), message: String(body.commit_message) });
     return [200, { sha, merged: true, message: "Pull Request successfully merged" }];
   }
@@ -327,6 +334,69 @@ export class FakeGitHub {
     if (comment.type !== "Bot") throw new Refusal(403, "Resource not accessible by integration");
     comment.body = String(body.body);
     return [200, view(comment)];
+  }
+
+  private graphql(body: Record<string, unknown>, authorization: string): [number, unknown] {
+    const operation = String(body.operationName);
+    const variables = (body.variables ?? {}) as Record<string, unknown>;
+    this.graphqlOps.push(operation);
+    const refused = (type: string, message: string): [number, unknown] => [200, { data: null, errors: [{ type, message }] }];
+    const granted = (repo: string, needs: [string, Level][]) => {
+      for (const [permission, level] of needs) {
+        try {
+          this.authorize(authorization, repo, permission, level);
+        } catch (error) {
+          if (error instanceof Refusal && error.status === 401) throw error;
+          return false;
+        }
+      }
+      return true;
+    };
+    if (operation === "RevertTarget") {
+      const repo = `${String(variables.owner)}/${String(variables.name)}`;
+      if (!granted(repo, [["pull_requests", "read"]])) return refused("FORBIDDEN", "Resource not accessible by integration");
+      const pull = this.pulls.find((p) => p.repo === repo && p.number === Number(variables.number));
+      if (!pull) return refused("NOT_FOUND", `Could not resolve to a PullRequest with the number of ${String(variables.number)}.`);
+      const headMessage = this.commits.get(this.headOf(pull.number))?.message ?? "a commit";
+      const merged = pull.merged;
+      const message = merged?.method === "merge" ? `Merge pull request #${pull.number}` : merged?.method === "rebase" ? headMessage : `${pull.title} (#${pull.number})`;
+      return [
+        200,
+        {
+          data: {
+            repository: {
+              mergeCommitAllowed: this.mergeMethods.merge,
+              squashMergeAllowed: this.mergeMethods.squash,
+              rebaseMergeAllowed: this.mergeMethods.rebase,
+              pullRequest: {
+                id: `PR_${Buffer.from(`${repo}#${pull.number}`).toString("base64url")}`,
+                number: pull.number,
+                title: pull.title,
+                merged: merged !== null,
+                mergeCommit: merged ? { oid: merged.sha, message, parents: { totalCount: merged.method === "merge" ? 2 : 1 } } : null,
+                commits: { nodes: [{ commit: { message: headMessage } }] },
+              },
+            },
+          },
+        },
+      ];
+    }
+    if (operation === "RevertPull") {
+      const input = variables.input as { pullRequestId: string; title?: string; body?: string };
+      const [repo = "", number = ""] = Buffer.from(input.pullRequestId.replace(/^PR_/, ""), "base64url").toString().split("#");
+      const original = this.pulls.find((p) => p.repo === repo && p.number === Number(number));
+      if (!original) return refused("NOT_FOUND", `Could not resolve to a node with the global id of '${input.pullRequestId}'`);
+      if (!granted(repo, [["contents", "write"], ["pull_requests", "write"]])) return refused("FORBIDDEN", "Resource not accessible by integration");
+      if (this.revertRefusal) return refused(this.revertRefusal.type, this.revertRefusal.message);
+      if (!original.merged) return refused("UNPROCESSABLE", "Pull request must be merged to be reverted");
+      const head = `revert-${original.number}-${original.head}`;
+      this.refs.set(`${repo}#${head}`, sha1(`revert ${original.merged.sha} ${this.serial++}`));
+      const pull: Pull = { repo, number: this.pulls.length + 1, head, base: original.base, title: input.title ?? `Revert "${original.title}"`, body: input.body ?? "", state: "open", merged: null, draft: false, mergeable: true, author: this.bot.name };
+      this.pulls.push(pull);
+      this.files.set(pull.number, (this.files.get(original.number) ?? []).map((f) => ({ filename: f.filename, additions: f.deletions, deletions: f.additions })));
+      return [200, { data: { revertPullRequest: { revertPullRequest: { number: pull.number, url: `https://github.com/${repo}/pull/${pull.number}`, headRefName: head } } } }];
+    }
+    return refused("UNKNOWN", `the fake has no GraphQL operation ${operation}`);
   }
 
   private convert(code: string): [number, unknown] {
@@ -558,12 +628,14 @@ export class FakeGitHub {
   }
 
   private pullsRoute(method: string, repo: string, query: URLSearchParams, body: Record<string, unknown>): [number, unknown] {
-    const view = (pull: Pull) => ({ number: pull.number, html_url: `https://github.com/${repo}/pull/${pull.number}`, title: pull.title });
+    const view = (pull: Pull) => ({ number: pull.number, html_url: `https://github.com/${repo}/pull/${pull.number}`, title: pull.title, body: pull.body, state: pull.state, head: { ref: pull.head } });
     if (method === "GET") {
       const head = query.get("head")?.split(":")[1];
       const base = query.get("base");
       const state = query.get("state") ?? "open";
-      return [200, this.pulls.filter((p) => p.repo === repo && (!head || p.head === head) && (!base || p.base === base) && p.state === state).map(view)];
+      const listed = this.pulls.filter((p) => p.repo === repo && (!head || p.head === head) && (!base || p.base === base) && (state === "all" || p.state === state));
+      if (query.get("direction") === "desc") listed.reverse();
+      return [200, listed.slice(0, Number(query.get("per_page") ?? 30)).map(view)];
     }
     const head = String(body.head);
     if (String(body.title).trim() === "") throw new Refusal(422, "title can't be blank");
