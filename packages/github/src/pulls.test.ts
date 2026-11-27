@@ -1,6 +1,6 @@
 import { RepoFullName } from "@factory/core";
 import { FakeGitHub, HUMAN, type Throttle, WEB_FLOW } from "@factory/testing";
-import { beforeEach, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 import { gitHubApp } from "./app";
 import { type ChangeSet, changeSetDigest } from "./changes";
 import type { RetryPolicy } from "./http";
@@ -123,7 +123,7 @@ test.each([
   expect(github.pulls).toEqual([]);
 });
 
-async function appCommit(files: Record<string, string>, parent: string, message: string) {
+async function appCommit(files: Record<string, string>, parent: string, message: string, parents: readonly string[] = [parent]) {
   const app = gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch });
   const { token } = await app.token(repo, "push");
   const api = async (path: string, body: unknown) => {
@@ -132,7 +132,7 @@ async function appCommit(files: Record<string, string>, parent: string, message:
   };
   const baseTree = github.commits.get(parent)?.tree ?? "";
   const tree = await api("/trees", { base_tree: baseTree, tree: Object.entries(files).map(([path, content]) => ({ path, mode: "100644", type: "blob", content })) });
-  const sha = await api("/commits", { message, tree, parents: [parent] });
+  const sha = await api("/commits", { message, tree, parents });
   github.refs.set(`${repo}#factory/FAC-5`, sha);
   return sha;
 }
@@ -148,6 +148,93 @@ test.each([
   expect(await prs.openOrUpdate(target, set, heads())).toMatchObject({ kind: "refused", reason: "head_unknown" });
   expect(github.refs.get(`${repo}#factory/FAC-5`)).toBe(head);
   expect(posts("/git/commits"), "only the planted commit").toBe(1);
+});
+
+describe("a moved base", () => {
+  const conflictTarget = (base: string): PrTarget => ({ ...target, base: { branch: "main", sha: base } });
+  const resolved = (base: string) => changes([{ path: "README.md", mode: "100644", contentBase64: b64("HELLO, WORLD\n") }], { baseSha: base });
+  const refWrites: unknown[] = [];
+  const recordingRefs: typeof github.fetch = async (url, init) => {
+    if (init.method === "PATCH" && url.includes("/git/refs/")) refWrites.push(JSON.parse(String(init.body)));
+    return github.fetch(url, init);
+  };
+
+  async function openThenMoveMain() {
+    const first = await prs.openOrUpdate(target, firstChange(), heads());
+    if (first.kind !== "pr") throw new Error("expected a PR");
+    const moved = github.pushAsHuman(repo, "main", { "README.md": "hello world\n", "MAIN.md": "main's own change\n" });
+    return { first: first.headSha, moved };
+  }
+
+  test("a moved base creates a two-parent commit on the new base's tree, as a fast-forward with no force", async () => {
+    const { first, moved } = await openThenMoveMain();
+    refWrites.length = 0;
+    const recording = pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: recordingRefs }), recordingRefs, { retry });
+
+    const merged = await recording.openOrUpdate(conflictTarget(moved), resolved(moved), heads([first], [baseSha, moved]));
+
+    expect(merged).toMatchObject({ kind: "pr", number: 1, commit: "created", pr: "existing" });
+    if (merged.kind !== "pr") throw new Error("expected a PR");
+    expect(github.commits.get(merged.headSha)?.parents, "the owned head first, then the new base").toEqual([first, moved]);
+    expect(github.filesAt(merged.headSha), "main's tree with the change on top").toEqual({
+      "README.md": { mode: "100644", content: "HELLO, WORLD\n" },
+      "MAIN.md": { mode: "100644", content: "main's own change\n" },
+      "build.sh": { mode: "100755", content: "make\n" },
+      "old.txt": { mode: "100644", content: "remove me\n" },
+    });
+    expect(refWrites).toEqual([{ sha: merged.headSha, force: false }]);
+    expect(github.refs.get(`${repo}#factory/FAC-5`)).toBe(merged.headSha);
+    expect(recorded.at(-1)).toBe(merged.headSha);
+  });
+
+  test("a later push on the same base has one parent", async () => {
+    const { first, moved } = await openThenMoveMain();
+    const merged = await prs.openOrUpdate(conflictTarget(moved), resolved(moved), heads([first], [baseSha, moved]));
+    if (merged.kind !== "pr") throw new Error("expected a PR");
+    const owned: BranchHeads = { ...heads(), owned: new Map([[first, baseSha], [merged.headSha, moved]]), bases: [baseSha, moved] };
+
+    const third = await prs.openOrUpdate(conflictTarget(moved), changes([...resolved(moved).files, { path: "NOTES.md", mode: "100644", contentBase64: b64("third\n") }], { baseSha: moved }), owned);
+
+    expect(third).toMatchObject({ kind: "pr", commit: "created" });
+    if (third.kind !== "pr") throw new Error("expected a PR");
+    expect(github.commits.get(third.headSha)?.parents).toEqual([merged.headSha]);
+    expect(github.filesAt(third.headSha)["MAIN.md"], "main's change stays").toEqual({ mode: "100644", content: "main's own change\n" });
+  });
+
+  test("an unrecorded two-parent head with a recorded base and our trailer is adopted, and any other two-parent head is head_unknown", async () => {
+    const { first, moved } = await openThenMoveMain();
+    const set = resolved(moved);
+    const trailer = `Say hello louder\n\nFactory-Changes: ${changeSetDigest(set)}`;
+    const files = { "README.md": "HELLO, WORLD\n" };
+    const lost = await appCommit(files, moved, trailer, [first, moved]);
+    const writes = github.writes().length;
+
+    expect(await prs.openOrUpdate(conflictTarget(moved), set, heads([first], [baseSha, moved]))).toMatchObject({ kind: "pr", headSha: lost, commit: "unchanged" });
+    expect(writesOf().slice(writes), "only the tree it compares against; no commit, no ref write").toEqual(["POST /git/trees"]);
+
+    const stranger = github.pushAsHuman(repo, "elsewhere", { "OTHER.md": "x\n" });
+    const shapes: [string, string[]][] = [
+      ["a second parent no refresh recorded", [first, stranger]],
+      ["a first parent the attempt never pushed", [stranger, moved]],
+      ["three parents", [first, moved, stranger]],
+    ];
+    for (const [shape, parents] of shapes) {
+      const head = await appCommit(files, moved, trailer, parents);
+      expect(await prs.openOrUpdate(conflictTarget(moved), set, heads([first], [baseSha, moved])), shape).toMatchObject({ kind: "refused", reason: "head_unknown" });
+      expect(github.refs.get(`${repo}#factory/FAC-5`), shape).toBe(head);
+    }
+  });
+});
+
+test("conflict markers are refused as unresolved_markers", async () => {
+  const marked = changes([
+    { path: "README.md", mode: "100644", contentBase64: b64("<<<<<<< HEAD\nHELLO\n=======\nhello world\n>>>>>>> origin/main\n") },
+    { path: "docs/guide.md", mode: "100644", contentBase64: b64("Title\n=======\n") },
+  ]);
+  expect(await prs.openOrUpdate(target, marked, heads())).toEqual({ kind: "refused", reason: "unresolved_markers", detail: "Conflict markers in README.md" });
+  expect(github.writes(), "refused before GitHub is called").toEqual([]);
+  const underlined = changes([{ path: "docs/guide.md", mode: "100644", contentBase64: b64("Title\n=======\n\n<<<<<<<< not a marker, eight wide\n") }]);
+  expect(await prs.openOrUpdate(target, underlined, heads())).toMatchObject({ kind: "pr" });
 });
 
 test("a digest trailer counts only as the commit message's last line", async () => {

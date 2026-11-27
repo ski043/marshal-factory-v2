@@ -83,7 +83,7 @@ describe("the board", () => {
     expect(at({ kind: "read", value: { kind: "success", names: [] } }, false).attention).toEqual({ kind: "handover", reason: "The branch has commits the factory did not make." });
   });
 
-  test("red CI after 3 fix rounds or past the spend cap is a handover with the reason, and a red PR with rounds left needs none", () => {
+  test("red CI after 3 fix rounds, a conflict after 3 conflict rounds, or spend past the cap is a handover with the reason, and rounds left need none", () => {
     const pr = { number: 7, url: "https://github.com/acme/web/pull/7" };
     const red = { state: "open" as const, checks: { kind: "read" as const, value: { kind: "failure" as const, failed: [{ name: "test", runId: 3 }] } }, headOwned: true, mergeable: "mergeable" as const };
     const card = (over: Partial<BoardRow>, cap?: number) => boardCard(row({ stage: "pr", pr, observed: red, ...over }), cap);
@@ -93,6 +93,9 @@ describe("the board", () => {
     expect(card({ stage: "implementing", rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention, "a fix turn still at work is no handover").toBeNull();
     const green = { ...red, checks: { kind: "read" as const, value: { kind: "success" as const, names: ["test"] } } };
     expect(card({ observed: green, rounds: { ciFix: 0, conflict: 0, review: 5 } }).attention).toEqual({ kind: "handover", reason: "The review loop gave up after 5 rounds." });
+    const conflicting = { ...green, mergeable: "conflicting" as const };
+    expect(card({ observed: conflicting, rounds: { ciFix: 0, conflict: 2, review: 0 } }).attention, "a conflict round left needs no handover").toBeNull();
+    expect(card({ observed: conflicting, rounds: { ciFix: 0, conflict: 3, review: 0 } }).attention).toEqual({ kind: "handover", reason: "The pull request still conflicts with main after 3 conflict rounds." });
   });
 
   test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {

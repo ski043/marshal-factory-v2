@@ -551,6 +551,37 @@ describe("the CI fix and review loops", () => {
     });
   });
 
+  const conflicting = (head = HEAD, over: Partial<PrObservation> = {}) => observation({ headSha: head, mergeable: "conflicting", ...over });
+  const conflictTurn = (head: string, round: number) => turn({ id: TurnId.parse(`turn_${round + 1}`), n: round + 1, state: "done", pr: "opened", cause: { kind: "conflict", head, round } });
+
+  test("a conflicting head requests one conflict turn that moves the job to implementing and tells the agent to merge origin/main, before CI is looked at", () => {
+    const both = conflicting(HEAD, { checks: red().checks });
+    const step = nextJobStep(atPr(both), read(both), now);
+    expect(step).toMatchObject({ kind: "request_turn", kindOf: "conflict", cause: { kind: "conflict", head: HEAD, round: 1 }, move: { stage: "implementing", eventId: `conflict:${HEAD}` } });
+    const prompt = step.kind === "request_turn" ? step.prompt : "";
+    expect(prompt).toContain("Your pull request #7 now conflicts with main. This is conflict round 1 of 3.");
+    expect(prompt).toContain("git merge origin/main. Never rebase.");
+    expect(prompt).toContain("git merge --abort");
+  });
+
+  test("after 3 conflict rounds the job hands over, and a head that already had its round never gets a second", () => {
+    const [b, c, d] = heads(3) as [string, string, string];
+    const three = [turn(), conflictTurn(HEAD, 1), conflictTurn(b, 2), conflictTurn(c, 3)];
+    expect(nextJobStep(atPr(conflicting(d), { attempt: { turns: three } }), read(conflicting(d)), now)).toEqual({
+      kind: "wait",
+      until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs),
+      on: "owner",
+      handover: "The pull request still conflicts with main after 3 conflict rounds.",
+    });
+    expect(nextJobStep(atPr(conflicting(d), { attempt: { turns: three.slice(0, 3) } }), read(conflicting(d)), now), "the third round still starts").toMatchObject({ kind: "request_turn", cause: { round: 3 } });
+    expect(nextJobStep(atPr(conflicting(b), { attempt: { turns: three.slice(0, 3) } }), read(conflicting(b)), now)).toMatchObject({ on: "owner", handover: expect.stringContaining("already had its conflict round") });
+    expect(nextJobStep(atPr(conflicting(d), { attempt: { turns: [turn()] }, capacity: { ahead: 3, max: 3 } }), read(conflicting(d)), now), "at capacity it polls for a slot").toEqual({
+      kind: "wait",
+      until: new Date(now.getTime() + JOB_LIMITS.slotPollMs),
+      on: "slot",
+    });
+  });
+
   test("spend over $60 hands over", () => {
     const over = atPr(red(), { spend: { usd: 60.5, capUsd: JOB_LIMITS.jobSpendUsd } });
     expect(nextJobStep(over, read(red()), now)).toEqual({

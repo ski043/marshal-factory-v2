@@ -66,7 +66,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     await database?.drop();
   });
 
-  async function openPrInputAfterTurn(edit: string | readonly string[], github = seededGitHub(), task = "Say hello louder") {
+  async function openPrInputAfterTurn(edit: string | readonly string[], github = seededGitHub(), task = "Say hello louder", from = origin) {
     const edits = typeof edit === "string" ? [edit] : edit;
     const counter = `${api.root}/turns-${randomUUID()}`;
     const byTurn = `n=$(cat '${counter}' 2>/dev/null || echo 0); echo $((n + 1)) > '${counter}'; case $n in ${edits.map((e, i) => `${i}) ${e};;`).join(" ")} esac`;
@@ -97,7 +97,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       llm: { baseUrl: "https://factory.test/api/llm", tokenFor: (turn) => llmTurnToken(LLM_KEY, turn), openCallWaitMs: 0 },
       driver: { bundle, root: `${api.root}/factory` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
-      source: { mode: "clone", access: async () => ({ kind: "granted" }), mint: async () => ({ cloneUrl: credentialFree(origin.cloneUrl), token: origin.token, revoke: async () => {} }) },
+      source: { mode: "clone", access: async () => ({ kind: "granted" }), mint: async () => ({ cloneUrl: credentialFree(from.cloneUrl), token: from.token, revoke: async () => {} }) },
       crash: noCrash,
       clock: () => new Date(),
       timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 50, batchMs: 20 },
@@ -117,10 +117,11 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       log: () => {},
     });
     const [row] = await pg.db.select({ key: schema.jobs.key }).from(schema.jobs).where(eq(schema.jobs.id, claimed.job));
-    const nextTurn = async (n: number) => {
+    const nextTurn = async (n: number, conflictAt: string | null = null) => {
       const turn = turnIdOf(claimed.job, claimed.attempt, n);
+      const request = conflictAt === null ? { kind: "answer" as const } : { kind: "conflict" as const, cause: { kind: "conflict" as const, head: conflictAt, round: 1 } };
       await pg.db.transaction((tx) =>
-        insertEvents(tx, `attempt:${claimed.job}#1`, [{ type: turnRequested, source: "test", payload: { turn_id: turn, n, kind: "answer", prompt: "Go on", model: null }, idempotencyKey: `turn-requested:${turn}` }]),
+        insertEvents(tx, `attempt:${claimed.job}#1`, [{ type: turnRequested, source: "test", payload: { turn_id: turn, n, prompt: "Go on", model: null, ...request }, idempotencyKey: `turn-requested:${turn}` }]),
       );
       expect((await runTurn(deps, turn, { runId: `trn-turn-${n}`, last: false })).outcome).toBe("done");
       return OpenPrInput.parse(starts.at(-1)?.[0]);
@@ -142,9 +143,9 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     });
   }
 
-  function seededGitHub(installed = true) {
+  function seededGitHub(installed = true, from = origin) {
     const github = new FakeGitHub();
-    github.seedRepo(REPO, FILES, installed ? 1 : null, origin.head);
+    github.seedRepo(REPO, FILES, installed ? 1 : null, from.head);
     return github;
   }
 
@@ -523,6 +524,56 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       expect(await openPr(prDeps(), OpenPrInput.parse(starts.at(-1)?.[0]), attempt)).toEqual({ kind: "superseded" });
       expect(await facts(claimed.job, "pr.pushing"), "no new head pushed").toEqual(pushed);
       expect(await facts(claimed.job, "pr.opened")).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  async function conflictedPr(mergeEdit: string) {
+    const from = new GitHttpRepo("conflicted", FILES);
+    const github = seededGitHub(true, from);
+    const run = await openPrInputAfterTurn(["printf 'HELLO\\n' > README.md", mergeEdit], github, "Say hello louder", from);
+    const opened = await openPr(run.prDeps(), run.input, attempt);
+    if (opened.kind !== "opened") throw new Error("expected the first PR");
+    const main = from.commit({ "README.md": "hello world\n", "MAIN.md": "main's own change\n" });
+    github.pushAsHuman(REPO, "main", { "README.md": "hello world\n", "MAIN.md": "main's own change\n" }, { realLocalSha: main });
+    const input = await run.nextTurn(2, opened.headSha);
+    return { ...run, from, opened, main, conflictInput: input };
+  }
+
+  test(
+    "a conflict turn that merged the fetched main pushes one commit whose parents are the PR head and that main",
+    async () => {
+      const merge = "git -c user.name=a -c user.email=a@a commit -qam wip; git -c user.name=a -c user.email=a@a merge -q origin/main >/dev/null 2>&1; printf 'HELLO, WORLD\\n' > README.md; git -c user.name=a -c user.email=a@a commit -qam merged";
+      const { claimed, github, prDeps, opened, main, conflictInput, from } = await conflictedPr(merge);
+      try {
+        const refreshed = (await facts(claimed.job, "base.refreshed")).map((e) => e.payload);
+        expect(refreshed).toEqual([{ turn_id: conflictInput.turn_id, base_sha: main }]);
+        const result = await openPr(prDeps(), conflictInput, attempt);
+        expect(result).toMatchObject({ kind: "opened", number: opened.number });
+        if (result.kind !== "opened") throw new Error("expected the PR");
+        expect(github.commits.get(result.headSha)?.parents).toEqual([opened.headSha, main]);
+        expect(github.filesAt(result.headSha)).toMatchObject({ "README.md": { content: "HELLO, WORLD\n" }, "MAIN.md": { content: "main's own change\n" } });
+        expect((await facts(claimed.job, "pr.pushing")).at(-1)?.payload).toEqual({ turn_id: conflictInput.turn_id, head_sha: result.headSha, base_sha: main });
+      } finally {
+        from.dispose();
+      }
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a change set that lacks the moved base is base_not_merged",
+    async () => {
+      const { claimed, github, prDeps, conflictInput, from } = await conflictedPr("printf 'HELLO AGAIN\\n' > README.md");
+      try {
+        const writes = github.writes().length;
+        expect(await openPr(prDeps(), conflictInput, attempt)).toMatchObject({ kind: "failed", reason: "base_not_merged" });
+        expect(github.writes().length, "nothing pushed").toBe(writes);
+        expect((await facts(claimed.job, "pr.failed")).map((e) => (e.payload as { reason: string }).reason)).toEqual(["base_not_merged"]);
+        expect((await jobRow(claimed.job))?.stage).toBe("waiting");
+      } finally {
+        from.dispose();
+      }
     },
     TIMEOUT,
   );

@@ -43,6 +43,19 @@ export class GitHttpRepo {
     });
   }
 
+  /** A commit on main, as a collaborator pushing to the origin would make it. */
+  commit(files: Record<string, string>, message = "a commit on main"): string {
+    const work = `${this.dir}/work`;
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(`${work}/${path}`), { recursive: true });
+      writeFileSync(`${work}/${path}`, content);
+    }
+    run(work, "add", "-A");
+    run(work, "commit", "-q", "-m", message);
+    run(work, "push", "-q", `${this.dir}/${this.name}.git`, "HEAD:main");
+    return this.head;
+  }
+
   get head(): string {
     return run(`${this.dir}/${this.name}.git`, "rev-parse", "main");
   }
