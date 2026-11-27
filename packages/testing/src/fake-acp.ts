@@ -29,6 +29,7 @@ async function replay(records: AcpRecord[], delayMs: number): Promise<void> {
     if (frame.method === "session/cancel") {
       cancelled = true;
       if (prompt !== null) send({ jsonrpc: "2.0", id: prompt, result: { stopReason: "cancelled" } });
+      prompt = null;
       return;
     }
     inbox.push(frame);
@@ -48,9 +49,21 @@ async function replay(records: AcpRecord[], delayMs: number): Promise<void> {
 
   const ids = new Map<unknown, unknown>();
   let socket: string | null = null;
+  let recordedPrompt: unknown = null;
+  /** Claude's session takes the next prompt after a cancel (spike 02 S3), so a steer prompt resumes the recording, answering under the new prompt's id. */
+  const steered = async () => {
+    const live = await next();
+    if (live.method !== "session/prompt") {
+      process.stderr.write(`fake-acp: expected session/prompt after session/cancel, got ${String(live.method ?? "a response")}\n`);
+      process.exit(3);
+    }
+    prompt = live.id;
+    ids.set(recordedPrompt, live.id);
+    cancelled = false;
+  };
 
   for (const record of records) {
-    if (cancelled) break;
+    if (cancelled) await steered();
     const { frame } = record;
     if (record.dir === "out") {
       const live = await next();
@@ -59,11 +72,14 @@ async function replay(records: AcpRecord[], delayMs: number): Promise<void> {
         process.exit(3);
       }
       if (frame.method !== undefined && frame.id !== undefined) ids.set(frame.id, live.id);
-      if (live.method === "session/prompt") prompt = live.id;
+      if (live.method === "session/prompt") {
+        prompt = live.id;
+        recordedPrompt = frame.id;
+      }
       if (live.method === "session/new" || live.method === "session/load") socket = socketOf(live) ?? socket;
     } else if (record.dir === "in") {
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
-      if (cancelled) break;
+      if (cancelled) await steered();
       send(frame.method === undefined && frame.id !== undefined ? { ...frame, id: ids.get(frame.id) ?? frame.id } : frame);
     } else if (socket) {
       await report(socket, frame);

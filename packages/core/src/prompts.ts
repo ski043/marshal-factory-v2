@@ -46,6 +46,16 @@ export function composeTurnPrompt(input: PromptInput): string {
 
 const quote = (text: string) => text.trim().replace(/^/gm, "> ");
 
+const STEER_FRAME = [
+  "The owner sent you a message while you were working. Your last step was interrupted only so this message could reach you: it was not a refusal, and nobody asked you to stop.",
+  "Apply the message and continue your task from where you were, redoing any step that was cut off. Do not report waiting because of the interruption.",
+].join("\n");
+
+export function steerPrompt(messages: readonly string[]): string {
+  const block = messages.length === 1 ? ["The owner's message:", quote(messages[0] as string)] : ["The owner's messages, in the order they were sent:", messages.map(quote).join("\n\n")];
+  return [STEER_FRAME, "", ...block].join("\n");
+}
+
 const ANSWER_CLOSING = [
   "Treat the answer as the spec, restart at triage, and report every stage.",
   "If the answer still is not enough, report waiting with one more concrete question.",

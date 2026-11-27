@@ -152,8 +152,9 @@ function Turn({ item }: { item: Of<"turn"> }) {
       );
     case "ended": {
       const ok = mark.outcome === "done";
+      const halted = mark.outcome === "cancelled" || mark.outcome === "interrupted";
       return (
-        <Row icon={ok ? CheckCircle2Icon : mark.outcome === "cancelled" ? SquareIcon : XCircleIcon} tone={ok ? "success" : mark.outcome === "cancelled" ? "muted" : "destructive"} at={item.at}>
+        <Row icon={ok ? CheckCircle2Icon : halted ? SquareIcon : XCircleIcon} tone={ok ? "success" : halted ? "muted" : "destructive"} at={item.at}>
           <span>
             Turn {item.n} ended: {mark.text}
             {mark.costUsd !== null ? <span className="text-muted-foreground tabular-nums"> · {formatUsd(mark.costUsd)}</span> : null}

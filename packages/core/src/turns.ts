@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { controlKindOf } from "./controls";
 import { type AttemptNumber, type JobId, type RepoFullName, type SandboxId, TurnId } from "./ids";
 import { QuestionId } from "./questions";
 import type { FactoryCause, Stage } from "./stages";
@@ -55,6 +56,7 @@ export const TurnOutcome = z.enum([
   "stopped_deadline",
   "failed_no_github_app",
   "failed_github_not_installed",
+  "interrupted",
 ]);
 export type TurnOutcome = z.infer<typeof TurnOutcome>;
 
@@ -69,9 +71,8 @@ export const OUTCOMES = {
   stopped_deadline: { state: "failed", failsJobWith: "turn_failed" },
   failed_no_github_app: { state: "failed", failsJobWith: "turn_failed" },
   failed_github_not_installed: { state: "failed", failsJobWith: "turn_failed" },
+  interrupted: { state: "cancelled", failsJobWith: null },
 } as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJobWith: Extract<FactoryCause, "turn_failed" | "stop"> | null } };
-
-export const DEADLINE_CONTROL_ID = "deadline";
 
 export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null }): TurnOutcome {
   switch (finished.stop) {
@@ -79,8 +80,10 @@ export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null
       return "done";
     case "cancelled":
       return "cancelled";
-    case "stopped":
-      return finished.stoppedBy === DEADLINE_CONTROL_ID ? "stopped_deadline" : "cancelled";
+    case "stopped": {
+      const kind = finished.stoppedBy === null ? "stop" : controlKindOf(finished.stoppedBy);
+      return kind === "deadline" ? "stopped_deadline" : kind === "stop" ? "cancelled" : "interrupted";
+    }
     case "max_tokens":
     case "max_turn_requests":
     case "refusal":

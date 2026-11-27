@@ -1,4 +1,4 @@
-import { SandboxGroupId, type SandboxId, TurnId } from "@factory/core";
+import { controlIdOf, SandboxGroupId, type SandboxId, TurnId } from "@factory/core";
 import { parseLine } from "@factory/events";
 import { type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { FAKE_ACP_AGENT, LocalSandboxApi } from "@factory/testing";
@@ -86,6 +86,40 @@ describe("DriverHost", () => {
     expect(types(parsed)).toEqual(types(live));
     expect((await host.start(turn)).kind).toBe("finished");
   });
+
+  test("a steer into the recorded turn: the real driver cancels, prompts the steer in the same session, and the turn ends finished, seq 1..N once each", async () => {
+    const env = { FACTORY_AGENT_COMMAND: JSON.stringify(["env", "FAKE_ACP_DELAY_MS=50", "bun", FAKE_ACP_AGENT, `${FIXTURE}.acp.jsonl`]), FACTORY_AGENT_USER: "", FACTORY_WORKSPACE_ROOT: `${api.root}/workspace` };
+    const slow = (await sandboxes.create({ name: "host-steer", groupId: SandboxGroupId.parse("sbg-local000000000000000"), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" }, env })).id;
+    const steerHost = driverHost(sandboxes, slow, { bundle, root, record: true });
+    const turn = newTurn();
+    await steerHost.putInput(turn, fields(turn));
+    expect((await steerHost.start(turn)).kind).toBe("started");
+    const controlId = controlIdOf("steer", new Date(), "host-steer");
+    const lines: string[] = [];
+    const writes: Promise<void>[] = [];
+    let end = await steerHost.follow(turn, 0, (line) => {
+      lines.push(line);
+      if (lines.length === 3) writes.push(steerHost.control(turn, { type: "steer", control_id: controlId, message: "also add a README" }));
+    }, { maxMs: 30_000 });
+    while (end.kind === "paused") end = await steerHost.follow(turn, lines.length, (line) => lines.push(line), { maxMs: 30_000 });
+    await Promise.all(writes);
+    expect(end).toEqual({ kind: "finished" });
+    const events = lines.map(parseLine).flatMap((l) => (l.kind === "event" ? [l] : []));
+    expect(events.map((l) => l.seq)).toEqual(lines.map((_, i) => i + 1));
+    const prompts = events.flatMap((l) => (l.event.type === "prompt.sent" ? [l.event.payload] : []));
+    expect(prompts.map((p) => [p.source, p.input_id])).toEqual([
+      ["turn", turn],
+      ["steer", controlId],
+    ]);
+    const received = events.findIndex((l) => l.event.type === "control.received");
+    expect(received).toBeGreaterThan(-1);
+    expect(events.findIndex((l) => l.event.type === "prompt.sent" && l.event.payload.source === "steer")).toBeGreaterThan(received);
+    expect(events.at(-1)?.event).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn", stopped_by: null } });
+    const sessions = readFileSync(turnPaths(root, turn).acp, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as { dir: string; frame: { method?: string; params?: { sessionId?: string } } });
+    const prompted = sessions.flatMap((r) => (r.dir === "out" && r.frame.method === "session/prompt" ? [r.frame.params?.sessionId] : []));
+    expect(prompted).toHaveLength(2);
+    expect(new Set(prompted).size).toBe(1);
+  }, 30_000);
 
   test("follow maps not_started, lost, paused and protocol_mismatch from the driver's exit codes", async () => {
     const notStarted = newTurn();

@@ -1,5 +1,5 @@
-import { outcomeOf, TurnId } from "@factory/core";
-import { type AgentEvent, parseLine } from "@factory/events";
+import { controlIdOf, outcomeOf, steerPrompt, TurnId } from "@factory/core";
+import { type AgentEvent, parseLine, TEXT_MAX } from "@factory/events";
 import { readAcpFixture } from "@factory/testing";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
@@ -274,6 +274,271 @@ describe("driverStep lifecycle", () => {
     });
     expect(out.at(-1)).toEqual({ kind: "acp.permissionReply", request: "p1", optionId: "always" });
     expect(h.events.at(-1)).toMatchObject({ type: "permission.decided", payload: { call_id: "t9", decision: "allow" } });
+  });
+});
+
+const AT = new Date("2026-11-27T10:00:00Z");
+const steerId = (n: number) => controlIdOf("steer", new Date(AT.getTime() + n), `steer-${n}`);
+const interruptId = controlIdOf("interrupt", AT, "interrupt-1");
+const stopId = controlIdOf("stop", AT, "stop-1");
+const steer = (n: number, now = 0): DriverInput => ({ kind: "control", message: { type: "steer", control_id: steerId(n), message: `steer ${n}` }, now });
+const interrupt = (now = 0): DriverInput => ({ kind: "control", message: { type: "cancel", control_id: interruptId }, now });
+const stopControl = (now = 0): DriverInput => ({ kind: "control", message: { type: "stop", control_id: stopId, reason: "job_stopped" }, now });
+const cancelled = (request: number): DriverInput => ({ kind: "acp.response", request, result: { stopReason: "cancelled" } });
+const sources = (h: Harness) => h.events.flatMap((e) => (e.type === "prompt.sent" ? [e.payload.source] : []));
+const lastPrompt = (h: Harness) => h.requests("session/prompt").at(-1) as Extract<DriverOutput, { kind: "acp.request" }>;
+
+function replaySteered() {
+  const records = readAcpFixture(`${FIXTURES}claude-0.110.1-turn.acp.jsonl`);
+  const sent = records.filter((r) => r.dir === "out").map((r) => r.frame);
+  const recordedPrompt = (sent.find((f) => f.method === "session/prompt") as { id: number }).id;
+  const h = new Harness();
+  const { input, mcp } = recordedInput(sent);
+  h.feed({ kind: "boot", input, profile: CLAUDE, mcp, now: 0 });
+  let updates = 0;
+  let replyTo = 0;
+  for (const record of records) {
+    if (record.dir === "report") h.feed({ kind: "report", request: record.frame as never, replyTo: replyTo++ });
+    if (record.dir !== "in") continue;
+    const message = classify(record.frame);
+    if (message?.kind === "response") h.feed({ kind: "acp.response", request: message.id === recordedPrompt ? lastPrompt(h).request : message.id, result: message.result });
+    if (message?.kind === "permission") h.feed({ kind: "acp.permission", request: message.id, toolCall: message.toolCall, options: message.options });
+    if (message?.kind !== "update") continue;
+    h.feed({ kind: "acp.update", update: message.update, now: record.t });
+    if (++updates !== 3) continue;
+    const out = h.feed(steer(1, record.t));
+    if (out.some((o) => o.kind === "acp.notify")) h.feed(cancelled(lastPrompt(h).request as number));
+  }
+  return h;
+}
+
+function recordedInput(sent: Record<string, unknown>[]) {
+  const promptFrame = sent.find((f) => f.method === "session/prompt") as { params: { prompt: { text: string }[] } };
+  const newFrame = sent.find((f) => f.method === "session/new") as { params: { cwd: string; mcpServers: McpServer[] } };
+  return { input: { ...INPUT, prompt: promptFrame.params.prompt[0]?.text ?? "", cwd: newFrame.params.cwd }, mcp: newFrame.params.mcpServers[0] as McpServer };
+}
+
+describe("driverStep steer and interrupt", () => {
+  test("a steer while prompting sends session/cancel, then prompt.sent steer, then session/prompt in the same session", () => {
+    const h = replaySteered();
+    const flow = h.out.flatMap((o): string[] => {
+      if (o.kind === "acp.notify") return [`cancel ${o.params.sessionId}`];
+      if (o.kind === "acp.request" && o.method === "session/prompt") return [`prompt ${(o.params as { sessionId: string }).sessionId}`];
+      if (o.kind === "emit" && o.event.type === "prompt.sent") return [`prompt.sent ${o.event.payload.source}`];
+      return [];
+    });
+    const session = (h.events[0] as Extract<AgentEvent, { type: "session.ready" }>).payload.session_id;
+    expect(flow).toEqual(["prompt.sent turn", `prompt ${session}`, `cancel ${session}`, "prompt.sent steer", `prompt ${session}`]);
+    expect(h.events.find((e) => e.type === "prompt.sent" && e.payload.source === "steer")).toMatchObject({ payload: { input_id: steerId(1), text: steerPrompt(["steer 1"]) } });
+    expect(lastPrompt(h).params).toEqual({ sessionId: session, prompt: [{ type: "text", text: steerPrompt(["steer 1"]) }] });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn", stopped_by: null } });
+    expect(h.requests("session/new")).toHaveLength(1);
+  });
+
+  test("the steer prompt tells the agent its step was cut only to deliver the message, and to carry on with the task", () => {
+    const h = new Harness().prompting();
+    h.feed(steer(1), cancelled(3));
+    const text = (lastPrompt(h).params as { prompt: { text: string }[] }).prompt[0]?.text ?? "";
+    expect(text).toContain("it was not a refusal");
+    expect(text).toContain("continue your task from where you were, redoing any step that was cut off");
+    expect(text).toContain("Do not report waiting because of the interruption.");
+    expect(text.endsWith("The owner's message:\n> steer 1")).toBe(true);
+  });
+
+  test("a steer at TEXT_MAX still reaches the agent whole, and its prompt.sent stays within TEXT_MAX", () => {
+    const h = new Harness().prompting();
+    const long = "y".repeat(TEXT_MAX);
+    h.feed({ kind: "control", message: { type: "steer", control_id: steerId(1), message: long }, now: 0 }, cancelled(3));
+    const sent = h.events.find((e) => e.type === "prompt.sent" && e.payload.source === "steer");
+    expect(sent?.type === "prompt.sent" && sent.payload.text.length).toBeLessThanOrEqual(TEXT_MAX);
+    expect((lastPrompt(h).params as { prompt: { text: string }[] }).prompt[0]?.text).toBe(steerPrompt([long]));
+  });
+
+  test("two steers during one cancel give one prompt that applies both", () => {
+    const h = new Harness().prompting();
+    h.feed(steer(1), steer(2));
+    expect(h.out.filter((o) => o.kind === "acp.notify")).toHaveLength(1);
+    h.feed(cancelled(3));
+    expect(sources(h)).toEqual(["turn", "steer"]);
+    expect(h.events.filter((e) => e.type === "prompt.sent").at(-1)).toMatchObject({ payload: { input_id: steerId(2), text: steerPrompt(["steer 1", "steer 2"]) } });
+    expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ type: "text", text: steerPrompt(["steer 1", "steer 2"]) }] } });
+    h.feed({ kind: "acp.response", request: 4, result: { stopReason: "end_turn" } });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn" } });
+  });
+
+  test("a steer during the steer prompt cancels again and applies in a third prompt", () => {
+    const h = new Harness().prompting();
+    h.feed(steer(1), cancelled(3), steer(2), cancelled(4));
+    expect(sources(h)).toEqual(["turn", "steer", "steer"]);
+    expect(h.out.filter((o) => o.kind === "acp.notify")).toHaveLength(2);
+    expect(lastPrompt(h)).toMatchObject({ request: 5, params: { prompt: [{ text: steerPrompt(["steer 2"]) }] } });
+  });
+
+  test.each([
+    ["stop", [steer(1), stopControl()]],
+    ["stop, then a steer", [steer(1), stopControl(), steer(2)]],
+    ["stop after an interrupt", [steer(1), interrupt(), stopControl()]],
+  ] as const)("a stop during a steer's cancel wins (%s)", (_name, controls) => {
+    const h = new Harness().prompting();
+    h.feed(...controls, cancelled(3));
+    expect(sources(h)).toEqual(["turn"]);
+    expect(h.requests("session/prompt")).toHaveLength(1);
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: stopId } });
+    expect(h.events.filter((e) => e.type === "driver.notice").map((e) => e.payload.code)).toContain("steer_unapplied");
+  });
+
+  test("an interrupt during a stop's cancel does not take it over", () => {
+    const h = new Harness().prompting();
+    h.feed(stopControl(), interrupt(), cancelled(3));
+    expect(h.events.at(-1)).toMatchObject({ payload: { stop: "stopped", stopped_by: stopId } });
+  });
+
+  test("a steer before the first prompt applies after it", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1, 5));
+    h.feed({ kind: "acp.response", request: 0, result: { agentCapabilities: { loadSession: true } } }, steer(2, 10));
+    h.feed({ kind: "acp.response", request: 1, result: { sessionId: "s1" } }, { kind: "acp.response", request: 2, result: {} });
+    expect(h.events.map((e) => e.type)).toEqual(["control.received", "control.received", "session.ready", "prompt.sent"]);
+    expect(h.out.filter((o) => o.kind === "acp.notify")).toEqual([]);
+    expect(h.feed({ kind: "tick", now: 250 })).toEqual([{ kind: "acp.notify", method: "session/cancel", params: { sessionId: "s1" } }]);
+    h.feed(cancelled(3));
+    expect(sources(h)).toEqual(["turn", "steer"]);
+    expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ text: steerPrompt(["steer 1", "steer 2"]) }] } });
+  });
+
+  test("an interrupt after the first prompt but before the early steers went out supersedes them with a notice", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1));
+    h.feed({ kind: "acp.response", request: 0, result: {} }, { kind: "acp.response", request: 1, result: { sessionId: "s1" } }, { kind: "acp.response", request: 2, result: {} });
+    h.feed(interrupt(), { kind: "tick", now: 250 }, cancelled(3));
+    expect(sources(h)).toEqual(["turn"]);
+    expect(h.events.filter((e) => e.type === "driver.notice").map((e) => e.payload.code)).toEqual(["steer_unapplied"]);
+    expect(h.events.at(-1)).toMatchObject({ payload: { stop: "stopped", stopped_by: interruptId } });
+  });
+
+  test("a steer after the first prompt joins the early steers in one steer prompt", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1));
+    h.feed({ kind: "acp.response", request: 0, result: {} }, { kind: "acp.response", request: 1, result: { sessionId: "s1" } }, { kind: "acp.response", request: 2, result: {} });
+    h.feed(steer(2), { kind: "tick", now: 250 }, cancelled(3));
+    expect(sources(h)).toEqual(["turn", "steer"]);
+    expect(lastPrompt(h)).toMatchObject({ params: { prompt: [{ text: steerPrompt(["steer 1", "steer 2"]) }] } });
+  });
+
+  test("a cancel finishes stopped with the interrupt id", () => {
+    const h = new Harness().prompting();
+    const out = h.feed(interrupt(1_000));
+    expect(out).toContainEqual({ kind: "acp.notify", method: "session/cancel", params: { sessionId: "s1" } });
+    h.feed(cancelled(3));
+    const finished = h.events.at(-1);
+    expect(finished).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: interruptId, error: null } });
+    if (finished?.type !== "driver.finished") throw new Error("no driver.finished");
+    expect(outcomeOf({ stop: finished.payload.stop, stoppedBy: finished.payload.stopped_by })).toBe("interrupted");
+    expect(h.events.filter((e) => e.type === "driver.notice")).toEqual([]);
+  });
+
+  test("a cancel before the first prompt finishes stopped with the interrupt id", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 });
+    expect(h.feed(interrupt()).map((o) => o.kind)).toEqual(["emit", "killAgent", "end"]);
+    expect(h.events.at(-1)).toMatchObject({ payload: { stop: "stopped", stopped_by: interruptId } });
+  });
+
+  test("an agent that ignores a steer's cancel is killed at the grace and the turn ends interrupted, by that steer", () => {
+    const h = new Harness().prompting();
+    h.feed(steer(1, 1_000));
+    const late = h.feed({ kind: "tick", now: 1_000 + CLAUDE.cancelGraceMs });
+    expect(late.map((o) => o.kind)).toEqual(["killAgent", "end"]);
+    const finished = h.events.at(-1);
+    if (finished?.type !== "driver.finished") throw new Error("no driver.finished");
+    expect(finished.payload.stopped_by).toBe(steerId(1));
+    expect(outcomeOf({ stop: finished.payload.stop, stoppedBy: finished.payload.stopped_by })).toBe("interrupted");
+  });
+
+  test.each(["end_turn", "max_tokens", "max_turn_requests", "refusal"])("a prompt that ends %s while a steer's cancel is in flight still gets the steer", (stopReason) => {
+    const h = new Harness().prompting();
+    h.feed(steer(1), { kind: "acp.response", request: 3, result: { stopReason } });
+    expect(sources(h)).toEqual(["turn", "steer"]);
+    expect(h.events.some((e) => e.type === "driver.finished")).toBe(false);
+  });
+
+  test.each([
+    ["interrupt", interrupt, interruptId],
+    ["stop", stopControl, stopId],
+  ] as const)("a prompt that ends end_turn after an accepted %s still ends stopped by it, so no PR follows", (_name, control, id) => {
+    const h = new Harness().prompting();
+    h.feed(control(), { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: id } });
+  });
+
+  test("a turn that completes end_turn as the deadline stop lands is done, as in Phase 1", () => {
+    const h = new Harness().prompting();
+    h.feed({ kind: "control", message: { type: "stop", control_id: "deadline", reason: "deadline" }, now: 0 }, { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    const finished = h.events.at(-1);
+    expect(finished).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn", stopped_by: null } });
+    if (finished?.type !== "driver.finished") throw new Error("no driver.finished");
+    expect(outcomeOf({ stop: finished.payload.stop, stoppedBy: finished.payload.stopped_by })).toBe("done");
+  });
+
+  test("a deadline stop during an interrupt's cancel keeps the interrupt, so a racing end_turn opens no PR", () => {
+    const h = new Harness().prompting();
+    h.feed(interrupt(), { kind: "control", message: { type: "stop", control_id: "deadline", reason: "deadline" }, now: 0 }, { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: interruptId } });
+  });
+
+  const deadline = (now = 0): DriverInput => ({ kind: "control", message: { type: "stop", control_id: "deadline", reason: "deadline" }, now });
+  test.each([
+    ["deadline, owner stop", [deadline(), stopControl()], stopId, "cancelled"],
+    ["deadline, interrupt", [deadline(), interrupt()], interruptId, "interrupted"],
+    ["steer, deadline, owner stop", [steer(1), deadline(), stopControl()], stopId, "cancelled"],
+  ] as const)("an owner control after the deadline stop takes it over, so a racing end_turn still ends stopped (%s)", (_name, controls, id, outcome) => {
+    const h = new Harness().prompting();
+    h.feed(...controls, { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    const finished = h.events.at(-1);
+    expect(finished).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: id } });
+    if (finished?.type !== "driver.finished") throw new Error("no driver.finished");
+    expect(outcomeOf({ stop: finished.payload.stop, stoppedBy: finished.payload.stopped_by })).toBe(outcome);
+  });
+
+  test("an interrupt after an owner stop does not take it over", () => {
+    const h = new Harness().prompting();
+    h.feed(stopControl(), interrupt(), deadline(), { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    expect(h.events.at(-1)).toMatchObject({ payload: { stop: "stopped", stopped_by: stopId } });
+  });
+
+  test("a stop before the first prompt supersedes the early steers with a notice", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1), stopControl());
+    expect(h.events.map((e) => (e.type === "driver.notice" ? e.payload.code : e.type))).toEqual(["control.received", "control.received", "steer_unapplied", "driver.finished"]);
+  });
+
+  test("a first prompt that ends before the tick sent the early steers still gets them", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1));
+    h.feed({ kind: "acp.response", request: 0, result: {} }, { kind: "acp.response", request: 1, result: { sessionId: "s1" } }, { kind: "acp.response", request: 2, result: {} });
+    h.feed({ kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    expect(sources(h)).toEqual(["turn", "steer"]);
+    expect(lastPrompt(h)).toMatchObject({ request: 4, params: { sessionId: "s1", prompt: [{ text: steerPrompt(["steer 1"]) }] } });
+  });
+
+  test("driver.finished counts the tokens of every prompt in the turn", () => {
+    const h = new Harness().prompting();
+    const usage = (input: number) => ({ stopReason: "end_turn", usage: { inputTokens: input, outputTokens: 1, cachedReadTokens: 0, cachedWriteTokens: 0 } });
+    h.feed(steer(1), { kind: "acp.response", request: 3, result: { ...usage(10), stopReason: "cancelled" } }, { kind: "acp.response", request: 4, result: usage(5) });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { tokens: { input: 15, output: 2 } } });
+  });
+
+  test("a control file whose type does not match its id's kind is a notice, not a control", () => {
+    const h = new Harness().prompting();
+    const out = h.feed({ kind: "control", message: { type: "stop", control_id: steerId(1), reason: "job_stopped" }, now: 0 });
+    expect(out).toEqual([{ kind: "emit", event: { type: "driver.notice", payload: { level: "warn", code: "control_mismatch", message: expect.stringContaining(steerId(1)) } } }]);
+    expect(h.state.phase.kind).toBe("prompting");
+  });
+
+  test("no control is answered with control_unsupported", () => {
+    const h = new Harness().prompting();
+    h.feed(steer(1), cancelled(3), interrupt(), cancelled(4));
+    expect(h.events.filter((e) => e.type === "driver.notice")).toEqual([]);
   });
 });
 
