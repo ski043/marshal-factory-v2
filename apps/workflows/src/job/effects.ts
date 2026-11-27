@@ -8,6 +8,7 @@ import {
   type JobProgress,
   type JobStep,
   mergeGate,
+  STOPPED_MERGE,
   type PrObservation,
   type RunMemory,
 } from "@factory/core";
@@ -39,6 +40,7 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
   const pull = ctx.gate.observed;
   if (pull.state === "merged") return ours(pull, e) ? { kind: "merged", mergeSha: pull.mergedSha ?? "", method: e.method } : { kind: "head_moved" };
   if (pull.state !== "open" || pull.headSha !== e.headSha) return { kind: "head_moved" };
+  if (p.intents.stop) return { kind: "refused", reasons: [STOPPED_MERGE] };
   const gate = mergeGate(ctx.gate, e.via);
   if (gate.length > 0) return { kind: "refused", reasons: gate };
   const checks = ctx.gate.pr.checks.kind === "read" && ctx.gate.pr.checks.value.kind === "success" ? ctx.gate.pr.checks.value.names : [];

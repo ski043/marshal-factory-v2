@@ -114,7 +114,7 @@ export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxI
   const dir = q(`${root}/${p.job.key}`);
   const { user } = deps.workspace;
   const as = user ? `runuser -u ${q(user)} -- ` : "";
-  const git = `${as}git -c user.name=factory -c user.email=factory@localhost`;
+  const git = `9>&- ${as}git -c user.name=factory -c user.email=factory@localhost`;
   const owned = user ? `-o ${q(user)} -g ${q(user)} ` : "";
 
   if (source.mode === "scratch") {
@@ -161,6 +161,10 @@ export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxI
   }
 }
 
+const AGENT_CONFIG_OFF = ["core.hooksPath=/dev/null", "gc.auto=0", "maintenance.auto=false", "core.alternateRefsCommand=", "core.alternateRefsPrefixes=", "core.fsmonitor=false"]
+  .map((c) => `-c ${c}`)
+  .join(" ");
+
 export type Refreshed = { kind: "refreshed"; baseSha: string } | { kind: "blocked"; outcome: GitHubBlock };
 
 /**
@@ -178,7 +182,10 @@ export async function refreshBase(deps: TurnDeps, p: TurnProgress, sandboxId: Sa
   const root = deps.workspace.rootInSandbox;
   const dir = q(`${root}/${p.job.key}`);
   const { user } = deps.workspace;
-  const agentGit = `${user ? `runuser -u ${q(user)} -- ` : ""}git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false`;
+  // The checkout's config is the agent's: what it could run gets no lock fd, no stdout, and as few hooks as git allows.
+  const agentGit = `9>&- ${user ? `runuser -u ${q(user)} -- ` : ""}git ${AGENT_CONFIG_OFF}`;
+  const agentLog = q(`${privateDir(deps)}/${p.job.key}.agent.log`);
+  const asAgent = (command: string) => [`if ! ${agentGit} -C ${dir} ${command} >${agentLog} 2>&1; then cat ${agentLog} >&2; exit 1; fi`];
   const mirror = q(`${privateDir(deps)}/${p.job.key}.git`);
   const bundle = q(`${bundleDir(deps)}/${p.job.key}.bundle`);
   const credential = await source.mint(p.job.repo);
@@ -210,11 +217,12 @@ export async function refreshBase(deps: TurnDeps, p: TurnProgress, sandboxId: Sa
         `  if git -C ${mirror} merge-base --is-ancestor ${have} "$sha" 2>/dev/null; then since=^${have}; else since=; fi`,
         `  git -C ${mirror} bundle create ${bundle} refs/heads/main $since 2>/dev/null`,
         `  chmod 0644 ${bundle}`,
-        `  ${agentGit} -C ${dir} fetch -q --no-tags ${bundle} +refs/heads/main:refs/remotes/origin/main`,
+        ...asAgent(`fetch -q --no-tags ${bundle} +refs/heads/main:refs/remotes/origin/main`),
         `  rm -f ${bundle}`,
         "fi",
-        `${agentGit} -C ${dir} update-ref refs/remotes/origin/main "$sha"`,
-        `echo "$sha"`,
+        ...asAgent(`update-ref refs/remotes/origin/main "$sha"`),
+        `rm -f ${agentLog}`,
+        `git -C ${mirror} rev-parse --verify 'refs/heads/main^{commit}'`,
       ],
       "fetch",
     );

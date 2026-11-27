@@ -9,7 +9,7 @@ import { events, jobs } from "./schema";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
 import { jobStream } from "./streams";
 import { turnHome, UnknownTurn } from "./turns";
-import { kickJob, wakeJob } from "./wakes";
+import { hintJob, kickJob, wakeJob } from "./wakes";
 
 export type ControlIntent =
   | { kind: "steer"; text: string; by: string; requestId: string }
@@ -130,7 +130,8 @@ async function recordApproval(db: Db, job: JobId, intent: Extract<Intent, { kind
       if (offer.headSha !== intent.headSha) return { ok: false, refusal: "not_allowed", merge: "head_moved" };
       const event: NewEvent = { type: mergeApproved, source: "web", payload: { attempt: row.attempt, head_sha: intent.headSha, by: intent.by, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
-      await wakeJob(tx, job);
+      // A hint, not a wake: a run that read the PR before the press reads it again, so the PUT follows a read taken after it.
+      await hintJob(tx, job);
       return { ok: true, intent: key };
     }),
   );

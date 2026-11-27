@@ -118,6 +118,28 @@ describeDb("the merge and comment effects", () => {
     expect(Math.max(...gets)).toBeLessThanOrEqual(8);
   });
 
+  test("a Stop while a merge waits out a 5xx ends the merge, and the PR is never merged", async () => {
+    const { c, github, deps } = await withGreenPr();
+    let ahead = 0;
+    const at = { ...deps, clock: () => new Date(Date.now() + ahead) };
+    await advanceJob(at, { job: c.job });
+    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
+    const [wake] = await pg.db.select({ hintedAt: schema.jobWakes.hintedAt }).from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(wake?.hintedAt, "the press hints the job, so its merge follows a read taken after it").not.toBeNull();
+    github.mergeFailures.push(502);
+    await advanceJob(at, { job: c.job });
+    expect((await jobFacts(c, "effect.failed")).map((e) => e.payload)).toMatchObject([{ attempt: 1, next_at: expect.any(String) }]);
+    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "jan", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    ahead = 60 * 60_000;
+    await advanceJob(at, { job: c.job });
+    await advanceJob(at, { job: c.job });
+    expect(github.merges, "no merge after the stop").toHaveLength(0);
+    expect(puts(github), "the one PUT before the stop").toHaveLength(1);
+    expect((await jobFacts(c, "effect.started")).filter((e) => (e.payload as { args: { op: string } }).args.op === "merge_pr").map((e) => (e.payload as { attempt: number }).attempt)).toEqual([1]);
+    expect((await jobFacts(c, "effect.finished")).map((e) => e.payload).filter((r) => (r as { effect_id: string }).effect_id.startsWith("merge:"))).toMatchObject([{ result: { kind: "refused", reasons: ["The job was stopped, so the factory did not merge."] } }]);
+    expect(github.pull(1).state).toBe("open");
+  });
+
   test("an owner merge_pr on a no-CI head at a round cap merges, and an auto merge_pr on it returns refused", async () => {
     const { c, github, deps, reader } = await withGreenPr();
     github.checkRuns.set(HEAD, []);

@@ -80,7 +80,7 @@ export function refusalOf(changes: ChangeSet, text: readonly string[], secrets: 
   if (leaks.length > 0) return { kind: "refused", reason: "secret_in_changes", detail: leaks.join("; ") };
   const github = gitHubPaths(changes);
   if (github.length > 0) return { kind: "refused", reason: "github_files", detail: `Files under .github: ${github.join(", ")}` };
-  const marked = changes.markers ?? [];
+  const marked = changes.markers;
   if (marked.length > 0) return { kind: "refused", reason: "unresolved_markers", detail: `Conflict markers in ${marked.slice(0, 20).join(", ")}` };
   return null;
 }
