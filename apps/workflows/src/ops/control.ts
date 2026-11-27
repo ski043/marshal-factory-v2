@@ -21,10 +21,12 @@ export function controlRequest(ctx: { metadata: { taskRunId?: string } }, raw: u
   return { input, key: `${input.turn}:${input.requestId ?? ctx.metadata.taskRunId ?? randomUUID()}` };
 }
 
-/** Its time part comes from the key, not the clock, so a retry names the same file; ops files land seconds apart, in separate inbox polls. */
+const THIRTEEN_DIGIT_MS = { from: 1_000_000_000_000, span: 9_000_000_000_000 } as const;
+
+const timeFromKey = (key: string) => new Date(THIRTEEN_DIGIT_MS.from + (createHash("sha256").update(key).digest().readUIntBE(0, 6) % THIRTEEN_DIGIT_MS.span));
+
 export function opsControlId(kind: "steer" | "interrupt", key: string): ControlId {
-  const ms = 1_000_000_000_000 + (createHash("sha256").update(key).digest().readUIntBE(0, 6) % 9_000_000_000_000);
-  return controlIdOf(kind, new Date(ms), key);
+  return controlIdOf(kind, timeFromKey(key), key);
 }
 
 const POLL_MS = 250;
