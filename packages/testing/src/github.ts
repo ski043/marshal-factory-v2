@@ -110,6 +110,8 @@ export class FakeGitHub {
   mergeMethods = { merge: true, squash: true, rebase: true };
   /** An error GraphQL's revertPullRequest answers (on a 200) instead of opening the revert. */
   revertRefusal: { type: string; message: string } | null = null;
+  /** A squash whose merger kept the head commit's message verbatim, so only the author date tells it from a rebase. */
+  squashKeepsHeadMessage = false;
   /** The operationName of every GraphQL call, in order. */
   readonly graphqlOps: string[] = [];
   /** Statuses the next merge PUTs answer before GitHub merges, such as a 502. */
@@ -362,8 +364,11 @@ export class FakeGitHub {
       const pull = this.pulls.find((p) => p.repo === repo && p.number === Number(variables.number));
       if (!pull) return refused("NOT_FOUND", `Could not resolve to a PullRequest with the number of ${String(variables.number)}.`);
       const headMessage = this.commits.get(this.headOf(pull.number))?.message ?? "a commit";
+      const headDate = "2026-11-24T00:00:00Z";
       const merged = pull.merged;
-      const message = merged?.method === "merge" ? `Merge pull request #${pull.number}` : merged?.method === "rebase" ? headMessage : `${pull.title} (#${pull.number})`;
+      const keepsMessage = merged?.method === "rebase" || (merged?.method === "squash" && this.squashKeepsHeadMessage);
+      const message = merged?.method === "merge" ? `Merge pull request #${pull.number}` : keepsMessage ? headMessage : `${pull.title} (#${pull.number})`;
+      const authoredDate = merged?.method === "rebase" ? headDate : "2026-11-25T00:00:00Z";
       return [
         200,
         {
@@ -377,8 +382,8 @@ export class FakeGitHub {
                 number: pull.number,
                 title: pull.title,
                 merged: merged !== null,
-                mergeCommit: merged ? { oid: merged.sha, message, parents: { totalCount: merged.method === "merge" ? 2 : 1 } } : null,
-                commits: { nodes: [{ commit: { message: headMessage } }] },
+                mergeCommit: merged ? { oid: merged.sha, message, authoredDate, parents: { totalCount: merged.method === "merge" ? 2 : 1 } } : null,
+                commits: { nodes: [{ commit: { message: headMessage, authoredDate: headDate } }] },
               },
             },
           },
@@ -632,7 +637,7 @@ export class FakeGitHub {
   }
 
   private pullsRoute(method: string, repo: string, query: URLSearchParams, body: Record<string, unknown>): [number, unknown] {
-    const view = (pull: Pull) => ({ number: pull.number, html_url: `https://github.com/${repo}/pull/${pull.number}`, title: pull.title, body: pull.body, state: pull.state, head: { ref: pull.head } });
+    const view = (pull: Pull) => ({ number: pull.number, html_url: `https://github.com/${repo}/pull/${pull.number}`, title: pull.title, body: pull.body, state: pull.state, head: { ref: pull.head }, user: { login: pull.author } });
     if (method === "GET") {
       const head = query.get("head")?.split(":")[1];
       const base = query.get("base");

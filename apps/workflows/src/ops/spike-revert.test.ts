@@ -61,16 +61,26 @@ test("a second run finds the revert by its marker and opens no second one", asyn
   expect(github.pulls).toHaveLength(2);
 });
 
-test("a revert GitHub's UI opened is found by its branch, and an extra file reads as not a subset", async () => {
+test("a revert someone else opened is found by GitHub's branch, proves nothing about the App, and gets no second revert", async () => {
   const number = mergedPull("Add marker", ["marker.txt"]);
   github.refs.set(`${repo}#revert-${number}-factory/d-1`, "e".repeat(40));
   github.pulls.push({ repo, number: 2, head: `revert-${number}-factory/d-1`, base: "main", title: 'Revert "Add marker"', body: "Reverts #1", state: "open", merged: null, draft: false, mergeable: true, author: "jan" });
-  github.files.set(2, [{ filename: "marker.txt", additions: 0, deletions: 1 }, { filename: ".github/workflows/ci.yml", additions: 1, deletions: 0 }]);
 
   const result = await spike(number);
 
-  expect(result.prs[0]).toMatchObject({ outcome: "found", revert: { number: 2 }, files: { original: ["marker.txt"], revert: ["marker.txt", ".github/workflows/ci.yml"], subset: false } });
+  expect(result.prs[0]).toMatchObject({ outcome: "found_foreign", revert: { number: 2 }, author: "jan" });
+  expect(result.byMethod.squash).toBe("untested");
   expect(github.graphqlOps).not.toContain("RevertPull");
+});
+
+test("a revert touching a file the original did not reads as not a subset, and a full first page reads unknown", async () => {
+  const number = mergedPull("Add marker", ["marker.txt"]);
+  await spike(number);
+  github.files.set(2, [{ filename: "marker.txt", additions: 0, deletions: 1 }, { filename: ".github/workflows/ci.yml", additions: 1, deletions: 0 }]);
+  expect((await spike(number)).prs[0]).toMatchObject({ outcome: "found", files: { subset: false } });
+
+  const wide = mergedPull("Touch many", Array.from({ length: 100 }, (_, i) => `f${i}.txt`));
+  expect((await spike(wide)).prs[0]).toMatchObject({ outcome: "created", files: { subset: null } });
 });
 
 test("GitHub's refusal of the mutation is recorded verbatim per method", async () => {
@@ -108,6 +118,13 @@ test("one PR per merge method covers every allowed method, and a disallowed meth
     [rebase, "rebase", "created"],
   ]);
   expect(result.byMethod).toEqual({ squash: "reverted", merge: "reverted", rebase: "not_allowed" });
+});
+
+test("a squash that kept the head commit's message still reads squash by its author date", async () => {
+  github.squashKeepsHeadMessage = true;
+  const number = mergedPull("Add marker", ["marker.txt"], "squash");
+
+  expect((await spike(number)).prs[0]).toMatchObject({ method: "squash", outcome: "created" });
 });
 
 test("an open PR reads not_merged and is not reverted", async () => {

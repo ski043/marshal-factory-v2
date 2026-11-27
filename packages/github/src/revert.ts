@@ -14,7 +14,7 @@ export interface RevertTarget {
   mergeSha: string | null;
   /**
    * Inferred, since GitHub reports no merge method: two parents is a merge commit, one parent carrying the head
-   * commit's message is a rebase, any other single parent is a squash.
+   * commit's message and author date is a rebase (a squash dates its commit at the merge), any other is a squash.
    */
   method: MergeMethod | null;
   /** The methods the repository allows now. */
@@ -37,8 +37,8 @@ const TARGET = `query RevertTarget($owner: String!, $name: String!, $number: Int
       number
       title
       merged
-      mergeCommit { oid message parents(first: 2) { totalCount } }
-      commits(last: 1) { nodes { commit { message } } }
+      mergeCommit { oid message authoredDate parents(first: 2) { totalCount } }
+      commits(last: 1) { nodes { commit { message authoredDate } } }
     }
   }
 }`;
@@ -53,8 +53,8 @@ const Target = z.object({
       number: z.number().int().positive(),
       title: z.string(),
       merged: z.boolean(),
-      mergeCommit: z.object({ oid: z.string(), message: z.string(), parents: z.object({ totalCount: z.number().int() }) }).nullable(),
-      commits: z.object({ nodes: z.array(z.object({ commit: z.object({ message: z.string() }) })) }),
+      mergeCommit: z.object({ oid: z.string(), message: z.string(), authoredDate: z.string(), parents: z.object({ totalCount: z.number().int() }) }).nullable(),
+      commits: z.object({ nodes: z.array(z.object({ commit: z.object({ message: z.string(), authoredDate: z.string() }) })) }),
     }),
   }),
 });
@@ -65,7 +65,9 @@ const REVERT = `mutation RevertPull($input: RevertPullRequestInput!) {
 
 const Reverted = z.object({ revertPullRequest: z.object({ revertPullRequest: z.object({ number: z.number().int().positive(), url: z.string(), headRefName: z.string() }) }) });
 
-const Listed = z.array(z.object({ number: z.number().int().positive(), html_url: z.string(), body: z.string().nullish(), head: z.object({ ref: z.string() }) }));
+const Listed = z.array(
+  z.object({ number: z.number().int().positive(), html_url: z.string(), body: z.string().nullish(), head: z.object({ ref: z.string() }), user: z.object({ login: z.string() }).nullable() }),
+);
 /** The contract's window: the newest 30 PRs of any state. */
 const FIND_WINDOW = 30;
 
@@ -79,8 +81,9 @@ export async function revertTarget(graphql: GraphQLCall, repo: RepoFullName, num
     ...(repository.rebaseMergeAllowed ? (["rebase"] as const) : []),
   ];
   const commit = pull.merged ? pull.mergeCommit : null;
-  const headMessage = pull.commits.nodes.at(-1)?.commit.message;
-  const method: MergeMethod | null = !commit ? null : commit.parents.totalCount > 1 ? "merge" : commit.message === headMessage ? "rebase" : "squash";
+  const head = pull.commits.nodes.at(-1)?.commit;
+  const rebased = commit?.message === head?.message && commit?.authoredDate === head?.authoredDate;
+  const method: MergeMethod | null = !commit ? null : commit.parents.totalCount > 1 ? "merge" : rebased ? "rebase" : "squash";
   return { id: pull.id, number: pull.number, title: pull.title, merged: pull.merged, mergeSha: commit?.oid ?? null, method, allowed };
 }
 
@@ -93,8 +96,8 @@ export async function revertPullRequest(graphql: GraphQLCall, repo: RepoFullName
 }
 
 /** A revert of `number` among the newest PRs: one whose body carries `marker`, or GitHub's own revert branch `revert-<n>-…`. */
-export async function findRevert(call: GrantCall, repo: RepoFullName, number: number, marker: string): Promise<RevertPull | null> {
+export async function findRevert(call: GrantCall, repo: RepoFullName, number: number, marker: string): Promise<(RevertPull & { author: string | null }) | null> {
   const pulls = await call(repo, "prRead", { method: "GET", path: `/pulls?state=all&sort=created&direction=desc&per_page=${FIND_WINDOW}` }, Listed);
   const found = pulls.find((p) => p.number !== number && (p.body?.includes(marker) || p.head.ref.startsWith(`revert-${number}-`)));
-  return found ? { number: found.number, url: found.html_url, headRef: found.head.ref } : null;
+  return found ? { number: found.number, url: found.html_url, headRef: found.head.ref, author: found.user?.login ?? null } : null;
 }

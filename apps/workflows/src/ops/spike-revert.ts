@@ -1,5 +1,5 @@
-import { MERGE_METHODS, type MergeMethod, RepoFullName } from "@factory/core";
-import { type AppCredentials, type Fetch, GitHubError, GRANTS, GraphQLRefused, prReader, prTitle, type RetryPolicy, type RevertPull } from "@factory/github";
+import { MERGE_METHODS, type MergeMethod, RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
+import { type AppCredentials, type Fetch, gitHubApp, GitHubError, GRANTS, GraphQLRefused, prReader, prTitle, type RetryPolicy, type RevertPull } from "@factory/github";
 import { z } from "zod";
 import { readFailureOf } from "../job/read-failure";
 
@@ -11,9 +11,12 @@ export const SpikeRevertInput = z.strictObject({
 });
 export type SpikeRevertInput = z.input<typeof SpikeRevertInput>;
 
-type Files = { original: string[]; revert: string[]; subset: boolean };
+/** `subset` is null when either list may be cut at the first page of files, so the check is not exact. */
+type Files = { original: string[]; revert: string[]; subset: boolean | null };
 export type SpikeAnswer =
   | { outcome: "created" | "found"; revert: RevertPull; files: Files }
+  /** A revert someone else opened, such as GitHub's Revert button: it proves nothing about the App, and the spike opens no second one. */
+  | { outcome: "found_foreign"; revert: RevertPull; author: string | null }
   | { outcome: "refused"; messages: string[] }
   | { outcome: "not_merged" };
 export type SpikePr = { number: number; title: string; method: MergeMethod | null; mergeSha: string | null } & SpikeAnswer;
@@ -34,6 +37,7 @@ function refusalMessages(error: unknown): string[] {
  */
 export async function spikeRevert(credentials: AppCredentials, input: z.output<typeof SpikeRevertInput>, fetchFn: Fetch = fetch, retry?: RetryPolicy) {
   const reader = prReader(credentials, fetchFn, retry);
+  const bot = await gitHubApp(credentials, { fetch: fetchFn }).botLogin();
   const { repo } = input;
   const numbers = typeof input.number === "number" ? [input.number] : input.number;
   let allowed: MergeMethod[] = [];
@@ -49,7 +53,12 @@ export async function spikeRevert(credentials: AppCredentials, input: z.output<t
     const marker = spikeMarker(repo, number);
     let answer: { outcome: "created" | "found"; revert: RevertPull };
     const found = await reader.findRevert(repo, number, marker);
-    if (found) answer = { outcome: "found", revert: found };
+    if (found && found.author !== bot) {
+      const { author, ...revert } = found;
+      prs.push({ ...facts, outcome: "found_foreign", revert, author });
+      continue;
+    }
+    if (found) answer = { outcome: "found", revert: { number: found.number, url: found.url, headRef: found.headRef } };
     else {
       try {
         const body = `Revert spike for #${number}: proves an installation token can call revertPullRequest. Nothing merges this PR.\n\n${marker}`;
@@ -63,12 +72,14 @@ export async function spikeRevert(credentials: AppCredentials, input: z.output<t
     const [original, revert] = await Promise.all([reader.files(repo, number), reader.files(repo, answer.revert.number)]);
     const originalPaths = original.map((f) => f.path);
     const revertPaths = revert.map((f) => f.path);
-    prs.push({ ...facts, ...answer, files: { original: originalPaths, revert: revertPaths, subset: revertPaths.every((path) => originalPaths.includes(path)) } });
+    const exact = original.length < SNAPSHOT_LIMITS.files && revert.length < SNAPSHOT_LIMITS.files;
+    const subset = exact ? revertPaths.every((path) => originalPaths.includes(path)) : null;
+    prs.push({ ...facts, ...answer, files: { original: originalPaths, revert: revertPaths, subset } });
   }
   const byMethod = Object.fromEntries(
     MERGE_METHODS.map((method): [MergeMethod, MethodResult] => {
       if (!allowed.includes(method)) return [method, "not_allowed"];
-      const tried = prs.filter((pr) => pr.method === method && pr.outcome !== "not_merged");
+      const tried = prs.filter((pr) => pr.method === method && (pr.outcome === "created" || pr.outcome === "found" || pr.outcome === "refused"));
       if (tried.length === 0) return [method, "untested"];
       return [method, tried.every((pr) => pr.outcome !== "refused") ? "reverted" : "refused"];
     }),

@@ -38,7 +38,7 @@ export interface PrReader {
   upsertComment(repo: RepoFullName, number: number, marker: string, body: string, botLogin: string): Promise<{ commentId: number; action: "created" | "edited" }>;
   revertTarget(repo: RepoFullName, number: number): Promise<RevertTarget>;
   revert(repo: RepoFullName, target: Pick<RevertTarget, "id">, text: { title: string; body: string }): Promise<RevertPull>;
-  findRevert(repo: RepoFullName, number: number, marker: string): Promise<RevertPull | null>;
+  findRevert(repo: RepoFullName, number: number, marker: string): Promise<(RevertPull & { author: string | null }) | null>;
   reads(): { gets: number; posts: number; requests: number };
 }
 
