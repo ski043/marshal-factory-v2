@@ -74,7 +74,6 @@ export interface PrView {
 
 export interface JobProgress {
   job: { id: JobId; repo: RepoFullName; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
-  /** hintedAt: the latest webhook hint, which makes any read taken before it stale. */
   wake: { version: number; hintedAt: Date | null };
   attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; turns: readonly TurnView[] };
   live: TurnView | null;

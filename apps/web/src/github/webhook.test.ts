@@ -41,7 +41,7 @@ describeDb("POST /api/github/webhook", () => {
   function deps(over: Partial<WebhookDeps> = {}) {
     const tasks = recordingTasks();
     const deferred: Promise<void>[] = [];
-    const d: WebhookDeps = { db: pg.db, tasks: async () => tasks, secret: async () => SECRET, defer: (work) => void deferred.push(work()), log: () => {}, ...over };
+    const d: WebhookDeps = { db: pg.db, tasks: async () => tasks, secret: async () => SECRET, afterResponse: (work) => void deferred.push(work()), log: () => {}, ...over };
     return { d, tasks, settled: () => Promise.all(deferred) };
   }
 

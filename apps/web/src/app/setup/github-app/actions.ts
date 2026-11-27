@@ -6,7 +6,6 @@ import { z } from "zod";
 import { requireOwner } from "../../../owner";
 import { tasks } from "../../../services";
 
-/** The rendered form's request id keys the run, so a double submit starts one run and rotates the secret once. */
 export async function configureWebhook(form: FormData): Promise<void> {
   await requireOwner();
   const requestId = z.uuid().parse(form.get("requestId"));

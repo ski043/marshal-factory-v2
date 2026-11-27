@@ -1,5 +1,5 @@
 import type { JobId } from "@factory/core";
-import { deliveryRecorded } from "@factory/events";
+import { DELIVERY_JOBS_MAX, deliveryRecorded } from "@factory/events";
 import type { Delivery, HintTargets } from "@factory/github";
 import { sql } from "drizzle-orm";
 import type { Db, Queryable } from "./pool";
@@ -7,28 +7,18 @@ import { append } from "./store";
 import { DeliveryId, deliveryStream } from "./streams";
 import { hintJob } from "./wakes";
 
-/** deliveryRecorded caps its job list; a job past it still sees the change on its next poll. */
-const MAX_HINTED = 500;
-
-/** The jobs a delivery may concern, from projections only. A merged job has nothing left to read. */
 async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<JobId[]> {
-  const shas = sql`array[${sql.join([...t.shas, ""].map((s) => sql`${s}`), sql`, `)}]::text[]`;
-  const numbers = sql`array[${sql.join([...t.prNumbers, 0].map((n) => sql`${n}`), sql`, `)}]::int[]`;
-  const branches = sql`array[${sql.join([...t.branches, ""].map((b) => sql`${b}`), sql`, `)}]::text[]`;
+  const list = (values: readonly (string | number)[]) => sql`(select jsonb_array_elements_text(${JSON.stringify(values)}::jsonb))`;
   const { rows } = await db.execute<{ id: JobId }>(sql`
     select id from jobs
     where repo = ${repo} and stage <> 'merged' and (
-      pr_head = any(${shas}) or pr_number = any(${numbers})
-      or (case when attempt > 1 then 'factory/' || key || '-a' || attempt else 'factory/' || key end) = any(${branches})
+      pr_head in ${list(t.shas)} or pr_number::text in ${list(t.prNumbers)}
+      or (case when attempt > 1 then 'factory/' || key || '-a' || attempt else 'factory/' || key end) in ${list(t.branches)}
       or (${t.everyPrJob}::boolean and stage = 'pr'))
-    order by id limit ${MAX_HINTED}`);
+    order by id limit ${DELIVERY_JOBS_MAX}`);
   return rows.map((r) => r.id);
 }
 
-/**
- * One transaction: append delivery.recorded on delivery:github:<guid>, keyed by the GUID, and hint each mapped job.
- * A redelivery repeats the GUID, so it records nothing and hints nothing. The payload never becomes job state.
- */
 export async function recordDelivery(db: Db, d: Delivery, receivedAt: Date, clock: () => Date = () => new Date()): Promise<{ duplicate: boolean; jobs: JobId[] }> {
   const id = DeliveryId.parse(d.id);
   return db.transaction(async (tx) => {

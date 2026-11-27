@@ -35,6 +35,8 @@ export const jobStageRefused = defineEvent(
 /** An attempt at a job starts. Its stream, `attempt:<job>#<n>`, names the attempt. */
 export const attemptStarted = defineEvent("attempt", "attempt.started", 1, z.strictObject({}));
 
+export const DELIVERY_JOBS_MAX = 500;
+
 /** A webhook delivery or source event the factory received, and what it decided. */
 export const deliveryRecorded = defineEvent(
   "delivery",
@@ -44,9 +46,7 @@ export const deliveryRecorded = defineEvent(
     event: name,
     verdict: z.string().min(1).max(200),
     job: JobId.optional(),
-    /** The jobs a webhook delivery hinted. Their streams get nothing: the reactor reads GitHub itself. */
-    jobs: z.array(JobId).max(500).optional(),
-    /** Milliseconds from the request's arrival to this record. */
+    jobs: z.array(JobId).max(DELIVERY_JOBS_MAX).optional(),
     ms: z.number().int().nonnegative().optional(),
     review_state: name.optional(),
   }),

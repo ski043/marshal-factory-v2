@@ -10,12 +10,10 @@ export interface WebhookView {
   origin: string;
   slug: string;
   secretStored: boolean;
-  /** Null when GET /app could not be read. */
   events: readonly string[] | null;
   deliveries: readonly RecentDelivery[];
 }
 
-/** Polling is the baseline; the webhook only makes the board faster, so every step here is optional. */
 export function WebhookSection({ origin, slug, secretStored, events, deliveries }: WebhookView) {
   const missing = events ? missingEvents(events) : null;
   const settings = `https://github.com/settings/apps/${encodeURIComponent(slug)}`;

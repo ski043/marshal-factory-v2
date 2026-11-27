@@ -34,10 +34,8 @@ const APP_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write"
 export const RULES_PLAN_MESSAGE = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
 const sha1 = (value: string | Buffer) => createHash("sha1").update(value).digest("hex");
 const gitBlobSha = (content: Buffer) => createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
-/** GitHub's X-Hub-Signature-256 over the exact bytes it sends. */
 export const signWebhook = (secret: string, body: string | Uint8Array) => `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
 
-/** A delivery as GitHub posts it: the raw body, signed, with its event and GUID headers. */
 export function webhookRequest(secret: string, event: string, body: string, { delivery = randomUUID(), url = "http://factory.test/api/github/webhook", signature }: { delivery?: string; url?: string; signature?: string } = {}): Request {
   return new Request(url, {
     method: "POST",

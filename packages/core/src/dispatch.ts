@@ -70,7 +70,6 @@ export const openPrKey = (turn: TurnId, generation = 1): string => (generation =
 
 export const HINT_BUCKET_MS = 5_000;
 
-/** A burst of deliveries inside one bucket starts one run; a later hint in it is kept by the wake row (hintJob). */
 export const hintKick = (now: Date): KickReason => ({ cause: "hint", id: String(Math.floor(now.getTime() / HINT_BUCKET_MS)) });
 
 export const WAKE_REKICK_MS = 15 * 60_000;

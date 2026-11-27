@@ -3,7 +3,6 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { GitSha } from "./http";
 
-/** GitHub caps a payload at 25 MB; the factory's events stay far below this, and the cap bounds what an unsigned body can cost. */
 export const WEBHOOK_MAX_BYTES = 10 * 1024 * 1024;
 
 const SIGNATURE = /^sha256=[0-9a-f]{64}$/;
@@ -16,7 +15,6 @@ export function verifySignature(secret: string, body: Uint8Array, header: string
 
 export type GitHubEvent = "check_run" | "check_suite" | "status" | "pull_request" | "pull_request_review" | "push" | "other";
 
-/** What a delivery points at. The receiver maps it to jobs from projections only; the payload never becomes state. */
 export interface HintTargets {
   shas: string[];
   prNumbers: number[];
@@ -28,12 +26,9 @@ export interface HintTargets {
 export interface Delivery {
   id: string;
   event: GitHubEvent;
-  /** `<X-GitHub-Event>.<action>`, as GitHub names it, for the record. */
   name: string;
   repo: RepoFullName | null;
-  /** The review state as the webhook spells it, kept so its casing is on record. */
   reviewState: string | null;
-  /** Null when the event or its action cannot change what the reactor would read. */
   targets: HintTargets | null;
 }
 
@@ -81,7 +76,6 @@ function targetsOf(event: Known, payload: Record<string, unknown>, repo: z.infer
 
 const isKnown = (event: string): event is Known => Object.hasOwn(PAYLOADS, event);
 
-/** Signature first: nothing in an unsigned body is parsed. A signed body GitHub would never send is a 400. */
 export function parseDelivery(headers: Headers, body: Uint8Array, secret: string): { kind: "ok"; delivery: Delivery } | { kind: "refused"; status: 400 | 401 } {
   if (!verifySignature(secret, body, headers.get("x-hub-signature-256"))) return { kind: "refused", status: 401 };
   const id = headers.get("x-github-delivery");

@@ -6,8 +6,7 @@ export interface WebhookDeps {
   db: Db;
   tasks: () => Promise<TaskStarter>;
   secret: () => Promise<string | null>;
-  /** Runs work after the response is sent: Next's `after` in the route. */
-  defer: (work: () => Promise<void>) => void;
+  afterResponse: (work: () => Promise<void>) => void;
   clock?: () => Date;
   log?: (msg: string, fields: Record<string, unknown>) => void;
 }
@@ -20,7 +19,6 @@ async function readCapped(request: Request): Promise<Uint8Array | null> {
   return body.byteLength > WEBHOOK_MAX_BYTES ? null : body;
 }
 
-/** A delivery only wakes jobs: the reactor reads GitHub itself. The kicks run after the 202, and a lost one leaves the wake row due. */
 export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): Promise<Response> {
   const clock = deps.clock ?? (() => new Date());
   const say = deps.log ?? log;
@@ -36,7 +34,7 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
   if (parsed.kind !== "ok") return new Response(null, { status: parsed.status });
   const recorded = await recordDelivery(deps.db, parsed.delivery, receivedAt, clock);
   say("delivery recorded", { delivery: parsed.delivery.id, event: parsed.delivery.name, duplicate: recorded.duplicate, jobs: recorded.jobs.length, ms: clock().getTime() - receivedAt.getTime() });
-  if (recorded.jobs.length > 0) deps.defer(() => kick(deps, recorded.jobs, receivedAt));
+  if (recorded.jobs.length > 0) deps.afterResponse(() => kick(deps, recorded.jobs, receivedAt));
   return new Response(null, { status: 202 });
 }
 

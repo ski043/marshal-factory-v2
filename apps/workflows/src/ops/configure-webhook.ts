@@ -10,10 +10,6 @@ export interface ConfigureWebhookDeps {
   fetch?: Fetch;
 }
 
-/**
- * Seal first, then PATCH, so GitHub never holds a secret the factory lacks. A crash between the two leaves GitHub on the old
- * secret, which fails signatures until the operator presses Configure webhook again. Active and the events stay the operator's.
- */
 export async function configureWebhook(deps: ConfigureWebhookDeps): Promise<{ hook: HookConfig }> {
   const credentials = await gitHubAppCredentials(deps.db, deps.keys);
   if (!credentials) throw new Refused("no GitHub App is set up");

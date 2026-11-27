@@ -76,7 +76,6 @@ export async function webhookSecret(db: Queryable, keys: SealingKeys): Promise<s
   return row ? Secrets.parse(JSON.parse(unseal(keys, PURPOSE, row.secrets))).webhookSecret : null;
 }
 
-/** Replaces only the webhook secret; the rest of the row stays "first saved wins". */
 export async function setWebhookSecret(db: Queryable, keys: SealingKeys, secret: string): Promise<void> {
   const [row] = await db.select({ secrets: githubApp.secrets }).from(githubApp);
   if (!row) throw new Error("no GitHub App is stored, so there is no webhook to configure");
