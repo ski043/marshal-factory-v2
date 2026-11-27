@@ -2,7 +2,7 @@ import { causeKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep
 import { dispatchFirstPr, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import { ZodError } from "zod";
 import type { ControlMessage } from "@factory/driver/host";
-import { GitHubError, GrantMissing } from "@factory/github";
+import { GitHubError, GrantMissing, UnexpectedBody } from "@factory/github";
 import { classify } from "../failure";
 import type { JobDeps } from "./deps";
 import { observePr, rereadPull } from "./observe";
@@ -164,18 +164,16 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
   }
 }
 
-/** Bun's fetch fails with a plain Error whose code names the socket failure. */
-const NETWORK_CODES = new Set(["ConnectionRefused", "ConnectionClosed", "FailedToOpenSocket", "UnableToConnect", "ECONNRESET", "ECONNREFUSED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN", "EPIPE"]);
-
 /**
- * A refusal is GitHub saying no (a lost grant, a suspended installation, a renamed repo); an outage is GitHub down or
- * slow (5xx, a rate limit the retries outlasted, a socket failure, a timeout). Null is neither: a bug, to rethrow.
+ * A refusal is GitHub saying no (a lost grant, a suspended installation, a renamed repo); an outage is the path to
+ * GitHub failing (5xx, a rate limit the retries outlasted, a non-JSON body, a timeout, or a fetch error carrying a
+ * transport code such as ConnectionRefused, EPROTO or a TLS CERT_ code). Null is neither: a bug, to rethrow.
  */
 export function readFailureOf(error: unknown): "refused" | "outage" | null {
   if (error instanceof GrantMissing) return "refused";
   if (error instanceof GitHubError) return error.status >= 500 || error.status === 429 || (error.status === 403 && /rate limit/i.test(error.message)) ? "outage" : "refused";
+  if (error instanceof UnexpectedBody) return "outage";
   if (!(error instanceof Error)) return null;
   if (error.name === "TimeoutError" || error.name === "AbortError") return "outage";
-  const code = (error as { code?: unknown }).code;
-  return typeof code === "string" && NETWORK_CODES.has(code) ? "outage" : null;
+  return typeof (error as { code?: unknown }).code === "string" ? "outage" : null;
 }

@@ -178,9 +178,8 @@ export const PERMISSION_LABELS: Readonly<Record<string, string>> = {
 
 const GRANT_LABELS: Readonly<Record<ReadGrant, string>> = { prRead: "Pull requests read", checksRead: "Checks read", logs: "Actions read" };
 
+/** What the installation lacks, by the setup page's names; the grant's own name only when GitHub did not say. */
 export function missingPermissionText(missing: Pick<MissingPermission, "grant" | "needs">): string {
   const needs = missing.needs.map((n) => `${PERMISSION_LABELS[n] ?? n} read`);
-  const named = GRANT_LABELS[missing.grant];
-  const extra = needs.filter((n) => n !== named);
-  return extra.length > 0 ? `The App needs ${named} (missing: ${needs.join(", ")})` : `The App needs ${named}`;
+  return `The App needs ${needs.length > 0 ? needs.join(" and ") : GRANT_LABELS[missing.grant]}`;
 }

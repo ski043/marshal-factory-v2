@@ -71,9 +71,11 @@ describe("fingerprintOf", () => {
   });
 });
 
-test("a missing checksRead grant names Checks read and what the installation lacks", () => {
+test("a missing grant names what the installation lacks, by the setup page's names", () => {
   expect(missingPermissionText({ grant: "checksRead", needs: ["checks"] })).toBe("The App needs Checks read");
-  expect(missingPermissionText({ grant: "checksRead", needs: ["statuses"] })).toBe("The App needs Checks read (missing: Commit statuses read)");
+  expect(missingPermissionText({ grant: "checksRead", needs: ["statuses"] })).toBe("The App needs Commit statuses read");
+  expect(missingPermissionText({ grant: "checksRead", needs: ["checks", "statuses"] })).toBe("The App needs Checks read and Commit statuses read");
+  expect(missingPermissionText({ grant: "logs", needs: [] })).toBe("The App needs Actions read");
 });
 
 describe("fitSnapshot", () => {

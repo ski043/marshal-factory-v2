@@ -78,7 +78,7 @@ describe("the board", () => {
     expect(at({ kind: "read", value: { kind: "failure", failed: [{ name: "test", runId: 3 }] } }).ci).toEqual({ state: "failed", names: ["test"] });
     expect(at({ kind: "read", value: { kind: "none" } }).ci).toEqual({ state: "none" });
     const missing = at({ kind: "missing_permission", grant: "checksRead", needs: ["statuses"], detail: "422" });
-    expect([missing.ci, missing.attention]).toEqual([null, { kind: "handover", reason: "The App needs Checks read (missing: Commit statuses read)" }]);
+    expect([missing.ci, missing.attention]).toEqual([null, { kind: "handover", reason: "The App needs Commit statuses read" }]);
     expect(at({ kind: "read", value: { kind: "success", names: [] } }, false).attention).toEqual({ kind: "handover", reason: "The branch has commits the factory did not make." });
   });
 
