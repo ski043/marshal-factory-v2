@@ -42,7 +42,12 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
     return new Response("webhook secret not configured", { status: 503 });
   }
   const parsed = parseDelivery(request.headers, body, secret);
-  if (parsed.kind !== "ok") return new Response(null, { status: parsed.status });
+  if (parsed.kind !== "ok") {
+    // A rotation GitHub applied but answered 5xx leaves the two sides on different secrets; this line is how that shows.
+    const header = (name: string) => request.headers.get(name)?.slice(0, 100) ?? null;
+    say("delivery refused", { status: parsed.status, event: header("x-github-event"), delivery: header("x-github-delivery") });
+    return new Response(null, { status: parsed.status });
+  }
   const recorded = await recordDelivery(deps.db, parsed.delivery, receivedAt, clock);
   say("delivery recorded", { delivery: parsed.delivery.id, event: parsed.delivery.name, duplicate: recorded.duplicate, jobs: recorded.jobs.length, ms: clock().getTime() - receivedAt.getTime() });
   if (recorded.jobs.length > 0) deps.afterResponse(() => kick(deps, recorded.jobs, receivedAt));

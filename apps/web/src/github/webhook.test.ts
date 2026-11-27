@@ -64,9 +64,11 @@ describeDb("POST /api/github/webhook", () => {
 
   test("a bad signature is 401 and records nothing", async () => {
     const before = (await deliveries()).length;
-    const { d, tasks } = deps();
-    const response = await handleGitHubWebhook(webhookRequest("someone-else", "check_run", checkCompleted), d);
+    const logged: [string, Record<string, unknown>][] = [];
+    const { d, tasks } = deps({ log: (msg, fields) => void logged.push([msg, fields]) });
+    const response = await handleGitHubWebhook(webhookRequest("someone-else", "check_run", checkCompleted, { delivery: "guid-1" }), d);
     expect(response.status).toBe(401);
+    expect(logged, "a secret mismatch shows in the logs, without the secret or the body").toEqual([["delivery refused", { status: 401, event: "check_run", delivery: "guid-1" }]]);
     expect((await deliveries()).length).toBe(before);
     expect(tasks.keys).toEqual([]);
   });

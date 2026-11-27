@@ -1,12 +1,13 @@
 import { type GitHubAppInfo, gitHubAppCredentials, recentDeliveries, storedGitHubApp, webhookSecret } from "@factory/db";
 import { PERMISSION_LABELS } from "@factory/core";
-import { type AppConfig, appManifest, type HookConfig, gitHubApp, type Installations, installUrl, MANIFEST_FORM_URL, missingPermissions, REQUIRED_APP_CONFIG } from "@factory/github";
+import { type AppConfig, appManifest, gitHubApp, type Installations, installUrl, MANIFEST_FORM_URL, missingPermissions, REQUIRED_APP_CONFIG } from "@factory/github";
 import { randomBytes } from "node:crypto";
 import { authConfig } from "../../../auth";
 import { issueStateNonce, manifestState } from "../../../github-app";
 import { requireOwner } from "../../../owner";
 import { db, sealingKey } from "../../../services";
 import { WebhookSection } from "./webhook-section";
+import { type HookState, readHookState } from "../../../github/hook-state";
 
 export const dynamic = "force-dynamic";
 
@@ -54,27 +55,29 @@ function CreateApp({ state }: { state: string }) {
   );
 }
 
-type InstallationCheck = { kind: "listed"; app: AppConfig; installations: Installations; hook: HookConfig | null } | { kind: "unreachable"; error: string };
+type InstallationCheck = { kind: "listed"; app: AppConfig; installations: Installations; hook: HookState } | { kind: "unreachable"; error: string };
 
 async function installationsOf(): Promise<InstallationCheck> {
   try {
     const credentials = await gitHubAppCredentials(db().db, sealingKey());
     if (!credentials) return { kind: "unreachable", error: "the App's credentials are missing" };
     const app = gitHubApp(credentials);
-    const [config, installations, hook] = await Promise.all([app.config(), app.installations(), app.hook()]);
+    const [config, installations, hook] = await Promise.all([app.config(), app.installations(), readHookState(app, origin())]);
     return { kind: "listed", app: config, installations, hook };
   } catch (error) {
     return { kind: "unreachable", error: error instanceof Error ? error.message : String(error) };
   }
 }
 
+const origin = () => new URL(authConfig(process.env).baseURL).origin;
+
 async function StoredApp({ app, installations }: { app: GitHubAppInfo; installations: InstallationCheck }) {
   const webhook = {
-    origin: new URL(authConfig(process.env).baseURL).origin,
+    origin: origin(),
     slug: app.slug,
     secretStored: (await webhookSecret(db().db, sealingKey())) !== null,
     events: installations.kind === "listed" ? installations.app.events : null,
-    hook: installations.kind === "listed" ? (installations.hook ? ({ kind: "set", url: installations.hook.url } as const) : ({ kind: "missing" } as const)) : ({ kind: "unknown" } as const),
+    hook: installations.kind === "listed" ? installations.hook : ({ kind: "unknown", error: installations.error } as const),
     deliveries: await recentDeliveries(db().db, 10),
   };
   return (

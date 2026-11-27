@@ -82,7 +82,7 @@ export class FakeGitHub {
   appEvents: string[] = [];
   /** Null like an App whose settings hold no webhook URL: GitHub answers 404 on /app/hook/config then. */
   hookConfig: { url: string; content_type: string; secret: string | null; insecure_ssl: string } | null = null;
-  /** Statuses the next PATCHes of /app/hook/config answer instead of applying. */
+  /** Statuses the next calls to /app/hook/config answer instead of applying. */
   readonly hookFailures: number[] = [];
   readonly installationPermissions = new Map<number, Permissions>();
   readonly checkRuns = new Map<string, FakeCheckRun[]>();
@@ -234,7 +234,7 @@ export class FakeGitHub {
     }
     if (at("/app/hook/config") && (method === "PATCH" || method === "GET")) {
       this.verifyJwt(authorization);
-      const failure = method === "PATCH" ? this.hookFailures.shift() : undefined;
+      const failure = this.hookFailures.shift();
       if (failure) throw new Refusal(failure, "Server Error");
       if (!this.hookConfig) throw new Refusal(404, "Not Found");
       if (method === "PATCH") {

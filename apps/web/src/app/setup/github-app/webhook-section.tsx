@@ -1,9 +1,10 @@
-import { LocalTime } from "@/components/local-time";
-import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { LocalTime } from "../../../components/local-time";
+import { Badge } from "../../../components/ui/badge";
+import { Button } from "../../../components/ui/button";
 import type { RecentDelivery } from "@factory/db";
 import { missingEvents, noHookStep, REQUIRED_APP_CONFIG, webhookUrl } from "@factory/github";
 import { randomUUID } from "node:crypto";
+import type { HookState } from "../../../github/hook-state";
 import { configureWebhook } from "./actions";
 
 export interface WebhookView {
@@ -11,8 +12,7 @@ export interface WebhookView {
   slug: string;
   secretStored: boolean;
   events: readonly string[] | null;
-  /** What GET /app/hook/config answered: GitHub has a hook URL only once the App's settings hold one. */
-  hook: { kind: "set"; url: string } | { kind: "missing" } | { kind: "unknown" };
+  hook: HookState;
   deliveries: readonly RecentDelivery[];
 }
 
@@ -35,9 +35,14 @@ export function WebhookSection({ origin, slug, secretStored, events, hook, deliv
           {noHookStep(slug, origin)}
         </p>
       )}
-      {hook.kind === "set" && hook.url !== url && (
+      {hook.kind === "elsewhere" && (
         <p className="text-sm" data-hook="elsewhere">
           GitHub sends this App's deliveries to <span className="break-all">{hook.url || "no URL"}</span>. Press Configure webhook to point it here.
+        </p>
+      )}
+      {hook.kind === "unknown" && (
+        <p className="text-sm text-muted-foreground" data-hook="unknown">
+          Could not read the App's webhook from GitHub: {hook.error}
         </p>
       )}
       <form action={configureWebhook}>
