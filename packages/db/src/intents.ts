@@ -1,7 +1,6 @@
-import { type Answer, type ControlReason, type ControlRequest, controlIdOf, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, type TaskStarter, type TurnId } from "@factory/core";
+import { type Answer, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, type TaskStarter, type TurnId } from "@factory/core";
 import { answerRecorded, controlRequested, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
-import { mergeIdOf } from "./job-progress";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db } from "./pool";
 import { stopRequested } from "./pr";
@@ -142,7 +141,6 @@ async function recordApproval(db: Db, job: JobId, intent: Extract<Intent, { kind
   );
 }
 
-/** One owner Retry revert per merge, only after the first revert failed (contract §7). */
 async function recordRevertRetry(db: Db, job: JobId, intent: Extract<Intent, { kind: "retry_revert" }>): Promise<IntentResult> {
   return withRetries(() =>
     db.transaction(async (tx): Promise<IntentResult> => {

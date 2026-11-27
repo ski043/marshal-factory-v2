@@ -6,16 +6,13 @@ import { readFailureOf } from "../job/read-failure";
 const PrNumber = z.number().int().positive();
 export const SpikeRevertInput = z.strictObject({
   repo: RepoFullName.default(RepoFullName.parse("ski043/marshal-factory-demo")),
-  /** One merged PR per merge method covers them all; one PR covers the method it was merged with. */
   number: z.union([PrNumber, z.array(PrNumber).nonempty()]),
 });
 export type SpikeRevertInput = z.input<typeof SpikeRevertInput>;
 
-/** `subset` is null when either list may be cut at the first page of files, so the check is not exact. */
 type Files = { original: string[]; revert: string[]; subset: boolean | null };
 export type SpikeAnswer =
   | { outcome: "created" | "found"; revert: RevertPull; files: Files }
-  /** A revert someone else opened, such as GitHub's Revert button: it proves nothing about the App, and the spike opens no second one. */
   | { outcome: "found_foreign"; revert: RevertPull; author: string | null }
   | { outcome: "refused"; messages: string[] }
   | { outcome: "not_merged" };
@@ -24,17 +21,12 @@ type MethodResult = "reverted" | "refused" | "untested" | "not_allowed";
 
 export const spikeMarker = (repo: RepoFullName, number: number) => `<!-- factory:revert-spike:${repo}#${number} -->`;
 
-/** GitHub's words, without our prefix: the GraphQL error messages, or the REST message. */
 function refusalMessages(error: unknown): string[] {
   if (error instanceof GraphQLRefused) return error.errors.map((e) => (e.type ? `${e.type}: ${e.message}` : e.message));
   if (error instanceof GitHubError) return [error.githubMessage ?? error.message];
   return [error instanceof Error ? error.message : String(error)];
 }
 
-/**
- * Proves whether an installation token can call `revertPullRequest` (P2-17's spike). It reads each merged PR, finds a
- * revert it opened before by marker or GitHub's revert branch, and only then asks GitHub for one. It never merges.
- */
 export async function spikeRevert(credentials: AppCredentials, input: z.output<typeof SpikeRevertInput>, fetchFn: Fetch = fetch, retry?: RetryPolicy) {
   const reader = prReader(credentials, fetchFn, retry);
   const bot = await gitHubApp(credentials, { fetch: fetchFn }).botLogin();

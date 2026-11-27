@@ -38,20 +38,17 @@ export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } 
  */
 export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * EVIDENCE_MAX.checks, reviewEvidence: 1 } as const;
 
-/**
- * merge_revert's in-run reads of a revert PR whose mergeability GitHub is still computing, after which it retries as an
- * effect, and the pages of each file list it reads for the subset check.
- */
-export const MERGE_REVERT_POLL = { reads: 3, everyMs: 5_000, filePages: 1 } as const;
+export const MERGE_REVERT_POLL = { reads: 3, everyMs: 5_000 } as const;
+export const MERGE_REVERT_FILE_PAGES = 1;
 
-/**
- * The most GETs an effect makes, so it starts only in a run that can afford it. merge_revert makes the installation
- * lookup, up to MERGE_REVERT_POLL.reads pull reads, both file lists, and one re-read after a refused PUT.
- */
-export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, revert_pr: 2, merge_revert: 1 + MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_POLL.filePages + 1, pr_comment: 1 };
+const INSTALLATION_LOOKUP = 1;
+const CHECKS_AT_COMMIT = 2;
+const REREAD_AFTER_REFUSED_PUT = 1;
 
-/** The installation lookup, check runs and statuses at the merge, and on a failure the compared commit's parent and its checks. */
-export const OBSERVE_MAIN_GETS = 6;
+export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, revert_pr: 2, merge_revert: INSTALLATION_LOOKUP + MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_FILE_PAGES + REREAD_AFTER_REFUSED_PUT, pr_comment: 1 };
+
+const PARENT_READ = 1;
+export const OBSERVE_MAIN_GETS = INSTALLATION_LOOKUP + CHECKS_AT_COMMIT + PARENT_READ + CHECKS_AT_COMMIT;
 
 export interface TurnView {
   id: TurnId;
@@ -171,7 +168,6 @@ export interface RunMemory {
   prReadAt: Date | null;
   githubGets: number;
   evidence: EvidenceRead | null;
-  /** This run's read of main at the watched merge; a failed read waits for the next poll. */
   main: MainRead | null;
   runId: string;
 }
@@ -571,12 +567,6 @@ const failureOf = (v: EffectView): string | null => {
   return null;
 };
 
-/**
- * The watch after the factory's own merge, then its revert (contract §7). A human merge and a revert's merge write no
- * watch: only merge.recorded { via: "factory" } is watched, so a revert is never reverted. Once a revert_pr effect
- * exists the run follows it, whatever main reads later. The owner's one Retry revert runs both effects again under
- * their :retry ids, and its watch end is final.
- */
 export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const m = p.merge;
   if (!m || m.via !== "factory" || !m.sha || !m.method || p.job.stage !== "merged") return null;
@@ -623,7 +613,6 @@ export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): Jo
   const compare = comparedCommitOf({ method: m.method, mainBefore: m.mainBefore });
   if (!compare) return end("expired", "A rebase merge without main's earlier head cannot be judged, so nothing is reverted.", null);
   const read = reads.main?.mergeId === m.id ? reads.main : null;
-  // Only the window is judged: a merge whose watch never ended, such as one from before this code, is not reverted later.
   if (!read && now >= watchUntil(m)) return end("expired", "The watch window ended before main was judged, so nothing is reverted.", null);
   const hinted = p.wake.hintedAt !== null && read !== null && ("main" in read ? read.main.at : read.at) < p.wake.hintedAt;
   if (!read || hinted) return affordable(OBSERVE_MAIN_GETS) ? { kind: "observe_main", mergeId: m.id, sha: m.sha, compare } : overBudget;

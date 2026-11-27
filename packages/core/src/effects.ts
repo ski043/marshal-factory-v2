@@ -67,7 +67,10 @@ type ResultKinds = { merge_pr: "merged" | "head_moved" | "blocked" | "refused"; 
 export type EffectResultOf<Op extends EffectOp> = Extract<EffectResult, { kind: ResultKinds[Op] }>;
 
 export const mergeEffectId = (job: string, head: string, trigger: "auto" | { approval: string }) => `merge:${job}:${head}:${trigger === "auto" ? "auto" : trigger.approval}` as EffectId;
-/** The first try and the owner's one Retry revert (contract §7) run under their own ids. */
+/** A merge id is `<job>#<attempt>`: one merge per attempt, and every watch and revert id derives from it. */
+export const mergeIdOf = (job: string, attempt: number) => `${job}#${attempt}`;
+export const attemptOfMergeId = (mergeId: string) => Number(mergeId.slice(mergeId.lastIndexOf("#") + 1));
+
 export const revertEffectId = (mergeId: string, retry: boolean) => `revert:${mergeId}${retry ? ":retry" : ""}` as EffectId;
 export const revertMergeEffectId = (mergeId: string, retry: boolean) => `revert-merge:${mergeId}${retry ? ":retry" : ""}` as EffectId;
 export const commentEffectId = (job: string, number: number, cause: string) => `comment:${job}:${number}:${cause}` as EffectId;

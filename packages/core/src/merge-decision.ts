@@ -8,7 +8,6 @@ export const AUTONOMY_LEVELS = ["off", "trial", "auto"] as const;
 export const autonomySchema = z.enum(AUTONOMY_LEVELS);
 export type Autonomy = z.infer<typeof autonomySchema>;
 
-/** Unset is the settled default, auto. A value that is set but not a level fails toward trial, never toward merging. */
 export function factoryAutonomy(env: Record<string, string | undefined>, warn: (msg: string, fields: Record<string, unknown>) => void = () => {}): Autonomy {
   const set = env.FACTORY_AUTONOMY;
   if (set === undefined || set === "") return "auto";

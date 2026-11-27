@@ -1,4 +1,4 @@
-import type { JobId } from "@factory/core";
+import { type JobId, WATCH } from "@factory/core";
 import { DELIVERY_JOBS_MAX, deliveryRecorded } from "@factory/events";
 import type { Delivery, HintTargets } from "@factory/github";
 import { sql } from "drizzle-orm";
@@ -7,7 +7,6 @@ import { append } from "./store";
 import { DeliveryId, deliveryStream } from "./streams";
 import { hintJob } from "./wakes";
 
-/** Open jobs by their PR, and merged jobs whose watch is open by their merge commit or any push to main (contract §7). */
 async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<{ id: JobId; watched: boolean }[]> {
   const list = (values: readonly (string | number)[]) => sql`(select jsonb_array_elements_text(${JSON.stringify(values)}::jsonb))`;
   const { rows } = await db.execute<{ id: JobId; watched: boolean }>(sql`
@@ -18,7 +17,7 @@ async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<{ i
       or (${t.everyPrJob}::boolean and stage = 'pr')))
     or (stage = 'merged' and exists (
       select 1 from merges m where m.job = jobs.id and m.attempt = jobs.attempt and m.via = 'factory'
-        and (m.watch_state is null and m.at > now() - interval '61 minutes' or m.watch_state = 'retrying')
+        and (m.watch_state is null and m.at > now() - make_interval(mins => ${WATCH.windowMs / 60_000 + 1}) or m.watch_state = 'retrying')
         and (m.sha in ${list(t.shas)} or ${t.everyPrJob}::boolean))))
     order by id limit ${DELIVERY_JOBS_MAX}`);
   return rows.map((r) => ({ id: r.id, watched: r.watched }));

@@ -304,7 +304,6 @@ const WATCH_TITLE = {
   revert_failed: "Main is red; the revert failed",
 } as const;
 
-/** The watch on the factory's own merge (contract §7), and the one Retry revert after a failed revert. */
 function WatchPanel({ job, view }: { job: string; view: JobView }) {
   const watch = view.merge.watch;
   if (view.stage !== "merged" || !watch) return null;

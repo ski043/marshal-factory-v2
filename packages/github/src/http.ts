@@ -101,7 +101,6 @@ export async function gitHubCall<S extends z.ZodType>(fetchFn: Fetch, request: G
   }
 }
 
-/** GraphQL answers 200 with `errors` for a refusal such as FORBIDDEN or NOT_FOUND; `messages` are GitHub's verbatim. */
 export class GraphQLRefused extends Error {
   override readonly name = "GraphQLRefused";
   constructor(

@@ -4,6 +4,7 @@ import {
   type Autonomy,
   type EffectId,
   type EffectView,
+  mergeIdOf,
   type MergeApproval,
   type MergeAssessment,
   type RecordedDecision,
@@ -303,9 +304,6 @@ async function steeringOf(tx: Queryable, ids: readonly TurnId[]): Promise<Map<Tu
   }
   return steering;
 }
-
-/** The merge id every watch and revert id derives from: one merge per attempt. */
-export const mergeIdOf = (job: JobId, attempt: number) => `${job}#${attempt}`;
 
 /** One merge per attempt, whoever made it: the factory's merge effect and the human-merge observer share this key. */
 export const mergeRecordedKey = (p: Pick<JobProgress, "job" | "attempt">) => `merge-recorded:${p.job.id}#${p.attempt.n}`;

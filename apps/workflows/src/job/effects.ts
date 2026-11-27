@@ -7,6 +7,7 @@ import {
   type EffectResultOf,
   type JobProgress,
   type JobStep,
+  MERGE_REVERT_FILE_PAGES,
   MERGE_REVERT_POLL,
   mergedByFactory,
   mergeGate,
@@ -47,7 +48,6 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
     checks.length > 0
       ? `Merged by Marshal Factory after ${checks.join(", ")} passed at ${short(e.headSha)}.`
       : `Merged by Marshal Factory at ${short(e.headSha)} on the owner's approval; no CI ran on this repo.`;
-  // A rebase's first parent is not old main, so its watch compares main's head from just before the PUT (contract §7).
   const mainBefore = e.method === "rebase" ? await reader.branchHead(repo, ctx.gate.pr.baseRef) : null;
   const answer = await reader.merge(repo, e.number, { sha: e.headSha, method: e.method, message });
   await deps.crash("after-github-merge");
@@ -64,7 +64,6 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
   }
 }
 
-/** Finds the revert it opened before by marker, so a crash after the create opens no second one. */
 async function revertPr(ctx: EffectContext, e: EffectOf<"revert_pr">): Promise<EffectResultOf<"revert_pr">> {
   const { reader, p, deps } = ctx;
   const repo = p.job.repo;
@@ -83,10 +82,6 @@ async function revertPr(ctx: EffectContext, e: EffectOf<"revert_pr">): Promise<E
 
 const sleepTimeout = () => Object.assign(new Error("GitHub had not computed the revert PR's mergeability"), { name: "TimeoutError" });
 
-/**
- * Merges the revert PR without waiting for its CI (operator decision 6): main is already red. It reads first, so a
- * replay finds its own merge, and refuses a revert PR that touches a file the original did not.
- */
 async function mergeRevert(ctx: EffectContext, e: EffectOf<"merge_revert">): Promise<EffectResultOf<"merge_revert">> {
   const { reader, p, deps } = ctx;
   const repo = p.job.repo;
@@ -100,8 +95,7 @@ async function mergeRevert(ctx: EffectContext, e: EffectOf<"merge_revert">): Pro
   if (pull.headSha !== e.revertHead) return { kind: "refused", reasons: [`The revert PR #${e.revertNumber}'s head moved from ${short(e.revertHead)}, so the factory does not merge it.`] };
   if (pull.mergeable === "unknown") throw sleepTimeout();
   if (pull.mergeable === "conflicting") return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} conflicts with main.`] };
-  // One page per list keeps the run within its 8 GETs; a list past it cannot be checked, so it is refused, never assumed.
-  const [original, revert] = await Promise.all([reader.allFiles(repo, e.number, MERGE_REVERT_POLL.filePages), reader.allFiles(repo, e.revertNumber, MERGE_REVERT_POLL.filePages)]);
+  const [original, revert] = await Promise.all([reader.allFiles(repo, e.number, MERGE_REVERT_FILE_PAGES), reader.allFiles(repo, e.revertNumber, MERGE_REVERT_FILE_PAGES)]);
   if (!original.complete || !revert.complete) return { kind: "refused", reasons: [`#${e.number} or its revert #${e.revertNumber} changes more files than the factory can check in one run, so a human merges the revert.`] };
   const extra = revert.paths.filter((path) => !original.paths.includes(path));
   if (extra.length > 0) return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} touches files #${e.number} did not: ${extra.slice(0, 5).join(", ")}${extra.length > 5 ? ` and ${extra.length - 5} more` : ""}.`] };
@@ -124,7 +118,7 @@ export function commentBody(p: JobProgress, e: EffectOf<"pr_comment">): string {
   const lines = [jobCommentMarker(p.job.id), "**Marshal Factory**", ""];
   const d = p.decision;
   const ended = p.merge?.ended.at(-1);
-  if (e.event === "reverted" && ended) lines.push(`Merged at ${short(p.merge?.sha ?? "")}. ${ended.detail}`);
+  if (e.event === "reverted" && ended) lines.push(ended.detail);
   else if (e.event === "revert_failed" && ended)
     lines.push(`Main went red after this merge, and the revert failed: ${ended.detail}`, "", ended.retry ? "The owner's Retry revert failed too, so a human must restore main." : "The owner can press Retry revert on the job page.");
   else if (e.event === "merged") lines.push(`Merged at ${short(e.cause)}.`);

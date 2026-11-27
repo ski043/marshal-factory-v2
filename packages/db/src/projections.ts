@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { agentQuestionId, canTurnTransition, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, attemptOfMergeId, canTurnTransition, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
   attemptStarted,
@@ -125,8 +125,7 @@ const jobsProjection: Projection = {
         const { effect_id, args } = effectStarted.payload.parse(event.payload);
         if (args.op === "merge_pr") await tx.update(jobs).set({ merging: effect_id }).where(eq(jobs.id, JobId.parse(event.job)));
         if (args.op === "revert_pr" && !args.retry) {
-          const attempt = Number(args.mergeId.slice(args.mergeId.lastIndexOf("#") + 1));
-          await tx.update(merges).set({ watchState: "reverting" }).where(and(eq(merges.job, JobId.parse(event.job)), eq(merges.attempt, attempt), sql`${merges.watchState} is null`));
+          await tx.update(merges).set({ watchState: "reverting" }).where(and(eq(merges.job, JobId.parse(event.job)), eq(merges.attempt, attemptOfMergeId(args.mergeId)), sql`${merges.watchState} is null`));
         }
         return;
       }
@@ -251,8 +250,7 @@ const turnsProjection: Projection = {
 const mergesProjection: Projection = {
   table: "merges",
   async apply(tx, event) {
-    // A merge id is `<job>#<attempt>`, so the row it names is (job, attempt).
-    const ofMerge = (mergeId: string) => and(eq(merges.job, JobId.parse(event.job)), eq(merges.attempt, Number(mergeId.slice(mergeId.lastIndexOf("#") + 1))));
+    const ofMerge = (mergeId: string) => and(eq(merges.job, JobId.parse(event.job)), eq(merges.attempt, attemptOfMergeId(mergeId)));
     switch (event.type) {
       case mergeRecorded.type: {
         const { attempt, number, sha, via, by, head_sha, method, trigger, main_before } = mergeRecorded.payload.parse(event.payload);

@@ -17,7 +17,6 @@ export interface RevertTarget {
    * commit's message and author date is a rebase (a squash dates its commit at the merge), any other is a squash.
    */
   method: MergeMethod | null;
-  /** The methods the repository allows now. */
   allowed: MergeMethod[];
 }
 
@@ -69,7 +68,6 @@ const Reverted = z.object({ revertPullRequest: z.object({ revertPullRequest: z.o
 const Listed = z.array(
   z.object({ number: z.number().int().positive(), html_url: z.string(), body: z.string().nullish(), head: z.object({ ref: z.string(), sha: z.string() }), user: z.object({ login: z.string() }).nullable() }),
 );
-/** The contract's window: the newest 30 PRs of any state. */
 const FIND_WINDOW = 30;
 
 export async function revertTarget(graphql: GraphQLCall, repo: RepoFullName, number: number): Promise<RevertTarget> {
@@ -103,7 +101,6 @@ export interface FindRevert {
   author?: string;
 }
 
-/** A revert of `number` among the newest PRs: one whose body carries `marker`, narrowed by `options`. */
 export async function findRevert(call: GrantCall, repo: RepoFullName, number: number, marker: string, options: FindRevert = {}): Promise<(RevertPull & { author: string | null }) | null> {
   const pulls = await call(repo, "prRead", { method: "GET", path: `/pulls?state=all&sort=created&direction=desc&per_page=${FIND_WINDOW}` }, Listed);
   const found = pulls.find(

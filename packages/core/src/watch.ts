@@ -1,7 +1,6 @@
 import type { MergeMethod } from "./merge-decision";
 import { type CheckReport, type ChecksAtHead, classifyChecks, missingPermissionText, type Readable } from "./pr-view";
 
-/** The watch after a factory merge (contract §7, V1): 60 minutes, read once a minute or on a hint. */
 export const WATCH = { windowMs: 60 * 60_000, pollMs: 60_000 } as const;
 
 export const WATCH_ENDS = ["green", "expired", "red_preexisting", "reverted", "revert_failed"] as const;
@@ -10,16 +9,10 @@ export type WatchEnd = (typeof WATCH_ENDS)[number];
 export interface MainObservation {
   sha: string;
   checks: Readable<ChecksAtHead>;
-  /** Names still running here, which a failure classification does not list. */
   pending: string[];
   at: Date;
 }
 
-/**
- * A commit on main as the watch reads it. A cancelled run is no verdict (main's concurrency group cancels superseded
- * runs), so it is left out, and a name with no other run reads as not reported. No CI within the grace after the merge
- * reads pending.
- */
 export function mainObservationOf(sha: string, report: Readable<Pick<CheckReport, "runs" | "statuses">>, mergedAt: Date, now: Date): MainObservation {
   if (report.kind !== "read") return { sha, checks: report, pending: [], at: now };
   const runs = report.value.runs.filter((run) => run.conclusion !== "cancelled");
@@ -55,10 +48,6 @@ export const watchUntil = (m: Pick<WatchedMerge, "at">) => new Date(m.at.getTime
 
 const failingNames = (checks: Readable<ChecksAtHead> | undefined) => (checks?.kind === "read" && checks.value.kind === "failure" ? [...new Set(checks.value.failed.map((f) => f.name))] : []);
 
-/**
- * Pure. Only the merge commit is judged, never later commits on main. A failure counts against the merge only for check
- * names that did not also fail at the compared commit, so a main that was already red reverts nothing.
- */
 export function decideWatch(m: Pick<WatchedMerge, "at">, main: MainObservation, compared: MainObservation | null, now: Date): WatchVerdict {
   const until = watchUntil(m);
   if (main.checks.kind === "missing_permission") return { kind: "end", state: "expired", detail: `${missingPermissionText(main.checks)}, so the factory cannot judge main and never reverts on a guess.` };
@@ -73,7 +62,6 @@ export function decideWatch(m: Pick<WatchedMerge, "at">, main: MainObservation, 
   const before = new Set(failingNames(compared?.checks));
   const caused = failed.filter((name) => !before.has(name));
   if (compared && caused.length === 0) return { kind: "end", state: "red_preexisting", detail: `${failed.join(", ")} already failed at ${compared.sha.slice(0, 7)}, before this merge.` };
-  // A name still running or unreadable at the compared commit may be failing there too: that is a guess, so wait.
   const settled = compared?.checks.kind === "read" && compared.checks.value.kind !== "pending" && !caused.some((name) => compared.pending.includes(name));
   if (!settled) {
     if (now < until) return { kind: "wait", until: new Date(Math.min(until.getTime(), now.getTime() + WATCH.pollMs)) };

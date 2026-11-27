@@ -180,7 +180,6 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
 
 const checksAt = async (reader: PrReader, p: JobProgress, sha: string, now: Date): Promise<MainObservation> => mainObservationOf(sha, await reader.checks(p.job.repo, sha), p.merge?.at ?? now, now);
 
-/** Main's checks at the merge commit, and on a failure the checks at the commit the watch compares (contract §7). */
 async function observeMain(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { kind: "observe_main" }>, reads: RunMemory): Promise<RunMemory> {
   const reader = await deps.prReader();
   if (!reader) return { ...reads, main: { mergeId: step.mergeId, failed: "no GitHub App is set up", at: deps.clock() } };

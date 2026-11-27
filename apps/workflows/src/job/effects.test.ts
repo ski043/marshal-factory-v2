@@ -259,7 +259,6 @@ describeDb("the merge, revert and comment effects", () => {
     return { ...setup, mergeSha, mainBefore, mergeId: `${c.job}#1` };
   }
 
-  /** Main fails main-only at the merge, and the commit before it finished that check green. */
   const redMain = (github: FakeGitHub, mergeSha: string) => {
     github.checkRuns.set(mergeSha, [{ id: 40, name: "main-only", status: "completed", conclusion: "failure", app: "github-actions" }]);
     const before = github.commits.get(mergeSha)?.parents[0];

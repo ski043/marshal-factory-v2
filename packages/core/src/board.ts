@@ -104,7 +104,6 @@ export interface MergeOffer {
   watch: Pick<WatchRow, "state" | "retried"> | null;
 }
 
-/** Pure: which merge controls the job page offers. recordIntent checks the same rows again under the row lock. */
 export function jobActions(s: MergeOffer): { merge: { headSha: string } | null; retryRevert: boolean } {
   const offered = s.stage === "pr" && !s.stopRequested && s.prState === "open" && s.decision !== null && s.decision.blockers.length === 0 && s.merging === null;
   return { merge: offered && s.decision ? { headSha: s.decision.headSha } : null, retryRevert: s.stage === "merged" && s.watch?.state === "revert_failed" && !s.watch.retried };
@@ -113,7 +112,6 @@ export function jobActions(s: MergeOffer): { merge: { headSha: string } | null; 
 function watchAttention(watch: WatchRow, now: Date): Attention | null {
   switch (watch.state) {
     case null: {
-      // A merge whose watch never ended, such as one from before the watch existed, shows nothing past its window.
       const until = watchUntil(watch);
       return now < until ? { kind: "watching", until } : null;
     }
@@ -132,7 +130,6 @@ function watchAttention(watch: WatchRow, now: Date): Attention | null {
   }
 }
 
-/** Pure, from the row and the read time, so a watch past its window drops off without a fact. */
 export function attentionOf(row: BoardRow, now: Date): Attention | null {
   const outcome = row.turn?.outcome;
   const terminal = row.stage === "failed" || row.stage === "merged";

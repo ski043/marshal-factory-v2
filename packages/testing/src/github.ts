@@ -106,13 +106,9 @@ export class FakeGitHub {
   rules: { required: string[] } | { refused: string } = { required: [] };
   readonly merges: { number: number; sha: string; method: string; title: string; message: string }[] = [];
   mergeRefusal: string | null = null;
-  /** The repository's allowed merge methods, as GraphQL's `*Allowed` fields answer them. */
   mergeMethods = { merge: true, squash: true, rebase: true };
-  /** An error GraphQL's revertPullRequest answers (on a 200) instead of opening the revert. */
   revertRefusal: { type: string; message: string } | null = null;
-  /** A squash whose merger kept the head commit's message verbatim, so only the author date tells it from a rebase. */
   squashKeepsHeadMessage = false;
-  /** The operationName of every GraphQL call, in order. */
   readonly graphqlOps: string[] = [];
   /** Statuses the next merge PUTs answer before GitHub merges, such as a 502. */
   readonly mergeFailures: number[] = [];
@@ -319,7 +315,6 @@ export class FakeGitHub {
     if (this.mergeRefusal) throw new Refusal(405, this.mergeRefusal);
     const failure = this.mergeFailures.shift();
     if (failure) throw new Refusal(failure, "Server Error");
-    // Like GitHub, the merge lands on the base branch: a commit whose first parent is the base's head before it.
     const base = this.refs.get(`${repo}#${pull.base}`) ?? "";
     const head = this.commits.get(this.refs.get(`${repo}#${pull.head}`) ?? "");
     const tree = head?.tree ?? this.commits.get(base)?.tree ?? this.storeTree(new Map());
