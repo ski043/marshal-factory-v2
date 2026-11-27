@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { type ControlId, controlIdOf } from "./controls";
 import { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { freshRunMemory, JOB_LIMITS, type JobProgress, type JobStep, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
+import { type ControlState, freshRunMemory, JOB_LIMITS, type JobProgress, type JobStep, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
+import { steerPrompt } from "./prompts";
 
 const sandboxId = SandboxId.parse("sbx-job");
 const turnId = TurnId.parse("turn_1");
@@ -10,7 +12,7 @@ const stageAt = new Date("2026-11-26T10:00:00Z");
 const fresh: RunMemory = freshRunMemory();
 
 function turn(over: Partial<TurnView> = {}): TurnView {
-  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, lastFactAt: stageAt, pr: "opened", prDispatchSeq: null, ...over };
+  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, lastFactAt: stageAt, pr: "opened", prDispatchSeq: null, cause: { kind: "start" }, controls: [], lastSteerPromptSeq: null, ...over };
 }
 
 type Over = {
@@ -29,7 +31,7 @@ function progress(over: Over = {}): JobProgress {
     attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, ...over.attempt, turns },
     live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
     question: over.question ?? null,
-    intents: { prRetries: [], answers: new Map(), ...over.intents },
+    intents: { prRetries: [], answers: new Map(), controls: [], stop: null, ...over.intents },
     capacity: over.capacity ?? { ahead: 0, max: 3 },
   };
 }
@@ -184,5 +186,135 @@ describe("nextJobStep", () => {
     const failed = progress({ job: { stage: "waiting" }, attempt: { turns: [turn({ pr: "failed", prDispatchSeq: 40 })] }, intents: retries });
     expect(nextJobStep(failed, fresh, after(1_000))).toEqual({ kind: "revive_pr", turn: turnId, requestId: "r20" });
     expect(nextJobStep(failed, { ...fresh, triedRetries: new Set(["r20"]) }, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
+  });
+
+  describe("controls", () => {
+    const requestedAt = after(10_000);
+    const control = (kind: ControlState["kind"], over: Partial<ControlState> = {}): ControlState => ({
+      id: controlIdOf(kind, requestedAt, `${kind}-request`),
+      kind,
+      text: kind === "steer" ? "Use two spaces." : null,
+      reason: "owner",
+      requestedAt,
+      delivered: null,
+      settled: null,
+      ...over,
+    });
+    const steer = control("steer");
+    const interrupt = control("interrupt");
+    const stop = control("stop");
+    const running = turn({ state: "running", pr: "none" });
+    const pendingTurn = turn({ state: "pending", pr: "none" });
+    const interrupted = turn({ state: "cancelled", pr: "none" });
+    const now = after(20_000);
+    const record = (fact: Extract<JobStep, { kind: "record" }>["fact"]): JobStep => ({ kind: "record", fact });
+
+    test("the message routing table of §3.1", () => {
+      const steering = (over: Over) => nextJobStep(progress({ ...over, intents: { controls: [steer], ...over.intents } }), fresh, now);
+
+      expect(steering({ attempt: { turns: [running] } }), "a running turn gets the steer file").toEqual({ kind: "deliver_control", control: steer, turn: turnId, sandboxId });
+      expect(steering({ attempt: { turns: [pendingTurn] } }), "a pending turn's steer waits for its driver, polling in the run").toEqual({
+        kind: "wait",
+        until: new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs),
+        on: "turn",
+      });
+
+      const turnStep = steering({ job: { stage: "implementing" }, attempt: { turns: [interrupted] } });
+      expect(turnStep, "no live turn after an interrupt: a steer turn in the same session, no move").toMatchObject({ kind: "request_turn", kindOf: "steer", cause: { kind: "steer", control: steer.id }, move: null });
+      const prompt = turnStep.kind === "request_turn" ? turnStep.prompt : "";
+      expect(prompt.startsWith(steerPrompt(["Use two spaces."])), "a steer turn reads the same as a steer prompt inside a turn").toBe(true);
+      expect(prompt).toContain("factory/d-j1");
+
+      expect(steering({ job: { stage: "pr" }, attempt: { turns: [turn()] } }), "no live turn at pr: a changes turn moves the job back to implementing").toMatchObject({
+        kind: "request_turn",
+        kindOf: "changes",
+        cause: { kind: "changes", from: "owner", control: steer.id },
+        move: { stage: "implementing", eventId: `changes:owner:${steer.id}` },
+      });
+
+      const unapplied = control("steer", { delivered: { turn: turnId, at: after(11_000) } });
+      const endedWithout = turn({ state: "cancelled", pr: "none", controls: [{ id: unapplied.id, receivedSeq: 30 }], lastSteerPromptSeq: null });
+      expect(nextJobStep(progress({ attempt: { turns: [endedWithout] }, intents: { controls: [unapplied] } }), fresh, now), "delivered, but the turn ended without applying it: never dropped").toMatchObject({
+        kind: "request_turn",
+        cause: { kind: "steer", control: unapplied.id },
+      });
+      const applied = turn({ state: "running", pr: "none", controls: [{ id: unapplied.id, receivedSeq: 30 }], lastSteerPromptSeq: 31 });
+      expect(nextJobStep(progress({ attempt: { turns: [applied] }, intents: { controls: [unapplied] } }), fresh, now), "a steer prompt after control.received applies it").toEqual({
+        kind: "wait",
+        until: after(JOB_LIMITS.silentTurnMs),
+        on: "turn",
+      });
+      const ownTurn = turn({ id: TurnId.parse("turn_2"), n: 2, state: "running", pr: "none", cause: { kind: "steer", control: unapplied.id }, dispatch: { generation: 1, runId: "trn-2" } });
+      expect(nextJobStep(progress({ attempt: { turns: [endedWithout, ownTurn] }, intents: { controls: [unapplied] } }), fresh, now), "a steer that has its own turn is applied").toMatchObject({ kind: "wait", on: "turn" });
+
+      for (const stage of ["waiting", "merged", "failed"] as const) {
+        const settled = { stage, stageCause: stage === "failed" ? "stop" : "report", stageAt: now } as const;
+        expect(nextJobStep(progress({ job: settled, attempt: { released: true, turns: [interrupted] }, intents: { controls: [steer] } }), fresh, now), `${stage}: nothing to steer`).toEqual(
+          record({ kind: "control_settled", control: steer.id, result: "no_turn" }),
+        );
+      }
+      expect(steering({ job: { stage: "queued", stageCause: null }, attempt: { turns: [] } }), "no turn yet: the steer waits for the start turn").toMatchObject({ kind: "request_turn", cause: { kind: "start" } });
+      expect(steering({ attempt: { turns: [interrupted] }, capacity: { ahead: 3, max: 3 } }), "a steer turn at capacity polls for a slot").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.slotPollMs), on: "slot" });
+
+      expect(nextJobStep(progress({ attempt: { turns: [running] }, intents: { controls: [interrupt] } }), fresh, now), "an interrupt sends a running turn a cancel").toEqual({ kind: "deliver_control", control: interrupt, turn: turnId, sandboxId });
+      expect(nextJobStep(progress({ attempt: { turns: [interrupted] }, intents: { controls: [interrupt] } }), fresh, now), "an interrupt with no turn running settles no_turn").toEqual(
+        record({ kind: "control_settled", control: interrupt.id, result: "no_turn" }),
+      );
+      const deliveredSteer = control("steer", { delivered: { turn: turnId, at: now } });
+      expect(nextJobStep(progress({ attempt: { turns: [running] }, intents: { controls: [deliveredSteer, interrupt] } }), fresh, now), "a delivered steer does not hold back a later interrupt").toEqual({
+        kind: "deliver_control",
+        control: interrupt,
+        turn: turnId,
+        sandboxId,
+      });
+    });
+
+    describe("the stop ladder", () => {
+      const ladder = (over: Over, reads: RunMemory = fresh, at: Date = now) => nextJobStep(progress({ ...over, intents: { stop: stopOf(over), ...over.intents } }), reads, at);
+      const stopOf = (over: Over) => over.intents?.stop ?? stop;
+      const cancelled: RunMemory = { ...fresh, cancelledRuns: new Set(["trn-1"]) };
+
+      test("every row of the stop ladder", () => {
+        expect(ladder({ attempt: { turns: [running] } }), "a running turn: its run is cancelled first, so runTurn cannot end the turn").toEqual({ kind: "cancel_run", turn: turnId, runId: "trn-1" });
+        expect(ladder({ attempt: { turns: [running] } }, cancelled), "then the stop file goes up").toEqual({ kind: "deliver_control", control: stop, turn: turnId, sandboxId });
+        const delivered = control("stop", { delivered: { turn: turnId, at: now } });
+        expect(ladder({ attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled), "then this run follows the driver to the turn's end").toEqual({ kind: "follow_turn", turn: turnId });
+        expect(ladder({ attempt: { turns: [running] }, intents: { stop: delivered } }, { ...cancelled, followedTurns: new Set([turnId]) }), "a follow that did not end it falls to turn health").toMatchObject({
+          kind: "wait",
+          on: "turn",
+        });
+        expect(ladder({ attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled, new Date(now.getTime() + JOB_LIMITS.stoppedTurnAbandonMs)), "5 min after delivery the sandbox goes and the turn ends").toEqual({
+          kind: "abandon_turn",
+          turn: turnId,
+          sandboxId,
+          outcome: "cancelled",
+        });
+
+        expect(ladder({ attempt: { turns: [pendingTurn] } }), "a dispatched pending turn: its run is cancelled first").toEqual({ kind: "cancel_run", turn: turnId, runId: "trn-1" });
+        expect(ladder({ attempt: { turns: [pendingTurn] } }, cancelled), "then the pending turn ends cancelled").toEqual({ kind: "end_pending_turn", turn: turnId, outcome: "cancelled" });
+        expect(ladder({ attempt: { turns: [{ ...pendingTurn, dispatch: null }] } }), "an undispatched turn has no run to cancel").toEqual({ kind: "end_pending_turn", turn: turnId, outcome: "cancelled" });
+
+        expect(ladder({ job: { stage: "implementing" }, attempt: { turns: [turn({ state: "done", pr: "none" })] } }), "no live turn, stage not terminal: the job fails with stop").toEqual(record({ kind: "job_settled", cause: "stop" }));
+        expect(ladder({ job: { stage: "queued", stageCause: null }, attempt: { sandbox: { state: "none", name: "fx-a" }, turns: [] } }), "a queued job with no turn fails with stop and starts nothing").toEqual(
+          record({ kind: "job_settled", cause: "stop" }),
+        );
+        const stopped = { stage: "failed", stageCause: "stop", stageAt: now } as const;
+        expect(ladder({ job: stopped, intents: { controls: [steer] }, attempt: { turns: [interrupted] } }), "a queued steer settles superseded_by_stop").toEqual(record({ kind: "control_settled", control: steer.id, result: "superseded_by_stop" }));
+        expect(ladder({ job: stopped, attempt: { turns: [interrupted] } }), "a stopped job's sandbox is released at once").toEqual({ kind: "release", sandboxId });
+        expect(ladder({ job: { ...stopped, stageCause: "turn_failed" }, attempt: { turns: [turn({ state: "failed" })] } }), "a stop keeps no sandbox, even after a failed turn").toEqual({ kind: "release", sandboxId });
+        expect(ladder({ job: stopped, attempt: { released: true, turns: [interrupted] } })).toEqual({ kind: "wait", until: null, on: "settled" });
+        expect(ladder({ attempt: { turns: [running] }, intents: { controls: [steer] } }, cancelled), "the stop goes ahead of a queued steer").toEqual({ kind: "deliver_control", control: stop, turn: turnId, sandboxId });
+      });
+
+      test("the PR-closed ladder ends a live turn interrupted and settles closed", () => {
+        const closed = control("stop", { id: controlIdOf("interrupt", requestedAt, "control-stop:dashboard:j1") as ControlId, reason: "pr_closed" });
+        const onPr = { job: { stage: "pr", stageCause: "pr_result" } } as const;
+        expect(ladder({ ...onPr, attempt: { turns: [running] }, intents: { stop: closed } }, cancelled)).toEqual({ kind: "deliver_control", control: closed, turn: turnId, sandboxId });
+        expect(ladder({ ...onPr, attempt: { turns: [pendingTurn] }, intents: { stop: closed } }, cancelled)).toEqual({ kind: "end_pending_turn", turn: turnId, outcome: "interrupted" });
+        const delivered = { ...closed, delivered: { turn: turnId, at: now } };
+        expect(ladder({ ...onPr, attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled, new Date(now.getTime() + JOB_LIMITS.stoppedTurnAbandonMs))).toMatchObject({ kind: "abandon_turn", outcome: "interrupted" });
+        expect(ladder({ ...onPr, attempt: { turns: [interrupted] }, intents: { stop: delivered } }), "the interrupted turn moved nothing, so the one move is closed").toEqual(record({ kind: "job_settled", cause: "closed" }));
+      });
+    });
   });
 });

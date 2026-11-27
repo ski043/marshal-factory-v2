@@ -1,6 +1,6 @@
 export * from "./base-snapshots";
 export { dispatchFirstPr, dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";
-export { type Intent, type IntentRefusal, type IntentResult, type IntentState, recordIntent, submitIntent } from "./intents";
+export { controlIntent, type ControlIntent, type Intent, type IntentRefusal, type IntentResult, type IntentState, recordIntent, submitIntent } from "./intents";
 export { type JobFact, loadJobProgress, recordJobFact } from "./job-progress";
 export { dueWakes, kickJob, scheduleWake, wakeJob } from "./wakes";
 export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
@@ -14,7 +14,7 @@ export { type LogEvent, readJob, readStream, streamHead } from "./read";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
 export { type AttemptAt, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";
-export { endLostTurn, endTurnUnlessDecided, loadTurnProgress, recordTurnFact, type TurnFact, turnHome, UnknownTurn } from "./turns";
+export { endLostTurn, endPendingTurn, endTurnUnlessDecided, loadTurnProgress, recordTurnFact, type TurnFact, turnHome, UnknownTurn } from "./turns";
 export * as schema from "./schema";
 export * from "./streams";
 export { append, type Appended, type AppendOptions, insertEvents, MAX_PAYLOAD_BYTES, type NewEvent, VersionConflict } from "./store";

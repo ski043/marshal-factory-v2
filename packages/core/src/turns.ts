@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { controlKindOf } from "./controls";
+import { ControlId, controlKindOf } from "./controls";
 import { type AttemptNumber, type JobId, type RepoFullName, type SandboxId, TurnId } from "./ids";
 import { QuestionId } from "./questions";
 import type { FactoryCause, Stage } from "./stages";
@@ -12,6 +12,8 @@ export const TurnCause = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("start") }),
   z.strictObject({ kind: z.literal("follow_up"), after: TurnId }),
   z.strictObject({ kind: z.literal("answer"), question: QuestionId }),
+  z.strictObject({ kind: z.literal("steer"), control: ControlId }),
+  z.strictObject({ kind: z.literal("changes"), from: z.literal("owner"), control: ControlId }),
 ]);
 export type TurnCause = z.infer<typeof TurnCause>;
 
@@ -23,6 +25,10 @@ export function causeKey(cause: TurnCause): string {
       return `follow_up:${cause.after}`;
     case "answer":
       return `answer:${cause.question}`;
+    case "steer":
+      return `steer:${cause.control}`;
+    case "changes":
+      return `changes:owner:${cause.control}`;
   }
 }
 

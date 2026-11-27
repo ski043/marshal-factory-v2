@@ -120,6 +120,13 @@
       "when": 1795726144650,
       "tag": "0016_jobs_question",
       "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "7",
+      "when": 1795741007391,
+      "tag": "0017_jobs_controls",
+      "breakpoints": true
     }
   ]
 }

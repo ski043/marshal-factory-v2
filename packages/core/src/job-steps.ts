@@ -1,3 +1,4 @@
+import type { ControlId, ControlKind } from "./controls";
 import type { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
 import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
@@ -5,7 +6,14 @@ import { composeTurnPrompt } from "./prompts";
 import type { Answer, Question, QuestionId } from "./questions";
 import type { SandboxSlot, TurnCause, TurnKind, TurnState } from "./turns";
 
-export const JOB_LIMITS = { keptSandboxMs: 3 * 24 * 3_600_000, slotPollMs: 30_000, silentTurnMs: 2 * 60_000, turnGenerations: 5 } as const;
+export const JOB_LIMITS = {
+  keptSandboxMs: 3 * 24 * 3_600_000,
+  slotPollMs: 30_000,
+  silentTurnMs: 2 * 60_000,
+  turnGenerations: 5,
+  pendingTurnPollMs: 2_000,
+  stoppedTurnAbandonMs: 5 * 60_000,
+} as const;
 
 export interface TurnView {
   id: TurnId;
@@ -16,6 +24,23 @@ export interface TurnView {
   lastFactAt: Date;
   pr: "none" | "dispatched" | "opened" | "failed";
   prDispatchSeq: number | null;
+  cause: TurnCause;
+  /** The turn stream's control.received rows. */
+  controls: readonly { id: string; receivedSeq: number }[];
+  lastSteerPromptSeq: number | null;
+}
+
+export type ControlReason = "owner" | "pr_closed";
+
+/** One control.requested, with its latest control.delivered and its control.settled, if any. */
+export interface ControlState {
+  id: ControlId;
+  kind: ControlKind;
+  text: string | null;
+  reason: ControlReason;
+  requestedAt: Date;
+  delivered: { turn: TurnId; at: Date } | null;
+  settled: "no_turn" | "superseded_by_stop" | null;
 }
 
 export interface PrRetry {
@@ -30,7 +55,13 @@ export interface JobProgress {
   attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; turns: readonly TurnView[] };
   live: TurnView | null;
   question: Question | null;
-  intents: { prRetries: readonly PrRetry[]; answers: ReadonlyMap<QuestionId, Answer> };
+  intents: {
+    prRetries: readonly PrRetry[];
+    answers: ReadonlyMap<QuestionId, Answer>;
+    /** Steers and interrupts in job stream order, never in control id order: ops ids do not sort by time. */
+    controls: readonly ControlState[];
+    stop: ControlState | null;
+  };
   capacity: { ahead: number; max: number };
 }
 
@@ -38,9 +69,13 @@ export interface RunMemory {
   triedRetries: ReadonlySet<string>;
   checkedPrDispatch: ReadonlySet<TurnId>;
   runs: ReadonlyMap<string, RunStatus>;
+  /** Runs this advanceJob run asked Render to cancel, so a refused cancel is not asked again. */
+  cancelledRuns: ReadonlySet<string>;
+  /** Stopped turns this run followed to their end, so a follow that could not end one falls to turn health. */
+  followedTurns: ReadonlySet<TurnId>;
 }
 
-export const freshRunMemory = (): RunMemory => ({ triedRetries: new Set(), checkedPrDispatch: new Set(), runs: new Map() });
+export const freshRunMemory = (): RunMemory => ({ triedRetries: new Set(), checkedPrDispatch: new Set(), runs: new Map(), cancelledRuns: new Set(), followedTurns: new Set() });
 
 export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled";
 
@@ -58,7 +93,17 @@ export type JobStep =
   | { kind: "dispatch_pr"; turn: TurnId }
   | { kind: "revive_pr"; turn: TurnId; requestId: string }
   | { kind: "release"; sandboxId: SandboxId }
+  | { kind: "cancel_run"; turn: TurnId; runId: string }
+  | { kind: "deliver_control"; control: ControlState; turn: TurnId; sandboxId: SandboxId }
+  | { kind: "follow_turn"; turn: TurnId }
+  | { kind: "end_pending_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
+  | { kind: "abandon_turn"; turn: TurnId; sandboxId: SandboxId | null; outcome: "cancelled" | "interrupted" }
+  | { kind: "record"; fact: ControlFact }
   | { kind: "wait"; until: Date | null; on: WaitReason };
+
+export type ControlFact =
+  | { kind: "control_settled"; control: ControlId; result: "no_turn" | "superseded_by_stop" }
+  | { kind: "job_settled"; cause: "stop" | "closed" };
 
 type Wait = Extract<JobStep, { kind: "wait" }>;
 
@@ -72,7 +117,7 @@ export function decideRelease(p: JobProgress, now: Date): JobStep | null {
   if (hasStartedTurn(p) || released || sandbox.state !== "attached") return null;
   if (p.job.stage === "merged") return { kind: "release", sandboxId: sandbox.sandboxId };
   if (p.job.stage !== "failed") return null;
-  if (p.job.stageCause !== "turn_failed") return { kind: "release", sandboxId: sandbox.sandboxId };
+  if (p.job.stageCause !== "turn_failed" || p.intents.stop) return { kind: "release", sandboxId: sandbox.sandboxId };
   const until = new Date(p.job.stageAt.getTime() + JOB_LIMITS.keptSandboxMs);
   return now < until ? wait(until, "kept_sandbox") : { kind: "release", sandboxId: sandbox.sandboxId };
 }
@@ -130,9 +175,88 @@ export function decideQuestion(p: JobProgress, now: Date): JobStep | null {
   };
 }
 
+/** A steer is applied once its turn sent a steer prompt after receiving it, or once a turn of its own was requested. */
+export function steerApplied(control: Pick<ControlState, "id">, turns: readonly TurnView[]): boolean {
+  return turns.some((t) => {
+    if ((t.cause.kind === "steer" || t.cause.kind === "changes") && t.cause.control === control.id) return true;
+    const received = t.controls.find((c) => c.id === control.id);
+    return received !== undefined && t.lastSteerPromptSeq !== null && t.lastSteerPromptSeq > received.receivedSeq;
+  });
+}
+
+const isLive = (t: TurnView) => t.state === "pending" || t.state === "running";
+
+/**
+ * The stop ladder (contract §3.4). Every row ends the live turn first, so the stage move is the turn's own
+ * (stop:<job>#<attempt>) or, for a PR closed on GitHub, the one job_settled move with cause closed.
+ * A running turn's run is cancelled before the stop file goes up, so runTurn cannot end the turn first, and
+ * this run follows the driver's stopped line to the turn's end itself.
+ */
+export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const stop = p.intents.stop;
+  if (!stop) return null;
+  const outcome = stop.reason === "owner" ? "cancelled" : "interrupted";
+  const live = p.live;
+  if (live) {
+    if (reads.followedTurns.has(live.id)) return null;
+    if (live.dispatch && !reads.cancelledRuns.has(live.dispatch.runId)) return { kind: "cancel_run", turn: live.id, runId: live.dispatch.runId };
+    if (live.state === "pending") return { kind: "end_pending_turn", turn: live.id, outcome };
+    const sandboxId = p.attempt.sandbox.state === "attached" ? p.attempt.sandbox.sandboxId : null;
+    const delivered = stop.delivered?.turn === live.id ? stop.delivered : null;
+    if (!delivered) return sandboxId ? { kind: "deliver_control", control: stop, turn: live.id, sandboxId } : { kind: "abandon_turn", turn: live.id, sandboxId, outcome };
+    if (now.getTime() - delivered.at.getTime() >= JOB_LIMITS.stoppedTurnAbandonMs) return { kind: "abandon_turn", turn: live.id, sandboxId, outcome };
+    return { kind: "follow_turn", turn: live.id };
+  }
+  if (!isTerminal(p)) return { kind: "record", fact: { kind: "job_settled", cause: stop.reason === "owner" ? "stop" : "closed" } };
+  const queued = p.intents.controls.find((c) => !c.settled && !(c.kind === "steer" && steerApplied(c, p.attempt.turns)) && !(c.kind === "interrupt" && c.delivered));
+  return queued ? { kind: "record", fact: { kind: "control_settled", control: queued.id, result: "superseded_by_stop" } } : null;
+}
+
+const STEER_STAGES: ReadonlySet<Stage> = new Set(["queued", "triage", "investigating", "implementing", "verifying", "pr"]);
+
+/** Steers and interrupts, oldest first (contract §3.1). A steer is never dropped: one its turn did not apply becomes a turn of its own. */
+export function decideControl(p: JobProgress, now: Date): JobStep | null {
+  if (p.intents.stop) return null;
+  const sandboxId = p.attempt.sandbox.state === "attached" ? p.attempt.sandbox.sandboxId : null;
+  const live = p.live;
+  const pollPending = () => wait(new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs), "turn");
+  for (const control of p.intents.controls) {
+    if (control.settled) continue;
+    if (control.kind === "interrupt") {
+      if (control.delivered) continue;
+      if (live?.state === "running" && sandboxId) return { kind: "deliver_control", control, turn: live.id, sandboxId };
+      if (live) return pollPending();
+      return { kind: "record", fact: { kind: "control_settled", control: control.id, result: "no_turn" } };
+    }
+    if (control.kind !== "steer" || steerApplied(control, p.attempt.turns)) continue;
+    if (control.delivered && p.attempt.turns.some((t) => t.id === control.delivered?.turn && isLive(t))) continue;
+    if (live) return live.state === "running" && sandboxId ? { kind: "deliver_control", control, turn: live.id, sandboxId } : pollPending();
+    const latest = p.attempt.turns.at(-1);
+    if (!latest || (latest.state === "done" && (latest.pr === "none" || latest.pr === "dispatched") && p.job.stage !== "waiting")) return null;
+    if (!STEER_STAGES.has(p.job.stage)) return { kind: "record", fact: { kind: "control_settled", control: control.id, result: "no_turn" } };
+    if (p.capacity.ahead >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
+    const prompt = composeTurnPrompt({ kind: "steer", message: control.text ?? "", job: { task: p.job.task, branch: p.job.branch } });
+    return p.job.stage === "pr"
+      ? { kind: "request_turn", kindOf: "changes", cause: { kind: "changes", from: "owner", control: control.id }, prompt, move: { stage: "implementing", eventId: factoryEventId("changes", "owner", control.id) } }
+      : { kind: "request_turn", kindOf: "steer", cause: { kind: "steer", control: control.id }, prompt, move: null };
+  }
+  return null;
+}
+
 export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobStep {
   const waits: Wait[] = [];
-  for (const step of [decideRelease(p, now), decideTurnHealth(p, reads, now), decidePrDispatch(p, reads), decidePrRetry(p, reads), decideQuestion(p, now), decideStart(p, now)]) {
+  const deciders = [
+    () => decideStop(p, reads, now),
+    () => decideRelease(p, now),
+    () => decideControl(p, now),
+    () => decideTurnHealth(p, reads, now),
+    () => decidePrDispatch(p, reads),
+    () => decidePrRetry(p, reads),
+    () => decideQuestion(p, now),
+    () => decideStart(p, now),
+  ];
+  for (const decide of deciders) {
+    const step = decide();
     if (!step) continue;
     if (step.kind !== "wait") return step;
     waits.push(step);

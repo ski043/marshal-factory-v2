@@ -38,7 +38,7 @@ export type PromptInput = { kind: "steer"; message: string; job: TurnOrigin } | 
 export function composeTurnPrompt(input: PromptInput): string {
   switch (input.kind) {
     case "steer":
-      return `${input.message}\n\n${originBlock(input.job)}`;
+      return `${steerPrompt([input.message])}\n\n${originBlock(input.job)}`;
     case "answer":
       return `${answerBlock(input.question, input.answer)}\n\n${originBlock(input.job)}\n${ANSWER_CLOSING}`;
   }

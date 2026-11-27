@@ -3,6 +3,7 @@ import { agentQuestionId, canTurnTransition, factoryQuestionId, JobId, OUTCOMES,
 import {
   agentUsage,
   attemptStarted,
+  controlRequested,
   jobClaimed,
   jobStageChanged,
   prFailed,
@@ -72,6 +73,11 @@ const jobsProjection: Projection = {
       case prOpened.type: {
         const { number, url, head_sha } = prOpened.payload.parse(event.payload);
         await updated(tx.update(jobs).set({ prNumber: number, prUrl: url, prHead: head_sha }).where(eq(jobs.id, attemptKey(event).job)).returning({ id: jobs.id }));
+        return;
+      }
+      case controlRequested.type: {
+        if (controlRequested.payload.parse(event.payload).kind !== "stop") return;
+        await updated(tx.update(jobs).set({ stopRequestedAt: event.createdAt }).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
         return;
       }
       case prFailed.type: {

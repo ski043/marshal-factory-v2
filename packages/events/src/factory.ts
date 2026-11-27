@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { ANSWER_TEXT_MAX, AttemptNumber, JobId, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { ANSWER_TEXT_MAX, AttemptNumber, CONTROL_KINDS, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -170,3 +170,28 @@ export const answerRecorded = defineEvent(
 export const prRetryRequested = defineEvent("job", "pr_retry.requested", 1, z.strictObject({ turn_id: TurnId, by: name, request_id: id }));
 
 export const sandboxReleased = defineEvent("job", "sandbox.released", 1, z.strictObject({ attempt: AttemptNumber, sandbox_id: SandboxId }));
+
+/**
+ * An owner's steer, interrupt or stop, or the reactor's own stop for a PR closed on GitHub. Keys: steer and interrupt
+ * `control:<job>:<request_id>`, stop `control-stop:<job>` (one stop per job, ever). A PR-closed stop carries an interrupt
+ * id, because the driver takes a cancel only from an interrupt id and that turn must end interrupted, not cancelled.
+ */
+export const controlRequested = defineEvent(
+  "job",
+  "control.requested",
+  1,
+  z.strictObject({
+    control_id: ControlId,
+    kind: z.enum(CONTROL_KINDS),
+    text: z.string().min(1).max(MESSAGE_TEXT_MAX).nullable(),
+    reason: z.enum(["owner", "pr_closed"]),
+    by: name,
+    request_id: z.uuid().nullable(),
+  }),
+);
+
+/** The control file is in the turn's control directory. Key `control-delivered:<job>:<control_id>:<turn>`. */
+export const controlDelivered = defineEvent("job", "control.delivered", 1, z.strictObject({ control_id: ControlId, turn_id: TurnId }));
+
+/** A control that has nothing left to act on. Key `control-settled:<job>:<control_id>`. */
+export const controlSettled = defineEvent("job", "control.settled", 1, z.strictObject({ control_id: ControlId, result: z.enum(["no_turn", "superseded_by_stop"]) }));

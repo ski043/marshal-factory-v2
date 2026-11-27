@@ -33,3 +33,13 @@ export function controlKindOf(stoppedBy: string): ControlKind | "deadline" {
   if (stoppedBy === DEADLINE_CONTROL_ID) return "deadline";
   return ControlId.safeParse(stoppedBy).success ? (stoppedBy.split("-")[1] as ControlKind) : "stop";
 }
+
+export const MESSAGE_TEXT_MAX = 4_000;
+
+/** What the job page's controls send, and what the smokeControl ops task sends through the same submitIntent call. */
+export const ControlRequest = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("message"), text: z.string().trim().min(1, "Write a message first.").max(MESSAGE_TEXT_MAX, `Keep the message under ${MESSAGE_TEXT_MAX} characters.`), requestId: z.uuid() }),
+  z.strictObject({ action: z.literal("interrupt"), requestId: z.uuid() }),
+  z.strictObject({ action: z.literal("stop"), requestId: z.uuid() }),
+]);
+export type ControlRequest = z.infer<typeof ControlRequest>;

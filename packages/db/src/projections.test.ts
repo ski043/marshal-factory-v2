@@ -61,6 +61,7 @@ describeDb("jobs projection", () => {
       prUrl: null,
       prHead: null,
       question: null,
+      stopRequestedAt: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);

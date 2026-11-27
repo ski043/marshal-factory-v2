@@ -19,6 +19,9 @@ import type { EventSpec } from "./define";
 import {
   answerRecorded,
   attemptStarted,
+  controlDelivered,
+  controlRequested,
+  controlSettled,
   deliveryRecorded,
   jobClaimed,
   jobStageChanged,
@@ -76,6 +79,9 @@ export const FACTORY_SPECS = [
   prRetryRequested,
   answerRecorded,
   sandboxReleased,
+  controlRequested,
+  controlDelivered,
+  controlSettled,
 ] as const;
 
 export const EVENT_SPECS = [...TURN_SPECS, ...FACTORY_SPECS] as const;

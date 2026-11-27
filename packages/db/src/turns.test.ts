@@ -20,6 +20,7 @@ import { jobStream, turnStream } from "./streams";
 import { appendTurnLines, turnHead } from "./turn-log";
 import { loadPrHandoff, recordPrResult } from "./pr";
 import { requestTurn } from "./requests";
+import { loadJobProgress, recordJobFact } from "./job-progress";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
 const repo = RepoFullName.parse("acme/web");
@@ -153,13 +154,19 @@ describeDb("turn storage on Postgres", () => {
       expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage).toBe("failed");
     });
 
-    test("a cancelled end moves the job to failed with cause stop, so a stopped job never shows a working stage", async () => {
+    test("a cancelled turn moves with stop:<job>#<attempt>, and job_settled then skips as already applied, with no job.stage_refused", async () => {
       const c = await claim();
       for (const fact of [...facts.slice(0, 4), { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null } as const]) {
         expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact), fact.kind).toBe("recorded");
       }
-      expect((await readStream(pg.db, jobStream(c.job))).map((e) => (e.payload as { move_id?: string }).move_id)).toEqual([undefined, factoryEventId("stop", c.turn)]);
-      expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]?.stage).toBe("failed");
+      const stopMove = `stop:${c.job}#${c.attempt}`;
+      expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]).toMatchObject({ stage: "failed", stageEventId: stopMove });
+      const p = await loadJobProgress(pg.db, c.job, NO_LIMIT);
+      expect(await recordJobFact(pg.db, p, { kind: "job_settled", cause: "stop" }), "the reactor's own stop move is the turn's move").toBe("already");
+      expect((await readStream(pg.db, jobStream(c.job))).map((e) => [e.type, (e.payload as { move_id?: string }).move_id])).toEqual([
+        ["job.claimed", undefined],
+        ["job.stage_changed", stopMove],
+      ]);
     });
 
     test("a stale attempt version is a conflict and writes nothing", async () => {
@@ -232,6 +239,7 @@ describeDb("turn storage on Postgres", () => {
           return { runId };
         },
         status: async (runId) => statuses.get(runId) ?? "unknown",
+        cancel: async () => "canceled" as const,
       };
     }
 
@@ -351,7 +359,7 @@ describeDb("turn storage on Postgres", () => {
       expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: `trn-pr-${generation}`, generation })).toBe("recorded");
     const starter = (status: (runId: string) => Promise<RunStatus>): TaskStarter & { keys: string[] } => {
       const keys: string[] = [];
-      return { keys, start: async (_task, _args, key) => (keys.push(key), { runId: `trn-${key}` }), status };
+      return { keys, start: async (_task, _args, key) => (keys.push(key), { runId: `trn-${key}` }), status, cancel: async () => "canceled" as const };
     };
 
     test("revivePr refuses when the run it waited on recorded a reason a retry cannot fix, and starts no generation 3", async () => {

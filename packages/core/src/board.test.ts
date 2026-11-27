@@ -16,6 +16,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   turn: null,
   prFailure: null,
   question: null,
+  stopRequested: false,
   ...over,
 });
 

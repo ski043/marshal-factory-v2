@@ -8,6 +8,8 @@ export interface TaskStarter {
   /** A repeated key within 24 h returns the first run, on the same workflow version. */
   start(task: TaskName, args: unknown[], idempotencyKey: string): Promise<{ runId: string }>;
   status(runId: string): Promise<RunStatus>;
+  /** DELETE /v1/task-runs/{id}; a cancelled run is not retried. "over": the run had already ended, so nothing was cancelled. */
+  cancel(runId: string): Promise<"canceled" | "over" | "not_found">;
 }
 
 export type Revive = { kind: "done" } | { kind: "alive" } | { kind: "dispatch"; generation: number };
