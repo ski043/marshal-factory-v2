@@ -3,7 +3,7 @@ import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnTo
 import { migrate } from "@factory/db/migrate";
 import { driverHost } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, RATE_LIMIT_RETRY, type Secret } from "@factory/github";
+import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
@@ -67,10 +67,12 @@ export function cloneSource(db: Db, env: Env): WorkspaceSource {
   };
 }
 
-export async function readerOf(db: Db, env: Env) {
+/** The reactor passes REACTOR_READ_RETRY: it waits out no rate limit in the run, since its outage path retries in a minute. */
+export const REACTOR_READ_RETRY: RetryPolicy = { ...RATE_LIMIT_RETRY, attempts: 1 };
+
+export async function readerOf(db: Db, env: Env, retry: RetryPolicy = RATE_LIMIT_RETRY) {
   const credentials = await gitHubAppCredentials(db, sealingKeysFrom(env));
-  // No in-run waits on a rate limit: the reactor's outage path retries the read in a minute.
-  return credentials ? prReader(credentials, fetch, { ...RATE_LIMIT_RETRY, attempts: 1 }) : null;
+  return credentials ? prReader(credentials, fetch, retry) : null;
 }
 
 export interface RunOptions {
@@ -158,7 +160,7 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
         const deps = await turnDepsOf(database.db, sandboxes, tasks, { crash: noCrash }, env);
         await runTurn(deps, turn, { runId: `advanceJob:${turn}`, last: false });
       },
-      prReader: () => readerOf(database.db, env),
+      prReader: () => readerOf(database.db, env, REACTOR_READ_RETRY),
       crash,
       clock: () => new Date(),
       sleep: (ms) => sleep(ms),
