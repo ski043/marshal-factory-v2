@@ -101,10 +101,7 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       return reads;
     }
     case "abandon_turn": {
-      if (step.sandboxId) {
-        await deps.sandboxes.terminate(step.sandboxId).catch((error: unknown) => (classify(error).kind === "gone" ? undefined : Promise.reject(error)));
-        await recordJobFact(deps.db, p, { kind: "sandbox_released", sandboxId: step.sandboxId });
-      }
+      // The turn ends before the sandbox goes, so a follow still running sees an ended turn, not sandbox_gone. decideRelease releases it next.
       await endLostTurn(deps.db, step.turn, { settleMs: deps.llmSettleMs, otherwise: step.outcome });
       deps.log("reactor gave up on a stopped turn's driver and ended the turn", { job: p.job.id, turn: step.turn, outcome: step.outcome });
       await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, step.turn);

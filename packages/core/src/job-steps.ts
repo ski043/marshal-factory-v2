@@ -97,7 +97,7 @@ export type JobStep =
   | { kind: "deliver_control"; control: ControlState; turn: TurnId; sandboxId: SandboxId }
   | { kind: "follow_turn"; turn: TurnId; until: Date }
   | { kind: "end_pending_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
-  | { kind: "abandon_turn"; turn: TurnId; sandboxId: SandboxId | null; outcome: "cancelled" | "interrupted" }
+  | { kind: "abandon_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
   | { kind: "record"; fact: ControlFact }
   | { kind: "wait"; until: Date | null; on: WaitReason };
 
@@ -200,11 +200,11 @@ export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep
   if (live) {
     const abandonAt = stop.delivered?.turn === live.id ? stop.delivered.at.getTime() + JOB_LIMITS.stoppedTurnAbandonMs : null;
     const sandboxId = p.attempt.sandbox.state === "attached" ? p.attempt.sandbox.sandboxId : null;
-    if (abandonAt !== null && now.getTime() >= abandonAt) return { kind: "abandon_turn", turn: live.id, sandboxId, outcome };
+    if (abandonAt !== null && now.getTime() >= abandonAt) return { kind: "abandon_turn", turn: live.id, outcome };
     if (reads.followedTurns.has(live.id)) return abandonAt === null ? null : wait(new Date(abandonAt), "turn");
     if (live.dispatch && !reads.cancelledRuns.has(live.dispatch.runId)) return { kind: "cancel_run", turn: live.id, runId: live.dispatch.runId };
     if (live.state === "pending") return { kind: "end_pending_turn", turn: live.id, outcome };
-    if (abandonAt === null) return sandboxId ? { kind: "deliver_control", control: stop, turn: live.id, sandboxId } : { kind: "abandon_turn", turn: live.id, sandboxId, outcome };
+    if (abandonAt === null) return sandboxId ? { kind: "deliver_control", control: stop, turn: live.id, sandboxId } : { kind: "abandon_turn", turn: live.id, outcome };
     return { kind: "follow_turn", turn: live.id, until: new Date(abandonAt) };
   }
   if (!isTerminal(p)) {

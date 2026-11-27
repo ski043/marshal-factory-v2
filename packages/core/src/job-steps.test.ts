@@ -306,7 +306,6 @@ describe("nextJobStep", () => {
         expect(ladder({ attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled, new Date(now.getTime() + JOB_LIMITS.stoppedTurnAbandonMs)), "5 min after delivery the sandbox goes and the turn ends").toEqual({
           kind: "abandon_turn",
           turn: turnId,
-          sandboxId,
           outcome: "cancelled",
         });
 
