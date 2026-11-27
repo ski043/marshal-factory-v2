@@ -43,7 +43,6 @@ export class GitHttpRepo {
     });
   }
 
-  /** A commit on main, as a collaborator pushing to the origin would make it. */
   commit(files: Record<string, string>, message = "a commit on main"): string {
     const work = `${this.dir}/work`;
     for (const [path, content] of Object.entries(files)) {

@@ -130,9 +130,8 @@ export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxI
 export type Refreshed = { kind: "refreshed"; baseSha: string } | { kind: "blocked"; outcome: GitHubBlock };
 
 /**
- * Fetches main into the checkout's origin/main for a conflict turn (contract §5.3), on prepare_workspace's token path.
- * The checkout's config is the agent's, and an insteadOf or a proxy there would carry the token elsewhere, so the fetch
- * runs in a fresh git dir with no global or system config, from the minted URL, into the checkout's object store.
+ * Git honors the checkout's config, which the agent controls: an insteadOf or a proxy there would carry the token
+ * elsewhere. So the fetch runs in a fresh git dir with no global or system config, into the checkout's object store.
  */
 export async function refreshBase(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId): Promise<Refreshed> {
   const { source } = deps;

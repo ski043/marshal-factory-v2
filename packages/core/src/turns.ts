@@ -139,7 +139,6 @@ export interface TurnProgress {
     prRequestSeq: number | null;
     prSettled: boolean;
     lastReport: Stage | null;
-    /** The main a conflict turn fetched before it started (contract §5.3). */
     baseRefresh: { sha: string } | null;
   };
 }

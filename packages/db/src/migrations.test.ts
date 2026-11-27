@@ -129,7 +129,8 @@ describeDb("migrations one deploy at a time", () => {
       await waitingJob("agent", `report:${turn("agent")}:2`, (job) =>
         event(`turn:${turn("agent")}`, 2, job, "stage.reported", { stage: "waiting", summary: "two fit", question: { text: "Which name?", options: ["a", "b"] } }),
       );
-      const reasons = StoredPrFailure.options;
+      const laterThan0016 = new Set<string>(["base_not_merged", "unresolved_markers"]);
+      const reasons = StoredPrFailure.options.filter((reason) => !laterThan0016.has(reason));
       for (const reason of reasons) {
         await waitingJob(reason, `pr_result:waiting:${turn(reason)}`, (job) => event(`attempt:${job}#1`, 2, job, "pr.failed", { turn_id: turn(reason), reason, detail: `detail of ${reason}` }));
       }

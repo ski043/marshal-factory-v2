@@ -28,7 +28,7 @@ beforeEach(() => {
 });
 
 const heads = (owned: readonly string[] = [], bases: readonly string[] = [], baseOfOwned = baseSha): BranchHeads => ({
-  owned: new Map(owned.map((sha) => [sha, baseOfOwned])),
+  baseOfOwned: new Map(owned.map((sha) => [sha, baseOfOwned])),
   bases,
   record: async (sha) => {
     expect(github.refs.get(`${repo}#factory/FAC-5`), "recorded before the branch moves").not.toBe(sha);
@@ -191,7 +191,7 @@ describe("a moved base", () => {
     const { first, moved } = await openThenMoveMain();
     const merged = await prs.openOrUpdate(conflictTarget(moved), resolved(moved), heads([first], [baseSha, moved]));
     if (merged.kind !== "pr") throw new Error("expected a PR");
-    const owned: BranchHeads = { ...heads(), owned: new Map([[first, baseSha], [merged.headSha, moved]]), bases: [baseSha, moved] };
+    const owned: BranchHeads = { ...heads(), baseOfOwned: new Map([[first, baseSha], [merged.headSha, moved]]), bases: [baseSha, moved] };
 
     const third = await prs.openOrUpdate(conflictTarget(moved), changes([...resolved(moved).files, { path: "NOTES.md", mode: "100644", contentBase64: b64("third\n") }], { baseSha: moved }), owned);
 
@@ -326,7 +326,7 @@ test("a branch head in the shape GitHub gave the App's real commit 4b95343 is th
     branch: "factory/d-zjz6mfwm",
     title: 'Add hello.txt containing "hi"',
     changes: { baseSha: realBase, files: [{ path: "hello.txt", mode: "100644", contentBase64: b64("hi\n") }], truncated: false },
-    heads: { owned: new Map(), bases: [], record: async () => {} },
+    heads: { baseOfOwned: new Map(), bases: [], record: async () => {} },
     botLogin: async () => "marshal-factory-9f4514[bot]",
   });
 
@@ -407,7 +407,7 @@ test("the fake GitHub, like GitHub, rejects a branch write that changes a workfl
     branch: "factory/FAC-5",
     title: "CI",
     changes: changes([{ path: ".github/workflows/test.yml", mode: "100644", contentBase64: b64("on: push\n") }]),
-    heads: { owned: new Map(), bases: [], record: async () => {} },
+    heads: { baseOfOwned: new Map(), bases: [], record: async () => {} },
     botLogin: app.botLogin,
   });
 

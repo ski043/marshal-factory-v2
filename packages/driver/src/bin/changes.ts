@@ -96,7 +96,6 @@ export function collectChanges(workspace: string, user: AgentUser | null, baseSh
   }
 }
 
-/** Whether the checkout's HEAD has the base in its history: false when the agent never merged a base the factory fetched. */
 export function containsBase(workspace: string, user: AgentUser | null, baseSha: string): boolean {
   try {
     gitAsAgent(workspace, user)(["merge-base", "--is-ancestor", baseSha, "HEAD"]);

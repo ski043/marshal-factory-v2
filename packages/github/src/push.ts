@@ -47,9 +47,7 @@ function madeByApp(commit: Commit, botLogin: string): boolean {
 }
 
 export interface BranchHeads {
-  /** The heads this attempt recorded (its `pr.pushing` and `pr.opened` shas), each with the base its tree was built on. */
-  owned: ReadonlyMap<string, string>;
-  /** Every base the attempt recorded: the workspace's and each one a conflict turn fetched. */
+  baseOfOwned: ReadonlyMap<string, string>;
   bases: readonly string[];
   /** Records a new commit as the attempt's own before the branch moves to it. */
   record: (sha: string) => Promise<void>;
@@ -87,7 +85,7 @@ export function refusalOf(changes: ChangeSet, text: readonly string[], secrets: 
   return null;
 }
 
-/** The lines git writes around a conflict hunk. A lone ======= is left alone: Markdown and RST underline headings with it. */
+/** A lone ======= is left alone: Markdown and RST underline headings with it. */
 const CONFLICT_MARKER = /^(?:<{7}|>{7}) /m;
 
 function secretsIn(changes: ChangeSet, text: readonly string[], secrets: readonly Secret[]): string[] {
@@ -140,15 +138,16 @@ export async function pushChanges(fetchFn: Fetch, token: string, input: PushInpu
   const ref = `heads/${branch.split("/").map(encodeURIComponent).join("/")}`;
 
   const bases = new Set([input.baseSha, ...heads.bases]);
-  const known = new Set([...bases, ...heads.owned.keys()]);
+  const known = new Set([...bases, ...heads.baseOfOwned.keys()]);
   const current = await readRef(call, ref, branch);
   const head = current ? await call("GET", `/commits/${current}`, Commit) : null;
   const ours = current === null || known.has(current);
   const unknown = { kind: "refused", reason: "head_unknown", detail: `refs/heads/${branch} points at ${current}, which this factory did not record` } as const;
-  if (head && !ours && !(await appMadeForThisSet(head, changes, { known, owned: heads.owned, bases }, input.botLogin))) return unknown;
+  if (head && !ours && !(await appMadeForThisSet(head, changes, { known, baseOfOwned: heads.baseOfOwned, bases }, input.botLogin))) return unknown;
   // A head built on an older base gets a merge commit: a resolved tree on one parent would conflict again on GitHub.
-  const headBase = current === null ? undefined : heads.owned.get(current);
-  const parents = current === null ? [input.baseSha] : headBase !== undefined && headBase !== input.baseSha ? [current, input.baseSha] : [current];
+  const builtOn = current === null ? undefined : heads.baseOfOwned.get(current);
+  const mergesNewBase = builtOn !== undefined && builtOn !== input.baseSha;
+  const parents = current === null ? [input.baseSha] : mergesNewBase ? [current, input.baseSha] : [current];
 
   const base = await call("GET", `/commits/${input.baseSha}`, Commit);
   const tree = await buildTree(call, changes, base.tree.sha, head?.tree.sha ?? base.tree.sha);
@@ -167,20 +166,17 @@ export async function pushChanges(fetchFn: Fetch, token: string, input: PushInpu
   return { kind: "pushed", headSha: commit.sha, commit: "created" };
 }
 
-/**
- * A head this App made for exactly this change set whose recording was lost: one parent the attempt knows, or the merge
- * shape a conflict push makes, an owned head then a recorded base.
- */
 async function appMadeForThisSet(
   head: Commit,
   changes: ChangeSet,
-  recorded: { known: ReadonlySet<string>; owned: ReadonlyMap<string, string>; bases: ReadonlySet<string> },
+  recorded: { known: ReadonlySet<string>; baseOfOwned: ReadonlyMap<string, string>; bases: ReadonlySet<string> },
   botLogin: () => Promise<string>,
 ): Promise<boolean> {
   const [first, second, ...more] = head.parents.map((p) => p.sha);
   if (first === undefined || more.length > 0) return false;
-  const shaped = second === undefined ? recorded.known.has(first) : recorded.owned.has(first) && recorded.bases.has(second);
-  return shaped && trailerOf(head.message) === changeSetDigest(changes) && madeByApp(head, await botLogin());
+  const onKnownParent = second === undefined && recorded.known.has(first);
+  const mergeOfRecordedBase = second !== undefined && recorded.baseOfOwned.has(first) && recorded.bases.has(second);
+  return (onKnownParent || mergeOfRecordedBase) && trailerOf(head.message) === changeSetDigest(changes) && madeByApp(head, await botLogin());
 }
 
 async function readRef(call: Call, ref: string, branch: string) {

@@ -178,7 +178,6 @@ export class FakeGitHub {
     return sha;
   }
 
-  /** `realLocalSha` names the commit as a local git repo holds it, as seedRepo's does. */
   pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>, options: { message?: string; claimedAs?: Person; viaWebEditor?: boolean; realLocalSha?: string } = {}): string {
     const parent = this.refs.get(`${repo}#${branch}`) ?? this.refs.get(`${repo}#main`) ?? "";
     const tree = new Map(this.trees.get(this.commits.get(parent)?.tree ?? ""));

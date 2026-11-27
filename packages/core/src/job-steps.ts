@@ -446,7 +446,6 @@ function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now:
   });
 }
 
-/** Row 6 (contract §5.1): the turn fetches main itself in refresh_base, so it needs no evidence read. */
 function decideConflict(p: JobProgress, read: PrObservation, now: Date): JobStep | null {
   if (read.mergeable !== "conflicting") return null;
   const head = read.headSha;

@@ -24,10 +24,9 @@ export interface PrHandoff {
   sandboxId: SandboxId;
   mode: "scratch" | "clone";
   text: { title: string; body: string };
-  /** Every base the attempt recorded, oldest first: the workspace's, then each refresh's. `base.sha` is the last. */
   bases: string[];
-  /** Each head the attempt pushed, with the base its tree was built on. */
-  ownedHeads: Map<string, string>;
+  baseRefreshed: boolean;
+  baseOfOwnedHead: Map<string, string>;
   prNumber: number | null;
   settled: PrSettled | null;
   superseded: boolean;
@@ -93,7 +92,7 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
   let settled: PrSettled | null = null;
   let prNumber: number | null = null;
   const bases: string[] = [];
-  const ownedHeads = new Map<string, string>();
+  const baseOfOwnedHead = new Map<string, string>();
   const latestBase = () => {
     const base = bases.at(-1);
     if (!base) throw new Error(`turn ${input.turn}'s attempt recorded a PR head before its workspace`);
@@ -121,12 +120,12 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
       }
       case prPushing.type: {
         const { head_sha, base_sha } = prPushing.payload.parse(fact.payload);
-        ownedHeads.set(head_sha, base_sha ?? latestBase());
+        baseOfOwnedHead.set(head_sha, base_sha ?? latestBase());
         break;
       }
       case prOpened.type: {
         const opened = prOpened.payload.parse(fact.payload);
-        if (!ownedHeads.has(opened.head_sha)) ownedHeads.set(opened.head_sha, latestBase());
+        if (!baseOfOwnedHead.has(opened.head_sha)) baseOfOwnedHead.set(opened.head_sha, latestBase());
         prNumber = opened.number;
         if (opened.turn_id === input.turn) settled = { kind: "opened", number: opened.number, url: opened.url, headSha: opened.head_sha };
         break;
@@ -150,7 +149,8 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
       body: clip(request?.body.trim() || `Opened by Marshal Factory for ${job.key}, turn ${n}.`, PR_BODY_MAX),
     },
     bases,
-    ownedHeads,
+    baseRefreshed: bases.length > 1,
+    baseOfOwnedHead,
     prNumber,
     settled,
     superseded: isSuperseded(facts, input.turn),

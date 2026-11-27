@@ -85,7 +85,6 @@ export interface DriverHost {
   reap(turn: TurnId): Promise<ReapResult>;
   /** The whole log, through the file API: buffered exec keeps only 256 KiB. */
   readLog(turn: TurnId): Promise<string>;
-  /** `containsBase`: the checkout's HEAD has `baseSha` in its history. */
   changes(turn: TurnId, baseSha: string, limits?: ChangeLimits): Promise<{ set: ChangeSet; containsBase: boolean }>;
 }
 

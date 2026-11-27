@@ -87,7 +87,6 @@ export const workspacePrepared = defineEvent(
   z.strictObject({ path: z.string().min(1).max(300), base_sha: sha, mode: z.enum(["scratch", "clone"]) }),
 );
 
-/** A conflict turn fetched main into origin/main before it started (contract §5.3). Key `base-refreshed:<turn>`. */
 export const baseRefreshed = defineEvent("attempt", "base.refreshed", 1, z.strictObject({ turn_id: TurnId, base_sha: sha }));
 
 export const turnStarted = defineEvent(
@@ -175,7 +174,6 @@ export const prOpened = defineEvent(
   z.strictObject({ turn_id: TurnId, number: z.number().int().positive(), url: HttpsUrl, head_sha: sha }),
 );
 
-/** `base_sha`: the base the head's tree was built on. Rows before P2-15 lack it; their base is the latest recorded before them. */
 export const prPushing = defineEvent("attempt", "pr.pushing", 1, z.strictObject({ turn_id: TurnId, head_sha: sha, base_sha: sha.optional() }));
 
 export const prFailed = defineEvent("attempt", "pr.failed", 1, z.strictObject({ turn_id: TurnId, reason: StoredPrFailure, detail: z.string().max(TITLE_MAX) }));

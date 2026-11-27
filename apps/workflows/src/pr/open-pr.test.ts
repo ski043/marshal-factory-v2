@@ -250,7 +250,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
         init.method === "POST" && url.endsWith("/pulls") ? Response.json({ message: "Server Error" }, { status: 500 }) : github.fetch(url, init);
       await expect(openPr(prDeps(undefined, failPulls), input, attempt)).rejects.toThrow("500");
       const pushed = github.refs.get(`${REPO}#factory/${key}`) ?? "";
-      expect((await facts(claimed.job, "pr.pushing")).map((e) => e.payload)).toEqual([{ turn_id: claimed.turn, head_sha: pushed }]);
+      expect((await facts(claimed.job, "pr.pushing")).map((e) => e.payload)).toEqual([{ turn_id: claimed.turn, head_sha: pushed, base_sha: github.commits.get(pushed)?.parents[0] }]);
 
       const second = await nextTurn(2);
       const result = await openPr(prDeps(), second, attempt);
