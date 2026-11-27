@@ -125,7 +125,8 @@ export async function performEffect(deps: JobDeps, p: JobProgress, step: Extract
       const nextAt = effectBackoff(attempt, deps.clock());
       const failed = await failEffect(deps.db, p, effect, attempt, error instanceof Error ? error.message : String(error), nextAt);
       log("reactor effect failed", { failed, nextAt, githubGets: reader.reads().gets });
-      return { ...reads, githubGets: reader.reads().gets };
+      // The PUT may have landed: the read from before it no longer says whether the PR is open, so the next step reads again.
+      return { ...reads, githubGets: reader.reads().gets, pr: effect.op === "merge_pr" ? null : reads.pr };
     }
     result = refused;
   }
