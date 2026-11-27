@@ -326,8 +326,8 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
   const pr = p.pr;
   if (!pr || p.job.stage === "merged" || p.live || p.attempt.turns.at(-1)?.pr === "dispatched") return null;
   const watchEnd = p.job.stage === "failed" ? p.job.stageAt.getTime() + JOB_LIMITS.failedPrWatchMs : Infinity;
-  if (now.getTime() >= watchEnd) return null;
-  const poll = (ms: number) => wait(new Date(Math.min(watchEnd, now.getTime() + ms)), "pr");
+  // The wake at the window's end still reads once, so a merge in its last 10 minutes is seen.
+  const poll = (ms: number) => (now.getTime() >= watchEnd ? null : wait(new Date(Math.min(watchEnd, now.getTime() + ms)), "pr"));
   if (reads.prUnreadable) return poll(JOB_LIMITS.quietPrPollMs);
   const read = reads.pr;
   if (!read || read.number !== pr.number) {

@@ -430,6 +430,7 @@ describe("settling from the PR", () => {
     const lastDay = after(JOB_LIMITS.failedPrWatchMs - 60_000);
     expect(nextJobStep(stopped, read(open), lastDay), "the poll ends 30 days after the stop").toEqual({ kind: "wait", until: after(JOB_LIMITS.failedPrWatchMs), on: "pr" });
     expect(nextJobStep(stopped, read(open), after(JOB_LIMITS.failedPrWatchMs))).toEqual({ kind: "wait", until: null, on: "settled" });
+    expect(nextJobStep(stopped, fresh, after(JOB_LIMITS.failedPrWatchMs)), "the wake at the window's end still reads once").toEqual({ kind: "observe_pr", number: 7, only: null });
 
     const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
     expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)) }, read(merged), now)).toEqual({ kind: "record", fact: { kind: "human_merge", observation: merged } });
