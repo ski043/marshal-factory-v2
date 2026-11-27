@@ -1,11 +1,12 @@
 import { type Answer, type ControlReason, type ControlRequest, controlIdOf, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, type TaskStarter, type TurnId } from "@factory/core";
-import { answerRecorded, controlRequested, mergeApproved, prRetryRequested } from "@factory/events";
-import { eq, sql } from "drizzle-orm";
+import { answerRecorded, controlRequested, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
+import { and, eq, sql } from "drizzle-orm";
+import { mergeIdOf } from "./job-progress";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db } from "./pool";
 import { stopRequested } from "./pr";
 import { questionOf } from "./question";
-import { events, jobs } from "./schema";
+import { events, jobs, merges } from "./schema";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
 import { jobStream } from "./streams";
 import { turnHome, UnknownTurn } from "./turns";
@@ -32,12 +33,14 @@ export type Intent =
   | { kind: "retry_pr"; turn: TurnId; by: string; requestId: string }
   | { kind: "answer"; questionId: QuestionId; option: number | null; text: string; by: string; requestId: string }
   | { kind: "approve_merge"; headSha: string; by: string; requestId: string }
+  | { kind: "retry_revert"; by: string; requestId: string }
   | ControlIntent;
 
 export type IntentRefusal =
   | { refusal: "job_unknown" }
   | { refusal: "not_allowed"; block: PrRetryBlock }
   | { refusal: "not_allowed"; merge: "not_offered" | "head_moved" }
+  | { refusal: "not_allowed"; revert: "not_offered" | "already_retried" }
   | { refusal: "question_closed" }
   | { refusal: "not_an_option" }
   | { refusal: "already_answered"; answer: Answer }
@@ -58,6 +61,8 @@ export function recordIntent(db: Db, job: JobId, intent: Intent): Promise<Intent
       return recordPrRetry(db, job, intent);
     case "approve_merge":
       return recordApproval(db, job, intent);
+    case "retry_revert":
+      return recordRevertRetry(db, job, intent);
     case "steer":
     case "interrupt":
     case "stop":
@@ -125,13 +130,33 @@ async function recordApproval(db: Db, job: JobId, intent: Extract<Intent, { kind
       const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
       if (first) return { ok: true, intent: key };
       if (row.stopped) return { ok: false, refusal: "already_stopped" };
-      const offer = jobActions({ stage: row.stage, stopRequested: false, prState: row.prState, decision: row.decision, merging: row.merging }).merge;
+      const offer = jobActions({ stage: row.stage, stopRequested: false, prState: row.prState, decision: row.decision, merging: row.merging, watch: null }).merge;
       if (!offer) return { ok: false, refusal: "not_allowed", merge: "not_offered" };
       if (offer.headSha !== intent.headSha) return { ok: false, refusal: "not_allowed", merge: "head_moved" };
       const event: NewEvent = { type: mergeApproved, source: "web", payload: { attempt: row.attempt, head_sha: intent.headSha, by: intent.by, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
       // A hint, not a wake: a run that read the PR before the press reads it again, so the PUT follows a read taken after it.
       await hintJob(tx, job);
+      return { ok: true, intent: key };
+    }),
+  );
+}
+
+/** One owner Retry revert per merge, only after the first revert failed (contract §7). */
+async function recordRevertRetry(db: Db, job: JobId, intent: Extract<Intent, { kind: "retry_revert" }>): Promise<IntentResult> {
+  return withRetries(() =>
+    db.transaction(async (tx): Promise<IntentResult> => {
+      const [row] = await tx.select({ attempt: jobs.attempt }).from(jobs).where(eq(jobs.id, job)).for("update");
+      if (!row) return { ok: false, refusal: "job_unknown" };
+      const mergeId = mergeIdOf(job, row.attempt);
+      const key = `revert-retry:${mergeId}`;
+      const [first] = await tx.select({ requestId: sql<string>`${events.payload}->>'request_id'` }).from(events).where(eq(events.idempotencyKey, key));
+      if (first) return first.requestId === intent.requestId ? { ok: true, intent: key } : { ok: false, refusal: "not_allowed", revert: "already_retried" };
+      const [merge] = await tx.select({ state: merges.watchState, via: merges.via }).from(merges).where(and(eq(merges.job, job), eq(merges.attempt, row.attempt)));
+      if (merge?.via !== "factory" || merge.state !== "revert_failed") return { ok: false, refusal: "not_allowed", revert: "not_offered" };
+      const event: NewEvent = { type: revertRetryRequested, source: "web", payload: { merge_id: mergeId, by: intent.by, request_id: intent.requestId }, idempotencyKey: key };
+      await insertEvents(tx, jobStream(job), [event]);
+      await wakeJob(tx, job);
       return { ok: true, intent: key };
     }),
   );

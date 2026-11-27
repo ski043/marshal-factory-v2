@@ -95,9 +95,9 @@ export async function revertPullRequest(graphql: GraphQLCall, repo: RepoFullName
   return { number: pull.number, url: pull.url, headRef: pull.headRefName };
 }
 
-/** A revert of `number` among the newest PRs: one whose body carries `marker`, or GitHub's own revert branch `revert-<n>-…`. */
-export async function findRevert(call: GrantCall, repo: RepoFullName, number: number, marker: string): Promise<(RevertPull & { author: string | null }) | null> {
+/** A revert of `number` among the newest PRs: one whose body carries `marker`, or with `anyBranch` also GitHub's own revert branch `revert-<n>-…`. */
+export async function findRevert(call: GrantCall, repo: RepoFullName, number: number, marker: string, anyBranch = false): Promise<(RevertPull & { author: string | null }) | null> {
   const pulls = await call(repo, "prRead", { method: "GET", path: `/pulls?state=all&sort=created&direction=desc&per_page=${FIND_WINDOW}` }, Listed);
-  const found = pulls.find((p) => p.number !== number && (p.body?.includes(marker) || p.head.ref.startsWith(`revert-${number}-`)));
+  const found = pulls.find((p) => p.number !== number && (p.body?.includes(marker) || (anyBranch && p.head.ref.startsWith(`revert-${number}-`))));
   return found ? { number: found.number, url: found.html_url, headRef: found.head.ref, author: found.user?.login ?? null } : null;
 }

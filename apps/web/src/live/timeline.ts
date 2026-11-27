@@ -21,6 +21,8 @@ import {
   type TurnId,
   type TurnOutcome,
   type TurnState,
+  type WatchEnd,
+  type WatchRow,
 } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { clip, isRetriablePrFailure, type PrRequest, prFailureQuestion, type StageReport, type StoredPrFailure } from "@factory/events";
@@ -108,13 +110,17 @@ export interface MergeView {
   prState: "open" | "closed" | "merged" | null;
   decision: DecisionRow | null;
   merging: string | null;
+  /** The watch on the factory's own merge; null for a human merge or before any merge. */
+  watch: Omit<WatchRow, "at"> | null;
 }
 
-const NO_MERGE: MergeView = { prState: null, decision: null, merging: null };
+const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watch: null };
 
 export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
-export const mergeOffer = (view: JobView) => jobActions({ stage: view.stage, stopRequested: stopOf(view) !== null, ...view.merge }).merge;
+const actionsOf = (view: JobView) => jobActions({ stage: view.stage, stopRequested: stopOf(view) !== null, ...view.merge });
+export const mergeOffer = (view: JobView) => actionsOf(view).merge;
+export const revertRetryOffered = (view: JobView) => actionsOf(view).retryRevert;
 
 export const TIMELINE_WINDOW = 200;
 export const MESSAGE_TEXT_MAX = 64_000;
@@ -338,8 +344,19 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     }
     case "merge.recorded": {
       const { number, via, by } = event.payload;
-      view.merge = { ...view.merge, prState: "merged", merging: null };
+      view.merge = { ...view.merge, prState: "merged", merging: null, watch: via === "factory" ? { state: null, detail: null, revertNumber: null, retried: false } : null };
       return add({ key, at, kind: "notice", turn: null, level: "info", text: via === "human" ? `PR #${number} was merged on GitHub${by ? ` by ${by}` : ""}.` : `PR #${number} was merged.` });
+    }
+    case "watch.ended": {
+      const { state, detail, revert_number } = event.payload;
+      const watch = view.merge.watch ?? { state: null, detail: null, revertNumber: null, retried: false };
+      view.merge = { ...view.merge, watch: { ...watch, state, detail, revertNumber: revert_number } };
+      return add({ key, at, kind: "notice", turn: null, level: WATCH_LEVEL[state], text: watchText(state, detail) });
+    }
+    case "revert.retry_requested": {
+      const watch = view.merge.watch ?? { state: null, detail: null, revertNumber: null, retried: false };
+      view.merge = { ...view.merge, watch: { ...watch, state: "retrying", retried: true } };
+      return add({ key, at, kind: "notice", turn: null, level: "info", text: `${event.payload.by} pressed Retry revert.` });
     }
     case "sandbox.released":
       return add({ key, at, kind: "notice", turn: null, level: "info", text: "The sandbox was released." });
@@ -454,8 +471,27 @@ function decisionText(outcome: DecisionRow["outcome"], head: string, why: string
   }
 }
 
+const WATCH_LEVEL: Readonly<Record<WatchEnd, "info" | "warn" | "error">> = { green: "info", expired: "info", red_preexisting: "warn", reverted: "warn", revert_failed: "error" };
+
+function watchText(state: WatchEnd, detail: string): string {
+  switch (state) {
+    case "green":
+      return `The watch ended green. ${detail}`;
+    case "expired":
+      return `The watch ended without a verdict. ${detail}`;
+    case "red_preexisting":
+      return `Main is red, but not from this merge. ${detail}`;
+    case "reverted":
+      return detail;
+    case "revert_failed":
+      return `Main is red, and the revert failed: ${detail}`;
+  }
+}
+
 function effectText(result: EffectResult): string | null {
   switch (result.kind) {
+    case "revert_opened":
+      return `${result.found ? "Found" : "Opened"} the revert PR #${result.number}.`;
     case "merged":
       return null;
     case "head_moved":

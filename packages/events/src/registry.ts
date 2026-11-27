@@ -30,6 +30,8 @@ import {
   effectFinished,
   effectStarted,
   mergeApproved,
+  revertRetryRequested,
+  watchEnded,
   mergeDecided,
   mergeRecorded,
   prDispatched,
@@ -98,6 +100,8 @@ export const FACTORY_SPECS = [
   effectStarted,
   effectFinished,
   effectFailed,
+  watchEnded,
+  revertRetryRequested,
 ] as const;
 
 export const EVENT_SPECS = [...TURN_SPECS, ...FACTORY_SPECS] as const;

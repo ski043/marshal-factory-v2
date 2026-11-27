@@ -88,7 +88,7 @@ describeDb("the merge and comment effects", () => {
 
     const gets: number[] = [];
     const counted = { ...deps, log: (msg: string, fields?: Record<string, unknown>) => void (msg === "github.reads" && gets.push(fields?.gets as number)) };
-    expect(await advanceJob(counted, { job: c.job }), "Render's retry of the same run performs the same attempt again").toMatchObject({ waiting: "settled" });
+    expect(await advanceJob(counted, { job: c.job }), "Render's retry of the same run performs the same attempt again, then watches main").toMatchObject({ waiting: "watch" });
     expect(Math.max(...gets), "the replay run stays within 8 GETs").toBeLessThanOrEqual(8);
     expect(puts(github), "the replay finds our merge and sends no second PUT").toHaveLength(1);
     expect((await jobFacts(c, "merge.recorded")).map((e) => e.payload)).toEqual([
@@ -113,7 +113,7 @@ describeDb("the merge and comment effects", () => {
     expect((await jobFacts(c, "merge.decided")).map((e) => e.payload)).toMatchObject([{ outcome: "handover", blockers: [], reasons: [NO_CI, "The agent didn't report an assessment."] }]);
     expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
     gets.length = 0;
-    expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "watch" });
     expect(github.merges, "the full read with the rules leaves room for the merge").toHaveLength(1);
     expect(Math.max(...gets)).toBeLessThanOrEqual(8);
   });

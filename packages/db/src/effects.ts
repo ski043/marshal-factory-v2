@@ -49,7 +49,17 @@ export function finishEffect(db: Db, p: JobProgress, effect: Effect, attempt: nu
         {
           type: mergeRecorded,
           source: "workflows",
-          payload: { attempt: p.attempt.n, number: merged.effect.number, sha: merged.result.mergeSha, via: "factory", by: null, head_sha: merged.effect.headSha, method: merged.result.method, trigger: merged.effect.via },
+          payload: {
+            attempt: p.attempt.n,
+            number: merged.effect.number,
+            sha: merged.result.mergeSha,
+            via: "factory",
+            by: null,
+            head_sha: merged.effect.headSha,
+            method: merged.result.method,
+            trigger: merged.effect.via,
+            ...(merged.result.mainBefore ? { main_before: merged.result.mainBefore } : {}),
+          },
           idempotencyKey: mergeRecordedKey(p),
         },
       ]

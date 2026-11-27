@@ -1,4 +1,5 @@
-import { causeKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type RunMemory } from "@factory/core";
+import { causeKey, classifyChecks, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type MainObservation, type RunMemory } from "@factory/core";
+import type { PrReader } from "@factory/github";
 import { dispatchFirstPr, finishEffect, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import { ZodError } from "zod";
 import type { ControlMessage } from "@factory/driver/host";
@@ -114,6 +115,8 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
     }
     case "observe_pr":
       return observe(deps, p, step, reads);
+    case "observe_main":
+      return observeMain(deps, p, step, reads);
     case "collect_evidence":
       return evidence(deps, p, step, reads);
     case "perform_effect":
@@ -172,6 +175,35 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
     const unreadable = { reason: error instanceof Error ? error.message : String(error), retryMs: failure === "outage" ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs };
     deps.log("reactor cannot read the PR", { job: p.job.id, number: step.number, failure, ...unreadable });
     return { ...reads, prUnreadable: unreadable, githubGets: reader.reads().gets };
+  }
+}
+
+async function checksAt(reader: PrReader, p: JobProgress, sha: string, now: Date): Promise<MainObservation> {
+  const read = await reader.checks(p.job.repo, sha);
+  const checks: MainObservation["checks"] = read.kind === "read" ? { kind: "read", value: classifyChecks({ ...read.value, required: null }, p.merge?.at ?? now, now) } : read;
+  return { sha, checks, at: now };
+}
+
+/** Main's checks at the merge commit, and on a failure the checks at the commit the watch compares (contract §7). */
+async function observeMain(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { kind: "observe_main" }>, reads: RunMemory): Promise<RunMemory> {
+  const reader = await deps.prReader();
+  if (!reader) return { ...reads, main: { mergeId: step.mergeId, failed: "no GitHub App is set up", at: deps.clock() } };
+  try {
+    const main = await checksAt(reader, p, step.sha, deps.clock());
+    let compared: MainObservation | null = null;
+    if (main.checks.kind === "read" && main.checks.value.kind === "failure") {
+      const sha = step.compare.kind === "sha" ? step.compare.sha : ((await reader.commitParents(p.job.repo, step.sha))[0] ?? null);
+      compared = sha ? await checksAt(reader, p, sha, deps.clock()) : null;
+    }
+    const githubGets = reader.reads().gets;
+    deps.log("reactor observed main", { job: p.job.id, merge: step.mergeId, sha: step.sha, checks: main.checks, compared: compared && { sha: compared.sha, checks: compared.checks }, githubGets });
+    return { ...reads, githubGets, main: { mergeId: step.mergeId, main, compared } };
+  } catch (error) {
+    const failure = readFailureOf(error);
+    if (!failure) throw error;
+    const reason = error instanceof Error ? error.message : String(error);
+    deps.log("reactor cannot read main", { job: p.job.id, merge: step.mergeId, failure, reason });
+    return { ...reads, githubGets: reader.reads().gets, main: { mergeId: step.mergeId, failed: reason, at: deps.clock() } };
   }
 }
 

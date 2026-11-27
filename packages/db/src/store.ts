@@ -13,6 +13,8 @@ import {
   prOpened,
   prPushing,
   prRetryRequested,
+  revertRetryRequested,
+  watchEnded,
   sandboxAttached,
   sandboxReleased,
   sandboxReserved,
@@ -79,8 +81,8 @@ const OWNERS: ReadonlyMap<string, string> = new Map([
   ...[jobStageChanged, jobStageRefused].map((spec) => [spec.type, "moveStage"] as const),
   ...[prOpened, prFailed].map((spec) => [spec.type, "recordPrResult"] as const),
   [prPushing.type, "recordPrHead"],
-  ...[prRetryRequested, answerRecorded, controlRequested].map((spec) => [spec.type, "recordIntent"] as const),
-  ...[sandboxReleased, controlDelivered, controlSettled].map((spec) => [spec.type, "recordJobFact"] as const),
+  ...[prRetryRequested, answerRecorded, controlRequested, revertRetryRequested].map((spec) => [spec.type, "recordIntent"] as const),
+  ...[sandboxReleased, controlDelivered, controlSettled, watchEnded].map((spec) => [spec.type, "recordJobFact"] as const),
   [turnRequested.type, "requestTurn"],
 ]);
 

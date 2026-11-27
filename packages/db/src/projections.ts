@@ -16,6 +16,8 @@ import {
   prFailureQuestion,
   prObserved,
   prOpened,
+  revertRetryRequested,
+  watchEnded,
   sandboxAttached,
   sandboxReserved,
   sessionReady,
@@ -245,9 +247,23 @@ const turnsProjection: Projection = {
 const mergesProjection: Projection = {
   table: "merges",
   async apply(tx, event) {
-    if (event.type !== mergeRecorded.type) return;
-    const { attempt, number, sha, via, by, head_sha, method, trigger } = mergeRecorded.payload.parse(event.payload);
-    await tx.insert(merges).values({ job: JobId.parse(event.job), attempt, number, sha, via, by, at: event.createdAt, headSha: head_sha ?? null, method: method ?? null, trigger: trigger ?? null });
+    // A merge id is `<job>#<attempt>`, so the row it names is (job, attempt).
+    const ofMerge = (mergeId: string) => and(eq(merges.job, JobId.parse(event.job)), eq(merges.attempt, Number(mergeId.slice(mergeId.lastIndexOf("#") + 1))));
+    switch (event.type) {
+      case mergeRecorded.type: {
+        const { attempt, number, sha, via, by, head_sha, method, trigger, main_before } = mergeRecorded.payload.parse(event.payload);
+        await tx.insert(merges).values({ job: JobId.parse(event.job), attempt, number, sha, via, by, at: event.createdAt, headSha: head_sha ?? null, method: method ?? null, trigger: trigger ?? null, mainBefore: main_before ?? null });
+        return;
+      }
+      case watchEnded.type: {
+        const { merge_id, state, detail, compared_sha, revert_number } = watchEnded.payload.parse(event.payload);
+        await tx.update(merges).set({ watchState: state, watchDetail: detail, comparedSha: compared_sha, revertNumber: revert_number }).where(ofMerge(merge_id));
+        return;
+      }
+      case revertRetryRequested.type:
+        await tx.update(merges).set({ watchState: "retrying", revertRetried: true }).where(ofMerge(revertRetryRequested.payload.parse(event.payload).merge_id));
+        return;
+    }
   },
 };
 

@@ -1,14 +1,15 @@
 import type { MergeAssessment } from "./assessment";
 import type { ControlId, ControlKind } from "./controls";
-import { commentEffectId, type Effect, EffectId, type EffectView, isOpenEffect, mergeEffectId, nextEffectAttempt } from "./effects";
+import { commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergeEffectId, nextEffectAttempt, revertEffectId, revertMergeEffectId } from "./effects";
 import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
-import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeVerdict, refusedReason } from "./merge-decision";
+import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeMethod, type MergeVerdict, refusedReason } from "./merge-decision";
 import { type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
 import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
 import { type CiEvidence, composeTurnPrompt, EVIDENCE_MAX, type ReviewEvidence, reviewEvidenceOf } from "./prompts";
 import type { Answer, Question, QuestionId } from "./questions";
 import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnState } from "./turns";
+import { type ComparedCommit, comparedCommitOf, decideWatch, type MainObservation, WATCH, type WatchEnd, watchUntil } from "./watch";
 
 export const JOB_LIMITS = {
   keptSandboxMs: 3 * 24 * 3_600_000,
@@ -37,7 +38,17 @@ export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } 
  */
 export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * EVIDENCE_MAX.checks, reviewEvidence: 1 } as const;
 
-export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, pr_comment: 1 };
+/** merge_revert's in-run reads of a revert PR whose mergeability GitHub is still computing; then it retries as an effect. */
+export const MERGE_REVERT_POLL = { reads: 3, everyMs: 5_000 } as const;
+
+/**
+ * The most GETs an effect makes, so it starts only in a run that can afford it. merge_revert makes the installation
+ * lookup, up to MERGE_REVERT_POLL.reads pull reads, both file lists, and one re-read after a refused PUT.
+ */
+export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, revert_pr: 2, merge_revert: 1 + MERGE_REVERT_POLL.reads + 2 + 1, pr_comment: 1 };
+
+/** The installation lookup, check runs and statuses at the merge, and on a failure the compared commit's parent and its checks. */
+export const OBSERVE_MAIN_GETS = 6;
 
 export interface TurnView {
   id: TurnId;
@@ -96,6 +107,28 @@ export interface MergeApproval {
   by: string;
 }
 
+export interface WatchEnded {
+  state: WatchEnd;
+  /** The owner's one Retry revert ends the watch a second, final time. */
+  retry: boolean;
+  compared: string | null;
+  detail: string;
+  revertNumber: number | null;
+}
+
+/** merge.recorded and the watch facts on it. `id` is `<job>#<attempt>`, the merge id every revert id derives from. */
+export interface MergeView {
+  id: string;
+  via: "human" | "factory";
+  sha: string | null;
+  number: number;
+  method: MergeMethod | null;
+  mainBefore: string | null;
+  at: Date;
+  ended: readonly WatchEnded[];
+  retry: { requestId: string; by: string } | null;
+}
+
 export interface JobProgress {
   job: { id: JobId; repo: RepoFullName; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
   wake: { version: number; hintedAt: Date | null };
@@ -112,7 +145,7 @@ export interface JobProgress {
   capacity: { ahead: number; max: number };
   spend: { usd: number; capUsd: number };
   pr: PrView | null;
-  merge: { via: "human" | "factory"; sha: string | null } | null;
+  merge: MergeView | null;
   policy: { autonomy: Autonomy };
   decision: RecordedDecision | null;
   approvals: readonly MergeApproval[];
@@ -135,8 +168,12 @@ export interface RunMemory {
   prReadAt: Date | null;
   githubGets: number;
   evidence: EvidenceRead | null;
+  /** This run's read of main at the watched merge; a failed read waits for the next poll. */
+  main: MainRead | null;
   runId: string;
 }
+
+export type MainRead = { mergeId: string; main: MainObservation; compared: MainObservation | null } | { mergeId: string; failed: string; at: Date };
 
 export const freshRunMemory = (runId = "local"): RunMemory => ({
   triedRetries: new Set(),
@@ -150,6 +187,7 @@ export const freshRunMemory = (runId = "local"): RunMemory => ({
   prReadAt: null,
   githubGets: 0,
   evidence: null,
+  main: null,
   runId,
 });
 
@@ -161,7 +199,7 @@ export type Evidence = { kind: "ci"; ci: CiEvidence } | { kind: "review"; review
 
 export type EvidenceRead = { key: string; read: Evidence } | { key: string; failed: "refused" | "outage"; reason: string };
 
-export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr" | "effect";
+export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr" | "effect" | "watch";
 
 export interface TurnMove {
   stage: Stage;
@@ -183,6 +221,7 @@ export type JobStep =
   | { kind: "end_pending_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
   | { kind: "abandon_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
   | { kind: "observe_pr"; number: number; only: "mergeability" | null }
+  | { kind: "observe_main"; mergeId: string; sha: string; compare: ComparedCommit }
   | { kind: "collect_evidence"; need: EvidenceNeed }
   | { kind: "request_stop"; reason: "pr_closed" }
   | { kind: "cancel_effect"; effect: Effect; attempt: number; reason: string }
@@ -195,7 +234,8 @@ export type ReactorFact =
   | { kind: "job_settled"; cause: "stop" | "closed" }
   | { kind: "pr_observed"; observation: PrObservation; fingerprint: string; headOwned: boolean }
   | { kind: "human_merge"; observation: PrObservation }
-  | { kind: "merge_decided"; headSha: string; verdict: MergeVerdict; fingerprint: string };
+  | { kind: "merge_decided"; headSha: string; verdict: MergeVerdict; fingerprint: string }
+  | ({ kind: "watch_ended"; mergeId: string } & WatchEnded);
 
 type Wait = Extract<JobStep, { kind: "wait" }>;
 
@@ -495,12 +535,97 @@ function wantedMerge(p: JobProgress, read: PrObservation | null): Effect | null 
 export function wantedComment(p: JobProgress): Extract<Effect, { op: "pr_comment" }> | null {
   if (!p.pr) return null;
   const number = p.pr.number;
-  if (p.merge?.via === "factory" && p.merge.sha) return { op: "pr_comment", id: commentEffectId(p.job.id, number, `merged-${p.merge.sha}`), number, event: "merged", cause: p.merge.sha };
+  if (p.merge?.via === "factory" && p.merge.sha) {
+    const ended = p.merge.ended.at(-1);
+    if (ended?.state === "reverted" || ended?.state === "revert_failed") {
+      const cause = `${ended.state}-${ended.retry ? "retry" : "first"}`;
+      return { op: "pr_comment", id: commentEffectId(p.job.id, number, cause), number, event: ended.state, cause };
+    }
+    return { op: "pr_comment", id: commentEffectId(p.job.id, number, `merged-${p.merge.sha}`), number, event: "merged", cause: p.merge.sha };
+  }
   const d = p.decision;
   if (p.merge || !d) return null;
   if (p.intents.stop) return { op: "pr_comment", id: commentEffectId(p.job.id, number, "stopped"), number, event: "stopped", cause: "stopped" };
   if (d.outcome !== "handover" && d.outcome !== "would_merge") return null;
   return { op: "pr_comment", id: commentEffectId(p.job.id, number, `decided-${d.seq}`), number, event: "decided", cause: d.fingerprint };
+}
+
+const effectResult = (v: EffectView | undefined) => (v?.state.state === "done" ? v.state.result : null);
+
+const failureOf = (v: EffectView): string | null => {
+  if (v.state.state === "gave_up") return v.state.error;
+  const result = effectResult(v);
+  if (result?.kind === "blocked") return result.message;
+  if (result?.kind === "refused") return result.reasons.join(" ");
+  return null;
+};
+
+/**
+ * The watch after the factory's own merge, then its revert (contract §7). A human merge and a revert's merge write no
+ * watch: only merge.recorded { via: "factory" } is watched, so a revert is never reverted. Once a revert_pr effect
+ * exists the run follows it, whatever main reads later. The owner's one Retry revert runs both effects again under
+ * their :retry ids, and its watch end is final.
+ */
+export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const m = p.merge;
+  if (!m || m.via !== "factory" || !m.sha || !m.method || p.job.stage !== "merged") return null;
+  const first = m.ended.find((e) => !e.retry);
+  const retry = first?.state === "revert_failed" && m.retry !== null;
+  if ((first && !retry) || m.ended.some((e) => e.retry)) return null;
+  const end = (state: WatchEnd, detail: string, revertNumber: number | null, compared: string | null = null): JobStep => ({
+    kind: "record",
+    fact: { kind: "watch_ended", mergeId: m.id, state, retry, compared, detail, revertNumber },
+  });
+  const affordable = (gets: number) => reads.githubGets + gets <= GITHUB_READS.perRun;
+  const overBudget = wait(later(now, JOB_LIMITS.busyPrPollMs), "watch");
+
+  const revert = p.effects.get(revertEffectId(m.id, retry));
+  const revertMerge = p.effects.get(revertMergeEffectId(m.id, retry));
+  if (revertMerge) {
+    if (isOpenEffect(revertMerge) || revertMerge.effect.op !== "merge_revert") return null;
+    const failed = failureOf(revertMerge);
+    if (failed !== null) return end("revert_failed", failed, revertMerge.effect.revertNumber);
+    return end("reverted", `Reverted in #${revertMerge.effect.revertNumber}: main went red at ${m.sha.slice(0, 7)} (${revertMerge.effect.failed.join(", ")}).`, revertMerge.effect.revertNumber);
+  }
+  if (revert) {
+    if (isOpenEffect(revert) || revert.effect.op !== "revert_pr") return null;
+    const failed = failureOf(revert);
+    if (failed !== null) return end("revert_failed", failed, null);
+    const opened = effectResult(revert);
+    if (opened?.kind !== "revert_opened") return end("revert_failed", "The revert effect ended without a revert PR.", null);
+    if (!affordable(EFFECT_GETS.merge_revert)) return overBudget;
+    const { mergeId, number, redSha, failed: names } = revert.effect;
+    const effect: EffectOf<"merge_revert"> = { op: "merge_revert", id: revertMergeEffectId(m.id, retry), mergeId, number, revertNumber: opened.number, method: m.method, redSha, failed: names };
+    return { kind: "perform_effect", effect, attempt: 1, fresh: true, gate: null };
+  }
+  const openRevert = (redSha: string, failed: string[]): JobStep => {
+    if (!affordable(EFFECT_GETS.revert_pr)) return overBudget;
+    const effect: EffectOf<"revert_pr"> = { op: "revert_pr", id: revertEffectId(m.id, retry), mergeId: m.id, number: m.number, redSha, failed };
+    return { kind: "perform_effect", effect, attempt: 1, fresh: true, gate: null };
+  };
+  if (retry) {
+    const tried = p.effects.get(revertEffectId(m.id, false))?.effect;
+    return openRevert(m.sha, tried?.op === "revert_pr" ? tried.failed : []);
+  }
+
+  const compare = comparedCommitOf({ method: m.method, mainBefore: m.mainBefore });
+  if (!compare) return end("expired", "A rebase merge without main's earlier head cannot be judged, so nothing is reverted.", null);
+  const read = reads.main?.mergeId === m.id ? reads.main : null;
+  const hinted = p.wake.hintedAt !== null && read !== null && ("main" in read ? read.main.at : read.at) < p.wake.hintedAt;
+  if (!read || hinted) return affordable(OBSERVE_MAIN_GETS) ? { kind: "observe_main", mergeId: m.id, sha: m.sha, compare } : overBudget;
+  if ("failed" in read) {
+    if (now >= watchUntil(m)) return end("expired", `Main could not be read before the watch ended: ${read.failed}`, null);
+    return wait(new Date(Math.min(watchUntil(m).getTime(), now.getTime() + WATCH.pollMs)), "watch");
+  }
+  const verdict = decideWatch(m, read.main, read.compared, now);
+  switch (verdict.kind) {
+    case "wait":
+      return wait(verdict.until, "watch");
+    case "end":
+      return end(verdict.state, verdict.detail, null, read.compared?.sha ?? null);
+    case "revert":
+      return openRevert(m.sha, verdict.failed);
+  }
 }
 
 export type LoopKind = "ci_fix" | "conflict" | "review";
@@ -649,6 +774,7 @@ export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobSte
     () => decideStart(p, now),
     () => decidePr(p, reads, now),
     () => decideEffects(p, reads, now),
+    () => decideWatchStep(p, reads, now),
   ];
   for (const decide of deciders) {
     const step = decide();

@@ -10,7 +10,9 @@ const reasons = z.array(z.string().max(500)).max(40);
 export const MERGE_TRIGGERS = ["auto", "owner"] as const;
 export type MergeTrigger = (typeof MERGE_TRIGGERS)[number];
 
-export const COMMENT_EVENTS = ["decided", "merged", "stopped"] as const;
+export const COMMENT_EVENTS = ["decided", "merged", "stopped", "reverted", "revert_failed"] as const;
+
+const checkNames = z.array(z.string().min(1).max(200)).max(50);
 
 export const Effect = z.discriminatedUnion("op", [
   z.strictObject({
@@ -22,6 +24,17 @@ export const Effect = z.discriminatedUnion("op", [
     via: z.enum(MERGE_TRIGGERS),
     approval: z.string().max(200).nullable(),
   }),
+  z.strictObject({ op: z.literal("revert_pr"), id: EffectId, mergeId: z.string().min(1).max(200), number: z.number().int().positive(), redSha: sha, failed: checkNames }),
+  z.strictObject({
+    op: z.literal("merge_revert"),
+    id: EffectId,
+    mergeId: z.string().min(1).max(200),
+    number: z.number().int().positive(),
+    revertNumber: z.number().int().positive(),
+    method: z.enum(MERGE_METHODS),
+    redSha: sha,
+    failed: checkNames,
+  }),
   z.strictObject({ op: z.literal("pr_comment"), id: EffectId, number: z.number().int().positive(), event: z.enum(COMMENT_EVENTS), cause: z.string().min(1).max(200) }),
 ]);
 export type Effect = z.infer<typeof Effect>;
@@ -29,7 +42,8 @@ export type EffectOp = Effect["op"];
 export type EffectOf<Op extends EffectOp> = Extract<Effect, { op: Op }>;
 
 export const EffectResult = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("merged"), mergeSha: sha, method: z.enum(MERGE_METHODS) }),
+  z.strictObject({ kind: z.literal("merged"), mergeSha: sha, method: z.enum(MERGE_METHODS), mainBefore: sha.nullable().optional() }),
+  z.strictObject({ kind: z.literal("revert_opened"), number: z.number().int().positive(), found: z.boolean() }),
   z.strictObject({ kind: z.literal("head_moved") }),
   z.strictObject({ kind: z.literal("blocked"), message: z.string().max(1_000) }),
   z.strictObject({ kind: z.literal("refused"), reasons }),
@@ -37,9 +51,13 @@ export const EffectResult = z.discriminatedUnion("kind", [
 ]);
 export type EffectResult = z.infer<typeof EffectResult>;
 
-export type EffectResultOf<Op extends EffectOp> = Op extends "merge_pr" ? Extract<EffectResult, { kind: "merged" | "head_moved" | "blocked" | "refused" }> : Extract<EffectResult, { kind: "commented" | "refused" }>;
+type ResultKinds = { merge_pr: "merged" | "head_moved" | "blocked" | "refused"; revert_pr: "revert_opened" | "refused"; merge_revert: "merged" | "blocked" | "refused"; pr_comment: "commented" | "refused" };
+export type EffectResultOf<Op extends EffectOp> = Extract<EffectResult, { kind: ResultKinds[Op] }>;
 
 export const mergeEffectId = (job: string, head: string, trigger: "auto" | { approval: string }) => `merge:${job}:${head}:${trigger === "auto" ? "auto" : trigger.approval}` as EffectId;
+/** The first try and the owner's one Retry revert (contract §7) run under their own ids. */
+export const revertEffectId = (mergeId: string, retry: boolean) => `revert:${mergeId}${retry ? ":retry" : ""}` as EffectId;
+export const revertMergeEffectId = (mergeId: string, retry: boolean) => `revert-merge:${mergeId}${retry ? ":retry" : ""}` as EffectId;
 export const commentEffectId = (job: string, number: number, cause: string) => `comment:${job}:${number}:${cause}` as EffectId;
 
 export type EffectState =

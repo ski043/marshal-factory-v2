@@ -36,9 +36,13 @@ export interface PrReader {
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
   merge(repo: RepoFullName, number: number, pin: MergePin): Promise<MergeAnswer>;
   upsertComment(repo: RepoFullName, number: number, marker: string, body: string, botLogin: string): Promise<{ commentId: number; action: "created" | "edited" }>;
+  /** Every changed file's path, page after page, where `files` keeps only the first page for a snapshot. */
+  allFiles(repo: RepoFullName, number: number): Promise<string[]>;
+  commitParents(repo: RepoFullName, sha: string): Promise<string[]>;
+  branchHead(repo: RepoFullName, branch: string): Promise<string>;
   revertTarget(repo: RepoFullName, number: number): Promise<RevertTarget>;
   revert(repo: RepoFullName, target: Pick<RevertTarget, "id">, text: { title: string; body: string }): Promise<RevertPull>;
-  findRevert(repo: RepoFullName, number: number, marker: string): Promise<(RevertPull & { author: string | null }) | null>;
+  findRevert(repo: RepoFullName, number: number, marker: string, anyBranch?: boolean): Promise<(RevertPull & { author: string | null }) | null>;
   reads(): { gets: number; posts: number; requests: number };
 }
 
@@ -74,6 +78,10 @@ const CheckRunDetails = z.object({
     }),
   ),
 });
+const Commit = z.object({ parents: z.array(z.object({ sha: z.string() })) });
+const Ref = z.object({ object: z.object({ sha: z.string() }) });
+/** GitHub lists at most 3,000 files of a PR. */
+const FILE_PAGES_MAX = 30;
 const ReviewComments = z.array(z.object({ path: z.string(), line: z.number().nullish(), original_line: z.number().nullish(), body: z.string() }));
 const Annotations = z.array(z.object({ path: z.string(), start_line: z.number(), annotation_level: z.string(), message: z.string() }));
 
@@ -227,9 +235,20 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
       }),
     merge: (repo, number, pin) => mergePull(call, repo, number, pin),
     upsertComment: (repo, number, marker, body, botLogin) => upsertComment(call, repo, number, marker, body, botLogin),
+    async allFiles(repo, number) {
+      const paths: string[] = [];
+      for (let page = 1; page <= FILE_PAGES_MAX; page++) {
+        const batch = await get(repo, "prRead", `/pulls/${number}/files?per_page=${PAGE}&page=${page}`, Files);
+        paths.push(...batch.map((f) => f.filename));
+        if (batch.length < PAGE) break;
+      }
+      return paths;
+    },
+    commitParents: async (repo, sha) => (await get(repo, "prRead", `/git/commits/${sha}`, Commit)).parents.map((p) => p.sha),
+    branchHead: async (repo, branch) => (await get(repo, "prRead", `/git/ref/heads/${encodeURIComponent(branch)}`, Ref)).object.sha,
     revertTarget: (repo, number) => revertTarget(graphql, repo, number),
     revert: (repo, target, text) => revertPullRequest(graphql, repo, target, text),
-    findRevert: (repo, number, marker) => findRevert(call, repo, number, marker),
+    findRevert: (repo, number, marker, anyBranch) => findRevert(call, repo, number, marker, anyBranch),
     reads: () => ({ ...counts }),
   };
 }

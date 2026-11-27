@@ -4,10 +4,10 @@ import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
 import { fingerprintOf, type PrObservation } from "./pr-view";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { type ControlState, decideEffects, freshRunMemory, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
+import { type ControlState, decideEffects, freshRunMemory, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
 import type { MergeAssessment } from "./assessment";
 import { commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
-import { FOREIGN_HEAD, MERGE_AUTONOMY_CAP } from "./merge-decision";
+import { FOREIGN_HEAD } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
 
 const sandboxId = SandboxId.parse("sbx-job");
@@ -31,6 +31,7 @@ type Over = {
   decision?: JobProgress["decision"];
   approvals?: JobProgress["approvals"];
   effects?: JobProgress["effects"];
+  autonomy?: JobProgress["policy"]["autonomy"];
 };
 
 function progress(over: Over = {}): JobProgress {
@@ -46,7 +47,7 @@ function progress(over: Over = {}): JobProgress {
     spend: over.spend ?? { usd: 0, capUsd: JOB_LIMITS.jobSpendUsd },
     pr: over.pr ?? null,
     merge: over.merge ?? null,
-    policy: { autonomy: "auto" },
+    policy: { autonomy: over.autonomy ?? "trial" },
     decision: over.decision ?? null,
     approvals: over.approvals ?? [],
     effects: over.effects ?? new Map(),
@@ -67,6 +68,8 @@ function decided(p: JobProgress, memory: RunMemory, now: Date): JobStep {
 }
 
 const after = (ms: number) => new Date(stageAt.getTime() + ms);
+
+const mergeView = (over: Partial<MergeView> = {}): MergeView => ({ id: "dashboard:j1#1", via: "factory", sha: "b".repeat(40), number: 1, method: "squash", mainBefore: null, at: stageAt, ended: [], retry: null, ...over });
 
 describe("nextJobStep", () => {
   test("a turn_failed job keeps its sandbox until stage_at + 3 days, then releases it", () => {
@@ -460,7 +463,7 @@ describe("settling from the PR", () => {
 
     const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
     expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)) }, read(merged), now)).toEqual({ kind: "record", fact: { kind: "human_merge", observation: merged } });
-    expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)), merge: { via: "human", sha: "b".repeat(40) } }, read(merged), now)).toEqual({ kind: "wait", until: null, on: "settled" });
+    expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)), merge: mergeView({ via: "human", sha: "b".repeat(40) }) }, read(merged), now)).toEqual({ kind: "wait", until: null, on: "settled" });
     const closed = observation({ state: "closed" });
     expect(nextJobStep({ ...stopped, pr: prView(recorded(closed)) }, read(closed), now), "a close at failed changes nothing, and the poll stops").toEqual({ kind: "wait", until: null, on: "settled" });
   });
@@ -669,11 +672,11 @@ describe("merge effects", () => {
     const blocked = done(ownerMerge("r1"), { kind: "blocked", message: "Pull Request is still a draft" });
     const p = atPr({ approvals: [approval("r1"), approval("r2")], effects: new Map([blocked]) });
     expect(decideEffects(p, read(green), now)).toMatchObject({ kind: "perform_effect", attempt: 1, fresh: true, effect: { id: `merge:${job}:${HEAD}:r2`, via: "owner", approval: "r2", headSha: HEAD } });
-    expect(decideEffects({ ...p, merge: { via: "human", sha: "b".repeat(40) } }, read(green), now), "an attempt with merge.recorded starts no merge").toBeNull();
+    expect(decideEffects({ ...p, merge: mergeView({ via: "human", sha: "b".repeat(40) }) }, read(green), now), "an attempt with merge.recorded starts no merge").toBeNull();
     const inFlight: [EffectId, EffectView] = [ownerMerge("r2").id, { effect: ownerMerge("r2"), state: { state: "in_flight", attempt: 1, runId: "other-run", leaseUntil: after(JOB_LIMITS.freshHeadMs + 120_000) } }];
     const open = atPr({ approvals: [approval("r1"), approval("r2"), approval("r3")], effects: new Map([blocked, inFlight]) });
     expect(decideEffects(open, read(green), now), "one merge effect at a time: r3 waits for r2's lease").toEqual({ kind: "wait", until: inFlight[1].state.state === "in_flight" ? inFlight[1].state.leaseUntil : null, on: "effect" });
-    expect(opOf(decideEffects({ ...open, merge: { via: "factory", sha: "b".repeat(40) } }, read(green), now)), "a merged attempt skips even an open merge effect, and posts its comment").toBe("pr_comment");
+    expect(opOf(decideEffects({ ...open, merge: mergeView({ via: "factory", sha: "b".repeat(40) }) }, read(green), now)), "a merged attempt skips even an open merge effect, and posts its comment").toBe("pr_comment");
   });
 
   test("an auto merge refused at a head starts no second auto effect for it", () => {
@@ -687,8 +690,7 @@ describe("merge effects", () => {
     });
   });
 
-  test("under MERGE_AUTONOMY_CAP a confident green PR records would_merge and performs nothing", () => {
-    expect(MERGE_AUTONOMY_CAP).toBe("trial");
+  test("at trial a confident green PR records would_merge and performs nothing", () => {
     const p = atPr();
     expect(nextJobStep(p, read(green), now)).toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "would_merge", blockers: [], reasons: [] } } });
     const step = decided(p, read(green), now);
@@ -714,7 +716,7 @@ describe("merge effects", () => {
   });
 
   test("an effect over the run's read budget waits a minute, so a merged job still gets its comment", () => {
-    const merged = atPr({ job: { stage: "merged", stageCause: "merged" }, merge: { via: "factory", sha: "b".repeat(40) } });
+    const merged = atPr({ job: { stage: "merged", stageCause: "merged" }, merge: mergeView({ via: "factory", sha: "b".repeat(40) }) });
     expect(decideEffects(merged, read(green, { githubGets: GITHUB_READS.perRun }), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "effect" });
     expect(opOf(decideEffects(merged, fresh, now))).toBe("pr_comment");
   });
@@ -729,6 +731,6 @@ describe("merge effects", () => {
     const decision = { headSha: HEAD, outcome: "would_merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "1".repeat(16), seq: 6 };
     expect(wantedComment(atPr({ decision }))).toEqual({ op: "pr_comment", id: commentEffectId(job, 7, "decided-6"), number: 7, event: "decided", cause: "1".repeat(16) });
     expect(wantedComment(atPr({ decision: { ...decision, outcome: "pending" } }))).toBeNull();
-    expect(wantedComment(atPr({ decision, merge: { via: "factory", sha: "b".repeat(40) } }))).toMatchObject({ event: "merged", cause: "b".repeat(40) });
+    expect(wantedComment(atPr({ decision, merge: mergeView({ via: "factory", sha: "b".repeat(40) }) }))).toMatchObject({ event: "merged", cause: "b".repeat(40) });
   });
 });

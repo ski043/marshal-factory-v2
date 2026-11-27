@@ -21,6 +21,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   observed: null,
   decision: null,
   merging: null,
+  watch: null,
   ...over,
 });
 
@@ -95,7 +96,7 @@ describe("the board", () => {
   test("jobActions offers Merge only when the decision has no fact blockers and no approval or merge effect for the head is open", () => {
     const head = "a".repeat(40);
     const offer = (over: Partial<MergeOffer> = {}) =>
-      jobActions({ stage: "pr", stopRequested: false, prState: "open", decision: { headSha: head, blockers: [] }, merging: null, ...over }).merge;
+      jobActions({ stage: "pr", stopRequested: false, prState: "open", decision: { headSha: head, blockers: [] }, merging: null, watch: null, ...over }).merge;
     expect(offer()).toEqual({ headSha: head });
     expect(offer({ decision: { headSha: head, blockers: ["Checks are still running on the latest commit."] } })).toBeNull();
     expect(offer({ merging: `merge:dashboard:j1:${head}:r1` }), "an open approval or merge effect").toBeNull();

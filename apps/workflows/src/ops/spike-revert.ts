@@ -52,7 +52,7 @@ export async function spikeRevert(credentials: AppCredentials, input: z.output<t
     }
     const marker = spikeMarker(repo, number);
     let answer: { outcome: "created" | "found"; revert: RevertPull };
-    const found = await reader.findRevert(repo, number, marker);
+    const found = await reader.findRevert(repo, number, marker, true);
     if (found && found.author !== bot) {
       const { author, ...revert } = found;
       prs.push({ ...facts, outcome: "found_foreign", revert, author });

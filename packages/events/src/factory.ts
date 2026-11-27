@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { ANSWER_TEXT_MAX, AttemptNumber, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -249,8 +249,31 @@ export const mergeRecorded = defineEvent(
     head_sha: sha.optional(),
     method: z.enum(MERGE_METHODS).optional(),
     trigger: z.enum(MERGE_TRIGGERS).optional(),
+    /** main's head just before the PUT, read only for a rebase, whose first parent is not old main (contract §7). */
+    main_before: sha.nullable().optional(),
   }),
 );
+
+/**
+ * The watch on a factory merge ended (contract §7). `compared_sha` names the commit a red main was compared at.
+ * Key `watch-ended:<merge_id>`, and `watch-ended:<merge_id>:retry` for the owner's one Retry revert.
+ */
+export const watchEnded = defineEvent(
+  "job",
+  "watch.ended",
+  1,
+  z.strictObject({
+    merge_id: id,
+    state: z.enum(WATCH_ENDS),
+    retry: z.boolean(),
+    compared_sha: sha.nullable(),
+    detail: z.string().max(TITLE_MAX),
+    revert_number: z.number().int().positive().nullable(),
+  }),
+);
+
+/** The owner's one Retry revert after revert_failed. Key `revert-retry:<merge_id>`. */
+export const revertRetryRequested = defineEvent("job", "revert.retry_requested", 1, z.strictObject({ merge_id: id, by: name, request_id: z.uuid() }));
 
 const reasonList = z.array(z.string().max(TITLE_MAX)).max(20);
 

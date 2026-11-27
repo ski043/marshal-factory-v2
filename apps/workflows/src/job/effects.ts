@@ -7,6 +7,7 @@ import {
   type EffectResultOf,
   type JobProgress,
   type JobStep,
+  MERGE_REVERT_POLL,
   mergeGate,
   STOPPED_MERGE,
   type PrObservation,
@@ -14,7 +15,7 @@ import {
 } from "@factory/core";
 import { failEffect, finishEffect, startEffect } from "@factory/db";
 import { clip } from "@factory/events";
-import { GitHubError, GrantMissing, jobCommentMarker, type PrReader } from "@factory/github";
+import { GitHubError, GrantMissing, GraphQLRefused, jobCommentMarker, type PrReader, prTitle, revertMarker } from "@factory/github";
 import type { JobDeps } from "./deps";
 import { readFailureOf } from "./read-failure";
 
@@ -48,11 +49,13 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
     checks.length > 0
       ? `Merged by Marshal Factory after ${checks.join(", ")} passed at ${short(e.headSha)}.`
       : `Merged by Marshal Factory at ${short(e.headSha)} on the owner's approval; no CI ran on this repo.`;
+  // A rebase's first parent is not old main, so its watch compares main's head from just before the PUT (contract §7).
+  const mainBefore = e.method === "rebase" ? await reader.branchHead(repo, ctx.gate.pr.baseRef) : null;
   const answer = await reader.merge(repo, e.number, { sha: e.headSha, method: e.method, message });
   await deps.crash("after-github-merge");
   switch (answer.kind) {
     case "merged":
-      return { kind: "merged", mergeSha: answer.sha, method: e.method };
+      return { kind: "merged", mergeSha: answer.sha, method: e.method, ...(mainBefore ? { mainBefore } : {}) };
     case "head_moved":
       return { kind: "head_moved" };
     case "refused": {
@@ -63,10 +66,65 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
   }
 }
 
+/** Finds the revert it opened before by marker, so a crash after the create opens no second one. */
+async function revertPr(ctx: EffectContext, e: EffectOf<"revert_pr">): Promise<EffectResultOf<"revert_pr">> {
+  const { reader, p, deps } = ctx;
+  const repo = p.job.repo;
+  const marker = revertMarker(e.mergeId);
+  const found = await reader.findRevert(repo, e.number, marker);
+  if (found) return { kind: "revert_opened", number: found.number, found: true };
+  const target = await reader.revertTarget(repo, e.number);
+  if (!target.merged) return { kind: "refused", reasons: [`#${e.number} is not merged, so there is nothing to revert.`] };
+  const body = [`Main went red at ${short(e.redSha)} after #${e.number} merged: ${e.failed.join(", ")}.`, "Marshal Factory reverts it and merges this PR without waiting for its CI, to restore the code main had before.", "", marker].join("\n");
+  const created = await reader.revert(repo, target, { title: prTitle(`Revert "${target.title}" (#${e.number})`), body });
+  await deps.crash("after-revert-created");
+  return { kind: "revert_opened", number: created.number, found: false };
+}
+
+const sleepTimeout = () => Object.assign(new Error("GitHub had not computed the revert PR's mergeability"), { name: "TimeoutError" });
+
+/**
+ * Merges the revert PR without waiting for its CI (operator decision 6): main is already red. It reads first, so a
+ * replay finds its own merge, and refuses a revert PR that touches a file the original did not.
+ */
+async function mergeRevert(ctx: EffectContext, e: EffectOf<"merge_revert">): Promise<EffectResultOf<"merge_revert">> {
+  const { reader, p, deps } = ctx;
+  const repo = p.job.repo;
+  let pull = await reader.pull(repo, e.revertNumber);
+  if (pull.state === "merged" && pull.mergedSha) return { kind: "merged", mergeSha: pull.mergedSha, method: e.method };
+  for (let read = 1; pull.state === "open" && pull.mergeable === "unknown" && read < MERGE_REVERT_POLL.reads; read++) {
+    await deps.sleep(MERGE_REVERT_POLL.everyMs);
+    pull = await reader.pull(repo, e.revertNumber);
+  }
+  if (pull.state !== "open") return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} was closed.`] };
+  if (pull.mergeable === "unknown") throw sleepTimeout();
+  if (pull.mergeable === "conflicting") return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} conflicts with main.`] };
+  const [original, revert] = await Promise.all([reader.allFiles(repo, e.number), reader.allFiles(repo, e.revertNumber)]);
+  const extra = revert.filter((path) => !original.includes(path));
+  if (extra.length > 0) return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} touches files #${e.number} did not: ${extra.slice(0, 5).join(", ")}${extra.length > 5 ? ` and ${extra.length - 5} more` : ""}.`] };
+  const message = `Reverted by Marshal Factory: main went red at ${short(e.redSha)} (${e.failed.join(", ")}).`;
+  const answer = await reader.merge(repo, e.revertNumber, { sha: pull.headSha, method: e.method, message });
+  switch (answer.kind) {
+    case "merged":
+      return { kind: "merged", mergeSha: answer.sha, method: e.method };
+    case "head_moved":
+      return { kind: "refused", reasons: [`The revert PR #${e.revertNumber}'s head moved before the merge.`] };
+    case "refused": {
+      const again = await reader.pull(repo, e.revertNumber);
+      if (again.state === "merged" && again.mergedSha && again.mergedBy === again.author) return { kind: "merged", mergeSha: again.mergedSha, method: e.method };
+      return { kind: "blocked", message: answer.message };
+    }
+  }
+}
+
 export function commentBody(p: JobProgress, e: EffectOf<"pr_comment">): string {
   const lines = [jobCommentMarker(p.job.id), "**Marshal Factory**", ""];
   const d = p.decision;
-  if (e.event === "merged") lines.push(`Merged at ${short(e.cause)}.`);
+  const ended = p.merge?.ended.at(-1);
+  if (e.event === "reverted" && ended) lines.push(`Merged at ${short(p.merge?.sha ?? "")}. ${ended.detail}`);
+  else if (e.event === "revert_failed" && ended)
+    lines.push(`Main went red after this merge, and the revert failed: ${ended.detail}`, "", ended.retry ? "The owner's Retry revert failed too, so a human must restore main." : "The owner can press Retry revert on the job page.");
+  else if (e.event === "merged") lines.push(`Merged at ${short(e.cause)}.`);
   else if (e.event === "stopped") lines.push("The job was stopped. The factory does not act on this pull request any more.");
   else if (d?.outcome === "would_merge") lines.push(`Would merge ${short(d.headSha)}: nothing blocks it, but autonomy is trial, so the owner presses Merge.`);
   else if (d) {
@@ -86,7 +144,7 @@ async function prComment(ctx: EffectContext, e: EffectOf<"pr_comment">): Promise
   return { kind: "commented", commentId, action };
 }
 
-export const EFFECTS: { readonly [Op in EffectOp]: Perform<Op> } = { merge_pr: mergePr, pr_comment: prComment };
+export const EFFECTS: { readonly [Op in EffectOp]: Perform<Op> } = { merge_pr: mergePr, revert_pr: revertPr, merge_revert: mergeRevert, pr_comment: prComment };
 
 const perform = <Op extends EffectOp>(ctx: EffectContext, effect: EffectOf<Op>): Promise<EffectResult> => (EFFECTS[effect.op] as Perform<Op>)(ctx, effect);
 
@@ -99,8 +157,15 @@ function storable(result: EffectResult): EffectResult {
 
 function refusalResult(effect: Effect, error: unknown): EffectResult | null {
   if (readFailureOf(error) !== "refused") return null;
-  const message = error instanceof GitHubError ? (error.githubMessage ?? error.message) : error instanceof GrantMissing ? `The App lacks ${error.needs.join(", ")}: ${error.detail}` : String(error);
-  return effect.op === "merge_pr" ? { kind: "blocked", message } : { kind: "refused", reasons: [message] };
+  const message =
+    error instanceof GitHubError
+      ? (error.githubMessage ?? error.message)
+      : error instanceof GrantMissing
+        ? `The App lacks ${error.needs.join(", ")}: ${error.detail}`
+        : error instanceof GraphQLRefused
+          ? error.errors.map((e) => e.message).join(" ")
+          : String(error);
+  return effect.op === "merge_pr" || effect.op === "merge_revert" ? { kind: "blocked", message } : { kind: "refused", reasons: [message] };
 }
 
 export async function performEffect(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { kind: "perform_effect" }>, reads: RunMemory): Promise<RunMemory> {
