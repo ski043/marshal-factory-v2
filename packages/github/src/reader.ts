@@ -78,12 +78,19 @@ const CheckRunDetails = z.object({
     }),
   ),
 });
-const Commit = z.object({ parents: z.array(z.object({ sha: z.string() })), author: z.object({ name: z.string() }), verification: z.object({ verified: z.boolean() }).nullish() });
+const Commit = z.object({
+  parents: z.array(z.object({ sha: z.string() })),
+  author: z.object({ name: z.string() }),
+  committer: z.object({ email: z.string() }),
+  verification: z.object({ verified: z.boolean() }).nullish(),
+});
+/** GitHub's own committer: a signature verifies against this address only when GitHub's key made it. */
+const GITHUB_COMMITTER = "noreply@github.com";
 export interface CommitRead {
   parents: string[];
   author: string;
-  /** Signed by GitHub: a commit GitHub made itself, such as the one revertPullRequest writes. */
-  verified: boolean;
+  /** Committed and signed by GitHub itself, as revertPullRequest's commit is; an author name alone is free text. */
+  byGitHub: boolean;
 }
 const Ref = z.object({ object: z.object({ sha: z.string() }) });
 /** GitHub lists at most 3,000 files of a PR. */
@@ -252,7 +259,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     },
     async commit(repo, sha) {
       const commit = await get(repo, "prRead", `/git/commits/${sha}`, Commit);
-      return { parents: commit.parents.map((p) => p.sha), author: commit.author.name, verified: commit.verification?.verified ?? false };
+      return { parents: commit.parents.map((p) => p.sha), author: commit.author.name, byGitHub: commit.committer.email === GITHUB_COMMITTER && (commit.verification?.verified ?? false) };
     },
     branchHead: async (repo, branch) => (await get(repo, "prRead", `/git/ref/heads/${encodeURIComponent(branch)}`, Ref)).object.sha,
     revertTarget: (repo, number) => revertTarget(graphql, repo, number),

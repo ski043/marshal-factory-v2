@@ -4,7 +4,8 @@ type Level = "read" | "write";
 type Permissions = Record<string, Level | "admin">;
 type Entry = { mode: string; sha: string };
 type Person = { name: string; email: string };
-type Signer = "web-flow" | null;
+/** "own-key": a pusher who signs with their own key, which GitHub verifies against their own committer address. */
+type Signer = "web-flow" | "own-key" | null;
 type Commit = { tree: string; parents: string[]; message: string; author: Person; committer: Person; signer: Signer };
 export type FakePull = {
   repo: string;
@@ -189,7 +190,7 @@ export class FakeGitHub {
     return sha;
   }
 
-  pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>, options: { message?: string; claimedAs?: Person; viaWebEditor?: boolean; realLocalSha?: string } = {}): string {
+  pushAsHuman(repo: string, branch: string, files: Record<string, FakeFile>, options: { message?: string; claimedAs?: Person; viaWebEditor?: boolean; signed?: boolean; realLocalSha?: string } = {}): string {
     const parent = this.refs.get(`${repo}#${branch}`) ?? this.refs.get(`${repo}#main`) ?? "";
     const tree = new Map(this.trees.get(this.commits.get(parent)?.tree ?? ""));
     for (const [path, file] of Object.entries(files)) tree.set(path, this.storeFile(file));
@@ -200,7 +201,7 @@ export class FakeGitHub {
       message: options.message ?? "a human commit",
       author,
       committer: options.viaWebEditor ? WEB_FLOW : author,
-      signer: options.viaWebEditor ? "web-flow" : null,
+      signer: options.viaWebEditor ? "web-flow" : options.signed ? "own-key" : null,
     };
     const sha = options.realLocalSha ?? this.storeCommit(commit);
     if (options.realLocalSha) this.commits.set(options.realLocalSha, commit);

@@ -41,14 +41,18 @@ export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * EVI
 export const MERGE_REVERT_POLL = { reads: 3, everyMs: 5_000 } as const;
 export const MERGE_REVERT_FILE_PAGES = 1;
 
-const INSTALLATION_LOOKUP = 1;
 const CHECKS_AT_COMMIT = 2;
 const REREAD_AFTER_REFUSED_PUT = 1;
+const LIST_PULLS = 1;
+const HEAD_COMMIT = 1;
 
-export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, revert_pr: 2, merge_revert: INSTALLATION_LOOKUP + MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_FILE_PAGES + REREAD_AFTER_REFUSED_PUT, pr_comment: 1 };
+export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, revert_pr: LIST_PULLS + HEAD_COMMIT, merge_revert: MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_FILE_PAGES + REREAD_AFTER_REFUSED_PUT, pr_comment: 1 };
 
 const PARENT_READ = 1;
-export const OBSERVE_MAIN_GETS = INSTALLATION_LOOKUP + CHECKS_AT_COMMIT + PARENT_READ + CHECKS_AT_COMMIT;
+export const OBSERVE_MAIN_GETS = CHECKS_AT_COMMIT + PARENT_READ + CHECKS_AT_COMMIT;
+
+/** The costs above leave out the installation lookup, which a run's first GitHub read makes once. */
+export const affordableGets = (reads: Pick<RunMemory, "githubGets">, gets: number) => reads.githubGets + (reads.githubGets === 0 ? 1 : 0) + gets <= GITHUB_READS.perRun;
 
 export interface TurnView {
   id: TurnId;
@@ -484,7 +488,7 @@ const openMergeEffect = (p: JobProgress) => [...p.effects.values()].find((v) => 
 export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const waits: Wait[] = [];
   const read = currentRead(p, reads);
-  const affordable = (op: Effect["op"]) => reads.githubGets + EFFECT_GETS[op] <= GITHUB_READS.perRun;
+  const affordable = (op: Effect["op"]) => affordableGets(reads, EFFECT_GETS[op]);
   const perform = (effect: Effect, attempt: number, fresh: boolean): JobStep | null => {
     if (!affordable(effect.op)) {
       waits.push(wait(later(now, JOB_LIMITS.busyPrPollMs), "effect"));
@@ -577,7 +581,7 @@ export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): Jo
     kind: "record",
     fact: { kind: "watch_ended", mergeId: m.id, state, retry, compared, detail, revertNumber },
   });
-  const affordable = (gets: number) => reads.githubGets + gets <= GITHUB_READS.perRun;
+  const affordable = (gets: number) => affordableGets(reads, gets);
   const overBudget = wait(later(now, JOB_LIMITS.busyPrPollMs), "watch");
 
   const revert = p.effects.get(revertEffectId(m.id, retry));
