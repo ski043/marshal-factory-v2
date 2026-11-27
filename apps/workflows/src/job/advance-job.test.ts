@@ -455,4 +455,17 @@ describeDb("advanceJob against Postgres", () => {
     expect(delivered.map((x) => x.message.type), "the stop file went up after the cancel failed").toEqual(["stop"]);
     expect(follows).toBe(1);
   });
+
+  test("a stop takes no Retry PR, and a retry pressed before the stop starts no openPr", async () => {
+    const c = await claim();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
+    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "failed", reason: "not_installed", detail: "install" }, "trn-pr-1");
+    expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: "before-stop" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: "after-stop" })).toEqual({ ok: false, refusal: "already_stopped" });
+    const { deps: d, tasks } = deps();
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect(tasks.starts.filter((s) => s.task === "openPr"), "no new effect after a stop").toEqual([]);
+    expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
+  });
 });

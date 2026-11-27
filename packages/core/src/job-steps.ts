@@ -148,7 +148,7 @@ export function decidePrDispatch(p: JobProgress, reads: RunMemory): JobStep | nu
 }
 
 export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null {
-  if (isTerminal(p)) return null;
+  if (isTerminal(p) || p.intents.stop) return null;
   const latest = p.attempt.turns.at(-1);
   if (!latest || latest.pr === "opened") return null;
   const newest = p.intents.prRetries.findLast((r) => r.turn === latest.id);

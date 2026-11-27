@@ -104,6 +104,13 @@ describe("nextJobStep", () => {
   test("a retry_pr intent gives revive_pr", () => {
     const retried = progress({ job: { stage: "waiting" }, attempt: { turns: [turn({ pr: "failed", prDispatchSeq: 40 })] }, intents: { prRetries: [{ requestId: "r1", turn: turnId, seq: 50 }] } });
     expect(nextJobStep(retried, fresh, after(1_000))).toEqual({ kind: "revive_pr", turn: turnId, requestId: "r1" });
+    const stop: ControlState = { id: controlIdOf("stop", after(900), "s1"), kind: "stop", text: null, reason: "owner", requestedAt: after(900), delivered: null, settled: null };
+    const pushing = progress({ job: { stage: "verifying" }, attempt: { turns: [turn({ pr: "dispatched", prDispatchSeq: 40, prRunId: "trn-pr" })] }, intents: { prRetries: [{ requestId: "r1", turn: turnId, seq: 50 }], stop } });
+    expect(nextJobStep(pushing, { ...fresh, runs: new Map([["trn-pr", "running"]]) }, after(1_000)), "while a stop waits on a PR, a retry starts no new openPr").toEqual({
+      kind: "wait",
+      until: after(1_000 + JOB_LIMITS.pendingTurnPollMs),
+      on: "turn",
+    });
   });
 
   test("a retry_pr intent is done once a newer pr.dispatched, an open PR, or this run's own try covers it", () => {

@@ -3,6 +3,7 @@ import { answerRecorded, controlRequested, prRetryRequested } from "@factory/eve
 import { eq, sql } from "drizzle-orm";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db } from "./pool";
+import { stopRequested } from "./pr";
 import { questionOf } from "./question";
 import { events, jobs } from "./schema";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
@@ -112,6 +113,7 @@ async function recordPrRetry(db: Db, job: JobId, intent: Extract<Intent, { kind:
   if (home?.job !== job) return { ok: false, refusal: "job_unknown" };
   const block = await prRetryBlock(db, intent.turn);
   if (block) return { ok: false, refusal: "not_allowed", block };
+  if (await stopRequested(db, job)) return { ok: false, refusal: "already_stopped" };
 
   const key = `retry-pr:${job}:${intent.requestId}`;
   const event = { type: prRetryRequested, source: "web", payload: { turn_id: intent.turn, by: intent.by, request_id: intent.requestId }, idempotencyKey: key };
