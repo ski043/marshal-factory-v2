@@ -1,5 +1,5 @@
-import { type BoardRow, causeOf, type ChecksAtHead, type JobId, type Readable, type RepoFullName, type Stage, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
-import { prDispatched, prFailed, prOpened, StoredPrFailure } from "@factory/events";
+import { type BoardRow, causeOf, type ChecksAtHead, type JobId, type LoopRounds, type PrSnapshot, TurnCause, type Readable, type RepoFullName, type Stage, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
+import { prDispatched, prFailed, prObserved, prOpened, StoredPrFailure, turnRequested } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 
@@ -27,11 +27,14 @@ interface Raw extends Record<string, unknown> {
   pr_state: "open" | "closed" | "merged" | null;
   checks: Readable<ChecksAtHead> | null;
   pr_head_owned: boolean | null;
+  rounds: LoopRounds;
+  reviews: PrSnapshot["reviews"] | null;
+  review_turns: { cause: unknown; at: string }[] | null;
 }
 
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
-    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned,
+    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.rounds, rv.reviews, rt.review_turns,
       cost.usd as cost_usd, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
       j.question->>'text' as question, j.stop_requested_at is not null as stop_requested
@@ -43,6 +46,15 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
       where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${prDispatched.type}, ${prFailed.type}, ${prOpened.type}) and e.payload->>'turn_id' = t.id
       order by e.stream_version desc limit 1
     ) pr on true
+    left join lateral (
+      select e.payload->'observation'->'reviews' as reviews from events e
+      where j.stage = 'pr' and e.stream = 'job:' || j.id and e.type = ${prObserved.type} and (e.payload->>'attempt')::int = j.attempt
+      order by e.stream_version desc limit 1
+    ) rv on true
+    left join lateral (
+      select jsonb_agg(jsonb_build_object('cause', e.payload->'cause', 'at', e.created_at) order by e.stream_version) as review_turns from events e
+      where j.stage = 'pr' and e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type = ${turnRequested.type} and e.payload->'cause'->>'from' = 'review'
+    ) rt on true
     order by j.stage_at desc, j.id
     limit ${limit}`);
   return result.rows.map((r) => ({
@@ -61,5 +73,8 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
     question: r.question,
     stopRequested: r.stop_requested,
     observed: r.pr_state && r.checks ? { state: r.pr_state, checks: r.checks, headOwned: r.pr_head_owned ?? true } : null,
+    rounds: r.rounds,
+    reviews: r.reviews ?? [],
+    reviewTurns: (r.review_turns ?? []).map((t) => ({ cause: TurnCause.parse(t.cause), requestedAt: new Date(t.at) })),
   }));
 }

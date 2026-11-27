@@ -5,6 +5,7 @@ import {
   clipText,
   type ControlId,
   type ControlState,
+  JOB_LIMITS,
   type JobId,
   type JobProgress,
   OUTCOMES,
@@ -50,7 +51,7 @@ import type { Db, Queryable } from "./pool";
 import { questionOf } from "./question";
 import { readStream, streamHead } from "./read";
 import { jobsAhead } from "./requests";
-import { events, jobs, jobWakes } from "./schema";
+import { events, jobs, jobWakes, turns as turnRows } from "./schema";
 import { moveStage } from "./stage";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
 import { attemptStream, jobStream, turnStream } from "./streams";
@@ -60,7 +61,7 @@ const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opene
 
 export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | ReactorFact;
 
-export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise<JobProgress> {
+export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCapUsd: number = JOB_LIMITS.jobSpendUsd): Promise<JobProgress> {
   return db.transaction(
     async (tx) => {
       const [row] = await tx
@@ -190,6 +191,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
         ...steering.get(t.id),
       }));
       const all = [...controls.values()];
+      const [spent] = await tx.select({ usd: sql<string | null>`sum(coalesce(${turnRows.costUsd}, ${turnRows.sessionCostUsd}))` }).from(turnRows).where(eq(turnRows.job, job));
       const live = views.find((t) => t.id === liveId) ?? null;
       return {
         job: { id: job, repo: RepoFullName.parse(row.repo), task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
@@ -199,6 +201,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
         question: row.stage === "waiting" ? questionOf(row.question) : null,
         intents: { prRetries, answers, controls: all.filter((c) => c.kind !== "stop"), stop: all.find((c) => c.kind === "stop") ?? null },
         capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
+        spend: { usd: Number(spent?.usd ?? 0), capUsd: spendCapUsd },
         pr: prNumber === null ? null : { number: prNumber, ownedHeads, headSeenAt, observed },
         merge,
       };

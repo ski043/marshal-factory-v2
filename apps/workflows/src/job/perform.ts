@@ -2,10 +2,10 @@ import { causeKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep
 import { dispatchFirstPr, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import { ZodError } from "zod";
 import type { ControlMessage } from "@factory/driver/host";
-import { GitHubError, GrantMissing, UnexpectedBody } from "@factory/github";
 import { classify } from "../failure";
 import type { JobDeps } from "./deps";
-import { observePr, rereadPull } from "./observe";
+import { collectEvidence, observePr, rereadPull } from "./observe";
+import { readFailureOf } from "./read-failure";
 
 /** A PR-closed stop ends the turn the way an interrupt does, so it goes up as a cancel (its id is an interrupt id). */
 export function controlFile(control: ControlState): ControlMessage {
@@ -113,6 +113,8 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
     }
     case "observe_pr":
       return observe(deps, p, step, reads);
+    case "collect_evidence":
+      return evidence(deps, p, step, reads);
     case "request_stop": {
       const result = await recordIntent(deps.db, p.job.id, { kind: "stop", by: "factory", requestId: null, reason: step.reason });
       deps.log("reactor stopped a job whose PR was closed on GitHub", { job: p.job.id, result });
@@ -164,16 +166,23 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
   }
 }
 
-/**
- * A refusal is GitHub saying no (a lost grant, a suspended installation, a renamed repo); an outage is the path to
- * GitHub failing (5xx, a rate limit the retries outlasted, a non-JSON body, a timeout, or a fetch error carrying a
- * transport code such as ConnectionRefused, EPROTO or a TLS CERT_ code). Null is neither: a bug, to rethrow.
- */
-export function readFailureOf(error: unknown): "refused" | "outage" | null {
-  if (error instanceof GrantMissing) return "refused";
-  if (error instanceof GitHubError) return error.status >= 500 || error.status === 429 || (error.status === 403 && /rate limit/i.test(error.message)) ? "outage" : "refused";
-  if (error instanceof UnexpectedBody) return "outage";
-  if (!(error instanceof Error)) return null;
-  if (error.name === "TimeoutError" || error.name === "AbortError") return "outage";
-  return typeof (error as { code?: unknown }).code === "string" ? "outage" : null;
+async function evidence(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { kind: "collect_evidence" }>, reads: RunMemory): Promise<RunMemory> {
+  const { need } = step;
+  const reader = await deps.prReader();
+  if (!reader) return { ...reads, evidence: { key: need.key, failed: "refused", reason: "no GitHub App is set up." } };
+  const before = reader.reads().gets;
+  const started = deps.clock().getTime();
+  try {
+    const read = await collectEvidence(reader, p.job.repo, need);
+    const githubGets = reader.reads().gets;
+    const checks = read.kind === "ci" ? read.ci.checks.map((c) => ({ name: c.name, job: c.actionsJob, chars: c.excerpt.length, note: c.note })) : undefined;
+    deps.log("reactor collected loop evidence", { job: p.job.id, key: need.key, gets: githubGets - before, githubGets, ms: deps.clock().getTime() - started, checks });
+    return { ...reads, githubGets, evidence: { key: need.key, read } };
+  } catch (error) {
+    const failure = readFailureOf(error);
+    if (!failure) throw error;
+    const reason = `${error instanceof Error ? error.message : String(error)}.`;
+    deps.log("reactor cannot read loop evidence", { job: p.job.id, key: need.key, failure, reason });
+    return { ...reads, githubGets: reader.reads().gets, evidence: { key: need.key, failed: failure, reason } };
+  }
 }

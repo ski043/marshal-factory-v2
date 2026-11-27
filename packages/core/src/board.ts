@@ -1,10 +1,19 @@
 import type { JobId, RepoFullName } from "./ids";
-import { type ChecksAtHead, missingPermissionText, type Readable } from "./pr-view";
+import { ciGaveUp, JOB_LIMITS, pendingReviewOf, REVIEW_GAVE_UP } from "./job-steps";
+import { type ChecksAtHead, missingPermissionText, type PrSnapshot, type Readable } from "./pr-view";
 import { type Stage, STAGES, type StoredCause } from "./stages";
-import { OUTCOMES, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
+import { OUTCOMES, type TurnCause, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
 
 /** One column per stage, in stage order. */
 export const BOARD_COLUMNS: readonly Stage[] = STAGES;
+
+export interface LoopRounds {
+  ciFix: number;
+  conflict: number;
+  review: number;
+}
+
+export const NO_ROUNDS: LoopRounds = { ciFix: 0, conflict: 0, review: 0 };
 
 /** A job's row as `listBoard` reads it: the job, its cost over every turn, and the latest turn of its current attempt. */
 export interface BoardRow {
@@ -23,6 +32,10 @@ export interface BoardRow {
   question: string | null;
   stopRequested: boolean;
   observed: { state: "open" | "closed" | "merged"; checks: Readable<ChecksAtHead>; headOwned: boolean } | null;
+  rounds: LoopRounds;
+  /** The latest observation's reviews and the attempt's review-caused turns, so the board applies the reactor's review rule. */
+  reviews: PrSnapshot["reviews"];
+  reviewTurns: { cause: TurnCause; requestedAt: Date }[];
 }
 
 export type Attention =
@@ -37,7 +50,7 @@ export type Attention =
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "observed" | "stageCause"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "observed" | "stageCause" | "rounds" | "reviews" | "reviewTurns"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
@@ -61,7 +74,7 @@ export function ciOf(row: Pick<BoardRow, "stage" | "observed">): CardCi | null {
 }
 
 /** Pure, from the row. Computed at read time, never stored, so it cannot drift from the facts. */
-export function attentionOf(row: BoardRow): Attention | null {
+export function attentionOf(row: BoardRow, spendCapUsd: number = JOB_LIMITS.jobSpendUsd): Attention | null {
   const outcome = row.turn?.outcome;
   const terminal = row.stage === "failed" || row.stage === "merged";
   if (row.stopRequested && !terminal) return { kind: "stopping" };
@@ -74,11 +87,15 @@ export function attentionOf(row: BoardRow): Attention | null {
   const observed = row.stage === "pr" && row.observed?.state === "open" ? row.observed : null;
   if (observed?.checks.kind === "missing_permission") return { kind: "handover", reason: missingPermissionText(observed.checks) };
   if (observed && !observed.headOwned) return { kind: "handover", reason: FOREIGN_HEAD };
+  const failing = observed?.checks.kind === "read" && observed.checks.value.kind === "failure" ? observed.checks.value.failed.map((f) => f.name) : null;
+  if (failing && (row.costUsd ?? 0) >= spendCapUsd) return { kind: "handover", reason: `This job has spent its $${spendCapUsd} cap, so CI fixes stopped.` };
+  if (failing && row.rounds.ciFix >= JOB_LIMITS.ciFixRounds) return { kind: "handover", reason: ciGaveUp(failing) };
+  if (observed && row.rounds.review >= JOB_LIMITS.reviewRounds && pendingReviewOf(row.reviews, row.reviewTurns)) return { kind: "handover", reason: REVIEW_GAVE_UP };
   return null;
 }
 
-export function boardCard(full: BoardRow): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, observed: _o, stageCause: _c, ...row } = full;
+export function boardCard(full: BoardRow, spendCapUsd: number = JOB_LIMITS.jobSpendUsd): BoardCard {
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, observed: _o, stageCause: _c, rounds: _r, reviews: _v, reviewTurns: _t, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
-  return { ...row, live, attention: attentionOf(full), ci: ciOf(full) };
+  return { ...row, live, attention: attentionOf(full, spendCapUsd), ci: ciOf(full) };
 }

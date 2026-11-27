@@ -3,6 +3,7 @@ import {
   type Answer,
   answerText,
   type ControlKind,
+  controlOf,
   factoryQuestionId,
   isAfter,
   JOB_START,
@@ -244,7 +245,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "stage_refused", from: event.payload.from, to: event.payload.to, reason: event.payload.reason });
     case "turn.requested": {
       const cause = event.payload.cause;
-      if (cause?.kind === "steer" || cause?.kind === "changes") setControl(cause.control, advance("applied", "turn"));
+      const control = cause ? controlOf(cause) : null;
+      if (control) setControl(control, advance("applied", "turn"));
       view.prompt ??= event.payload.prompt;
       view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, pr: null });
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: event.payload.n, mark: { phase: "requested", prompt: event.payload.prompt } });

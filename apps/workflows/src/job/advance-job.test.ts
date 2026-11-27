@@ -1,8 +1,8 @@
-import { agentQuestionId, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { agentQuestionId, GITHUB_READS, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
+import { appendTurnLines, type Claimed, claimJob, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
-import { type ParsedLine, prOpened } from "@factory/events";
+import { type ParsedLine, prOpened, turnRequested } from "@factory/events";
 import { prReader } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -51,6 +51,7 @@ describeDb("advanceJob against Postgres", () => {
       db: pg.db,
       tasks,
       maxRunning: NO_LIMIT,
+      spendCapUsd: 60,
       llmSettleMs: 0,
       sandboxes: { terminate: async (id) => void terminated.push(id) },
       deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),
@@ -505,6 +506,25 @@ describeDb("advanceJob against Postgres", () => {
     expect(Math.max(...reads)).toBeLessThanOrEqual(8);
   });
 
+  test("red CI at the head starts one ci_fix turn whose prompt holds the failing test's log tail, within the evidence run's budget", async () => {
+    const { c, github, deps: d, logs, tasks } = await withPr();
+    github.checkRuns.set(HEAD, [{ id: 41, name: "test", status: "completed", conclusion: "failure", app: "github-actions" }]);
+    github.jobLogs.set(41, "\u001b[31m(fail) hello > says hi\u001b[0m\nexpected 'hi' to be 'hello'");
+    await advanceJob(d, { job: c.job });
+    const [requested] = (await readStream(pg.db, attemptStream(c.job, c.attempt))).filter((e) => e.type === turnRequested.type).slice(1).map((e) => turnRequested.payload.parse(e.payload));
+    expect(requested).toMatchObject({ n: 2, kind: "ci_fix", cause: { kind: "ci_fix", head: HEAD, round: 1 } });
+    expect(requested?.prompt).toContain("(fail) hello > says hi\nexpected 'hi' to be 'hello'");
+    expect(requested?.prompt).not.toContain("\u001b");
+    expect((await jobRow(c))?.stage).toBe("implementing");
+    expect(tasks.starts.filter((s) => s.task === "runTurn"), "the turn is dispatched in the same run").toHaveLength(1);
+    const [gets] = logs.filter((l) => l.msg === "github.reads").map((l) => l.fields?.gets as number);
+    expect(gets).toBeLessThanOrEqual(GITHUB_READS.fullObserve + GITHUB_READS.ciEvidence);
+    expect(logs.find((l) => l.msg === "reactor collected loop evidence")?.fields).toMatchObject({ key: `ci_fix:${HEAD}`, gets: 3 });
+
+    await advanceJob(d, { job: c.job });
+    expect((await readStream(pg.db, attemptStream(c.job, c.attempt))).filter((e) => e.type === turnRequested.type), "a second run requests no second turn").toHaveLength(2);
+  });
+
   test.each([
     ["a fresh head", 0, 2],
     ["a head past the no-CI grace, which also reads the rules", JOB_LIMITS.freshHeadMs, 1],
@@ -524,7 +544,7 @@ describeDb("advanceJob against Postgres", () => {
 
   test("GitHub text Postgres would refuse (a pair split at the clip, NUL, a lone surrogate) is stored as pr.observed", async () => {
     const { c, github, deps: d } = await withPr();
-    github.reviews.set(1, [{ id: 9, login: "jan", type: "User", state: "COMMENTED", body: `${"x".repeat(998)}😀${"y".repeat(10)}`, submittedAt: "2026-11-27T10:00:00Z" }]);
+    github.reviews.set(1, [{ id: 9, login: "reviewer[bot]", type: "Bot", state: "COMMENTED", body: `${"x".repeat(998)}😀${"y".repeat(10)}`, submittedAt: "2026-11-27T10:00:00Z" }]);
     github.files.set(1, [{ filename: "src/a\u0000b\ud83d.ts", additions: 1, deletions: 0 }]);
     github.checkRuns.set(HEAD, [{ id: 3, name: "test \udc00\u0000", status: "in_progress", conclusion: null, app: "github-actions" }]);
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "ci" });

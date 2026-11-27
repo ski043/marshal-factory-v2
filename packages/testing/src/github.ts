@@ -21,7 +21,16 @@ export type FakePull = {
   author: string;
 };
 type Pull = FakePull;
-export type FakeCheckRun = { id: number; name: string; status: "queued" | "in_progress" | "completed"; conclusion: string | null; app: string };
+export type FakeCheckRun = {
+  id: number;
+  name: string;
+  status: "queued" | "in_progress" | "completed";
+  conclusion: string | null;
+  app: string;
+  output?: { title: string | null; summary: string | null; text: string | null };
+  annotations?: { path: string; line: number; message: string }[];
+};
+export type FakeReviewComment = { path: string; line: number | null; body: string };
 export type FakeReview = { id: number; login: string; type: "User" | "Bot"; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED"; body: string; submittedAt: string };
 type Token = { installation: number; repositories: string[]; permissions: Permissions };
 export type Throttle = { status: 403 | 429; retryAfterSeconds?: number; resetAt?: number };
@@ -45,6 +54,9 @@ export function webhookRequest(secret: string, event: string, body: string, { de
 }
 
 const allows = (granted: Level | "admin" | undefined, needed: Level | "admin") => granted === "write" || granted === needed;
+
+const DEFAULT_ANNOTATIONS = [{ path: "src/app.test.ts", line: 3, message: "expected 1 to be 2" }];
+const annotationsOf = (run: FakeCheckRun) => run.annotations ?? DEFAULT_ANNOTATIONS;
 
 class RawText {
   constructor(readonly text: string) {}
@@ -90,6 +102,7 @@ export class FakeGitHub {
   readonly reviews = new Map<number, FakeReview[]>();
   readonly files = new Map<number, { filename: string; additions: number; deletions: number }[]>();
   readonly jobLogs = new Map<number, string>();
+  readonly reviewComments = new Map<number, FakeReviewComment[]>();
   rules: { required: string[] } | { refused: string } = { required: [] };
   /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */
   treeListingLimit = Number.POSITIVE_INFINITY;
@@ -433,6 +446,11 @@ export class FakeGitHub {
       this.authorize(authorization, repo, "pull_requests", "read");
       return [200, this.pullView(pullOf(parts[1] ?? ""))];
     }
+    if (parts[0] === "pulls" && parts[2] === "reviews" && parts[4] === "comments") {
+      this.authorize(authorization, repo, "pull_requests", "read");
+      pullOf(parts[1] ?? "");
+      return [200, (this.reviewComments.get(Number(parts[3])) ?? []).map((c) => ({ path: c.path, line: c.line, original_line: c.line, body: c.body }))];
+    }
     if (parts[0] === "pulls" && parts[2] === "reviews") {
       this.authorize(authorization, repo, "pull_requests", "read");
       const reviews = this.reviews.get(pullOf(parts[1] ?? "").number) ?? [];
@@ -447,7 +465,11 @@ export class FakeGitHub {
     if (parts[0] === "commits" && parts[2] === "check-runs") {
       this.authorize(authorization, repo, "checks", "read");
       const runs = this.checkRuns.get(parts[1] ?? "") ?? [];
-      return [200, { total_count: runs.length, check_runs: runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, app: { slug: r.app } })) }];
+      const output = (r: FakeCheckRun) => ({ title: r.output?.title ?? null, summary: r.output?.summary ?? null, text: r.output?.text ?? null, annotations_count: annotationsOf(r).length });
+      return [
+        200,
+        { total_count: runs.length, check_runs: runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, app: { slug: r.app }, details_url: `https://ci.example/${r.id}`, output: output(r) })) },
+      ];
     }
     if (parts[0] === "commits" && parts[2] === "status") {
       this.authorize(authorization, repo, "statuses", "read");
@@ -457,7 +479,9 @@ export class FakeGitHub {
     }
     if (parts[0] === "check-runs" && parts[2] === "annotations") {
       this.authorize(authorization, repo, "checks", "read");
-      return [200, [{ path: "src/app.test.ts", start_line: 3, end_line: 3, annotation_level: "failure", message: "expected 1 to be 2", title: null }]];
+      const run = [...this.checkRuns.values()].flat().find((r) => r.id === Number(parts[1]));
+      if (!run) throw new Refusal(404, "Not Found");
+      return [200, annotationsOf(run).map((a) => ({ path: a.path, start_line: a.line, end_line: a.line, annotation_level: "failure", message: a.message, title: null }))];
     }
     if (parts[0] === "actions" && parts[1] === "jobs" && parts[3] === "logs") {
       this.authorize(authorization, repo, "actions", "read");

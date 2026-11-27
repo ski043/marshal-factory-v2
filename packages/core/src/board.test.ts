@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { BOARD_COLUMNS, boardCard, type BoardRow } from "./board";
+import { BOARD_COLUMNS, boardCard, type BoardRow, NO_ROUNDS } from "./board";
 import { JobId, RepoFullName } from "./ids";
 import { STAGES } from "./stages";
 
@@ -19,6 +19,9 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   question: null,
   stopRequested: false,
   observed: null,
+  rounds: NO_ROUNDS,
+  reviews: [],
+  reviewTurns: [],
   ...over,
 });
 
@@ -80,6 +83,23 @@ describe("the board", () => {
     const missing = at({ kind: "missing_permission", grant: "checksRead", needs: ["statuses"], detail: "422" });
     expect([missing.ci, missing.attention]).toEqual([null, { kind: "handover", reason: "The App needs Commit statuses read" }]);
     expect(at({ kind: "read", value: { kind: "success", names: [] } }, false).attention).toEqual({ kind: "handover", reason: "The branch has commits the factory did not make." });
+  });
+
+  test("red CI after 3 fix rounds or past the spend cap is a handover with the reason, and a red PR with rounds left needs none", () => {
+    const pr = { number: 7, url: "https://github.com/acme/web/pull/7" };
+    const red = { state: "open" as const, checks: { kind: "read" as const, value: { kind: "failure" as const, failed: [{ name: "test", runId: 3 }] } }, headOwned: true };
+    const card = (over: Partial<BoardRow>, cap?: number) => boardCard(row({ stage: "pr", pr, observed: red, ...over }), cap);
+    expect(card({ rounds: { ciFix: 2, conflict: 0, review: 0 } }).attention).toBeNull();
+    expect(card({ rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention).toEqual({ kind: "handover", reason: "CI still fails after 3 fix rounds: test" });
+    expect(card({ costUsd: 0.5 }, 0.25).attention).toEqual({ kind: "handover", reason: "This job has spent its $0.25 cap, so CI fixes stopped." });
+    expect(card({ stage: "implementing", rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention, "a fix turn still at work is no handover").toBeNull();
+    const green = { ...red, checks: { kind: "read" as const, value: { kind: "success" as const, names: ["test"] } } };
+    const asked = { id: 9, by: "jan", human: true, state: "changes_requested" as const, at: "2026-11-26T11:00:00.000Z", body: "Rename it." };
+    const fiveDone = Array.from({ length: 5 }, (_, i) => ({ cause: { kind: "changes" as const, from: "review" as const, review: 100 + i }, requestedAt: new Date("2026-11-26T10:30:00Z") }));
+    const atCap = { observed: green, rounds: { ciFix: 0, conflict: 0, review: 5 }, reviewTurns: fiveDone };
+    expect(card({ ...atCap, reviews: [asked] }).attention, "an unanswered review past the cap").toEqual({ kind: "handover", reason: "The review loop gave up after 5 rounds." });
+    expect(card({ ...atCap, reviews: [] }).attention, "the cap with no review waiting is no handover").toBeNull();
+    expect(card({ ...atCap, reviews: [asked, { ...asked, id: 10, state: "approved", body: "" }] }).attention, "an approval cleared the request").toBeNull();
   });
 
   test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {

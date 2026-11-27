@@ -13,7 +13,11 @@ export const TurnCause = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("follow_up"), after: TurnId }),
   z.strictObject({ kind: z.literal("answer"), question: QuestionId }),
   z.strictObject({ kind: z.literal("steer"), control: ControlId }),
-  z.strictObject({ kind: z.literal("changes"), from: z.literal("owner"), control: ControlId }),
+  z.strictObject({ kind: z.literal("ci_fix"), head: z.string().regex(/^[0-9a-f]{40}$/), round: z.number().int().positive() }),
+  z.discriminatedUnion("from", [
+    z.strictObject({ kind: z.literal("changes"), from: z.literal("owner"), control: ControlId }),
+    z.strictObject({ kind: z.literal("changes"), from: z.literal("review"), review: z.number().int().positive() }),
+  ]),
 ]);
 export type TurnCause = z.infer<typeof TurnCause>;
 
@@ -27,10 +31,14 @@ export function causeKey(cause: TurnCause): string {
       return `answer:${cause.question}`;
     case "steer":
       return `steer:${cause.control}`;
+    case "ci_fix":
+      return `ci_fix:${cause.head}`;
     case "changes":
-      return `changes:owner:${cause.control}`;
+      return cause.from === "owner" ? `changes:owner:${cause.control}` : `changes:review:${cause.review}`;
   }
 }
+
+export const controlOf = (cause: TurnCause): ControlId | null => (cause.kind === "steer" || (cause.kind === "changes" && cause.from === "owner") ? cause.control : null);
 
 export const TURN_STATES = ["pending", "running", "done", "cancelled", "failed"] as const;
 export const TurnState = z.enum(TURN_STATES);

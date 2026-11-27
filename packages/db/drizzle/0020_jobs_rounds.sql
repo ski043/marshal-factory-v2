@@ -1,0 +1,1 @@
+ALTER TABLE "jobs" ADD COLUMN "rounds" jsonb DEFAULT '{"ciFix":0,"conflict":0,"review":0}'::jsonb NOT NULL;
