@@ -3,7 +3,7 @@ import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./id
 import { type FailedCheck, fingerprintOf, type PrObservation, type PrSnapshot } from "./pr-view";
 import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
-import { type CiEvidence, composeTurnPrompt, type ReviewEvidence, reviewEvidenceOf } from "./prompts";
+import { type CiEvidence, composeTurnPrompt, EVIDENCE_MAX, type ReviewEvidence, reviewEvidenceOf } from "./prompts";
 import type { Answer, Question, QuestionId } from "./questions";
 import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnState } from "./turns";
 
@@ -18,12 +18,10 @@ export const JOB_LIMITS = {
   quietPrPollMs: 10 * 60_000,
   freshHeadMs: 15 * 60_000,
   failedPrWatchMs: 30 * 24 * 3_600_000,
-  /** Per attempt. GitHub reviews count as review rounds; owner messages are not capped by round. */
   ciFixRounds: 3,
   conflictRounds: 3,
   reviewRounds: 5,
   turnsPerAttempt: 15,
-  /** Σ turn cost over the job; FACTORY_JOB_SPEND_CAP_USD overrides it. */
   jobSpendUsd: 60,
 } as const;
 
@@ -33,10 +31,8 @@ export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } 
 /**
  * GitHub requests one reactor run may make (the perf budget), and the most a full read of a PR costs: the installation
  * lookup, the pull, check runs, statuses, reviews, one page of files and the rules. A pull re-read costs one.
- * Evidence comes on top, once per loop turn, after the run's observation: CI evidence lists the check runs again and
- * reads annotations and a log tail for at most 3 failed checks; review evidence reads one page of inline comments.
  */
-export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * 3, reviewEvidence: 1 } as const;
+export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * EVIDENCE_MAX.checks, reviewEvidence: 1 } as const;
 
 export interface TurnView {
   id: TurnId;
@@ -95,7 +91,6 @@ export interface JobProgress {
     stop: ControlState | null;
   };
   capacity: { ahead: number; max: number };
-  /** The job's spend over every attempt, and the cap past which no loop turn starts. */
   spend: { usd: number; capUsd: number };
   pr: PrView | null;
   merge: { via: "human" | "factory" } | null;
@@ -114,8 +109,7 @@ export interface RunMemory {
   /** A PR read that failed this run, and when to try again: a minute for a transient failure, the quiet poll otherwise. */
   prUnreadable: { reason: string; retryMs: number } | null;
   githubGets: number;
-  /** What this run read for the loop turn it is about to request, keyed by that turn's cause. */
-  evidence: { key: string; read: Evidence } | { key: string; failed: "refused" | "outage"; reason: string } | null;
+  evidence: EvidenceRead | null;
 }
 
 export const freshRunMemory = (): RunMemory => ({
@@ -136,6 +130,8 @@ export type EvidenceNeed =
   | { kind: "review"; key: string; number: number; review: PrSnapshot["reviews"][number] };
 
 export type Evidence = { kind: "ci"; ci: CiEvidence } | { kind: "review"; review: ReviewEvidence };
+
+export type EvidenceRead = { key: string; read: Evidence } | { key: string; failed: "refused" | "outage"; reason: string };
 
 export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr";
 
@@ -385,7 +381,6 @@ export type LoopKind = "ci_fix" | "review";
 
 const ROUNDS: Readonly<Record<LoopKind, number>> = { ci_fix: JOB_LIMITS.ciFixRounds, review: JOB_LIMITS.reviewRounds };
 
-/** The loop turns of one kind this attempt already requested. */
 export function roundsOf(turns: readonly Pick<TurnView, "cause">[], kind: LoopKind): number {
   return turns.filter((t) => (kind === "ci_fix" ? t.cause.kind === "ci_fix" : t.cause.kind === "changes" && t.cause.from === "review")).length;
 }
@@ -394,7 +389,6 @@ const usd = (amount: number) => `$${Number.isInteger(amount) ? amount : amount.t
 
 export const ciGaveUp = (failing: readonly string[]) => `CI still fails after ${JOB_LIMITS.ciFixRounds} fix rounds${failing.length > 0 ? `: ${failing.join(", ")}` : "."}`;
 
-/** Why the factory may not start another loop turn: the job's spend, the attempt's turns, or this loop's rounds. */
 export function loopLimitOf(p: Pick<JobProgress, "spend" | "attempt">, kind: LoopKind, failing: readonly string[] = []): string | null {
   if (p.spend.usd >= p.spend.capUsd) return `This job has spent ${usd(p.spend.usd)}, at or over its ${usd(p.spend.capUsd)} cap.`;
   if (p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt) return `This attempt reached ${JOB_LIMITS.turnsPerAttempt} turns.`;
@@ -412,7 +406,6 @@ interface LoopPlan {
   compose: (evidence: Evidence | null, unavailable: string | null) => string;
 }
 
-/** Reads the evidence once, then requests the turn with it. An outage retries in a minute; a refusal goes ahead without it. */
 function requestWithEvidence(p: JobProgress, reads: RunMemory, now: Date, plan: LoopPlan): JobStep {
   if (p.capacity.ahead >= p.capacity.max) return wait(later(now, JOB_LIMITS.slotPollMs), "slot");
   const got = reads.evidence?.key === plan.need.key ? reads.evidence : null;
@@ -424,7 +417,6 @@ function requestWithEvidence(p: JobProgress, reads: RunMemory, now: Date, plan: 
 
 const originOf = (p: JobProgress) => ({ task: p.job.task, branch: p.job.branch });
 
-/** Row 7: one CI-fix turn per failing head, while rounds, turns and spend are left. */
 function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
   if (read.checks.kind !== "read" || read.checks.value.kind !== "failure") return null;
   const failed = read.checks.value.failed;
@@ -450,7 +442,6 @@ function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now:
 
 const isBot = (login: string) => login.endsWith("[bot]");
 
-/** Row 8: a human review that asks for changes, submitted after the last changes turn, with no turn of its own. */
 function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
   const lastChanges = p.attempt.turns.findLast((t) => t.cause.kind === "changes")?.requestedAt ?? null;
   const answered = new Set(p.attempt.turns.flatMap((t) => (t.cause.kind === "changes" && t.cause.from === "review" ? [t.cause.review] : [])));

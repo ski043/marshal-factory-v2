@@ -7,7 +7,6 @@ import { OUTCOMES, type TurnKind, type TurnOutcome, type TurnState } from "./tur
 /** One column per stage, in stage order. */
 export const BOARD_COLUMNS: readonly Stage[] = STAGES;
 
-/** The loop turns the current attempt requested, by kind, as the jobs table projects them. */
 export interface LoopRounds {
   ciFix: number;
   conflict: number;

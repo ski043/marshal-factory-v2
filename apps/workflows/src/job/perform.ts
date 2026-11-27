@@ -175,7 +175,7 @@ async function evidence(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { 
   try {
     const read = await collectEvidence(reader, p.job.repo, need);
     const githubGets = reader.reads().gets;
-    const checks = read.kind === "ci" ? read.ci.checks.map((c) => ({ name: c.name, job: c.job, chars: c.excerpt.length, note: c.note })) : undefined;
+    const checks = read.kind === "ci" ? read.ci.checks.map((c) => ({ name: c.name, job: c.actionsJob, chars: c.excerpt.length, note: c.note })) : undefined;
     deps.log("reactor collected loop evidence", { job: p.job.id, key: need.key, gets: githubGets - before, githubGets, ms: deps.clock().getTime() - started, checks });
     return { ...reads, githubGets, evidence: { key: need.key, read } };
   } catch (error) {

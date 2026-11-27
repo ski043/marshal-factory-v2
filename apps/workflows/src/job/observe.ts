@@ -53,7 +53,6 @@ export async function rereadPull(reader: PrReader, repo: RepoFullName, previous:
   return pull.headSha === previous.headSha ? { ...previous, ...pull, at: now() } : null;
 }
 
-/** A read that failed for one check costs that check its excerpt, not the turn; a bug still throws. */
 async function orNote<T>(read: () => Promise<Readable<T>>, what: string): Promise<{ value: T; note: null } | { value: null; note: string }> {
   try {
     const got = await read();
@@ -78,13 +77,9 @@ async function checkEvidence(reader: PrReader, repo: RepoFullName, detail: Check
   const body = actions ? (log.value ?? summary) : summary ? `Summary only (not a GitHub Actions log):\n${summary}` : "";
   const excerpt = joinUntrusted([head, untrusted(body, EVIDENCE_MAX.check - head.length - 1)]);
   const notes = [annotations.note, log.note].filter((n): n is string => n !== null);
-  return { name: untrusted(detail.name, 200, 1), conclusion: untrusted(detail.conclusion ?? "unknown", 50, 1), job: actions ? detail.id : null, excerpt, note: notes.length > 0 ? notes.join(" ") : null };
+  return { name: untrusted(detail.name, 200, 1), conclusion: untrusted(detail.conclusion ?? "unknown", 50, 1), actionsJob: actions ? detail.id : null, excerpt, note: notes.length > 0 ? notes.join(" ") : null };
 }
 
-/**
- * CI evidence for the failed checks at a head: one listing of the check runs, then annotations and an Actions log
- * tail for at most EVIDENCE_MAX.checks of them (GITHUB_READS.ciEvidence GETs). Every excerpt passes `untrusted`.
- */
 export async function collectEvidence(reader: PrReader, repo: RepoFullName, need: EvidenceNeed): Promise<Evidence> {
   if (need.kind === "review") {
     const comments = await reader.reviewComments(repo, need.number, need.review.id);
@@ -92,8 +87,7 @@ export async function collectEvidence(reader: PrReader, repo: RepoFullName, need
   }
   const listing = await reader.checkRunDetails(repo, need.head);
   const details = new Map(listing.kind === "read" ? listing.value.map((d) => [d.id, d]) : []);
-  const readable = need.failed.flatMap((f) => (f.runId !== null && details.has(f.runId) ? [details.get(f.runId) as CheckRunDetail] : []));
-  const read = readable.slice(0, EVIDENCE_MAX.checks);
+  const read = need.failed.flatMap((f) => details.get(f.runId ?? -1) ?? []).slice(0, EVIDENCE_MAX.checks);
   const checks = await Promise.all(read.map((d) => checkEvidence(reader, repo, d)));
   const unread = need.failed.filter((f) => !read.some((d) => d.id === f.runId)).map((f) => untrusted(f.name, 200, 1));
   const unavailable = listing.kind === "missing_permission" ? `${missingPermissionText(listing)}.` : null;

@@ -511,7 +511,7 @@ describe("the CI fix and review loops", () => {
     progress({ job: { stage: "pr", stageCause: "pr_result" }, ...over, pr: prView({ ...recorded(o), ownedHeads: new Set([HEAD, ...heads(4)]) }) });
   const ciEvidence: RunMemory["evidence"] = {
     key: `ci_fix:${HEAD}`,
-    read: { kind: "ci", ci: { checks: [{ name: untrusted("test", 200, 1), conclusion: untrusted("failure", 50, 1), job: 41, excerpt: untrusted("FAIL src/app.test.ts", 4_000), note: null }], unread: [], unavailable: null } },
+    read: { kind: "ci", ci: { checks: [{ name: untrusted("test", 200, 1), conclusion: untrusted("failure", 50, 1), actionsJob: 41, excerpt: untrusted("FAIL src/app.test.ts", 4_000), note: null }], unread: [], unavailable: null } },
   };
 
   test("a red head collects its evidence, then requests one ci_fix turn that moves the job to implementing with the log tail in the prompt", () => {

@@ -84,7 +84,6 @@ export const DEFAULT_MAX_RUNNING = 3;
 
 const SPEND_CAP_SETTING = "FACTORY_JOB_SPEND_CAP_USD";
 
-/** The job spend past which no loop turn starts (JOB_LIMITS.jobSpendUsd unless the setting says otherwise). */
 export function jobSpendCapUsd(env: Record<string, string | undefined>, fallback: number): number {
   const value = Number(env[SPEND_CAP_SETTING]);
   return env[SPEND_CAP_SETTING] && Number.isFinite(value) && value >= 0 ? value : fallback;

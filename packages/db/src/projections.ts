@@ -41,7 +41,6 @@ export class ProjectionError extends Error {
   override readonly name = "ProjectionError";
 }
 
-/** Which loop a turn's cause is a round of; owner turns and the first turn count toward none. */
 const ROUND_OF: Readonly<Record<string, keyof LoopRounds>> = { ci_fix: "ciFix", conflict: "conflict", "changes:review": "review" };
 
 const jobsProjection: Projection = {

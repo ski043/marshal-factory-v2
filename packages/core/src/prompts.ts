@@ -35,30 +35,23 @@ export interface TurnOrigin {
 type AskedQuestion = Pick<Question, "source" | "text" | "options">;
 type GivenAnswer = Pick<Answer, "option" | "text">;
 
-/** Text from CI or a reviewer, made safe to quote: only `untrusted` makes one. */
 export type Untrusted = string & { readonly __untrusted: unique symbol };
 
-/** What one failed check contributes, and what a review contributes, at most, after `untrusted`. */
 export const EVIDENCE_MAX = { check: 4_000, logLines: 200, checks: 3, annotations: 20, comments: 20, names: 1_000 } as const;
 
-/** Untrusted parts on lines of their own: a fence marker cannot form across the newline. */
 export const joinUntrusted = (parts: readonly Untrusted[]): Untrusted => parts.filter((p) => p !== "").join("\n") as Untrusted;
 
 export interface CheckEvidence {
   name: Untrusted;
   conclusion: Untrusted;
-  /** The Actions job whose log tail was read, null for any other app. */
-  job: number | null;
+  actionsJob: number | null;
   excerpt: Untrusted;
-  /** Why the excerpt is short or missing, in the factory's own words. */
   note: string | null;
 }
 
 export interface CiEvidence {
   checks: CheckEvidence[];
-  /** Failed checks past EVIDENCE_MAX.checks, or commit statuses, which have no output to read. */
   unread: Untrusted[];
-  /** Set when the factory could not read CI output at all. */
   unavailable: string | null;
 }
 
@@ -76,7 +69,6 @@ export interface ReviewComment {
   body: string;
 }
 
-/** A review as the prompt quotes it: the observation's body and the inline comments, each made untrusted. */
 export function reviewEvidenceOf(
   review: { by: string; state: string; body: string },
   comments: readonly ReviewComment[],
@@ -108,11 +100,6 @@ const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b
 const LOG_TIMESTAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/gm;
 const UNSTORABLE = /\u0000|\p{Cs}/gu;
 
-/**
- * CI output and review text, which agent code or anyone on GitHub can write: ANSI and Actions markers stripped,
- * credentials redacted by name and by shape (sft1. turn tokens and GitHub tokens among them), the fence markers
- * defused so the text cannot close its own block, and the tail kept within `max` characters.
- */
 export function untrusted(text: string, max: number, lines: number = EVIDENCE_MAX.logLines): Untrusted {
   const plain = text
     .replace(UNSTORABLE, "")
@@ -152,7 +139,7 @@ function ciBlock(head: string, loop: LoopRound, evidence: CiEvidence): string {
   ];
   if (evidence.unavailable) lines.push("", `The factory could not read the CI output: ${evidence.unavailable} Run the checks yourself to see what fails.`);
   for (const check of evidence.checks) {
-    const job = check.job === null ? "" : ` job=${check.job}`;
+    const job = check.actionsJob === null ? "" : ` job=${check.actionsJob}`;
     lines.push("", `<<<ci check=${attr(check.name)} conclusion=${attr(check.conclusion)}${job}>>>`, check.excerpt || "(no output)", "<<<end>>>");
     if (check.note) lines.push(check.note);
   }
@@ -177,7 +164,6 @@ function reviewBlock(loop: LoopRound, evidence: ReviewEvidence): string {
 
 const LOOP_TASK_MAX = 1_000;
 
-/** Shorter than originBlock: a loop prompt carries up to 12 000 characters of evidence and must fit TEXT_MAX. */
 function loopOrigin(job: TurnOrigin): string {
   return [
     "This continues the same job. Its task was:",

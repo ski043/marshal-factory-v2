@@ -50,7 +50,6 @@ export const jobs = pgTable("jobs", {
   prState: text("pr_state").$type<"open" | "closed" | "merged">(),
   checks: jsonb("checks").$type<Readable<ChecksAtHead>>(),
   prHeadOwned: boolean("pr_head_owned"),
-  /** The loop turns the current attempt requested, by kind (turn.requested's cause). */
   rounds: jsonb("rounds").$type<LoopRounds>().notNull().default(sql`'{"ciFix":0,"conflict":0,"review":0}'::jsonb`),
 });
 

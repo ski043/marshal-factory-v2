@@ -9,7 +9,6 @@ export interface JobDeps {
   db: Db;
   tasks: TaskStarter;
   maxRunning: number;
-  /** FACTORY_JOB_SPEND_CAP_USD; an advanceJob run's ops.spendCapUsd overrides it for that run. */
   spendCapUsd: number;
   llmSettleMs: number;
   sandboxes: Pick<SandboxClient, "terminate">;

@@ -1,4 +1,4 @@
-import { type CheckRunFact, clipText, type CommitStatuses, type PrSnapshot, type Readable, type ReadGrant, type RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
+import { type CheckRunFact, clipText, type ReviewComment, type CommitStatuses, type PrSnapshot, type Readable, type ReadGrant, type RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
 import { z } from "zod";
 import { type AppCredentials, gitHubApp, GrantMissing } from "./app";
 import { type Fetch, GITHUB_API, GitHubError, gitHubCall, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
@@ -12,20 +12,12 @@ export interface Annotation {
   message: string;
 }
 
-/** A check run as CI evidence needs it: which app ran it, and what it said. GitHub's text, unclipped. */
 export interface CheckRunDetail {
   id: number;
   name: string;
   conclusion: string | null;
   app: string | null;
-  detailsUrl: string | null;
   output: { title: string | null; summary: string | null; text: string | null; annotationsCount: number };
-}
-
-export interface ReviewComment {
-  path: string;
-  line: number | null;
-  body: string;
 }
 
 export interface PrReader {
@@ -70,7 +62,6 @@ const CheckRunDetails = z.object({
       name: z.string(),
       conclusion: z.string().nullable(),
       app: z.object({ slug: z.string() }).nullish(),
-      details_url: z.string().nullish(),
       output: z.object({ title: z.string().nullish(), summary: z.string().nullish(), text: z.string().nullish(), annotations_count: z.number().default(0) }).nullish(),
     }),
   ),
@@ -82,7 +73,6 @@ const Annotations = z.array(z.object({ path: z.string(), start_line: z.number(),
 const NO_RULES_PLAN = /Upgrade to GitHub Pro/i;
 const REVIEW_STATES = { APPROVED: "approved", CHANGES_REQUESTED: "changes_requested", COMMENTED: "commented", DISMISSED: "dismissed" } as const;
 const PAGE = 100;
-/** A log download that outlasts this costs the CI-fix turn its tail, not the reactor run. */
 const LOG_TIMEOUT_MS = 8_000;
 /** A name the snapshot requires non-empty; one that was only NUL or lone surrogates reads as a placeholder. */
 const label = (text: string) => clipText(text, SNAPSHOT_LIMITS.name) || "(unnamed)";
@@ -199,7 +189,6 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
           name: r.name,
           conclusion: r.conclusion,
           app: r.app?.slug ?? null,
-          detailsUrl: r.details_url ?? null,
           output: { title: r.output?.title ?? null, summary: r.output?.summary ?? null, text: r.output?.text ?? null, annotationsCount: r.output?.annotations_count ?? 0 },
         }));
       }),

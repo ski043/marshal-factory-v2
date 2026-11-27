@@ -38,7 +38,6 @@ export function causeKey(cause: TurnCause): string {
   }
 }
 
-/** The owner control a turn was requested for: a steer, or a Send back at pr. */
 export const controlOf = (cause: TurnCause): ControlId | null => (cause.kind === "steer" || (cause.kind === "changes" && cause.from === "owner") ? cause.control : null);
 
 export const TURN_STATES = ["pending", "running", "done", "cancelled", "failed"] as const;
