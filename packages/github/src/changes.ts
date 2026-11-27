@@ -23,7 +23,13 @@ const sizeOf = (file: ChangedFile) => ("deleted" in file ? 0 : Buffer.byteLength
 
 /** A symlink (120000) carries its target as content. */
 export const ChangeSet = z
-  .strictObject({ baseSha: GitSha, files: z.array(ChangedFile).max(CHANGE_LIMITS.maxFiles).readonly(), truncated: z.boolean() })
+  .strictObject({
+    baseSha: GitSha,
+    files: z.array(ChangedFile).max(CHANGE_LIMITS.maxFiles).readonly(),
+    truncated: z.boolean(),
+    /** Written files that add conflict marker lines the base does not hold; the driver compares each with its base blob. */
+    markers: z.array(RepoPath).max(CHANGE_LIMITS.maxFiles).readonly().optional(),
+  })
   .refine((set) => new Set(set.files.map((file) => file.path)).size === set.files.length, "a path appears twice")
   .refine((set) => set.files.every((file) => sizeOf(file) <= CHANGE_LIMITS.maxFileBytes), `a file is larger than ${CHANGE_LIMITS.maxFileBytes} bytes`)
   .refine((set) => set.files.reduce((total, file) => total + sizeOf(file), 0) <= CHANGE_LIMITS.maxBytes, `the files add up to more than ${CHANGE_LIMITS.maxBytes} bytes`);

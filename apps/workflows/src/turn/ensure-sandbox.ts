@@ -1,6 +1,7 @@
 import type { SandboxId, TurnProgress } from "@factory/core";
 import { loadTurnProgress, type ReadyBaseSnapshot, readyBaseSnapshot, recordTurnFact, retireBaseSnapshot } from "@factory/db";
 import type { SandboxInfo, SandboxStatus } from "@factory/sandbox";
+import { FACTORY_ROOT } from "@factory/driver/host";
 import { randomBytes } from "node:crypto";
 import { classify, Refused } from "../failure";
 import type { CloneCredential, GitHubBlock, TurnDeps, WorkspaceSource } from "./deps";
@@ -68,12 +69,41 @@ async function createFrom(deps: TurnDeps, base: ReadyBaseSnapshot, name: string)
   }
 }
 
-const holdLock = (lock: string) => [`exec 9>${q(lock)}`, "flock 9"];
-
 export type Prepared = { kind: "prepared"; path: string; baseSha: string; mode: WorkspaceSource["mode"] } | { kind: "blocked"; outcome: GitHubBlock };
 
 export const TOKEN_LEFT_EXIT = 3;
 export const NO_MAIN_EXIT = 4;
+
+/**
+ * The lock, the token file and the root fetch's git dir live under the factory root, which the agent cannot write. In the
+ * workspace a symlink it planted would point root's writes anywhere, and a directory at the lock path would stop the
+ * script before the token file is removed.
+ */
+const privateDir = (deps: TurnDeps) => `${deps.driver.root ?? FACTORY_ROOT}/git`;
+const bundleDir = (deps: TurnDeps) => `${deps.driver.root ?? FACTORY_ROOT}/bundles`;
+
+const ownDir = (dir: string, mode: "0700" | "0755") => [
+  `install -d -m ${mode} ${q(dir)}`,
+  `if [ -L ${q(dir)} ] || [ -z "$(find ${q(dir)} -maxdepth 0 -type d -user "$(id -u)" -perm ${mode.slice(1)})" ]; then echo ${q(`${dir} is not a directory only this user owns`)} >&2; exit 1; fi`,
+];
+
+const holdLock = (deps: TurnDeps, key: string) => [...ownDir(privateDir(deps), "0700"), `exec 9>${q(`${privateDir(deps)}/${key}.lock`)}`, "flock 9"];
+
+/** Every exit path removes the token file and, once the token was read, scans for it. */
+function withToken(tokenFile: string, root: string, user: string | null, dir: string): string[] {
+  const placesGitCanKeepIt = [q(root), "/etc/gitconfig", "/root/.gitconfig", "/root/.git-credentials", "/root/.config/git"];
+  return [
+    "scan() {",
+    `  home=${user ? `$(getent passwd ${q(user)} | cut -d: -f6)` : ""}`,
+    `  left=$(grep -rlsF -e "$token" ${placesGitCanKeepIt.join(" ")} \${home:+"$home"} 2>/dev/null || true)`,
+    `  if [ -n "$left" ]; then rm -rf ${dir}; echo "$left" | head -5 >&2; exit ${TOKEN_LEFT_EXIT}; fi`,
+    "}",
+    `token_file=${q(tokenFile)}`,
+    `trap 'st=$?; rm -f "$token_file"; if [ -n "\${token:-}" ]; then scan; fi; exit $st' EXIT`,
+  ];
+}
+
+const authHeader = `export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$token" | base64 | tr -d '\\n')"`;
 
 export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId): Promise<Prepared> {
   const { source } = deps;
@@ -86,31 +116,35 @@ export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxI
   const as = user ? `runuser -u ${q(user)} -- ` : "";
   const git = `${as}git -c user.name=factory -c user.email=factory@localhost`;
   const owned = user ? `-o ${q(user)} -g ${q(user)} ` : "";
-  const secrets = `${root}/.factory-secrets`;
-  const head = (lines: string[]) => runPrepare(deps, sandboxId, ["set -e", ...holdLock(`${root}/.${p.job.key}.prepare`), ...lines, `${git} -C ${dir} rev-parse HEAD`]);
 
   if (source.mode === "scratch") {
-    const baseSha = await head([
+    const baseSha = await runPrepare(deps, sandboxId, [
+      "set -e",
+      ...holdLock(deps, p.job.key),
       `[ -d ${dir} ] || install -d ${owned}${dir}`,
       `[ -d ${dir}/.git ] || ${git} -C ${dir} init -q -b main`,
       `${git} -C ${dir} rev-parse -q --verify HEAD >/dev/null || ${git} -C ${dir} commit -q --allow-empty -m 'factory scratch'`,
+      `${git} -C ${dir} rev-parse HEAD`,
     ]);
     return { kind: "prepared", path, baseSha, mode: source.mode };
   }
-  const checkout = await deps.sandboxes.exec(sandboxId, `install -d -m 0700 ${q(secrets)} && test -d ${dir}/.git`);
-  if (checkout.exitCode === 0) return { kind: "prepared", path, baseSha: await head([]), mode: source.mode };
+  const checkout = await deps.sandboxes.exec(sandboxId, [...ownDir(privateDir(deps), "0700"), `test -d ${dir}/.git`].join("\n"));
+  if (checkout.exitCode === 0) return { kind: "prepared", path, baseSha: await runPrepare(deps, sandboxId, ["set -e", ...holdLock(deps, p.job.key), `${git} -C ${dir} rev-parse HEAD`]), mode: source.mode };
 
   const credential = await source.mint(p.job.repo);
   try {
-    const tokenFile = `${secrets}/${p.job.key}.${randomBytes(6).toString("hex")}`;
+    const tokenFile = `${privateDir(deps)}/${p.job.key}.${randomBytes(6).toString("hex")}`;
     await deps.sandboxes.writeFile(sandboxId, tokenFile, credential.token);
     const tmp = q(`${root}/.${p.job.key}.clone`);
-    const baseSha = await head([
+    const baseSha = await runPrepare(deps, sandboxId, [
+      "set -e",
+      ...withToken(tokenFile, root, user, dir),
+      ...holdLock(deps, p.job.key),
       `token=$(cat ${q(tokenFile)}); rm -f ${q(tokenFile)}`,
       `if [ ! -d ${dir}/.git ]; then`,
       `  rm -rf ${tmp}`,
       `  install -d ${owned}${tmp}`,
-      `  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$token" | base64 | tr -d '\\n')"`,
+      `  ${authHeader}`,
       `  if ! out=$(LC_ALL=C ${git} -c credential.helper= -c core.askPass= clone -q --single-branch --branch main -- ${q(credential.cloneUrl)} ${tmp} 2>&1); then`,
       `    echo "$out" >&2`,
       `    case "$out" in *"Remote branch main not found"*) exit ${NO_MAIN_EXIT};; esac`,
@@ -119,7 +153,7 @@ export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxI
       "  unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0",
       `  mv ${tmp} ${dir}`,
       "fi",
-      ...scanForToken(root, user, dir),
+      `${git} -C ${dir} rev-parse HEAD`,
     ]);
     return { kind: "prepared", path, baseSha, mode: source.mode };
   } finally {
@@ -130,8 +164,9 @@ export async function prepareWorkspace(deps: TurnDeps, p: TurnProgress, sandboxI
 export type Refreshed = { kind: "refreshed"; baseSha: string } | { kind: "blocked"; outcome: GitHubBlock };
 
 /**
- * Git honors the checkout's config, which the agent controls: an insteadOf or a proxy there would carry the token
- * elsewhere. So the fetch runs in a fresh git dir with no global or system config, into the checkout's object store.
+ * The token never reaches a process running as the agent's user, which a process the agent left behind could read, nor
+ * the checkout's config, whose insteadOf or proxy would send it elsewhere: root fetches main into its own mirror under the
+ * factory root, and the agent's user takes the new commits from a bundle.
  */
 export async function refreshBase(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId): Promise<Refreshed> {
   const { source } = deps;
@@ -143,37 +178,42 @@ export async function refreshBase(deps: TurnDeps, p: TurnProgress, sandboxId: Sa
   const root = deps.workspace.rootInSandbox;
   const dir = q(`${root}/${p.job.key}`);
   const { user } = deps.workspace;
-  const git = `${user ? `runuser -u ${q(user)} -- ` : ""}git`;
-  const owned = user ? `-o ${q(user)} -g ${q(user)} ` : "";
-  const tmp = q(`${root}/.${p.job.key}.refresh`);
+  const agentGit = `${user ? `runuser -u ${q(user)} -- ` : ""}git -c core.hooksPath=/dev/null -c gc.auto=0 -c maintenance.auto=false`;
+  const mirror = q(`${privateDir(deps)}/${p.job.key}.git`);
+  const bundle = q(`${bundleDir(deps)}/${p.job.key}.bundle`);
   const credential = await source.mint(p.job.repo);
   try {
-    const tokenFile = `${root}/.factory-secrets/${p.job.key}.${randomBytes(6).toString("hex")}`;
+    const tokenFile = `${privateDir(deps)}/${p.job.key}.${randomBytes(6).toString("hex")}`;
+    const ready = await deps.sandboxes.exec(sandboxId, ["set -e", ...ownDir(privateDir(deps), "0700")].join("\n"));
+    if (ready.exitCode !== 0) throw new Error(`refresh_base could not make its private directory: ${ready.stderr.trim().slice(-500)}`);
     await deps.sandboxes.writeFile(sandboxId, tokenFile, credential.token);
     const baseSha = await runPrepare(
       deps,
       sandboxId,
       [
         "set -e",
-        ...holdLock(`${root}/.${p.job.key}.prepare`),
+        ...withToken(tokenFile, root, user, dir),
+        ...holdLock(deps, p.job.key),
+        ...ownDir(bundleDir(deps), "0755"),
         `token=$(cat ${q(tokenFile)}); rm -f ${q(tokenFile)}`,
-        `rm -rf ${tmp}`,
-        `install -d ${owned}${tmp}`,
-        `export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_DIR=${tmp} GIT_OBJECT_DIRECTORY=${dir}/.git/objects`,
-        `${git} init -q --bare ${tmp}`,
-        `${git} update-ref refs/heads/main ${have}`,
-        `export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$token" | base64 | tr -d '\n')"`,
-        `if ! out=$(LC_ALL=C ${git} -c credential.helper= -c core.askPass= fetch -q --no-tags -- ${q(credential.cloneUrl)} +refs/heads/main:refs/heads/main 2>&1); then`,
+        "export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null",
+        `[ -d ${mirror} ] || git init -q --bare ${mirror}`,
+        authHeader,
+        `if ! out=$(LC_ALL=C git -C ${mirror} -c credential.helper= -c core.askPass= -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags -- ${q(credential.cloneUrl)} +refs/heads/main:refs/heads/main 2>&1); then`,
         `  echo "$out" >&2`,
         `  case "$out" in *"couldn't find remote ref"*) exit ${NO_MAIN_EXIT};; esac`,
         "  exit 1",
         "fi",
         "unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0",
-        `sha=$(${git} rev-parse --verify refs/heads/main)`,
-        "unset GIT_DIR GIT_OBJECT_DIRECTORY",
-        `rm -rf ${tmp}`,
-        `${git} -c core.hooksPath=/dev/null -C ${dir} update-ref refs/remotes/origin/main "$sha"`,
-        ...scanForToken(root, user, dir),
+        `sha=$(git -C ${mirror} rev-parse --verify 'refs/heads/main^{commit}')`,
+        `if [ "$sha" != ${have} ]; then`,
+        `  if git -C ${mirror} merge-base --is-ancestor ${have} "$sha" 2>/dev/null; then since=^${have}; else since=; fi`,
+        `  git -C ${mirror} bundle create ${bundle} refs/heads/main $since 2>/dev/null`,
+        `  chmod 0644 ${bundle}`,
+        `  ${agentGit} -C ${dir} fetch -q --no-tags ${bundle} +refs/heads/main:refs/remotes/origin/main`,
+        `  rm -f ${bundle}`,
+        "fi",
+        `${agentGit} -C ${dir} update-ref refs/remotes/origin/main "$sha"`,
         `echo "$sha"`,
       ],
       "fetch",
@@ -199,14 +239,4 @@ async function revoke(deps: TurnDeps, credential: CloneCredential): Promise<void
   } catch (error) {
     deps.log("could not revoke the clone token; it expires within the hour", { error: String(error) });
   }
-}
-
-function scanForToken(root: string, user: string | null, dir: string): string[] {
-  const placesGitCanKeepIt = [q(root), "/etc/gitconfig", "/root/.gitconfig", "/root/.git-credentials", "/root/.config/git"];
-  return [
-    `home=${user ? `$(getent passwd ${q(user)} | cut -d: -f6)` : ""}`,
-    `left=$(grep -rlsF -e "$token" ${placesGitCanKeepIt.join(" ")} \${home:+"$home"} 2>/dev/null || true)`,
-    `if [ -n "$left" ]; then rm -rf ${dir}; echo "$left" | head -5 >&2; exit ${TOKEN_LEFT_EXIT}; fi`,
-    "unset token",
-  ];
 }

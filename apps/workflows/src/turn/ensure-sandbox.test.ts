@@ -60,7 +60,7 @@ const mint = async (): Promise<CloneCredential> => {
 };
 
 const deps = (access: () => Promise<RepoAccess>, over: Partial<TurnDeps> = {}) =>
-  ({ sandboxes, workspace: { rootInSandbox: `${api.root}/workspace`, user: null }, source: { mode: "clone", access, mint }, log: () => {}, ...over }) as unknown as TurnDeps;
+  ({ sandboxes, workspace: { rootInSandbox: `${api.root}/workspace`, user: null }, driver: { root: `${api.root}/factory` }, source: { mode: "clone", access, mint }, log: () => {}, ...over }) as unknown as TurnDeps;
 
 const granted = async (): Promise<RepoAccess> => ({ kind: "granted" });
 
