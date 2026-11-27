@@ -589,6 +589,10 @@ describe("the CI fix and review loops", () => {
     }
     const answered = turn({ id: TurnId.parse("turn_2"), n: 2, requestedAt: after(2_000), cause: { kind: "changes", from: "review", review: 9 } });
     expect(nextJobStep(atPr(o, { attempt: { turns: [turn(), answered] } }), read(o), now), "a review with its own turn starts nothing").toEqual(quiet);
+    const approvedLater = withReview([review(), review({ id: 10, state: "approved", at: after(5_000).toISOString(), body: "" })]);
+    expect(nextJobStep(atPr(approvedLater), read(approvedLater), now), "a later approval by the same reviewer clears the request").toEqual(quiet);
+    const ownerSendBack = turn({ id: TurnId.parse("turn_2"), n: 2, requestedAt: after(2_000), cause: { kind: "changes", from: "owner", control: controlIdOf("steer", after(2_000), "r1") } });
+    expect(nextJobStep(atPr(o, { attempt: { turns: [turn(), ownerSendBack] } }), read(o), now), "an owner Send back does not swallow an earlier review").toMatchObject({ kind: "collect_evidence", need: { kind: "review" } });
     const fifth = Array.from({ length: 5 }, (_, i) => turn({ id: TurnId.parse(`turn_${i + 2}`), n: i + 2, requestedAt: after(i), cause: { kind: "changes", from: "review", review: 100 + i } }));
     expect(nextJobStep(atPr(o, { attempt: { turns: [turn(), ...fifth] } }), read(o), now)).toMatchObject({ kind: "wait", handover: "The review loop gave up after 5 rounds." });
   });

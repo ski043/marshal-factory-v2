@@ -387,13 +387,15 @@ export function roundsOf(turns: readonly Pick<TurnView, "cause">[], kind: LoopKi
 
 const usd = (amount: number) => `$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
 
+export const REVIEW_GAVE_UP = `The review loop gave up after ${JOB_LIMITS.reviewRounds} rounds.`;
+
 export const ciGaveUp = (failing: readonly string[]) => `CI still fails after ${JOB_LIMITS.ciFixRounds} fix rounds${failing.length > 0 ? `: ${failing.join(", ")}` : "."}`;
 
 export function loopLimitOf(p: Pick<JobProgress, "spend" | "attempt">, kind: LoopKind, failing: readonly string[] = []): string | null {
   if (p.spend.usd >= p.spend.capUsd) return `This job has spent ${usd(p.spend.usd)}, at or over its ${usd(p.spend.capUsd)} cap.`;
   if (p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt) return `This attempt reached ${JOB_LIMITS.turnsPerAttempt} turns.`;
   if (roundsOf(p.attempt.turns, kind) < ROUNDS[kind]) return null;
-  return kind === "ci_fix" ? ciGaveUp(failing) : `The review loop gave up after ${JOB_LIMITS.reviewRounds} rounds.`;
+  return kind === "ci_fix" ? ciGaveUp(failing) : REVIEW_GAVE_UP;
 }
 
 const handover = (now: Date, reason: string): Wait => ({ ...wait(later(now, JOB_LIMITS.quietPrPollMs), "owner"), handover: reason });
@@ -443,7 +445,8 @@ function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now:
 const isBot = (login: string) => login.endsWith("[bot]");
 
 function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
-  const lastChanges = p.attempt.turns.findLast((t) => t.cause.kind === "changes")?.requestedAt ?? null;
+  const lastChanges = p.attempt.turns.findLast((t) => t.cause.kind === "changes" && t.cause.from === "review")?.requestedAt ?? null;
+  const cleared = (r: PrObservation["reviews"][number]) => read.reviews.some((later) => later.by === r.by && (later.state === "approved" || later.state === "dismissed") && later.at > r.at);
   const answered = new Set(p.attempt.turns.flatMap((t) => (t.cause.kind === "changes" && t.cause.from === "review" ? [t.cause.review] : [])));
   const review = read.reviews.findLast(
     (r) =>
@@ -451,7 +454,8 @@ function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now
       !isBot(r.by) &&
       (r.state === "changes_requested" || (r.state === "commented" && r.body.trim() !== "")) &&
       (!lastChanges || new Date(r.at) > lastChanges) &&
-      !answered.has(r.id),
+      !answered.has(r.id) &&
+      !cleared(r),
   );
   if (!review) return null;
   const limit = loopLimitOf(p, "review");

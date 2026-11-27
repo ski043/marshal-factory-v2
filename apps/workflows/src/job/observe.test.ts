@@ -97,6 +97,15 @@ test("three checks at the 4 000-character cap and a long task fit the turn promp
   expect(text.length).toBeLessThanOrEqual(TASK_MAX);
 });
 
+test("a review with a long body and 20 long inline comments fits the turn prompt's size", async () => {
+  github.reviewComments.set(9, Array.from({ length: 30 }, (_, i) => ({ path: `${"d/".repeat(200)}${i}.ts`, line: i, body: "please ".repeat(1_000) })));
+  const need: EvidenceNeed = { kind: "review", key: "changes:review:9", number: 1, review: { id: 9, by: "j".repeat(200), human: true, state: "changes_requested", at: new Date().toISOString(), body: "b ".repeat(500) } };
+  const evidence = await collectEvidence(reader(), repo, need);
+  if (evidence.kind !== "review") throw new Error("expected review evidence");
+  const text = composeTurnPrompt({ kind: "review", loop: { pr: 1, round: 5, of: 5 }, evidence: evidence.review, job: { task: "t".repeat(TASK_MAX), branch: job.branch } });
+  expect(text.length).toBeLessThanOrEqual(TASK_MAX);
+});
+
 test("a missing Actions read grant keeps the annotations and says the log tail is missing", async () => {
   github.checkRuns.set(head, [{ id: 41, name: "test", status: "completed", conclusion: "failure", app: "github-actions" }]);
   github.jobLogs.set(41, "boom");

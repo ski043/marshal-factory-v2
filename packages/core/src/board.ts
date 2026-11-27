@@ -1,5 +1,5 @@
 import type { JobId, RepoFullName } from "./ids";
-import { ciGaveUp, JOB_LIMITS } from "./job-steps";
+import { ciGaveUp, JOB_LIMITS, REVIEW_GAVE_UP } from "./job-steps";
 import { type ChecksAtHead, missingPermissionText, type Readable } from "./pr-view";
 import { type Stage, STAGES, type StoredCause } from "./stages";
 import { OUTCOMES, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
@@ -87,6 +87,7 @@ export function attentionOf(row: BoardRow, spendCapUsd: number = JOB_LIMITS.jobS
   const failing = observed?.checks.kind === "read" && observed.checks.value.kind === "failure" ? observed.checks.value.failed.map((f) => f.name) : null;
   if (failing && (row.costUsd ?? 0) >= spendCapUsd) return { kind: "handover", reason: `This job has spent its $${spendCapUsd} cap, so CI fixes stopped.` };
   if (failing && row.rounds.ciFix >= JOB_LIMITS.ciFixRounds) return { kind: "handover", reason: ciGaveUp(failing) };
+  if (observed && row.rounds.review >= JOB_LIMITS.reviewRounds) return { kind: "handover", reason: REVIEW_GAVE_UP };
   return null;
 }
 

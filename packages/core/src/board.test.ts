@@ -91,6 +91,8 @@ describe("the board", () => {
     expect(card({ rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention).toEqual({ kind: "handover", reason: "CI still fails after 3 fix rounds: test" });
     expect(card({ costUsd: 0.5 }, 0.25).attention).toEqual({ kind: "handover", reason: "This job has spent its $0.25 cap, so CI fixes stopped." });
     expect(card({ stage: "implementing", rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention, "a fix turn still at work is no handover").toBeNull();
+    const green = { ...red, checks: { kind: "read" as const, value: { kind: "success" as const, names: ["test"] } } };
+    expect(card({ observed: green, rounds: { ciFix: 0, conflict: 0, review: 5 } }).attention).toEqual({ kind: "handover", reason: "The review loop gave up after 5 rounds." });
   });
 
   test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {

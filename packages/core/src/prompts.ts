@@ -79,7 +79,7 @@ export function reviewEvidenceOf(
     by: untrusted(review.by, 100, 1),
     state: review.state === "changes_requested" ? "changes_requested" : "commented",
     body: untrusted(review.body, EVIDENCE_MAX.check),
-    comments: comments.slice(0, EVIDENCE_MAX.comments).map((c) => ({ path: untrusted(c.path, 300, 1), line: c.line, body: untrusted(c.body, each) })),
+    comments: comments.slice(0, EVIDENCE_MAX.comments).map((c) => ({ path: untrusted(c.path, 150, 1), line: c.line, body: untrusted(c.body, each) })),
     unavailable,
   };
 }
@@ -141,7 +141,7 @@ function ciBlock(head: string, loop: LoopRound, evidence: CiEvidence): string {
   for (const check of evidence.checks) {
     const job = check.actionsJob === null ? "" : ` job=${check.actionsJob}`;
     lines.push("", `<<<ci check=${attr(check.name)} conclusion=${attr(check.conclusion)}${job}>>>`, check.excerpt || "(no output)", "<<<end>>>");
-    if (check.note) lines.push(check.note);
+    if (check.note) lines.push(cut(check.note, 500));
   }
   if (evidence.unread.length > 0) lines.push("", `Also failed, with no output read: ${cut(evidence.unread.join(", "), EVIDENCE_MAX.names)}`);
   return lines.join("\n");
