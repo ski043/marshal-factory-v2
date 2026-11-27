@@ -106,6 +106,24 @@ test("a review with a long body and 20 long inline comments fits the turn prompt
   expect(text.length).toBeLessThanOrEqual(TASK_MAX);
 });
 
+test("a token cut by a clip is redacted: across the 300-character annotation cut and across the reader's 1 000-character review body", async () => {
+  const straddle = (at: number) => `${"x ".repeat(at / 2 - 8)}see ${PLANTED} and ${GH_TOKEN} ${"y ".repeat(140)}`;
+  github.checkRuns.set(head, [{ id: 41, name: "test", status: "completed", conclusion: "failure", app: "vercel", annotations: [{ path: "a.ts", line: 1, message: straddle(300) }] }]);
+  const ci = prompt(await collectEvidence(reader(), repo, ciNeed([{ name: "test", runId: 41 }])));
+  expect(ci).toContain("[redacted]");
+  expect(ci).not.toContain("sft1.");
+
+  github.reviews.set(1, [{ id: 9, login: "jan", type: "User", state: "CHANGES_REQUESTED", body: straddle(1_000), submittedAt: "2026-11-27T10:00:00Z" }]);
+  const [review] = await reader().reviews(repo, 1);
+  if (!review) throw new Error("expected a review");
+  expect(review.body, "the reader's own clip cuts the token").toMatch(/sft1\.[A-Za-z0-9]+…$/);
+  const evidence = await collectEvidence(reader(), repo, { kind: "review", key: "changes:review:9", number: 1, review });
+  if (evidence.kind !== "review") throw new Error("expected review evidence");
+  const text = composeTurnPrompt({ kind: "review", loop: { pr: 1, round: 1, of: 5 }, evidence: evidence.review, job });
+  expect(text).not.toContain("sft1.");
+  expect(text).toContain("see [redacted]");
+});
+
 test("a missing Actions read grant keeps the annotations and says the log tail is missing", async () => {
   github.checkRuns.set(head, [{ id: 41, name: "test", status: "completed", conclusion: "failure", app: "github-actions" }]);
   github.jobLogs.set(41, "boom");

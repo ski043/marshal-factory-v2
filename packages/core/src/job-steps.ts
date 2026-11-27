@@ -444,19 +444,29 @@ function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now:
 
 const isBot = (login: string) => login.endsWith("[bot]");
 
-function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
-  const lastChanges = p.attempt.turns.findLast((t) => t.cause.kind === "changes" && t.cause.from === "review")?.requestedAt ?? null;
-  const cleared = (r: PrObservation["reviews"][number]) => read.reviews.slice(read.reviews.indexOf(r) + 1).some((later) => later.by === r.by && (later.state === "approved" || later.state === "dismissed"));
-  const answered = new Set(p.attempt.turns.flatMap((t) => (t.cause.kind === "changes" && t.cause.from === "review" ? [t.cause.review] : [])));
-  const review = read.reviews.findLast(
-    (r) =>
-      r.human &&
-      !isBot(r.by) &&
-      (r.state === "changes_requested" || (r.state === "commented" && r.body.trim() !== "")) &&
-      (!lastChanges || new Date(r.at) > lastChanges) &&
-      !answered.has(r.id) &&
-      !cleared(r),
+type Review = PrSnapshot["reviews"][number];
+
+/** The newest human review asking for changes that no later approval cleared and no review turn answered or followed. */
+export function pendingReviewOf(reviews: readonly Review[], turns: readonly Pick<TurnView, "cause" | "requestedAt">[]): Review | null {
+  const reviewTurns = turns.filter((t) => t.cause.kind === "changes" && t.cause.from === "review");
+  const lastChanges = reviewTurns.at(-1)?.requestedAt ?? null;
+  const answered = new Set(reviewTurns.flatMap((t) => (t.cause.kind === "changes" && t.cause.from === "review" ? [t.cause.review] : [])));
+  const cleared = (i: number, by: string) => reviews.slice(i + 1).some((later) => later.by === by && (later.state === "approved" || later.state === "dismissed"));
+  return (
+    reviews.findLast(
+      (r, i) =>
+        r.human &&
+        !isBot(r.by) &&
+        (r.state === "changes_requested" || (r.state === "commented" && r.body.trim() !== "")) &&
+        (!lastChanges || new Date(r.at) > lastChanges) &&
+        !answered.has(r.id) &&
+        !cleared(i, r.by),
+    ) ?? null
   );
+}
+
+function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
+  const review = pendingReviewOf(read.reviews, p.attempt.turns);
   if (!review) return null;
   const limit = loopLimitOf(p, "review");
   if (limit) return handover(now, limit);

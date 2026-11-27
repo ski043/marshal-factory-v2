@@ -99,6 +99,8 @@ export type PromptInput =
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-_]/g;
 const LOG_TIMESTAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/gm;
 const UNSTORABLE = /\u0000|\p{Cs}/gu;
+/** A token GitHub's own clip cut short (a review body, a name) no longer matches the full shapes, so any prefix goes. */
+const TOKEN_FRAGMENT = /sft1\.[A-Za-z0-9_.-]*|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]*/g;
 
 export function untrusted(text: string, max: number, lines: number = EVIDENCE_MAX.logLines): Untrusted {
   const plain = text
@@ -107,7 +109,7 @@ export function untrusted(text: string, max: number, lines: number = EVIDENCE_MA
     .replace(LOG_TIMESTAMP, "")
     .replace(/^##\[endgroup\]\n?/gm, "")
     .replace(/^##\[(?:group|error|warning|notice|debug)\]/gm, "");
-  const scrubbed = logExcerpt(plain, SECRET_ENV, lines).replace(/<<</g, "‹‹‹").replace(/>>>/g, "›››");
+  const scrubbed = logExcerpt(plain, SECRET_ENV, lines).replace(TOKEN_FRAGMENT, "[redacted]").replace(/<<</g, "‹‹‹").replace(/>>>/g, "›››");
   return (scrubbed.length <= max ? scrubbed : `…${scrubbed.slice(-(max - 1)).replace(/^[\uDC00-\uDFFF]/, "")}`) as Untrusted;
 }
 
