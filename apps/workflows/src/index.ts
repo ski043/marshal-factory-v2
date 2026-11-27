@@ -5,7 +5,7 @@ import { task } from "@renderinc/sdk/workflows";
 import { z } from "zod";
 import { runBuildBaseSnapshot } from "./base-snapshot";
 import { auditTurn } from "./ops/audit";
-import { ControlInput, controlTurn } from "./ops/control";
+import { controlRequest, controlTurn } from "./ops/control";
 import { FollowUpInput, smokeFollowUp } from "./ops/follow-up";
 import { AnswerInput, JobStateInput, jobState, smokeAnswer } from "./ops/question";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
@@ -54,7 +54,7 @@ task({ name: "auditTurn", plan: "starter", timeoutSeconds: 600 }, (_ctx, turnId:
   withTurnDeps({ crash: noCrash }, (deps) => auditTurn(deps, TurnId.parse(turnId), z.strictObject({ terminate: z.boolean() }).partial().parse(opts ?? {}))),
 );
 
-task({ name: "controlTurn", plan: "starter", timeoutSeconds: 900 }, (ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => controlTurn(deps, ControlInput.parse(input), ctx.metadata.taskRunId)));
+task({ name: "controlTurn", plan: "starter", timeoutSeconds: 900 }, (ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => controlTurn(deps, controlRequest(ctx, input))));
 
 task({ name: "jobState", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => jobState(deps.db, JobStateInput.parse(input))));
 

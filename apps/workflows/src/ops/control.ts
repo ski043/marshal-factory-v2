@@ -1,8 +1,8 @@
-import { ControlId, controlIdOf, TurnId } from "@factory/core";
+import { type ControlId, controlIdOf, TurnId } from "@factory/core";
 import { type Db, loadTurnProgress } from "@factory/db";
-import { type ControlMessage, driverHost, type DriverHostOptions, FACTORY_ROOT, shellQuote, turnPaths } from "@factory/driver/host";
+import { type ControlMessage, driverHost, type DriverHostOptions, FACTORY_ROOT, turnPaths } from "@factory/driver/host";
 import { TEXT_MAX } from "@factory/events";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import type { SandboxClient } from "@factory/sandbox";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -13,16 +13,23 @@ export const ControlInput = z.discriminatedUnion("action", [
   z.strictObject({ turn: TurnId, action: z.literal("steer"), message: z.string().min(1).max(TEXT_MAX), requestId: z.string().min(1).max(200).optional(), waitMs }),
 ]);
 
-export function reuseOrMintControlId(kind: "steer" | "interrupt", key: string, existing: readonly string[], now: Date): ControlId {
-  const fresh = controlIdOf(kind, now, key);
-  const tail = `${fresh.slice(fresh.indexOf("-"))}.json`;
-  const prior = existing.find((name) => name.endsWith(tail));
-  return prior ? ControlId.parse(prior.slice(0, -".json".length)) : fresh;
+export type ControlRequest = { input: z.infer<typeof ControlInput>; key: string };
+
+/** Render retries a run under one task run id, so every attempt keys its control file the same. */
+export function controlRequest(ctx: { metadata: { taskRunId?: string } }, raw: unknown): ControlRequest {
+  const input = ControlInput.parse(raw);
+  return { input, key: `${input.turn}:${input.requestId ?? ctx.metadata.taskRunId ?? randomUUID()}` };
+}
+
+/** Its time part comes from the key, not the clock, so a retry names the same file; ops files land seconds apart, in separate inbox polls. */
+export function opsControlId(kind: "steer" | "interrupt", key: string): ControlId {
+  const ms = 1_000_000_000_000 + (createHash("sha256").update(key).digest().readUIntBE(0, 6) % 9_000_000_000_000);
+  return controlIdOf(kind, new Date(ms), key);
 }
 
 const POLL_MS = 250;
 
-export async function controlTurn(deps: { db: Db; sandboxes: SandboxClient; driver: DriverHostOptions }, input: z.infer<typeof ControlInput>, runId: string | undefined) {
+export async function controlTurn(deps: { db: Db; sandboxes: SandboxClient; driver: DriverHostOptions }, { input, key }: ControlRequest) {
   const p = await loadTurnProgress(deps.db, input.turn);
   if (p.sandbox.state !== "attached" || p.turn.life.phase !== "running") throw new Error(`turn ${input.turn} is not running in a sandbox`);
   const { sandboxId } = p.sandbox;
@@ -35,12 +42,7 @@ export async function controlTurn(deps: { db: Db; sandboxes: SandboxClient; driv
     const owner = turnPaths(deps.driver.root ?? FACTORY_ROOT, input.turn).owner;
     acted = (await deps.sandboxes.execOrThrow(sandboxId, `pid=$(grep -o '"pid":[0-9]*' '${owner}' | cut -d: -f2); kill -KILL "$pid"; echo "$pid"`)).trim();
   } else {
-    if (input.action === "stop") acted = `ops-stop-${Date.now()}`;
-    else {
-      const dir = turnPaths(deps.driver.root ?? FACTORY_ROOT, input.turn).control;
-      const existing = (await deps.sandboxes.exec(sandboxId, `ls -1 ${shellQuote(dir)} 2>/dev/null || true`)).stdout.split("\n").filter(Boolean);
-      acted = reuseOrMintControlId(input.action, `${input.turn}:${input.requestId ?? runId ?? randomUUID()}`, existing, new Date());
-    }
+    acted = input.action === "stop" ? `ops-stop-${Date.now()}` : opsControlId(input.action, key);
     const message: ControlMessage =
       input.action === "stop"
         ? { type: "stop", control_id: acted, reason: "job_stopped" }

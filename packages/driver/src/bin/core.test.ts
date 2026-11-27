@@ -486,6 +486,26 @@ describe("driverStep steer and interrupt", () => {
     expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: interruptId } });
   });
 
+  const deadline = (now = 0): DriverInput => ({ kind: "control", message: { type: "stop", control_id: "deadline", reason: "deadline" }, now });
+  test.each([
+    ["deadline, owner stop", [deadline(), stopControl()], stopId, "cancelled"],
+    ["deadline, interrupt", [deadline(), interrupt()], interruptId, "interrupted"],
+    ["steer, deadline, owner stop", [steer(1), deadline(), stopControl()], stopId, "cancelled"],
+  ] as const)("an owner control after the deadline stop takes it over, so a racing end_turn still ends stopped (%s)", (_name, controls, id, outcome) => {
+    const h = new Harness().prompting();
+    h.feed(...controls, { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    const finished = h.events.at(-1);
+    expect(finished).toMatchObject({ type: "driver.finished", payload: { stop: "stopped", stopped_by: id } });
+    if (finished?.type !== "driver.finished") throw new Error("no driver.finished");
+    expect(outcomeOf({ stop: finished.payload.stop, stoppedBy: finished.payload.stopped_by })).toBe(outcome);
+  });
+
+  test("an interrupt after an owner stop does not take it over", () => {
+    const h = new Harness().prompting();
+    h.feed(stopControl(), interrupt(), deadline(), { kind: "acp.response", request: 3, result: { stopReason: "end_turn" } });
+    expect(h.events.at(-1)).toMatchObject({ payload: { stop: "stopped", stopped_by: stopId } });
+  });
+
   test("a stop before the first prompt supersedes the early steers with a notice", () => {
     const h = new Harness();
     h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 }, steer(1), stopControl());

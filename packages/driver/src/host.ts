@@ -30,7 +30,7 @@ import { z } from "zod";
 
 export { ChangeSetRefused };
 export type { ChangeLimits, ControlMessage, ReapResult, StartResult };
-export { CHANGE_LIMITS, FACTORY_ROOT, secretValuesOf, shellQuote, TurnInput, turnPaths } from "./protocol";
+export { CHANGE_LIMITS, FACTORY_ROOT, secretValuesOf, TurnInput, turnPaths } from "./protocol";
 export type HostStart = StartResult | { kind: "gone" };
 export { DRIVER_PROTOCOL, FOLLOW_SEGMENT_MS } from "./protocol";
 export type TurnInputFields = Omit<TurnInput, "protocol">;

@@ -1,30 +1,28 @@
 import { ControlId, controlKindOf, TurnId } from "@factory/core";
 import { describe, expect, test } from "bun:test";
-import { ControlInput, reuseOrMintControlId } from "./control";
+import { controlRequest, opsControlId } from "./control";
 
 const turn = TurnId.parse("turn_ops_1");
-const first = new Date("2026-11-27T10:00:00Z");
-const retry = new Date("2026-11-27T10:02:30Z");
+const ctx = (taskRunId?: string) => ({ metadata: taskRunId === undefined ? {} : { taskRunId } });
 
 describe("controlTurn control files", () => {
-  test.each(["steer", "interrupt"] as const)("a retried %s run reuses the file its first attempt wrote, so the driver reads it once", (kind) => {
-    const key = `${turn}:trn-abc`;
-    const id = reuseOrMintControlId(kind, key, [], first);
+  test("every attempt of one Render run keys the control by the task run id; a requestId overrides it", () => {
+    expect(controlRequest(ctx("trn-abc"), { turn, action: "steer", message: "go" }).key).toBe(`${turn}:trn-abc`);
+    expect(controlRequest(ctx("trn-abc"), { turn, action: "interrupt", requestId: "r1" }).key).toBe(`${turn}:r1`);
+    expect(controlRequest(ctx(), { turn, action: "interrupt" }).key).not.toBe(controlRequest(ctx(), { turn, action: "interrupt" }).key);
+  });
+
+  test.each(["steer", "interrupt"] as const)("a retried %s run names the identical file, whatever the clock", (kind) => {
+    const { key } = controlRequest(ctx("trn-abc"), { turn, action: kind, ...(kind === "steer" ? { message: "go" } : {}) });
+    const id = opsControlId(kind, key);
     expect(ControlId.safeParse(id).success).toBe(true);
     expect(controlKindOf(id)).toBe(kind);
-    expect(reuseOrMintControlId(kind, key, ["1764237000000-stop-aaaaaaaa.json", `${id}.json`, `${id}.json.k3j2`], retry)).toBe(id);
+    expect(opsControlId(kind, key)).toBe(id);
+    expect(opsControlId(kind, `${turn}:trn-def`)).not.toBe(id);
   });
 
-  test("another run, another kind, or a draft that never landed gets a fresh file", () => {
-    const id = reuseOrMintControlId("steer", `${turn}:trn-abc`, [], first);
-    expect(reuseOrMintControlId("steer", `${turn}:trn-def`, [`${id}.json`], retry)).not.toBe(id);
-    expect(reuseOrMintControlId("interrupt", `${turn}:trn-abc`, [`${id}.json`], retry)).not.toBe(id);
-    expect(reuseOrMintControlId("steer", `${turn}:trn-abc`, [`${id}.json.k3j2`], retry)).not.toBe(id);
-  });
-
-  test("steer takes a message and an optional requestId; interrupt takes no message", () => {
-    expect(ControlInput.parse({ turn, action: "steer", message: "go", requestId: "r1" })).toMatchObject({ action: "steer", requestId: "r1", waitMs: 300_000 });
-    expect(() => ControlInput.parse({ turn, action: "steer" })).toThrow();
-    expect(() => ControlInput.parse({ turn, action: "interrupt", message: "go" })).toThrow();
+  test("steer takes a message; interrupt takes none", () => {
+    expect(() => controlRequest(ctx("trn-abc"), { turn, action: "steer" })).toThrow();
+    expect(() => controlRequest(ctx("trn-abc"), { turn, action: "interrupt", message: "go" })).toThrow();
   });
 });
