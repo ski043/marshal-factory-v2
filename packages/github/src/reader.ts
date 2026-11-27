@@ -1,4 +1,4 @@
-import { type CheckRunFact, type CommitStatuses, PR_FILES_MAX, type PrSnapshot, type Readable, type ReadGrant, REVIEW_BODY_MAX, type RepoFullName } from "@factory/core";
+import { type CheckRunFact, clipText, type CommitStatuses, type PrSnapshot, type Readable, type ReadGrant, type RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
 import { z } from "zod";
 import { type GitHubApp, GrantMissing } from "./app";
 import { type Fetch, GITHUB_API, GitHubError, gitHubCall, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
@@ -48,6 +48,7 @@ const Annotations = z.array(z.object({ path: z.string(), start_line: z.number(),
 const NO_RULES_PLAN = /Upgrade to GitHub Pro/i;
 const REVIEW_STATES = { APPROVED: "approved", CHANGES_REQUESTED: "changes_requested", COMMENTED: "commented", DISMISSED: "dismissed" } as const;
 const PAGE = 100;
+const label = (text: string) => clipText(text, SNAPSHOT_LIMITS.name);
 
 export function prReader(app: GitHubApp, fetchFn: Fetch = fetch, retry: RetryPolicy = RATE_LIMIT_RETRY): PrReader {
   const tokens = new Map<string, Promise<string>>();
@@ -90,10 +91,10 @@ export function prReader(app: GitHubApp, fetchFn: Fetch = fetch, retry: RetryPol
         state: pull.merged ? "merged" : pull.state,
         draft: pull.draft,
         headSha: pull.head.sha,
-        baseRef: pull.base.ref,
-        author: pull.user.login,
+        baseRef: label(pull.base.ref),
+        author: label(pull.user.login),
         mergedSha: pull.merged ? (pull.merge_commit_sha ?? null) : null,
-        mergedBy: pull.merged ? (pull.merged_by?.login ?? null) : null,
+        mergedBy: pull.merged && pull.merged_by ? label(pull.merged_by.login) : null,
         mergeable: pull.mergeable === null ? "unknown" : pull.mergeable ? "mergeable" : "conflicting",
       };
     },
@@ -103,13 +104,14 @@ export function prReader(app: GitHubApp, fetchFn: Fetch = fetch, retry: RetryPol
           get(repo, "checksRead", `/commits/${sha}/check-runs?filter=latest&per_page=${PAGE}`, CheckRuns),
           get(repo, "checksRead", `/commits/${sha}/status?per_page=${PAGE}`, Statuses),
         ]);
-        return { runs: runs.check_runs, statuses: { totalCount: statuses.total_count, statuses: statuses.statuses } };
+        const checkRuns = runs.check_runs.map((r) => ({ ...r, name: label(r.name) }));
+        return { runs: checkRuns, statuses: { totalCount: statuses.total_count, statuses: statuses.statuses.map((st) => ({ ...st, context: label(st.context) })) } };
       }),
     async requiredChecks(repo, branch) {
       try {
         const rules = await get(repo, "prRead", `/rules/branches/${encodeURIComponent(branch)}`, Rules);
         const checks = rules.filter((r) => r.type === "required_status_checks").flatMap((r) => r.parameters?.required_status_checks ?? []);
-        return [...new Set(checks.map((c) => c.context))];
+        return [...new Set(checks.map((c) => label(c.context)))];
       } catch (error) {
         if (error instanceof GitHubError && error.status === 403 && NO_RULES_PLAN.test(error.message)) return [];
         throw error;
@@ -117,21 +119,21 @@ export function prReader(app: GitHubApp, fetchFn: Fetch = fetch, retry: RetryPol
     },
     async reviews(repo, number) {
       const reviews = await get(repo, "prRead", `/pulls/${number}/reviews?per_page=${PAGE}`, Reviews);
-      return reviews.flatMap((r) => {
+      return reviews.slice(-SNAPSHOT_LIMITS.reviews).flatMap((r) => {
         const state = REVIEW_STATES[r.state as keyof typeof REVIEW_STATES];
         if (!state || !r.submitted_at) return [];
-        const by = r.user?.login ?? "ghost";
-        return [{ id: r.id, by, human: r.user?.type === "User", state, at: new Date(r.submitted_at).toISOString(), body: (r.body ?? "").slice(0, REVIEW_BODY_MAX) }];
+        const by = label(r.user?.login ?? "ghost");
+        return [{ id: r.id, by, human: r.user?.type === "User", state, at: new Date(r.submitted_at).toISOString(), body: clipText(r.body ?? "", SNAPSHOT_LIMITS.reviewBody) }];
       });
     },
     async files(repo, number) {
       const files: PrSnapshot["files"] = [];
-      for (let page = 1; files.length < PR_FILES_MAX; page++) {
+      for (let page = 1; files.length < SNAPSHOT_LIMITS.files; page++) {
         const batch = await get(repo, "prRead", `/pulls/${number}/files?per_page=${PAGE}&page=${page}`, Files);
-        files.push(...batch.map((f) => ({ path: f.filename, additions: f.additions, deletions: f.deletions })));
+        files.push(...batch.map((f) => ({ path: clipText(f.filename, SNAPSHOT_LIMITS.path), additions: f.additions, deletions: f.deletions })));
         if (batch.length < PAGE) return { files, truncated: false };
       }
-      return { files: files.slice(0, PR_FILES_MAX), truncated: true };
+      return { files: files.slice(0, SNAPSHOT_LIMITS.files), truncated: true };
     },
     annotations: (repo, checkRunId) =>
       readable(async () => {

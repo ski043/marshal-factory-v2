@@ -141,7 +141,8 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
     deps.log("reactor observed the PR", { job: p.job.id, number: step.number, only: step.only, state: pr.state, headSha: pr.headSha, mergeable: pr.mergeable, checks: pr.checks });
     return { ...reads, pr, unknownRereads: reads.unknownRereads + (step.only ? 1 : 0) };
   } catch (error) {
-    const unreadable = error instanceof GrantMissing ? error.message : error instanceof GitHubError && error.status === 404 && error.path.endsWith("/installation") ? "the App is not installed on the repo" : null;
+    const unreadable =
+      error instanceof GrantMissing ? error.message : error instanceof GitHubError && error.status === 404 ? `GitHub answered 404 for ${error.path}: the App lost the repo or the PR` : null;
     if (!unreadable) throw error;
     deps.log("reactor cannot read the PR", { job: p.job.id, number: step.number, reason: unreadable });
     return { ...reads, prUnreadable: unreadable };

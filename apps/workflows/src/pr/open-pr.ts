@@ -70,7 +70,13 @@ async function attemptPr(deps: PrDeps, handoff: PrHandoff): Promise<PrResult> {
   if (handoff.prNumber !== null) {
     const reader = await deps.prReader();
     if (!reader) return { kind: "failed", reason: "no_github_app", detail: "create the App from GitHub App setup" };
-    const { state } = await reader.pull(handoff.repo, handoff.prNumber);
+    const state = await reader.pull(handoff.repo, handoff.prNumber).then(
+      (pull) => pull.state,
+      (error: unknown) => {
+        if (error instanceof GitHubError && error.status === 404 && error.path.endsWith(`/pulls/${handoff.prNumber}`)) return "gone";
+        throw error;
+      },
+    );
     if (state !== "open") return { kind: "failed", reason: "pr_gone", detail: `PR #${handoff.prNumber} is ${state} on GitHub` };
   }
   const changes = await driverHost(deps.sandboxes, handoff.sandboxId, deps.driver).changes(handoff.turn, handoff.base.sha);

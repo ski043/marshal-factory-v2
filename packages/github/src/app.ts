@@ -37,12 +37,13 @@ export class GrantMissing extends Error {
 
 const IMPLIED: Readonly<Record<string, Level>> = { metadata: "read" };
 
-const Granted = z.record(z.string(), z.enum(["read", "write"]));
+/** GitHub also answers admin and other levels for permissions the factory never asks for. */
+const Granted = z.record(z.string(), z.string());
 const Installation = z.object({ id: z.number().int().positive(), permissions: Granted.default({}) });
 const TokenResponse = z.object({
   token: z.string().min(1),
   expires_at: z.iso.datetime({ offset: true }),
-  permissions: Granted,
+  permissions: z.record(z.string(), z.enum(["read", "write"])),
 });
 
 const Installations = z.array(
@@ -56,7 +57,7 @@ export interface InstallationToken {
 }
 
 const AppInfo = z.object({ slug: z.string().min(1), permissions: Granted.default({}), events: z.array(z.string()).default([]) });
-export type AppConfig = { permissions: Record<string, Level>; events: string[] };
+export type AppConfig = { permissions: Record<string, string>; events: string[] };
 
 export interface GitHubApp {
   /** The login of the bot user GitHub commits as when this App writes through the API: `<slug>[bot]`. */

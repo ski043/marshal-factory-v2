@@ -1,7 +1,7 @@
 import { createHash, createVerify, generateKeyPairSync, type KeyObject } from "node:crypto";
 
 type Level = "read" | "write";
-type Permissions = Record<string, Level>;
+type Permissions = Record<string, Level | "admin">;
 type Entry = { mode: string; sha: string };
 type Person = { name: string; email: string };
 type Signer = "web-flow" | null;
@@ -34,7 +34,7 @@ const APP_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write"
 export const RULES_PLAN_MESSAGE = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
 const sha1 = (value: string | Buffer) => createHash("sha1").update(value).digest("hex");
 const gitBlobSha = (content: Buffer) => createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
-const allows = (granted: Level | undefined, needed: Level) => granted === "write" || granted === needed;
+const allows = (granted: Level | "admin" | undefined, needed: Level | "admin") => granted === "write" || granted === needed;
 
 class RawText {
   constructor(readonly text: string) {}

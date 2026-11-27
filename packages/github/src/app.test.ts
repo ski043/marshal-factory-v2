@@ -58,3 +58,9 @@ test("installations lists what the App is installed on, signed with the App's ke
   const forged = gitHubApp({ appId: github.appId, privateKey: new FakeGitHub().privateKey }, { fetch: github.fetch });
   await expect(forged.installations()).rejects.toThrow("returned 401");
 });
+
+test("an installation holding an admin permission the factory never asks for still resolves and lists", async () => {
+  github.installationPermissions.set(77, { ...github.appPermissions, organization_custom_properties: "admin" });
+  expect(await app().installationId(repo)).toBe(77);
+  expect((await app().installations())[0]?.permissions).toMatchObject({ organization_custom_properties: "admin" });
+});

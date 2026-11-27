@@ -14,7 +14,11 @@ export type MissingPermission = z.infer<typeof MissingPermission>;
 
 export type Readable<T> = { kind: "read"; value: T } | MissingPermission;
 
-const name = z.string().min(1).max(200);
+/** What one pr.observed may hold, so a busy PR stays under the event payload cap. Readers clip to these. */
+export const SNAPSHOT_LIMITS = { name: 200, path: 300, reviewBody: 1_000, reviews: 50, files: 300 } as const;
+export const clipText = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+
+const name = z.string().min(1).max(SNAPSHOT_LIMITS.name);
 const FailedCheck = z.strictObject({ name, runId: z.number().int().positive().nullable() });
 export type FailedCheck = z.infer<typeof FailedCheck>;
 
@@ -30,8 +34,6 @@ export type ChecksAtHead = z.infer<typeof ChecksAtHead>;
 export const ReadableChecks = z.union([z.strictObject({ kind: z.literal("read"), value: ChecksAtHead }), MissingPermission]);
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/);
-export const REVIEW_BODY_MAX = 2_000;
-export const PR_FILES_MAX = 300;
 
 export const PrSnapshot = z.strictObject({
   number: z.number().int().positive(),
@@ -57,11 +59,11 @@ export const PrSnapshot = z.strictObject({
         human: z.boolean(),
         state: z.enum(["changes_requested", "commented", "approved", "dismissed"]),
         at: z.iso.datetime({ offset: true }),
-        body: z.string().max(REVIEW_BODY_MAX),
+        body: z.string().max(SNAPSHOT_LIMITS.reviewBody),
       }),
     )
-    .max(100),
-  files: z.array(z.strictObject({ path: z.string().min(1).max(1_000), additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative() })).max(PR_FILES_MAX),
+    .max(SNAPSHOT_LIMITS.reviews),
+  files: z.array(z.strictObject({ path: z.string().min(1).max(SNAPSHOT_LIMITS.path), additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative() })).max(SNAPSHOT_LIMITS.files),
   filesTruncated: z.boolean(),
 });
 export type PrSnapshot = z.infer<typeof PrSnapshot>;

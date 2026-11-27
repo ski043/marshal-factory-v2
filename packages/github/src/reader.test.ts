@@ -1,4 +1,4 @@
-import { RepoFullName } from "@factory/core";
+import { RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
 import { FakeGitHub, RULES_PLAN_MESSAGE } from "@factory/testing";
 import { beforeEach, expect, test } from "bun:test";
 import { gitHubApp } from "./app";
@@ -88,4 +88,14 @@ test("a job log tail reads under the logs grant, and without Actions read says s
   expect(await reader().jobLogTail(repo, 9, 2)).toEqual({ kind: "read", value: "two\nthree" });
   github.installationPermissions.set(INSTALLATION, { contents: "write", pull_requests: "write", checks: "read", statuses: "read", metadata: "read" });
   expect(await reader().jobLogTail(repo, 9, 2)).toMatchObject({ kind: "missing_permission", grant: "logs", needs: ["actions"] });
+});
+
+test("names and paths longer than a snapshot holds are clipped, so the observation still records", async () => {
+  const long = "x".repeat(500);
+  github.checkRuns.set(head, [{ id: 5, name: long, status: "completed", conclusion: "success", app: "github-actions" }]);
+  github.files.set(1, [{ filename: `${long}/${long}.ts`, additions: 1, deletions: 0 }]);
+  const read = reader();
+  const checks = await read.checks(repo, head);
+  expect(checks.kind === "read" && checks.value.runs[0]?.name.length).toBe(SNAPSHOT_LIMITS.name);
+  expect((await read.files(repo, 1)).files[0]?.path.length).toBe(SNAPSHOT_LIMITS.path);
 });
