@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { missingPermissions, REQUIRED_APP_CONFIG } from "./config";
 import { appManifest, installUrl } from "./manifest";
 
-test("the manifest asks for exactly the permissions the factory uses, subscribes to nothing and has no webhook", () => {
+test("the manifest asks for exactly the permissions the factory uses and subscribes its webhook to the six events", () => {
   const manifest = appManifest("https://factory-web.onrender.com/some/path", "a1b2c3");
 
   expect(manifest).toEqual({
@@ -13,9 +13,9 @@ test("the manifest asks for exactly the permissions the factory uses, subscribes
     setup_on_update: true,
     public: false,
     default_permissions: { contents: "write", pull_requests: "write", metadata: "read", checks: "read", statuses: "read", actions: "read" },
-    default_events: [],
+    default_events: ["check_run", "check_suite", "status", "pull_request", "pull_request_review", "push"],
+    hook_attributes: { url: "https://factory-web.onrender.com/api/github/webhook", active: true },
   });
-  expect(manifest).not.toHaveProperty("hook_attributes");
 });
 
 test("the manifest's permissions and events equal REQUIRED_APP_CONFIG", () => {

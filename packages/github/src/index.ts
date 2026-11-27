@@ -6,3 +6,4 @@ export * from "./manifest";
 export { type BranchHeads, DIGEST_TRAILER, FactoryBranch, type PushRefusal, type Secret } from "./push";
 export * from "./pulls";
 export * from "./reader";
+export * from "./webhook";

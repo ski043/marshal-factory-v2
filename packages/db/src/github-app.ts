@@ -70,3 +70,21 @@ export async function resealGitHubApp(db: Queryable, keys: SealingKeys): Promise
   if (updated.length !== 1) throw new Error("github_app.secrets changed while it was being re-sealed; run reseal again");
   return "resealed";
 }
+
+export async function webhookSecret(db: Queryable, keys: SealingKeys): Promise<string | null> {
+  const [row] = await db.select({ secrets: githubApp.secrets }).from(githubApp);
+  return row ? Secrets.parse(JSON.parse(unseal(keys, PURPOSE, row.secrets))).webhookSecret : null;
+}
+
+/** Replaces only the webhook secret; the rest of the row stays "first saved wins". */
+export async function setWebhookSecret(db: Queryable, keys: SealingKeys, secret: string): Promise<void> {
+  const [row] = await db.select({ secrets: githubApp.secrets }).from(githubApp);
+  if (!row) throw new Error("no GitHub App is stored, so there is no webhook to configure");
+  const secrets = Secrets.parse(JSON.parse(unseal(keys, PURPOSE, row.secrets)));
+  const updated = await db
+    .update(githubApp)
+    .set({ secrets: seal(keys, PURPOSE, JSON.stringify({ ...secrets, webhookSecret: secret })) })
+    .where(eq(githubApp.secrets, row.secrets))
+    .returning({ secrets: githubApp.secrets });
+  if (updated.length !== 1) throw new Error("github_app.secrets changed while the webhook secret was being set; run configureWebhook again");
+}

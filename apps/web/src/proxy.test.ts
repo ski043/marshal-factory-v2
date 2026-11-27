@@ -6,6 +6,12 @@ test.each(["/sign-in", "/sign-in/error", "/api/auth/callback/github", "/api/heal
   expect(isPublicPath(path)).toBe(true);
 });
 
+test("the webhook path is public", () => {
+  expect(isPublicPath("/api/github/webhook")).toBe(true);
+  expect(isPublicPath("/api/github/webhook/extra")).toBe(false);
+  expect(isPublicPath("/api/github")).toBe(false);
+});
+
 test.each(["/", "/jobs", "/sign-in-later", "/api/healthz", "/api/jobs", "/api/auth"])("gates %p", (path) => {
   expect(isPublicPath(path)).toBe(false);
 });

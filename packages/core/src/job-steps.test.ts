@@ -30,7 +30,7 @@ function progress(over: Over = {}): JobProgress {
   const turns = over.attempt?.turns ?? [turn()];
   return {
     job: { id: JobId.parse("dashboard:j1"), repo: RepoFullName.parse("ski043/marshal-factory-demo"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
-    wake: { version: 2 },
+    wake: { version: 2, hintedAt: null },
     attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, ...over.attempt, turns },
     live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
     question: over.question ?? null,
@@ -478,6 +478,16 @@ describe("settling from the PR", () => {
     expect(nextJobStep(stopped, unreadable, now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "pr" });
     expect(nextJobStep(stopped, unreadable, after(JOB_LIMITS.failedPrWatchMs - 60_000))).toEqual({ kind: "wait", until: after(JOB_LIMITS.failedPrWatchMs), on: "pr" });
     expect(nextJobStep(stopped, unreadable, after(JOB_LIMITS.failedPrWatchMs))).toEqual({ kind: "wait", until: null, on: "settled" });
+  });
+
+  test("a webhook hint after the run's read makes it stale: the run reads again if its budget allows, else polls in a minute", () => {
+    const passed = observation({ checks: { kind: "read", value: { kind: "success", names: ["test"] } }, at: after(0) });
+    const atPr = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(passed)) });
+    const now = after(JOB_LIMITS.freshHeadMs + 60_000);
+    const hinted = (at: Date) => ({ ...atPr, wake: { ...atPr.wake, hintedAt: at } });
+    expect(nextJobStep(hinted(after(-1)), read(passed), now), "a hint the read already saw changes nothing").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
+    expect(nextJobStep(hinted(after(1)), read(passed, { githubGets: 1 }), now)).toEqual({ kind: "observe_pr", number: 7, only: null });
+    expect(nextJobStep(hinted(after(1)), read(passed, { githubGets: GITHUB_READS.fullObserve }), now), "the quiet 10 minutes become one").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "pr" });
   });
 
   test("mergeability re-reads stop at the run's GitHub budget, and a head that moved under one waits for the next run's full read", () => {

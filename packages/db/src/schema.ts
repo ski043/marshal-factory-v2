@@ -22,7 +22,9 @@ export const events = pgTable(
     payload: jsonb("payload").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [unique("events_stream_version").on(t.stream, t.streamVersion), index("events_job_order").on(t.job, t.tx, t.seq).where(sql`${t.job} is not null`)],
+  (t) => [unique("events_stream_version").on(t.stream, t.streamVersion), index("events_job_order").on(t.job, t.tx, t.seq).where(sql`${t.job} is not null`),
+    index("events_deliveries").on(t.seq).where(sql`${t.type} = 'delivery.recorded'`),
+  ],
 );
 
 /** Projection of the job streams; rebuilt from events by `bun run db:rebuild`. */
@@ -274,5 +276,6 @@ export const taskAttempts = pgTable(
 export const jobWakes = pgTable("job_wakes", {
   job: text("job").primaryKey(),
   wakeAt: timestamp("wake_at", { withTimezone: true }),
+  hintedAt: timestamp("hinted_at", { withTimezone: true }),
   version: bigint("version", { mode: "number" }).notNull(),
 });

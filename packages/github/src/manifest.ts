@@ -5,6 +5,7 @@ import { type Fetch, gitHubCall } from "./http";
 export const MANIFEST_FORM_URL = "https://github.com/settings/apps/new";
 export const SETUP_PATH = "/setup/github-app";
 export const CALLBACK_PATH = `${SETUP_PATH}/callback`;
+export const WEBHOOK_PATH = "/api/github/webhook";
 
 export function appManifest(baseUrl: string, suffix: string) {
   const origin = new URL(baseUrl).origin;
@@ -17,6 +18,7 @@ export function appManifest(baseUrl: string, suffix: string) {
     public: false,
     default_permissions: REQUIRED_APP_CONFIG.permissions,
     default_events: REQUIRED_APP_CONFIG.events,
+    hook_attributes: { url: `${origin}${WEBHOOK_PATH}`, active: true },
   } as const;
 }
 

@@ -1,7 +1,7 @@
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
-import { gitHubAppCredentials, resealGitHubApp, saveGitHubApp, storedGitHubApp } from "./github-app";
+import { gitHubAppCredentials, resealGitHubApp, saveGitHubApp, setWebhookSecret, storedGitHubApp, webhookSecret } from "./github-app";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { githubApp } from "./schema";
@@ -55,5 +55,20 @@ describeDb("the stored GitHub App on Postgres", () => {
     const [row] = await pg.db.select({ secrets: githubApp.secrets }).from(githubApp);
     expect(row?.secrets).toStartWith(`v2.${newOnly.current.id}.`);
     expect(await gitHubAppCredentials(pg.db, newOnly)).toEqual({ appId: "3", privateKey: secrets.privateKey });
+  });
+
+  test("the webhook secret is sealed, and setting it keeps the rest of the row", async () => {
+    await pg.db.delete(githubApp);
+    await expect(setWebhookSecret(pg.db, key, "nope")).rejects.toThrow(/no GitHub App/);
+    expect(await webhookSecret(pg.db, key)).toBeNull();
+    await saveGitHubApp(pg.db, key, app(4), secrets);
+    expect(await webhookSecret(pg.db, key), "a manifest conversion without a webhook stores none").toBeNull();
+
+    await setWebhookSecret(pg.db, key, "f".repeat(64));
+    expect(await webhookSecret(pg.db, key)).toBe("f".repeat(64));
+    const [row] = await pg.db.select({ secrets: githubApp.secrets }).from(githubApp);
+    expect(row?.secrets).not.toContain("f".repeat(64));
+    expect(await gitHubAppCredentials(pg.db, key)).toEqual({ appId: "4", privateKey: secrets.privateKey });
+    expect(await storedGitHubApp(pg.db)).toMatchObject(app(4));
   });
 });

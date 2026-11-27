@@ -1,0 +1,111 @@
+import { AttemptNumber, HINT_BUCKET_MS, jobId, reportMoveId, type TaskStarter, TurnId } from "@factory/core";
+import { append, attemptStream, createDatabase, type Database, dueWakes, insertEvents, jobStream, moveStage, schema } from "@factory/db";
+import { migrate } from "@factory/db/migrate";
+import { attemptStarted, jobClaimed, prOpened } from "@factory/events";
+import { describeDb, freshDatabase, type TestDatabase, webhookRequest } from "@factory/testing";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { like } from "drizzle-orm";
+import { handleGitHubWebhook, type WebhookDeps } from "./webhook";
+
+const SECRET = "route-secret";
+const REPO = "ski043/marshal-factory-demo";
+const HEAD = "a".repeat(40);
+
+function recordingTasks(): TaskStarter & { keys: string[] } {
+  const keys: string[] = [];
+  return {
+    keys,
+    start: async (_task, _args, key) => {
+      keys.push(key);
+      return { runId: `run-${keys.length}` };
+    },
+    status: async () => "running",
+    cancel: async () => "over",
+  };
+}
+
+describeDb("POST /api/github/webhook", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 3);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  function deps(over: Partial<WebhookDeps> = {}) {
+    const tasks = recordingTasks();
+    const deferred: Promise<void>[] = [];
+    const d: WebhookDeps = { db: pg.db, tasks: async () => tasks, secret: async () => SECRET, defer: (work) => void deferred.push(work()), log: () => {}, ...over };
+    return { d, tasks, settled: () => Promise.all(deferred) };
+  }
+
+  const deliveries = () => pg.db.select().from(schema.events).where(like(schema.events.stream, "delivery:github:%"));
+
+  async function prJob() {
+    const key = `D-${randomUUID().slice(0, 8)}`;
+    const id = jobId("dashboard", key);
+    const turn = TurnId.parse(`turn_${randomUUID().replaceAll("-", "").slice(0, 24)}`);
+    await pg.db.transaction(async (tx) => {
+      await append(tx, jobStream(id), [{ type: jobClaimed, source: "test", payload: { key, title: "t", repo: REPO } }], { expectedVersion: 0 });
+      await append(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: attemptStarted, source: "test", payload: {} }], { expectedVersion: 0 });
+      await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: prOpened, source: "test", payload: { turn_id: turn, number: 11, url: `https://github.com/${REPO}/pull/11`, head_sha: HEAD } }]);
+      await moveStage(tx, id, { stage: "pr", at: new Date(), eventId: reportMoveId(turn, 1) });
+    });
+    return id;
+  }
+
+  const checkCompleted = JSON.stringify({ action: "completed", check_run: { head_sha: HEAD, pull_requests: [] }, repository: { full_name: REPO, default_branch: "main" } });
+
+  test("a bad signature is 401 and records nothing", async () => {
+    const before = (await deliveries()).length;
+    const { d, tasks } = deps();
+    const response = await handleGitHubWebhook(webhookRequest("someone-else", "check_run", checkCompleted), d);
+    expect(response.status).toBe(401);
+    expect((await deliveries()).length).toBe(before);
+    expect(tasks.keys).toEqual([]);
+  });
+
+  test("a delivery answers 202 and kicks its jobs once per 5 s bucket after the response; its redelivery kicks nothing", async () => {
+    const job = await prJob();
+    const now = new Date(Math.floor(Date.now() / HINT_BUCKET_MS) * HINT_BUCKET_MS + 1_000);
+    const { d, tasks, settled } = deps({ clock: () => now });
+    const guid = randomUUID();
+    const first = await handleGitHubWebhook(webhookRequest(SECRET, "check_run", checkCompleted, { delivery: guid }), d);
+    await settled();
+    expect(first.status).toBe(202);
+    expect(tasks.keys).toEqual([`advanceJob:${job}:hint:${Math.floor(now.getTime() / HINT_BUCKET_MS)}`]);
+
+    const again = deps({ clock: () => now });
+    expect((await handleGitHubWebhook(webhookRequest(SECRET, "check_run", checkCompleted, { delivery: guid }), again.d)).status).toBe(202);
+    await again.settled();
+    expect(again.tasks.keys, "a redelivery hints nothing").toEqual([]);
+    expect((await deliveries()).filter((e) => e.stream === `delivery:github:${guid}`)).toHaveLength(1);
+
+    const burst = deps({ clock: () => new Date(now.getTime() + 2_000) });
+    await handleGitHubWebhook(webhookRequest(SECRET, "check_run", checkCompleted), burst.d);
+    await burst.settled();
+    expect(burst.tasks.keys, "another delivery in the same bucket repeats the key, so Render returns the first run").toContain(tasks.keys[0]!);
+  });
+
+  test("no stored secret is 503, and a body past the cap is 413 before anything is read", async () => {
+    const { d } = deps({ secret: async () => null });
+    expect((await handleGitHubWebhook(webhookRequest(SECRET, "check_run", checkCompleted), d)).status).toBe(503);
+    const huge = new Request("http://factory.test/api/github/webhook", { method: "POST", headers: { "content-length": String(11 * 1024 * 1024) }, body: "{}" });
+    expect((await handleGitHubWebhook(huge, deps().d)).status).toBe(413);
+  });
+
+  test("a lost kick still answers 202: the wake row the delivery wrote stays due", async () => {
+    const job = await prJob();
+    const failing: TaskStarter = { start: async () => Promise.reject(new Error("429")), status: async () => "unknown", cancel: async () => "not_found" };
+    const { d, settled } = deps({ tasks: async () => failing });
+    expect((await handleGitHubWebhook(webhookRequest(SECRET, "check_run", checkCompleted), d)).status).toBe(202);
+    await settled();
+    expect((await dueWakes(pg.db, new Date(Date.now() + 1_000), 1_000)).map((w) => w.job)).toContain(job);
+  });
+});

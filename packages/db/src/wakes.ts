@@ -9,6 +9,13 @@ export async function wakeJob(tx: Tx, job: JobId): Promise<void> {
     on conflict (job) do update set wake_at = now(), version = job_wakes.version + 1`);
 }
 
+/** A webhook hint: a wake that also marks every read taken before now stale (§5.1). */
+export async function hintJob(tx: Tx, job: JobId): Promise<void> {
+  await tx.execute(sql`
+    insert into job_wakes (job, wake_at, hinted_at, version) values (${job}, now(), now(), 1)
+    on conflict (job) do update set wake_at = now(), hinted_at = now(), version = job_wakes.version + 1`);
+}
+
 export async function scheduleWake(db: Queryable, p: Pick<JobProgress, "job" | "wake">, next: Date | null): Promise<"settled" | "moved"> {
   const { rows } = await db.execute(sql`
     insert into job_wakes as w (job, wake_at, version)
@@ -33,3 +40,5 @@ export async function kickJob(tasks: TaskStarter, job: JobId, reason: KickReason
     return null;
   }
 }
+
+export const kickJobs = (tasks: TaskStarter, jobs: readonly JobId[], reason: KickReason) => Promise.all(jobs.map((job) => kickJob(tasks, job, reason)));

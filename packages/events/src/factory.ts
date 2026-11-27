@@ -40,7 +40,16 @@ export const deliveryRecorded = defineEvent(
   "delivery",
   "delivery.recorded",
   1,
-  z.strictObject({ event: name, verdict: z.string().min(1).max(200), job: JobId.optional() }),
+  z.strictObject({
+    event: name,
+    verdict: z.string().min(1).max(200),
+    job: JobId.optional(),
+    /** The jobs a webhook delivery hinted. Their streams get nothing: the reactor reads GitHub itself. */
+    jobs: z.array(JobId).max(500).optional(),
+    /** Milliseconds from the request's arrival to this record. */
+    ms: z.number().int().nonnegative().optional(),
+    review_state: name.optional(),
+  }),
 );
 
 const sha = z.string().regex(/^[0-9a-f]{40}$/, "expected a 40-character commit sha");

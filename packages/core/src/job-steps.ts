@@ -74,7 +74,8 @@ export interface PrView {
 
 export interface JobProgress {
   job: { id: JobId; repo: RepoFullName; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
-  wake: { version: number };
+  /** hintedAt: the latest webhook hint, which makes any read taken before it stale. */
+  wake: { version: number; hintedAt: Date | null };
   attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; turns: readonly TurnView[] };
   live: TurnView | null;
   question: Question | null;
@@ -320,6 +321,9 @@ export const snapshotOf = ({ at: _, ...snapshot }: PrObservation): PrSnapshot =>
 
 const canReread = (reads: RunMemory) => reads.unknownRereads < MERGEABILITY_POLL.rereads && reads.githubGets < GITHUB_READS.perRun;
 
+const currentRead = (p: JobProgress, reads: RunMemory): PrObservation | null =>
+  reads.pr && !(p.wake.hintedAt && reads.pr.at < p.wake.hintedAt) ? reads.pr : null;
+
 const mergeabilityDue = (p: JobProgress, pr: PrObservation, reads: RunMemory, now: Date) =>
   p.job.stage === "pr" && pr.state === "open" && pr.mergeable === "unknown" && canReread(reads) && now.getTime() >= pr.at.getTime() + MERGEABILITY_POLL.everyMs;
 
@@ -330,7 +334,7 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
   // The wake at the window's end still reads once, so a merge in its last 10 minutes is seen.
   const poll = (ms: number) => (now.getTime() >= watchEnd ? null : wait(new Date(Math.min(watchEnd, now.getTime() + ms)), "pr"));
   if (reads.prUnreadable) return poll(reads.prUnreadable.retryMs);
-  const read = reads.pr;
+  const read = currentRead(p, reads);
   if (!read || read.number !== pr.number) {
     // A head that moved under a re-read needs a full read the run's budget may no longer cover.
     return reads.githubGets + GITHUB_READS.fullObserve <= GITHUB_READS.perRun ? { kind: "observe_pr", number: pr.number, only: null } : poll(JOB_LIMITS.busyPrPollMs);
@@ -344,7 +348,7 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
 }
 
 export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
-  const read = reads.pr;
+  const read = currentRead(p, reads);
   if (p.job.stage !== "pr" || !p.pr || !read || read.state !== "open" || p.live || p.intents.stop) return null;
   if (read.checks.kind === "missing_permission" || !p.pr.ownedHeads.has(read.headSha)) return wait(later(now, JOB_LIMITS.quietPrPollMs), "owner");
   if (read.mergeable === "unknown") {
