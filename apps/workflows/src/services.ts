@@ -7,6 +7,7 @@ import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, pul
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
+import type { ConfigureWebhookDeps } from "./ops/configure-webhook";
 import type { PrDeps } from "./pr/open-pr";
 import type { ReconcileDeps } from "./reconcile/reconcile";
 import { type CrashHook, noCrash } from "./turn/crash";
@@ -166,6 +167,16 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
       sleep: (ms) => sleep(ms),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reactor", msg, ...fields })),
     });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withConfigureWebhookDeps<T>(run: (deps: ConfigureWebhookDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "FACTORY_ENCRYPTION_KEY", "FACTORY_PUBLIC_URL");
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
+  try {
+    return await run({ db: database.db, keys: sealingKeysFrom(env), publicUrl: env.FACTORY_PUBLIC_URL as string });
   } finally {
     await database.end();
   }

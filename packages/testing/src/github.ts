@@ -1,4 +1,4 @@
-import { createHash, createVerify, generateKeyPairSync, type KeyObject } from "node:crypto";
+import { createHash, createHmac, createVerify, generateKeyPairSync, type KeyObject, randomUUID } from "node:crypto";
 
 type Level = "read" | "write";
 type Permissions = Record<string, Level | "admin">;
@@ -34,6 +34,16 @@ const APP_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write"
 export const RULES_PLAN_MESSAGE = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
 const sha1 = (value: string | Buffer) => createHash("sha1").update(value).digest("hex");
 const gitBlobSha = (content: Buffer) => createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
+export const signWebhook = (secret: string, body: string | Uint8Array) => `sha256=${createHmac("sha256", secret).update(body).digest("hex")}`;
+
+export function webhookRequest(secret: string, event: string, body: string, { delivery = randomUUID(), url = "http://factory.test/api/github/webhook", signature }: { delivery?: string; url?: string; signature?: string } = {}): Request {
+  return new Request(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-github-event": event, "x-github-delivery": delivery, "x-hub-signature-256": signature ?? signWebhook(secret, body) },
+    body,
+  });
+}
+
 const allows = (granted: Level | "admin" | undefined, needed: Level | "admin") => granted === "write" || granted === needed;
 
 class RawText {
@@ -68,6 +78,12 @@ export class FakeGitHub {
   readonly tokenThrottles: Throttle[] = [];
   /** The App's own permissions (GET /app). An installation holds its own set once its owner approves a change. */
   appPermissions: Permissions = { ...APP_PERMISSIONS };
+  /** The App's subscribed events. Only the App's settings page changes them; no API can. */
+  appEvents: string[] = [];
+  /** Null like an App whose settings hold no webhook URL: GitHub answers 404 on /app/hook/config then. */
+  hookConfig: { url: string; content_type: string; secret: string | null; insecure_ssl: string } | null = null;
+  /** Statuses the next calls to /app/hook/config answer instead of applying. */
+  readonly hookFailures: number[] = [];
   readonly installationPermissions = new Map<number, Permissions>();
   readonly checkRuns = new Map<string, FakeCheckRun[]>();
   readonly statuses = new Map<string, { context: string; state: "error" | "failure" | "pending" | "success" }[]>();
@@ -214,7 +230,18 @@ export class FakeGitHub {
     }
     if (method === "GET" && at("/app")) {
       this.verifyJwt(authorization);
-      return [200, { id: Number(this.appId), slug: this.slug, name: "Marshal Factory (test)", permissions: this.appPermissions, events: [] }];
+      return [200, { id: Number(this.appId), slug: this.slug, name: "Marshal Factory (test)", permissions: this.appPermissions, events: this.appEvents }];
+    }
+    if (at("/app/hook/config") && (method === "PATCH" || method === "GET")) {
+      this.verifyJwt(authorization);
+      const failure = this.hookFailures.shift();
+      if (failure) throw new Refusal(failure, "Server Error");
+      if (!this.hookConfig) throw new Refusal(404, "Not Found");
+      if (method === "PATCH") {
+        const { url, content_type, secret, insecure_ssl } = body as Partial<NonNullable<FakeGitHub["hookConfig"]>>;
+        this.hookConfig = { url: url ?? this.hookConfig.url, content_type: content_type ?? this.hookConfig.content_type, secret: secret ?? this.hookConfig.secret, insecure_ssl: insecure_ssl ?? this.hookConfig.insecure_ssl };
+      }
+      return [200, { ...this.hookConfig, secret: this.hookConfig.secret ? "********" : null }];
     }
     if (method === "POST" && (match = at("/app/installations/*/access_tokens"))) return this.mint(Number(match[0]), body, authorization);
     if (method === "DELETE" && at("/installation/token")) {

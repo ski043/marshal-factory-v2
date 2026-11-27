@@ -1,0 +1,59 @@
+import type { JobId } from "@factory/core";
+import { DELIVERY_JOBS_MAX, deliveryRecorded } from "@factory/events";
+import type { Delivery, HintTargets } from "@factory/github";
+import { sql } from "drizzle-orm";
+import type { Db, Queryable } from "./pool";
+import { append } from "./store";
+import { DeliveryId, deliveryStream } from "./streams";
+import { hintJob } from "./wakes";
+
+async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<JobId[]> {
+  const list = (values: readonly (string | number)[]) => sql`(select jsonb_array_elements_text(${JSON.stringify(values)}::jsonb))`;
+  const { rows } = await db.execute<{ id: JobId }>(sql`
+    select id from jobs
+    where repo = ${repo} and stage <> 'merged' and (
+      pr_head in ${list(t.shas)} or pr_number::text in ${list(t.prNumbers)}
+      or (case when attempt > 1 then 'factory/' || key || '-a' || attempt else 'factory/' || key end) in ${list(t.branches)}
+      or (${t.everyPrJob}::boolean and stage = 'pr'))
+    order by id limit ${DELIVERY_JOBS_MAX}`);
+  return rows.map((r) => r.id);
+}
+
+export async function recordDelivery(db: Db, d: Delivery, receivedAt: Date, clock: () => Date = () => new Date()): Promise<{ duplicate: boolean; jobs: JobId[] }> {
+  const id = DeliveryId.parse(d.id);
+  return db.transaction(async (tx) => {
+    const jobs = d.repo && d.targets ? await jobsFor(tx, d.repo, d.targets) : [];
+    const verdict = !d.targets ? "ignored" : jobs.length === 0 ? "no job" : `hinted ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"}`;
+    const payload = { event: d.name, verdict, jobs, ms: Math.max(0, clock().getTime() - receivedAt.getTime()), ...(d.reviewState ? { review_state: d.reviewState } : {}) };
+    const key = `delivery:github:${id}`;
+    const [recorded] = await append(tx, deliveryStream("github", id), [{ type: deliveryRecorded, source: "github", payload, idempotencyKey: key }]);
+    if (!recorded?.inserted) return { duplicate: true, jobs: [] };
+    for (const job of jobs) await hintJob(tx, job);
+    return { duplicate: false, jobs };
+  });
+}
+
+export interface RecentDelivery {
+  id: string;
+  event: string;
+  verdict: string;
+  jobs: number;
+  ms: number | null;
+  at: Date;
+}
+
+export async function recentDeliveries(db: Queryable, limit = 10): Promise<RecentDelivery[]> {
+  const { rows } = await db.execute<{ stream: string; payload: unknown; created_at: string | Date }>(sql`
+    select stream, payload, created_at from events where type = ${deliveryRecorded.type} and stream like 'delivery:github:%' order by seq desc limit ${limit}`);
+  return rows.map((row) => {
+    const p = deliveryRecorded.payload.parse(row.payload);
+    return {
+      id: row.stream.slice("delivery:github:".length),
+      event: p.review_state ? `${p.event} (${p.review_state})` : p.event,
+      verdict: p.verdict,
+      jobs: p.jobs?.length ?? 0,
+      ms: p.ms ?? null,
+      at: new Date(row.created_at),
+    };
+  });
+}

@@ -69,7 +69,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
         .where(eq(jobs.id, job));
       if (!row) throw new Error(`job ${job} was never claimed`);
       const attempt = AttemptNumber.parse(row.attempt);
-      const [wake] = await tx.select({ version: jobWakes.version }).from(jobWakes).where(eq(jobWakes.job, job));
+      const [wake] = await tx.select({ version: jobWakes.version, hintedAt: jobWakes.hintedAt }).from(jobWakes).where(eq(jobWakes.job, job));
 
       let jobVersion = 0;
       let stageCause: StoredCause | null = null;
@@ -193,7 +193,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
       const live = views.find((t) => t.id === liveId) ?? null;
       return {
         job: { id: job, repo: RepoFullName.parse(row.repo), task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
-        wake: { version: wake?.version ?? 0 },
+        wake: { version: wake?.version ?? 0, hintedAt: wake?.hintedAt ?? null },
         attempt: { n: attempt, version: attemptVersion, sandbox, released, turns: views },
         live,
         question: row.stage === "waiting" ? questionOf(row.question) : null,

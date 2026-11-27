@@ -59,12 +59,36 @@ export interface InstallationToken {
 const AppInfo = z.object({ slug: z.string().min(1), permissions: Granted.default({}), events: z.array(z.string()).default([]) });
 export type AppConfig = { permissions: Record<string, string>; events: string[] };
 
+const HookConfig = z.object({ url: z.string(), content_type: z.string() });
+export type HookConfig = z.infer<typeof HookConfig>;
+
+/** GitHub answers 404 on /app/hook/config until the App's settings hold a webhook URL; no API creates one. */
+export class HookMissing extends Error {
+  override readonly name = "HookMissing";
+  constructor(readonly detail: string) {
+    super(`the App has no webhook yet: ${detail}`);
+  }
+}
+
+const missingAs404 = async <T>(call: Promise<T>): Promise<T> => {
+  try {
+    return await call;
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) throw new HookMissing(error.message);
+    throw error;
+  }
+};
+
 export interface GitHubApp {
   /** The login of the bot user GitHub commits as when this App writes through the API: `<slug>[bot]`. */
   botLogin(): Promise<string>;
   /** The permissions and events the App itself has (GET /app); an installation holds them only once its owner approves. */
   config(): Promise<AppConfig>;
   installations(): Promise<Installations>;
+  /** PATCH /app/hook/config. GitHub answers the stored config with the secret masked. Active and the events stay in the App's settings UI. */
+  setHook(hook: { url: string; secret: string }): Promise<HookConfig>;
+  /** GET /app/hook/config; null when the App has no webhook yet. */
+  hook(): Promise<HookConfig | null>;
   installationId(repo: RepoFullName): Promise<number>;
   token(repo: RepoFullName, grant: Grant, installationId?: number): Promise<InstallationToken>;
   revoke(token: string): Promise<void>;
@@ -92,6 +116,13 @@ export function gitHubApp(credentials: AppCredentials, options: GitHubAppOptions
       return { permissions, events };
     },
     installations: () => gitHubCall(fetchFn, { method: "GET", path: "/app/installations?per_page=100", authorization: asApp() }, Installations),
+    setHook: ({ url, secret }) =>
+      missingAs404(gitHubCall(fetchFn, { method: "PATCH", path: "/app/hook/config", authorization: asApp(), body: { url, content_type: "json", secret, insecure_ssl: "0" } }, HookConfig)),
+    hook: () =>
+      missingAs404(gitHubCall(fetchFn, { method: "GET", path: "/app/hook/config", authorization: asApp() }, HookConfig)).catch((error: unknown) => {
+        if (error instanceof HookMissing) return null;
+        throw error;
+      }),
     installationId,
     async token(repo, grant, installation) {
       const permissions = GRANTS[grant];

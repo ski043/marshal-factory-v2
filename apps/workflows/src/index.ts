@@ -5,6 +5,7 @@ import { task } from "@renderinc/sdk/workflows";
 import { z } from "zod";
 import { runBuildBaseSnapshot } from "./base-snapshot";
 import { auditTurn } from "./ops/audit";
+import { configureWebhook } from "./ops/configure-webhook";
 import { controlRequest, controlTurn } from "./ops/control";
 import { FollowUpInput, smokeFollowUp } from "./ops/follow-up";
 import { ObservePrInput, observePrOps } from "./ops/observe-pr";
@@ -14,7 +15,7 @@ import { AdvanceInput, advanceJob } from "./job/advance-job";
 import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { ReconcileInput, reconcile } from "./reconcile/reconcile";
-import { withGitHubApp, withJobDeps, withPrDeps, withReconcileDeps, withTurnDeps } from "./services";
+import { withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withReconcileDeps, withTurnDeps } from "./services";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -64,3 +65,7 @@ task({ name: "smokeAnswer", plan: "starter" }, (_ctx, input: unknown) => withTur
 task({ name: "smokeControl", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeControl(deps.db, deps.tasks, ControlOpsInput.parse(input))));
 
 task({ name: "observePr", plan: "starter" }, (_ctx, input: unknown) => withGitHubApp((app) => observePrOps(app, ObservePrInput.parse(input))));
+
+task({ name: "configureWebhook", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.configureWebhook, retry: RETRY.configureWebhook }, () =>
+  withConfigureWebhookDeps((deps) => configureWebhook(deps)),
+);

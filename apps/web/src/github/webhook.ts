@@ -1,0 +1,63 @@
+import { hintKick, type JobId, type TaskStarter } from "@factory/core";
+import { type Db, kickJobs, recordDelivery } from "@factory/db";
+import { parseDelivery, WEBHOOK_MAX_BYTES } from "@factory/github";
+
+export interface WebhookDeps {
+  db: Db;
+  tasks: () => Promise<TaskStarter>;
+  secret: () => Promise<string | null>;
+  afterResponse: (work: () => Promise<void>) => void;
+  clock?: () => Date;
+  log?: (msg: string, fields: Record<string, unknown>) => void;
+}
+
+const log = (msg: string, fields: Record<string, unknown>) => console.error(JSON.stringify({ level: "info", component: "webhook", msg, ...fields }));
+
+async function readCapped(request: Request): Promise<Uint8Array | null> {
+  if (Number(request.headers.get("content-length") ?? 0) > WEBHOOK_MAX_BYTES) return null;
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (let read = await reader.read(); !read.done; read = await reader.read()) {
+    size += read.value.byteLength;
+    if (size > WEBHOOK_MAX_BYTES) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(read.value);
+  }
+  return Buffer.concat(chunks);
+}
+
+export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): Promise<Response> {
+  const clock = deps.clock ?? (() => new Date());
+  const say = deps.log ?? log;
+  const receivedAt = clock();
+  const body = await readCapped(request);
+  if (!body) return new Response("payload too large", { status: 413 });
+  const secret = await deps.secret();
+  if (!secret) {
+    say("webhook secret not configured; press Configure webhook on /setup/github-app", {});
+    return new Response("webhook secret not configured", { status: 503 });
+  }
+  const parsed = parseDelivery(request.headers, body, secret);
+  if (parsed.kind !== "ok") {
+    // A rotation GitHub applied but answered 5xx leaves the two sides on different secrets; this line is how that shows.
+    const header = (name: string) => request.headers.get(name)?.slice(0, 100) ?? null;
+    say("delivery refused", { status: parsed.status, event: header("x-github-event"), delivery: header("x-github-delivery") });
+    return new Response(null, { status: parsed.status });
+  }
+  const recorded = await recordDelivery(deps.db, parsed.delivery, receivedAt, clock);
+  say("delivery recorded", { delivery: parsed.delivery.id, event: parsed.delivery.name, duplicate: recorded.duplicate, jobs: recorded.jobs.length, ms: clock().getTime() - receivedAt.getTime() });
+  if (recorded.jobs.length > 0) deps.afterResponse(() => kick(deps, recorded.jobs, receivedAt));
+  return new Response(null, { status: 202 });
+}
+
+async function kick(deps: WebhookDeps, jobs: JobId[], at: Date) {
+  try {
+    await kickJobs(await deps.tasks(), jobs, hintKick(at));
+  } catch (error) {
+    (deps.log ?? log)("hint kicks did not start; the wake rows stay due", { jobs: jobs.length, error: String(error) });
+  }
+}

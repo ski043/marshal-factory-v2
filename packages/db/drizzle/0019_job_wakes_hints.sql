@@ -1,0 +1,2 @@
+ALTER TABLE "job_wakes" ADD COLUMN "hinted_at" timestamp with time zone;--> statement-breakpoint
+CREATE INDEX "events_deliveries" ON "events" USING btree ("seq") WHERE "events"."type" = 'delivery.recorded';

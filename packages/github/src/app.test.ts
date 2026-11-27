@@ -1,7 +1,7 @@
 import { RepoFullName } from "@factory/core";
 import { FakeGitHub } from "@factory/testing";
 import { beforeEach, expect, test } from "bun:test";
-import { cloneAccess, gitHubApp, GrantMissing } from "./app";
+import { cloneAccess, gitHubApp, GrantMissing, HookMissing } from "./app";
 
 const repo = RepoFullName.parse("ski043/marshal-factory-demo");
 let github: FakeGitHub;
@@ -73,4 +73,12 @@ test("a 422 on the mint while the installation holds every permission of the gra
   await expect(minted).rejects.not.toBeInstanceOf(GrantMissing);
   github.installationPermissions.set(77, { contents: "write", pull_requests: "write", checks: "read", metadata: "read" });
   await expect(app(refusing).token(repo, "checksRead")).rejects.toMatchObject({ name: "GrantMissing", needs: ["statuses"] });
+});
+
+test("an App whose settings hold no webhook URL reads as no hook, and an update of it is HookMissing", async () => {
+  expect(await app().hook()).toBeNull();
+  await expect(app().setHook({ url: "https://factory.test/api/github/webhook", secret: "s" })).rejects.toBeInstanceOf(HookMissing);
+  github.hookConfig = { url: "https://factory.test/api/github/webhook", content_type: "form", secret: null, insecure_ssl: "0" };
+  expect(await app().setHook({ url: "https://factory.test/api/github/webhook", secret: "s" })).toEqual({ url: "https://factory.test/api/github/webhook", content_type: "json" });
+  expect(await app().hook()).toEqual({ url: "https://factory.test/api/github/webhook", content_type: "json" });
 });

@@ -1,0 +1,86 @@
+import { signWebhook } from "@factory/testing";
+import { describe, expect, test } from "bun:test";
+import { parseDelivery, verifySignature } from "./webhook";
+
+const SECRET = "webhook-secret";
+const encode = (text: string) => new TextEncoder().encode(text);
+const repository = { full_name: "acme/web", default_branch: "main" };
+const head = "a".repeat(40);
+
+function delivered(event: string, payload: unknown, { body = JSON.stringify(payload), signature }: { body?: string; signature?: string } = {}) {
+  const headers = new Headers({ "x-github-event": event, "x-github-delivery": "d6b5a1e0-0000-4000-8000-000000000001", "x-hub-signature-256": signature ?? signWebhook(SECRET, body) });
+  return parseDelivery(headers, encode(body), SECRET);
+}
+
+describe("verifySignature", () => {
+  test("GitHub's documented test vector verifies", () => {
+    const body = encode("Hello, World!");
+    const header = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17";
+    expect(verifySignature("It's a Secret to Everybody", body, header)).toBe(true);
+    expect(verifySignature("It's a Secret to Everybody", encode("Hello, World"), header)).toBe(false);
+  });
+
+  test.each([
+    ["another secret's signature", signWebhook("other", "{}")],
+    ["no prefix", signWebhook(SECRET, "{}").slice("sha256=".length)],
+    ["sha1", `sha1=${"0".repeat(40)}`],
+    ["upper-case hex", signWebhook(SECRET, "{}").toUpperCase()],
+    ["a short digest", "sha256=abc"],
+    ["no header", null],
+  ])("refuses %s", (_name, header) => {
+    expect(verifySignature(SECRET, encode("{}"), header)).toBe(false);
+  });
+});
+
+describe("parseDelivery", () => {
+  test("a bad signature is 401", () => {
+    expect(delivered("push", { ref: "refs/heads/main", after: head, repository }, { signature: signWebhook("other", "{}") })).toEqual({ kind: "refused", status: 401 });
+    expect(delivered("push", {}, { body: "not json", signature: signWebhook("other", "not json") }), "nothing in an unsigned body is read").toEqual({ kind: "refused", status: 401 });
+  });
+
+  test("a body with unusual whitespace and Unicode verifies over its raw bytes", () => {
+    const body = `{\r\n\t"action" :"completed",  "check_run":{"head_sha":"${head}","name":"tést ☃ 🚀"},\n"repository":{"full_name":"acme/web","default_branch":"main"}   }\n\n`;
+    const parsed = delivered("check_run", null, { body });
+    expect(parsed).toMatchObject({ kind: "ok", delivery: { event: "check_run", name: "check_run.completed", repo: "acme/web", targets: { shas: [head] } } });
+    const reserialized = JSON.stringify(JSON.parse(body));
+    expect(delivered("check_run", null, { body: reserialized, signature: signWebhook(SECRET, body) }), "the signature covers the bytes, not the JSON value").toEqual({ kind: "refused", status: 401 });
+  });
+
+  test("a signed body that is not JSON, or lacks its delivery headers, is 400", () => {
+    expect(delivered("push", null, { body: "not json" })).toEqual({ kind: "refused", status: 400 });
+    expect(delivered("check_run", { action: "completed", check_run: { head_sha: "nope" }, repository })).toEqual({ kind: "refused", status: 400 });
+    const headers = new Headers({ "x-hub-signature-256": signWebhook(SECRET, "{}") });
+    expect(parseDelivery(headers, encode("{}"), SECRET)).toEqual({ kind: "refused", status: 400 });
+  });
+
+  test("a check that completed hints its head sha even when pull_requests is empty", () => {
+    const parsed = delivered("check_run", { action: "completed", check_run: { head_sha: head, pull_requests: [] }, repository });
+    expect(parsed).toMatchObject({ kind: "ok", delivery: { targets: { shas: [head], prNumbers: [], everyPrJob: false } } });
+    const moved = delivered("check_suite", { action: "completed", check_suite: { head_sha: head, pull_requests: [{ number: 9 }] }, repository });
+    expect(moved, "a listed PR is hinted by number, for a head pushed after the projection").toMatchObject({ delivery: { targets: { shas: [head], prNumbers: [9] } } });
+    expect(delivered("check_run", { action: "created", check_run: { head_sha: head, pull_requests: [] }, repository }), "a started check changes nothing").toMatchObject({ delivery: { targets: null } });
+  });
+
+  test("a pull request names its number and head branch, only for the actions that change what the reactor reads", () => {
+    const pull = (action: string) => delivered("pull_request", { action, number: 7, pull_request: { head: { ref: "factory/FAC-7" } }, repository });
+    expect(pull("synchronize")).toMatchObject({ delivery: { name: "pull_request.synchronize", targets: { prNumbers: [7], branches: ["factory/FAC-7"] } } });
+    expect(pull("labeled")).toMatchObject({ delivery: { targets: null } });
+  });
+
+  test("a review keeps its state as the webhook spells it, in either case", () => {
+    for (const state of ["changes_requested", "CHANGES_REQUESTED"]) {
+      const parsed = delivered("pull_request_review", { action: "submitted", pull_request: { number: 7, head: { sha: head } }, review: { state }, repository });
+      expect(parsed).toMatchObject({ delivery: { reviewState: state, targets: { prNumbers: [7] } } });
+    }
+  });
+
+  test("a push hints every PR job only when it lands on the default branch", () => {
+    expect(delivered("push", { ref: "refs/heads/main", after: head, repository })).toMatchObject({ delivery: { targets: { everyPrJob: true } } });
+    expect(delivered("push", { ref: "refs/heads/factory/FAC-7", after: head, repository })).toMatchObject({ delivery: { targets: null } });
+  });
+
+  test("an event the factory does not read is recorded as other, with nothing to hint", () => {
+    expect(delivered("issues", { action: "labeled", repository })).toMatchObject({ kind: "ok", delivery: { event: "other", name: "issues.labeled", repo: "acme/web", targets: null } });
+    expect(delivered("ping", { zen: "Keep it logically awesome.", hook_id: 1 })).toMatchObject({ kind: "ok", delivery: { event: "other", name: "ping", repo: null, targets: null } });
+  });
+});

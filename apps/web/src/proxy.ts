@@ -2,7 +2,7 @@ import { type NextRequest, NextResponse } from "next/server";
 import { auth, deniedPath, type OwnerCheck } from "./auth";
 import { contentSecurityPolicy, NONCE_HEADER } from "./security";
 
-const PUBLIC_PATHS = [/^\/sign-in(\/|$)/, /^\/api\/auth\//, /^\/api\/health$/];
+const PUBLIC_PATHS = [/^\/sign-in(\/|$)/, /^\/api\/auth\//, /^\/api\/health$/, /^\/api\/github\/webhook$/];
 
 export const isPublicPath = (pathname: string) => PUBLIC_PATHS.some((path) => path.test(pathname));
 
