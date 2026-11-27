@@ -106,6 +106,8 @@ export class FakeGitHub {
   rules: { required: string[] } | { refused: string } = { required: [] };
   readonly merges: { number: number; sha: string; method: string; title: string; message: string }[] = [];
   mergeRefusal: string | null = null;
+  /** Statuses the next merge PUTs answer before GitHub merges, such as a 502. */
+  readonly mergeFailures: number[] = [];
   readonly comments: { id: number; number: number; body: string; type: "User" | "Bot" }[] = [];
   /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */
   treeListingLimit = Number.POSITIVE_INFINITY;
@@ -304,6 +306,8 @@ export class FakeGitHub {
     if (pull.state !== "open") throw new Refusal(405, "Pull Request is not mergeable");
     if (body.sha !== undefined && body.sha !== this.refs.get(`${repo}#${pull.head}`)) throw new Refusal(409, "Head branch was modified. Review and try the merge again.");
     if (this.mergeRefusal) throw new Refusal(405, this.mergeRefusal);
+    const failure = this.mergeFailures.shift();
+    if (failure) throw new Refusal(failure, "Server Error");
     const sha = createHash("sha1").update(`merge ${number} ${this.merges.length}`).digest("hex");
     pull.state = "closed";
     pull.merged = { sha, by: this.bot.name };

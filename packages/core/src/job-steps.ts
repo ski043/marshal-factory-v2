@@ -131,6 +131,8 @@ export interface RunMemory {
   unknownRereads: number;
   /** A PR read that failed this run, and when to try again: a minute for a transient failure, the quiet poll otherwise. */
   prUnreadable: { reason: string; retryMs: number } | null;
+  /** When this run's last full read of the PR was taken; null before one. */
+  prReadAt: Date | null;
   githubGets: number;
   evidence: EvidenceRead | null;
   runId: string;
@@ -145,6 +147,7 @@ export const freshRunMemory = (runId = "local"): RunMemory => ({
   pr: null,
   unknownRereads: 0,
   prUnreadable: null,
+  prReadAt: null,
   githubGets: 0,
   evidence: null,
   runId,
@@ -182,6 +185,7 @@ export type JobStep =
   | { kind: "observe_pr"; number: number; only: "mergeability" | null }
   | { kind: "collect_evidence"; need: EvidenceNeed }
   | { kind: "request_stop"; reason: "pr_closed" }
+  | { kind: "cancel_effect"; effect: Effect; attempt: number; reason: string }
   | { kind: "perform_effect"; effect: Effect; attempt: number; fresh: boolean; gate: (MergeInput & { observed: PrObservation }) | null }
   | { kind: "record"; fact: ReactorFact }
   | { kind: "wait"; until: Date | null; on: WaitReason; handover?: string };
@@ -364,8 +368,9 @@ export const snapshotOf = ({ at: _, ...snapshot }: PrObservation): PrSnapshot =>
 
 const canReread = (reads: RunMemory) => reads.unknownRereads < MERGEABILITY_POLL.rereads && reads.githubGets < GITHUB_READS.perRun;
 
+/** A hint after the run's full read makes it stale; a mergeability re-read refreshes only the pull, so it never counts as newer. */
 const currentRead = (p: JobProgress, reads: RunMemory): PrObservation | null =>
-  reads.pr && !(p.wake.hintedAt && reads.pr.at < p.wake.hintedAt) ? reads.pr : null;
+  reads.pr && !(p.wake.hintedAt && (reads.prReadAt ?? reads.pr.at) < p.wake.hintedAt) ? reads.pr : null;
 
 const mergeabilityDue = (p: JobProgress, pr: PrObservation, reads: RunMemory, now: Date) =>
   p.job.stage === "pr" && pr.state === "open" && pr.mergeable === "unknown" && canReread(reads) && now.getTime() >= pr.at.getTime() + MERGEABILITY_POLL.everyMs;
@@ -433,6 +438,8 @@ function refusedAt(p: JobProgress, head: string): string | null {
   return why;
 }
 
+export const STOPPED_MERGE = "The job was stopped, so the factory did not merge.";
+
 const openMergeEffect = (p: JobProgress) => [...p.effects.values()].find((v) => v.effect.op === "merge_pr" && isOpenEffect(v)) ?? null;
 
 export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
@@ -440,7 +447,10 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
   const read = currentRead(p, reads);
   const affordable = (op: Effect["op"]) => reads.githubGets + EFFECT_GETS[op] <= GITHUB_READS.perRun;
   const perform = (effect: Effect, attempt: number, fresh: boolean): JobStep | null => {
-    if (!affordable(effect.op)) return null;
+    if (!affordable(effect.op)) {
+      waits.push(wait(later(now, JOB_LIMITS.busyPrPollMs), "effect"));
+      return null;
+    }
     if (effect.op !== "merge_pr") return { kind: "perform_effect", effect, attempt, fresh, gate: null };
     if (!read || read.number !== effect.number) return null;
     return { kind: "perform_effect", effect, attempt, fresh, gate: { ...mergeInputOf(p, read, now), observed: read } };
@@ -448,6 +458,9 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
   const open = [...p.effects.values()].filter((v) => isOpenEffect(v) && !(v.effect.op === "merge_pr" && p.merge));
   for (const v of open.sort((a, b) => Number(b.effect.op === "merge_pr") - Number(a.effect.op === "merge_pr"))) {
     const next = nextEffectAttempt(v.state, reads.runId, now);
+    // No new merge attempt after a stop (contract §3.4); a replay of this run's own attempt still completes.
+    const halted = v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
+    if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) return { kind: "cancel_effect", effect: v.effect, attempt: v.state.attempt, reason: STOPPED_MERGE };
     if (next.kind === "wait") waits.push(wait(next.until, "effect"));
     if (next.kind !== "perform") continue;
     const step = perform(v.effect, next.attempt, next.fresh);

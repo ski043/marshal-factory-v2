@@ -1,5 +1,5 @@
 import { causeKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type RunMemory } from "@factory/core";
-import { dispatchFirstPr, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
+import { dispatchFirstPr, finishEffect, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import { ZodError } from "zod";
 import type { ControlMessage } from "@factory/driver/host";
 import { classify } from "../failure";
@@ -118,6 +118,11 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       return evidence(deps, p, step, reads);
     case "perform_effect":
       return performEffect(deps, p, step, reads);
+    case "cancel_effect": {
+      const finished = await finishEffect(deps.db, p, step.effect, step.attempt, { kind: "refused", reasons: [step.reason] });
+      deps.log("reactor cancelled an effect", { job: p.job.id, effect: step.effect.id, attempt: step.attempt, finished });
+      return reads;
+    }
     case "request_stop": {
       const result = await recordIntent(deps.db, p.job.id, { kind: "stop", by: "factory", requestId: null, reason: step.reason });
       deps.log("reactor stopped a job whose PR was closed on GitHub", { job: p.job.id, result });
@@ -155,10 +160,11 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
   const reader = await deps.prReader();
   if (!reader) return { ...reads, prUnreadable: { reason: "no GitHub App is set up", retryMs: JOB_LIMITS.quietPrPollMs } };
   try {
-    const pr = step.only && reads.pr ? await rereadPull(reader, p.job.repo, reads.pr, deps.clock) : await observePr(reader, p.job.repo, step.number, { seenAt: p.pr?.headSeenAt, now: deps.clock });
+    const reread = step.only !== null && reads.pr !== null;
+    const pr = reread && reads.pr ? await rereadPull(reader, p.job.repo, reads.pr, deps.clock) : await observePr(reader, p.job.repo, step.number, { seenAt: p.pr?.headSeenAt, now: deps.clock });
     const githubGets = reader.reads().gets;
     deps.log("reactor observed the PR", { job: p.job.id, number: step.number, only: step.only, githubGets, ...(pr ? { state: pr.state, headSha: pr.headSha, mergeable: pr.mergeable, checks: pr.checks } : { headMoved: true }) });
-    return { ...reads, pr, githubGets, unknownRereads: reads.unknownRereads + (step.only ? 1 : 0) };
+    return { ...reads, pr, githubGets, unknownRereads: reads.unknownRereads + (step.only ? 1 : 0), prReadAt: reread ? reads.prReadAt : (pr?.at ?? null) };
   } catch (error) {
     // A refusal or an outage must not block the job's other steps; anything else is a bug and fails the run loudly.
     const failure = readFailureOf(error);

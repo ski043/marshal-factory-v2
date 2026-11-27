@@ -4,7 +4,7 @@ import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
 import { fingerprintOf, type PrObservation } from "./pr-view";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { type ControlState, decideEffects, freshRunMemory, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
+import { type ControlState, decideEffects, freshRunMemory, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
 import type { MergeAssessment } from "./assessment";
 import { commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
 import { FOREIGN_HEAD, MERGE_AUTONOMY_CAP } from "./merge-decision";
@@ -693,6 +693,29 @@ describe("merge effects", () => {
     expect(nextJobStep(p, read(green), now)).toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "would_merge", blockers: [], reasons: [] } } });
     const step = decided(p, read(green), now);
     expect(step).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
+  });
+
+  test("a stop ends an open merge effect without a new attempt, and only this run's own replay of an attempt still performs", () => {
+    const stop = { id: controlIdOf("stop", stageAt, "control-stop:dashboard:j1"), kind: "stop" as const, text: null, reason: "owner" as const, requestedAt: stageAt, delivered: null, settled: null };
+    const retrying: [EffectId, EffectView] = [ownerMerge("r1").id, { effect: ownerMerge("r1"), state: { state: "retry", attempt: 1, nextAt: after(JOB_LIMITS.freshHeadMs + 120_000), error: "GitHub answered 502" } }];
+    const failed = { job: { stage: "failed" as const, stageCause: "stop" as const }, intents: { stop }, effects: new Map([retrying]) };
+    expect(decideEffects(atPr(failed), read(green), now), "a retry not yet due is ended at once").toEqual({ kind: "cancel_effect", effect: ownerMerge("r1"), attempt: 1, reason: STOPPED_MERGE });
+    expect(decideEffects(atPr(failed), read(green), after(JOB_LIMITS.freshHeadMs + 180_000)), "never effect.started attempt 2 after the stop").toMatchObject({ kind: "cancel_effect" });
+    const leased = (runId: string, leaseUntil: Date): [EffectId, EffectView] => [ownerMerge("r1").id, { effect: ownerMerge("r1"), state: { state: "in_flight", attempt: 1, runId, leaseUntil } }];
+    expect(decideEffects(atPr({ intents: { stop }, effects: new Map([leased(fresh.runId, after(JOB_LIMITS.freshHeadMs + 120_000))]) }), read(green), now), "this run's replay after a crash").toMatchObject({ kind: "perform_effect", attempt: 1, fresh: false });
+    expect(decideEffects(atPr({ intents: { stop }, effects: new Map([leased("other-run", after(0))]) }), read(green), now), "another run's expired lease").toMatchObject({ kind: "cancel_effect", attempt: 1 });
+  });
+
+  test("an effect over the run's read budget waits a minute, so a merged job still gets its comment", () => {
+    const merged = atPr({ job: { stage: "merged", stageCause: "merged" }, merge: { via: "factory", sha: "b".repeat(40) } });
+    expect(decideEffects(merged, read(green, { githubGets: GITHUB_READS.perRun }), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "effect" });
+    expect(opOf(decideEffects(merged, fresh, now))).toBe("pr_comment");
+  });
+
+  test("an approval's hint makes a read taken before it stale, and a mergeability re-read after the hint does not refresh it", () => {
+    const hinted = { ...atPr(), wake: { version: 3, hintedAt: after(1) } };
+    expect(nextJobStep(hinted, read(green, { prReadAt: after(0) }), now)).toEqual({ kind: "observe_pr", number: 7, only: null });
+    expect(nextJobStep(hinted, read({ ...green, at: after(2) }, { prReadAt: after(0) }), now), "the re-read's own time is not the read's").toEqual({ kind: "observe_pr", number: 7, only: null });
   });
 
   test("the status comment follows the latest decision and the factory's merge, under one marker id per cause", () => {
