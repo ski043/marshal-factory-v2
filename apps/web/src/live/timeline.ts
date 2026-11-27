@@ -2,6 +2,7 @@ import {
   agentQuestionId,
   type Answer,
   answerText,
+  type ControlKind,
   factoryQuestionId,
   isAfter,
   JOB_START,
@@ -38,8 +39,23 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "pr_opened"; turn: TurnId; number: number; url: string }
   | { kind: "pr_failed"; turn: TurnId; reason: StoredPrFailure; detail: string }
   | { kind: "answer"; by: string; text: string }
+  | { kind: "control"; control: ControlView }
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string }
 );
+
+/** A control's states on the page, from facts (contract §3.1): recorded, delivered, then applied, or settled with nothing to act on. */
+export type ControlPhase = "recorded" | "delivered" | "applied" | "no_turn" | "superseded";
+
+export interface ControlView {
+  id: string;
+  kind: ControlKind;
+  text: string | null;
+  by: string;
+  reason: "owner" | "pr_closed";
+  phase: ControlPhase;
+  /** How a steer was applied: inside its turn, or as a turn of its own after its turn ended without it. */
+  appliedAs: "prompt" | "turn" | null;
+}
 
 export type TurnPrResult = { kind: "failed"; reason: StoredPrFailure } | { kind: "opened" };
 
@@ -70,6 +86,9 @@ export interface JobView {
   /** The last waiting report, which becomes the question when its own move lands (the projection's rule). */
   reported: { moveId: string; question: OpenQuestion } | null;
   answers: Partial<Record<QuestionId, GivenAnswer>>;
+  controls: Record<string, ControlView>;
+  /** control.received per control id: the turn and the turn stream seq it was received at. */
+  received: Record<string, { turn: TurnId; seq: number }>;
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
   items: TimelineItem[];
@@ -80,7 +99,7 @@ export interface JobView {
   unloadedUpdates: FeedEvent[];
 }
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, reported: null, answers: {}, turns: [], pr: null, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const TIMELINE_WINDOW = 200;
 export const MESSAGE_TEXT_MAX = 64_000;
@@ -109,6 +128,22 @@ export function retriablePrTurn(view: JobView): TurnId | null {
 
 export const openQuestion = (view: JobView): OpenQuestion | null => (view.stage === "waiting" ? view.question : null);
 
+export const stopOf = (view: JobView): ControlView | null => Object.values(view.controls).find((c) => c.kind === "stop") ?? null;
+
+export const isStopping = (view: JobView): boolean => stopOf(view) !== null && view.stage !== "failed" && view.stage !== "merged";
+
+/** What the message box does in this state, as the reactor routes it (contract §3.1). Null: the job takes no message. */
+export type MessageRoute = "steer" | "continue" | "send_back";
+
+export function messageRoute(view: JobView): MessageRoute | null {
+  if (stopOf(view) || view.stage === "waiting" || view.stage === "merged" || view.stage === "failed") return null;
+  const turn = latestTurn(view);
+  if (!turn || turn.state === "pending" || turn.state === "running") return "steer";
+  return view.stage === "pr" ? "send_back" : "continue";
+}
+
+export const canInterrupt = (view: JobView): boolean => stopOf(view) === null && latestTurn(view)?.state === "running";
+
 export function jobCost(view: JobView): number | null {
   const known = view.turns.map((t) => t.costUsd).filter((c): c is number => c !== null);
   return known.length === 0 ? null : Math.round(known.reduce((a, b) => a + b, 0) * 1e6) / 1e6;
@@ -123,7 +158,7 @@ export function foldFeed(view: JobView, events: readonly FeedEvent[], window: Fo
     return true;
   });
   if (fresh.length === 0) return view;
-  const next: JobView = { ...view, answers: { ...view.answers }, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
+  const next: JobView = { ...view, answers: { ...view.answers }, controls: { ...view.controls }, received: { ...view.received }, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
   const before = window.onlyBefore === undefined ? undefined : cursorOf(window.onlyBefore);
   // A windowed fold runs on the server, and every older page it hands out is folded through its cursor or a later one.
   const serverFold = window.keepNewest !== undefined;
@@ -180,6 +215,15 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     const t = summary(id);
     if (t) t.pr = { result: null, retrying: false, ...t.pr, ...change };
   };
+  const setControl = (id: string, change: (c: ControlView) => ControlView) => {
+    const control = view.controls[id];
+    if (!control) return;
+    const changed = change(control);
+    view.controls[id] = changed;
+    update(`control:${id}`, (item) => (item.kind === "control" ? { ...item, control: changed } : item));
+  };
+  const advance = (phase: "delivered" | "applied", appliedAs: ControlView["appliedAs"] = null) => (c: ControlView): ControlView =>
+    c.phase === "applied" || (phase === "delivered" && c.phase !== "recorded") ? c : { ...c, phase, appliedAs };
 
   switch (event.type) {
     case "job.claimed":
@@ -194,10 +238,13 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "stage", from: event.payload.from, to: event.payload.to, cause: event.payload.cause });
     case "job.stage_refused":
       return add({ key, at, kind: "stage_refused", from: event.payload.from, to: event.payload.to, reason: event.payload.reason });
-    case "turn.requested":
+    case "turn.requested": {
+      const cause = event.payload.cause;
+      if (cause?.kind === "steer" || cause?.kind === "changes") setControl(cause.control, advance("applied", "turn"));
       view.prompt ??= event.payload.prompt;
       view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, pr: null });
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: event.payload.n, mark: { phase: "requested", prompt: event.payload.prompt } });
+    }
     case "turn.dispatched":
       if (event.payload.generation === 1) return;
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: nOf(event.payload.turn_id), mark: { phase: "resumed", generation: event.payload.generation } });
@@ -227,6 +274,18 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       view.answers[question_id] = { option, text, by };
       const asked = view.question?.id === question_id ? view.question : null;
       return add({ key, at, kind: "answer", by, text: asked ? answerText(asked, { option, text }) : text });
+    }
+    case "control.requested": {
+      const { control_id, kind, text, by, reason } = event.payload;
+      const control: ControlView = { id: control_id, kind, text, by, reason, phase: "recorded", appliedAs: null };
+      view.controls[control_id] = control;
+      return add({ key, at, kind: "control", control }, `control:${control_id}`);
+    }
+    case "control.delivered":
+      return setControl(event.payload.control_id, advance("delivered"));
+    case "control.settled": {
+      const phase = event.payload.result === "no_turn" ? "no_turn" : "superseded";
+      return setControl(event.payload.control_id, (c) => (c.phase === "applied" ? c : { ...c, phase }));
     }
     case "sandbox.released":
       return add({ key, at, kind: "notice", turn: null, level: "info", text: "The sandbox was released." });
@@ -284,10 +343,15 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return;
     }
     case "control.received":
+      if (turn && view.controls[event.payload.control_id]) {
+        view.received[event.payload.control_id] = { turn, seq: feed.streamVersion };
+        return;
+      }
       return notice("info", `The driver received ${event.payload.control === "stop" ? "a stop" : event.payload.control === "cancel" ? "a cancel" : "a steer"} (${event.payload.control_id}).`);
     case "driver.notice":
       return notice(event.payload.level, event.payload.message || event.payload.code);
     case "driver.finished":
+      if (event.payload.stopped_by) setControl(event.payload.stopped_by, advance("applied"));
       if (event.payload.error) notice("error", event.payload.error);
       return;
     case "line.rejected":
@@ -304,7 +368,12 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "sandbox.reserved":
     case "sandbox.attached":
     case "workspace.prepared":
+      return;
     case "prompt.sent":
+      if (event.payload.source !== "steer" || !turn) return;
+      for (const [id, received] of Object.entries(view.received)) {
+        if (received.turn === turn && received.seq < feed.streamVersion && view.controls[id]?.kind === "steer") setControl(id, advance("applied", "prompt"));
+      }
       return;
     default: {
       const unhandled: never = event;

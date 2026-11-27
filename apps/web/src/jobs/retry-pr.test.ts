@@ -19,6 +19,7 @@ function renderLike(): TaskStarter & { keys: string[] } {
       return { runId: runs.get(key)! };
     },
     status: async (runId): Promise<RunStatus> => ([...runs.values()].includes(runId) ? "running" : "succeeded"),
+    cancel: async () => "canceled" as const,
   };
 }
 

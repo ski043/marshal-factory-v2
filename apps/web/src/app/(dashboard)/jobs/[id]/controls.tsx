@@ -1,14 +1,14 @@
 "use client";
 
-import { ANSWER_TEXT_MAX, answerText } from "@factory/core";
+import { ANSWER_TEXT_MAX, answerText, MESSAGE_TEXT_MAX } from "@factory/core";
 import { PR_FAILURE_HINTS } from "@factory/events";
-import { MessageCircleQuestionIcon, RotateCcwIcon, SendIcon } from "lucide-react";
+import { CircleDotIcon, MessageCircleQuestionIcon, RotateCcwIcon, SendIcon, SquareIcon } from "lucide-react";
 import { useActionState, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { type AnswerState, answerQuestion, retryPr } from "../../../../jobs/actions";
-import { type GivenAnswer, type JobView, latestTurn, type OpenQuestion, retriablePrTurn } from "../../../../live/timeline";
+import { type AnswerState, answerQuestion, type ControlFormState, controlJob, retryPr } from "../../../../jobs/actions";
+import { canInterrupt, type GivenAnswer, isStopping, type JobView, latestTurn, type MessageRoute, messageRoute, type OpenQuestion, retriablePrTurn, stopOf } from "../../../../live/timeline";
 
 function RetryPr({ turn }: { turn: string }) {
   const [state, action, pending] = useActionState(retryPr, { error: null });
@@ -107,6 +107,102 @@ export function QuestionCard({ job, question, answered }: { job: string; questio
           </Button>
         </div>
       </form>
+    </section>
+  );
+}
+
+const ROUTE_TEXT: Record<MessageRoute, { label: string; hint: string; button: string }> = {
+  steer: { label: "Steer the agent", hint: "The agent gets this in its current turn.", button: "Steer" },
+  continue: { label: "Continue with a message", hint: "Starts a new turn in the same session.", button: "Continue" },
+  send_back: { label: "Send back to the agent", hint: "Moves the job back to Implementing with your message.", button: "Send back" },
+};
+
+function ControlError({ state }: { state: ControlFormState }) {
+  return state.kind === "error" ? (
+    <p className="text-xs text-destructive" aria-live="polite">
+      {state.message}
+    </p>
+  ) : null;
+}
+
+function MessageBox({ job, route }: { job: string; route: MessageRoute }) {
+  const [requestId, setRequestId] = useState(() => crypto.randomUUID());
+  const [text, setText] = useState("");
+  const [state, action, pending] = useActionState(async (previous: ControlFormState, form: FormData) => {
+    const next = await controlJob(previous, form);
+    if (next.kind === "recorded") {
+      setText("");
+      setRequestId(crypto.randomUUID());
+    }
+    return next;
+  }, { kind: "idle" });
+  const { label, hint, button } = ROUTE_TEXT[route];
+  return (
+    <form action={action} className="flex flex-col gap-2" aria-label={label}>
+      <input type="hidden" name="job" value={job} />
+      <input type="hidden" name="action" value="message" />
+      <input type="hidden" name="requestId" value={requestId} />
+      <label htmlFor="control-message" className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm font-medium">
+        {label}
+        <span className="text-xs font-normal text-muted-foreground">{hint}</span>
+      </label>
+      <Textarea id="control-message" name="text" rows={2} maxLength={MESSAGE_TEXT_MAX} value={text} onChange={(e) => setText(e.target.value)} disabled={pending} placeholder="Tell the agent what to do" />
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <ControlError state={state} />
+        <Button type="submit" size="sm" disabled={pending || text.trim() === ""} className="press ms-auto">
+          {pending ? <Spinner data-icon="inline-start" /> : <SendIcon data-icon="inline-start" />}
+          {button}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+function ControlButton({ job, action, children, icon: Icon, variant }: { job: string; action: "interrupt" | "stop"; children: string; icon: typeof SquareIcon; variant: "outline" | "destructive" }) {
+  const [requestId] = useState(() => crypto.randomUUID());
+  const [state, formAction, pending] = useActionState(controlJob, { kind: "idle" });
+  return (
+    <form action={formAction} className="flex flex-col items-end gap-1">
+      <input type="hidden" name="job" value={job} />
+      <input type="hidden" name="action" value={action} />
+      <input type="hidden" name="requestId" value={requestId} />
+      <Button type="submit" variant={variant} size="sm" disabled={pending} className="press">
+        {pending ? <Spinner data-icon="inline-start" /> : <Icon data-icon="inline-start" />}
+        {children}
+      </Button>
+      <ControlError state={state} />
+    </form>
+  );
+}
+
+/** The message box, Interrupt and Stop. Their states come from the facts in the view, never from an action's return value. */
+export function JobControls({ job, view }: { job: string; view: JobView }) {
+  if (isStopping(view)) {
+    return (
+      <p className="flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm text-muted-foreground" aria-live="polite">
+        <Spinner className="size-3.5" />
+        Stopping. The turn ends, then the job fails and its sandbox is released.
+      </p>
+    );
+  }
+  const route = messageRoute(view);
+  const stoppable = stopOf(view) === null && view.stage !== "failed" && view.stage !== "merged";
+  if (!route && !stoppable) return null;
+  return (
+    <section aria-label="Controls" className="flex flex-col gap-3 rounded-lg border px-3 py-3">
+      {route ? <MessageBox key={route} job={job} route={route} /> : null}
+      <div className="flex flex-wrap items-start justify-end gap-2">
+        {canInterrupt(view) ? (
+          <ControlButton key={latestTurn(view)?.id} job={job} action="interrupt" icon={CircleDotIcon} variant="outline">
+            Interrupt
+          </ControlButton>
+        ) : null}
+        {stoppable ? (
+          <ControlButton job={job} action="stop" icon={SquareIcon} variant="destructive">
+            Stop job
+          </ControlButton>
+        ) : null}
+      </div>
     </section>
   );
 }

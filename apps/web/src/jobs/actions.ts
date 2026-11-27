@@ -1,7 +1,7 @@
 "use server";
 
-import { ANSWER_TEXT_MAX, type Answer, JobId, maxRunningJobs, QuestionId, TurnId } from "@factory/core";
-import { submitIntent } from "@factory/db";
+import { ANSWER_TEXT_MAX, type Answer, ControlRequest, JobId, maxRunningJobs, QuestionId, type Stage, TurnId } from "@factory/core";
+import { controlIntent, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { jobPath } from "./paths";
@@ -77,10 +77,43 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
         return { kind: "error", message: "The question did not offer that option." };
       case "job_unknown":
       case "not_allowed":
+      case "no_control":
         return { kind: "error", message: "This job has no open question." };
+      case "already_stopped":
+        return { kind: "error", message: "This job is being stopped." };
     }
   } catch (error) {
     log("answerQuestion failed", { job, question, error: error instanceof Error ? error.message : String(error) });
     return { kind: "error", message: "The answer could not reach the database. Try again in a minute." };
+  }
+}
+
+export type ControlFormState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
+
+const NO_CONTROL_TEXT: Partial<Record<Stage, string>> = {
+  waiting: "The job is waiting on its question. Answer it instead.",
+  merged: "The job is merged.",
+  failed: "The job has failed.",
+};
+
+export async function controlJob(_previous: ControlFormState, form: FormData): Promise<ControlFormState> {
+  const owner = await requireOwner();
+  const job = JobId.safeParse(form.get("job"));
+  const request = ControlRequest.safeParse({ action: form.get("action"), requestId: form.get("requestId"), ...(form.get("action") === "message" ? { text: String(form.get("text") ?? "") } : {}) });
+  if (!job.success || !request.success) return { kind: "error", message: request.error?.issues[0]?.message ?? "The control is incomplete." };
+  try {
+    const result = await submitIntent(db().db, tasks, job.data, controlIntent(request.data, owner.githubLogin));
+    if (result.ok) return { kind: "recorded", requestId: request.data.requestId };
+    switch (result.refusal) {
+      case "already_stopped":
+        return { kind: "error", message: "The job is being stopped, so it takes no more messages." };
+      case "no_control":
+        return { kind: "error", message: NO_CONTROL_TEXT[result.stage] ?? "The job cannot take that now." };
+      default:
+        return { kind: "error", message: "The job cannot take that now." };
+    }
+  } catch (error) {
+    log("controlJob failed", { job: job.data, action: request.data.action, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The control could not reach the database. Try again in a minute." };
   }
 }
