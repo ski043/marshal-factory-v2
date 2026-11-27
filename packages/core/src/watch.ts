@@ -62,7 +62,8 @@ export function decideWatch(m: Pick<WatchedMerge, "at">, main: MainObservation, 
   const before = new Set(failingNames(compared?.checks));
   const caused = failed.filter((name) => !before.has(name));
   if (compared && caused.length === 0) return { kind: "end", state: "red_preexisting", detail: `${failed.join(", ")} already failed at ${compared.sha.slice(0, 7)}, before this merge.` };
-  const settled = compared?.checks.kind === "read" && compared.checks.value.kind !== "pending" && !caused.some((name) => compared.pending.includes(name));
+  const reported = compared?.checks.kind === "read" && !(compared.checks.value.kind === "pending" && compared.checks.value.names.length === 0);
+  const settled = reported && !caused.some((name) => compared.pending.includes(name));
   if (!settled) {
     if (now < until) return { kind: "wait", until: new Date(Math.min(until.getTime(), now.getTime() + WATCH.pollMs)) };
     return { kind: "end", state: "expired", detail: "The commit before the merge never finished its checks within the watch, so nothing is reverted." };
