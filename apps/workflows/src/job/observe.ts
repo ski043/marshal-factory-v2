@@ -7,6 +7,7 @@ import {
   EVIDENCE_MAX,
   type EvidenceNeed,
   fitSnapshot,
+  joinUntrusted,
   missingPermissionText,
   nothingReported,
   type PrObservation,
@@ -72,11 +73,10 @@ async function checkEvidence(reader: PrReader, repo: RepoFullName, detail: Check
     actions ? orNote(() => reader.jobLogTail(repo, detail.id, EVIDENCE_MAX.logLines), "Actions log tail") : Promise.resolve({ value: null, note: null }),
   ]);
   const listed = (annotations.value ?? []).slice(0, EVIDENCE_MAX.annotations).map((a) => `${a.path}:${a.line}: ${a.message.replace(/\s+/g, " ").slice(0, 300)}`);
-  const head = listed.length > 0 ? untrusted(`Annotations:\n${listed.join("\n")}`, EVIDENCE_MAX.check / 2, EVIDENCE_MAX.annotations + 1) : "";
-  const room = EVIDENCE_MAX.check - head.length - 1;
+  const head = untrusted(listed.length > 0 ? `Annotations:\n${listed.join("\n")}` : "", EVIDENCE_MAX.check / 2, EVIDENCE_MAX.annotations + 1);
   const summary = [detail.output.title, detail.output.summary, detail.output.text].filter((t): t is string => !!t?.trim()).join("\n");
   const body = actions ? (log.value ?? summary) : summary ? `Summary only (not a GitHub Actions log):\n${summary}` : "";
-  const excerpt = untrusted([head, body].filter(Boolean).join("\n"), head.length + Math.max(0, room));
+  const excerpt = joinUntrusted([head, untrusted(body, EVIDENCE_MAX.check - head.length - 1)]);
   const notes = [annotations.note, log.note].filter((n): n is string => n !== null);
   return { name: untrusted(detail.name, 200, 1), conclusion: untrusted(detail.conclusion ?? "unknown", 50, 1), job: actions ? detail.id : null, excerpt, note: notes.length > 0 ? notes.join(" ") : null };
 }

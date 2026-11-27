@@ -1,9 +1,10 @@
-import { RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
+import { fingerprintOf, freshRunMemory, nextJobStep, snapshotOf, type PrObservation, RepoFullName, SandboxId, SnapshotId, TurnId, untrusted } from "@factory/core";
 import { type AgentEvent, type ParsedLine, prPushing, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
+import { loadJobProgress } from "./job-progress";
 import { type Claimed, claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { loadPrHandoff, recordPrHead, recordPrResult, Superseded } from "./pr";
@@ -178,6 +179,60 @@ describeDb("requestTurn on Postgres", () => {
     expect(await live()).toBe(max);
     const turns = async (c: Claimed) => pg.db.select({ id: schema.turns.id }).from(schema.turns).where(eq(schema.turns.job, c.job));
     expect([(await turns(a)).length, (await turns(b)).length]).toEqual([1, 0]);
+  });
+
+  test("one CI-fix turn per head under two concurrent reactors", async () => {
+    const c = await claim();
+    const head = "d".repeat(40);
+    await finish(c.turn, "sess-1", { stage: "verifying", summary: "checks pass" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
+    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "opened", number: 7, url: "https://github.com/acme/web/pull/7", headSha: head }, "trn-pr-1");
+    const now = new Date(Date.now() + 20 * 60_000);
+    const red: PrObservation = {
+      at: now, number: 7, state: "open", draft: false, headSha: head, baseRef: "main", author: "factory[bot]", mergedSha: null, mergedBy: null, mergeable: "mergeable",
+      checks: { kind: "read", value: { kind: "failure", failed: [{ name: "test", runId: 41 }] } }, bugbot: { state: "pending" }, reviews: [], files: [], filesTruncated: false,
+    };
+    const evidence = { key: `ci_fix:${head}`, read: { kind: "ci" as const, ci: { checks: [], unread: [untrusted("test", 200, 1)], unavailable: null } } };
+    const reactor = async () => {
+      const p = await loadJobProgress(pg.db, c.job, NO_LIMIT);
+      const observed = { ...p, pr: p.pr && { ...p.pr, observed: { fingerprint: fingerprintOf(snapshotOf(red)), state: "open" as const } } };
+      const step = nextJobStep(observed, { ...freshRunMemory(), pr: red, evidence }, now);
+      if (step.kind !== "request_turn") throw new Error(`expected request_turn, got ${JSON.stringify(step)}`);
+      return { p, step };
+    };
+    const [one, two] = [await reactor(), await reactor()];
+    expect(one.p.job.stage).toBe("pr");
+    expect(two.step).toEqual(one.step);
+    const turnOf = (r: Awaited<ReturnType<typeof reactor>>) => ({ kind: r.step.kindOf, cause: r.step.cause, prompt: r.step.prompt, model: null, resume: "previous", move: r.step.move }) as const;
+
+    const { promise: released, resolve: release } = Promise.withResolvers<void>();
+    const { promise: inserted, resolve: firstInserted } = Promise.withResolvers<void>();
+    const first = pg.db.transaction(async (tx) => {
+      const result = await requestTurn(tx, one.p, turnOf(one), NO_LIMIT);
+      firstInserted();
+      await released;
+      return result;
+    });
+    await inserted;
+    const second = pg.db.transaction((tx) => requestTurn(tx, two.p, turnOf(two), NO_LIMIT));
+    const waitingOnLock = async () => (await pg.db.execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event = 'advisory'`)).rows[0]?.n ?? 0;
+    for (let polls = 0; (await waitingOnLock()) < 1; polls++) {
+      if (polls > 400) throw new Error("the second reactor never waited on the first");
+      await Bun.sleep(5);
+    }
+    release();
+    const [won, lost] = await Promise.all([first, second]);
+    expect(won).toMatchObject({ kind: "requested", n: 2 });
+    expect(lost).toEqual({ kind: "already", turn: won.kind === "requested" ? won.turn : c.turn });
+    const turns = await requestedTurns(c);
+    expect(turns.map((t) => [t.n, t.kind, t.cause])).toEqual([
+      [1, "start", undefined],
+      [2, "ci_fix", { kind: "ci_fix", head, round: 1 }],
+    ]);
+    const [job] = await pg.db.select({ stage: schema.jobs.stage, stageEventId: schema.jobs.stageEventId, rounds: schema.jobs.rounds }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
+    expect(job).toEqual({ stage: "implementing", stageEventId: `ci_failed:${head}`, rounds: { ciFix: 1, conflict: 0, review: 0 } });
+    const after = await reactor().catch((error: Error) => error.message);
+    expect(after, "a third reactor dispatches the one turn and requests no other").toContain(`got {"kind":"dispatch_turn"`);
   });
 
   async function retriableFailure(c: Started<Claimed>) {

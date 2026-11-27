@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { agentQuestionId, canTurnTransition, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, canTurnTransition, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
   attemptStarted,
@@ -41,6 +41,9 @@ export class ProjectionError extends Error {
   override readonly name = "ProjectionError";
 }
 
+/** Which loop a turn's cause is a round of; owner turns and the first turn count toward none. */
+const ROUND_OF: Readonly<Record<string, keyof LoopRounds>> = { ci_fix: "ciFix", conflict: "conflict", "changes:review": "review" };
+
 const jobsProjection: Projection = {
   table: "jobs",
   async apply(tx, event) {
@@ -69,7 +72,15 @@ const jobsProjection: Projection = {
       case attemptStarted.type: {
         const key = parseStream(event.stream);
         if (key.kind !== "attempt") throw new ProjectionError(`${event.type} belongs on an attempt stream, not ${event.stream}`);
-        await updated(tx.update(jobs).set({ attempt: key.attempt }).where(eq(jobs.id, key.job)).returning({ id: jobs.id }));
+        await updated(tx.update(jobs).set({ attempt: key.attempt, rounds: NO_ROUNDS }).where(eq(jobs.id, key.job)).returning({ id: jobs.id }));
+        return;
+      }
+      case turnRequested.type: {
+        const { cause } = turnRequested.payload.parse(event.payload);
+        const round = cause && ROUND_OF[cause.kind === "changes" ? `changes:${cause.from}` : cause.kind];
+        if (!round) return;
+        const bumped = sql`jsonb_set(${jobs.rounds}, ${`{${round}}`}::text[], to_jsonb(coalesce((${jobs.rounds}->>${round})::int, 0) + 1))`;
+        await updated(tx.update(jobs).set({ rounds: bumped }).where(eq(jobs.id, attemptKey(event).job)).returning({ id: jobs.id }));
         return;
       }
       case prOpened.type: {

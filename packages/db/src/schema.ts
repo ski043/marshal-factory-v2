@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { BaseSnapshotBuildId, ChecksAtHead, ProvisionHash, Readable, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
+import type { BaseSnapshotBuildId, ChecksAtHead, LoopRounds, ProvisionHash, Readable, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
 import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core";
@@ -50,6 +50,8 @@ export const jobs = pgTable("jobs", {
   prState: text("pr_state").$type<"open" | "closed" | "merged">(),
   checks: jsonb("checks").$type<Readable<ChecksAtHead>>(),
   prHeadOwned: boolean("pr_head_owned"),
+  /** The loop turns the current attempt requested, by kind (turn.requested's cause). */
+  rounds: jsonb("rounds").$type<LoopRounds>().notNull().default(sql`'{"ciFix":0,"conflict":0,"review":0}'::jsonb`),
 });
 
 export const merges = pgTable(

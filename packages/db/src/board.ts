@@ -1,4 +1,4 @@
-import { type BoardRow, causeOf, type ChecksAtHead, type JobId, type Readable, type RepoFullName, type Stage, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
+import { type BoardRow, causeOf, type ChecksAtHead, type JobId, type LoopRounds, type Readable, type RepoFullName, type Stage, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
 import { prDispatched, prFailed, prOpened, StoredPrFailure } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
@@ -27,11 +27,12 @@ interface Raw extends Record<string, unknown> {
   pr_state: "open" | "closed" | "merged" | null;
   checks: Readable<ChecksAtHead> | null;
   pr_head_owned: boolean | null;
+  rounds: LoopRounds;
 }
 
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
-    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned,
+    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.rounds,
       cost.usd as cost_usd, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
       j.question->>'text' as question, j.stop_requested_at is not null as stop_requested
@@ -61,5 +62,6 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
     question: r.question,
     stopRequested: r.stop_requested,
     observed: r.pr_state && r.checks ? { state: r.pr_state, checks: r.checks, headOwned: r.pr_head_owned ?? true } : null,
+    rounds: r.rounds,
   }));
 }
