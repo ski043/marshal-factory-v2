@@ -1,5 +1,5 @@
-import { AttemptNumber, factoryEventId, type JobId, jobId, type StageMove, TurnId } from "@factory/core";
-import { attemptStarted, jobClaimed, jobStageChanged, prOpened } from "@factory/events";
+import { AttemptNumber, factoryEventId, type JobId, jobId, reportMoveId, type StageMove, TurnId } from "@factory/core";
+import { attemptStarted, jobClaimed, jobStageChanged, prFailed, prOpened } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -11,6 +11,7 @@ import { readStream } from "./read";
 import { moveStage as moveJobStage } from "./stage";
 import { jobs } from "./schema";
 import { append, insertEvents, VersionConflict } from "./store";
+import { appendTurnLines } from "./turn-log";
 import { attemptStream, jobStream } from "./streams";
 
 const source = "test";
@@ -59,6 +60,7 @@ describeDb("jobs projection", () => {
       prNumber: null,
       prUrl: null,
       prHead: null,
+      question: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);
@@ -152,5 +154,52 @@ describeDb("jobs projection", () => {
     await pg.db.update(jobs).set({ task: null, prNumber: null, prUrl: null, prHead: null }).where(eq(jobs.id, id));
     await rebuild(pg.db);
     expect(await row(id)).toMatchObject(opened);
+  });
+
+  test("pr.failed sets the factory question, and a move out of waiting clears it", async () => {
+    const id = newJob();
+    const turn = TurnId.parse(`turn_${"c".repeat(24)}`);
+    const fail = (reason: "no_changes" | "open_failed") => [{ type: prFailed, source, payload: { turn_id: turn, reason, detail: "the turn changed no files against abc" } }];
+    await pg.db.transaction(async (tx) => {
+      await claim(tx, id, "FAC-11");
+      await startAttempt(tx, id, 1);
+      await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), fail("open_failed"));
+    });
+    expect((await row(id))?.question, "a failure Retry PR can fix asks nothing").toBeNull();
+
+    await pg.db.transaction((tx) => insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), fail("no_changes")));
+    await moveStage(id, { stage: "waiting", at: new Date(Date.now() + 1_000), eventId: factoryEventId("pr_result", "waiting", turn) });
+    const asked = {
+      id: `q:${turn}:pr`,
+      source: "factory",
+      text: "No PR: the turn changed no files (the turn changed no files against abc). The agent finished without editing any file. Tell it what to change.",
+      options: [],
+      turn,
+    };
+    expect(await row(id)).toMatchObject({ stage: "waiting", question: asked });
+
+    await pg.db.update(jobs).set({ question: null }).where(eq(jobs.id, id));
+    await rebuild(pg.db);
+    expect((await row(id))?.question, "db:rebuild reproduces the question").toMatchObject(asked);
+
+    await moveStage(id, { stage: "queued", at: new Date(Date.now() + 2_000), eventId: factoryEventId("resume", asked.id) });
+    expect(await row(id)).toMatchObject({ stage: "queued", question: null });
+  });
+
+  test("a waiting report ingested in one batch with an earlier report keeps its question after both moves", async () => {
+    const id = newJob();
+    const turn = TurnId.parse(`turn_${"d".repeat(24)}`);
+    await pg.db.transaction(async (tx) => {
+      await claim(tx, id, "FAC-12");
+      await startAttempt(tx, id, 1);
+    });
+    await pg.db.transaction(async (tx) => {
+      const rows = await appendTurnLines(tx, { job: id, turn }, [
+        { kind: "event", seq: 1, event: { type: "stage.reported", payload: { stage: "implementing", summary: "renaming" } } },
+        { kind: "event", seq: 2, event: { type: "stage.reported", payload: { stage: "waiting", summary: "two fit", question: { text: "Which name?", options: ["a", "b"] } } } },
+      ]);
+      for (const row of rows) await moveJobStage(tx, id, { stage: row.event.type === "stage.reported" ? row.event.payload.stage : "triage", at: row.createdAt, eventId: reportMoveId(turn, row.seq) });
+    });
+    expect(await row(id)).toMatchObject({ stage: "waiting", question: { id: `q:${turn}:2`, source: "agent", text: "Which name?", options: ["a", "b"] } });
   });
 });

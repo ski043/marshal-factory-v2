@@ -1,6 +1,7 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/store.ts@21ce196
 import type { JobId } from "@factory/core";
 import {
+  answerRecorded,
   type EventSpec,
   jobStageChanged,
   jobStageRefused,
@@ -71,7 +72,7 @@ const OWNERS: ReadonlyMap<string, string> = new Map([
   ...[jobStageChanged, jobStageRefused].map((spec) => [spec.type, "moveStage"] as const),
   ...[prOpened, prFailed].map((spec) => [spec.type, "recordPrResult"] as const),
   [prPushing.type, "recordPrHead"],
-  [prRetryRequested.type, "recordIntent"],
+  ...[prRetryRequested, answerRecorded].map((spec) => [spec.type, "recordIntent"] as const),
   [sandboxReleased.type, "recordJobFact"],
   [turnRequested.type, "requestTurn"],
 ]);

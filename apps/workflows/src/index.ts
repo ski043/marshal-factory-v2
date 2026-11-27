@@ -7,6 +7,7 @@ import { runBuildBaseSnapshot } from "./base-snapshot";
 import { auditTurn } from "./ops/audit";
 import { ControlInput, controlTurn } from "./ops/control";
 import { FollowUpInput, smokeFollowUp } from "./ops/follow-up";
+import { AnswerInput, JobStateInput, jobState, smokeAnswer } from "./ops/question";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
 import { AdvanceInput, advanceJob } from "./job/advance-job";
 import { jobCrashAt, noJobCrash } from "./job/crash";
@@ -54,3 +55,7 @@ task({ name: "auditTurn", plan: "starter", timeoutSeconds: 600 }, (_ctx, turnId:
 );
 
 task({ name: "controlTurn", plan: "starter", timeoutSeconds: 900 }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => controlTurn(deps, ControlInput.parse(input))));
+
+task({ name: "jobState", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => jobState(deps.db, JobStateInput.parse(input))));
+
+task({ name: "smokeAnswer", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeAnswer(deps.db, deps.tasks, AnswerInput.parse(input))));

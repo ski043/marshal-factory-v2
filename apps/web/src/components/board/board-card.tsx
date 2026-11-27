@@ -1,14 +1,14 @@
 "use client";
 
 import type { BoardCard as Card } from "@factory/core";
-import { GitPullRequestIcon } from "lucide-react";
+import { GitPullRequestIcon, MessageCircleQuestionIcon } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { jobPath } from "../../jobs/paths";
-import { StoredPrFailure } from "@factory/events";
-import { formatElapsed, formatUsd, outcomeText, PR_FAILURE_HINTS } from "../../live/format";
+import { PR_FAILURE_HINTS, StoredPrFailure } from "@factory/events";
+import { formatElapsed, formatUsd, outcomeText } from "../../live/format";
 
 /** How long a card that just changed stage stays highlighted. */
 const ARRIVAL_MS = 2_400;
@@ -20,6 +20,14 @@ function Attention({ card }: { card: Card }) {
   if (!attention) return null;
   if (attention.kind === "failed") return <p className="line-clamp-2 text-xs text-destructive">{outcomeText(attention.outcome, card.repo)}</p>;
   if (attention.kind === "slot") return <WaitingForSlot />;
+  if (attention.kind === "question") {
+    return (
+      <p className="flex gap-1 text-xs text-warning">
+        <MessageCircleQuestionIcon aria-hidden className="mt-px size-3 shrink-0" />
+        <span className="line-clamp-2">{attention.text}</span>
+      </p>
+    );
+  }
   const reason = StoredPrFailure.safeParse(attention.reason);
   return <p className="line-clamp-2 text-xs text-warning">{reason.success ? PR_FAILURE_HINTS[reason.data] : "The PR could not be opened."}</p>;
 }

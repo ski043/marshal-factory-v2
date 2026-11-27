@@ -10,6 +10,7 @@ export * from "./job-steps";
 export * from "./llm";
 export * from "./merge-decision";
 export * from "./prompts";
+export * from "./questions";
 export * from "./recipe";
 export * from "./screenshots";
 export * from "./sign-in";

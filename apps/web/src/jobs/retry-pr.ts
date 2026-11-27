@@ -1,7 +1,7 @@
 import type { TaskStarter, TurnId } from "@factory/core";
+import { PR_FAILURE_HINTS } from "@factory/events";
 import { type Db, isLatestTurn, type PrRetryBlock, submitIntent, turnHome, UnknownTurn } from "@factory/db";
 import { randomUUID } from "node:crypto";
-import { PR_FAILURE_HINTS } from "../live/format";
 
 export interface RetryPrDeps {
   db: Db;
@@ -34,5 +34,5 @@ export async function retryPr(deps: RetryPrDeps, turn: TurnId, by: string): Prom
   if (!(await isLatestTurn(deps.db, turn))) return refused(SUPERSEDED);
   const submitted = await submitIntent(deps.db, deps.tasks, home.job, { kind: "retry_pr", turn, by, requestId: randomUUID() });
   if (submitted.ok) return { kind: "retrying" };
-  return refused(submitted.refusal === "job_unknown" ? "This job has no such turn." : blockText(submitted.block));
+  return refused(submitted.refusal === "not_allowed" ? blockText(submitted.block) : "This job has no such turn.");
 }

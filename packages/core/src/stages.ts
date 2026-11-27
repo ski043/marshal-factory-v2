@@ -51,7 +51,7 @@ export const canTransition = (from: Stage, to: Stage, cause: Cause) => STAGE_TRA
 
 export const reportMoveId = (turn: string, seq: number) => `report:${turn}:${seq}`;
 
-function reportPlace(eventId: string | null): { turn: string; seq: number } | null {
+export function reportPlace(eventId: string | null): { turn: string; seq: number } | null {
   const match = eventId === null ? null : /^report:(.+):(\d+)$/.exec(eventId);
   return match ? { turn: match[1]!, seq: Number(match[2]) } : null;
 }

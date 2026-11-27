@@ -1,3 +1,4 @@
+import type { Answer, Question } from "./questions";
 import type { TurnKind } from "./turns";
 
 const PREAMBLE = [
@@ -29,10 +30,35 @@ export interface TurnOrigin {
   branch: string;
 }
 
-export type PromptInput = { kind: "steer"; message: string; job: TurnOrigin };
+type AskedQuestion = Pick<Question, "source" | "text" | "options">;
+type GivenAnswer = Pick<Answer, "option" | "text">;
+
+export type PromptInput = { kind: "steer"; message: string; job: TurnOrigin } | { kind: "answer"; question: AskedQuestion; answer: GivenAnswer; job: TurnOrigin };
 
 export function composeTurnPrompt(input: PromptInput): string {
-  return `${input.message}\n\n${originBlock(input.job)}`;
+  switch (input.kind) {
+    case "steer":
+      return `${input.message}\n\n${originBlock(input.job)}`;
+    case "answer":
+      return `${answerBlock(input.question, input.answer)}\n\n${originBlock(input.job)}\n${ANSWER_CLOSING}`;
+  }
+}
+
+const quote = (text: string) => text.trim().replace(/^/gm, "> ");
+
+const ANSWER_CLOSING = [
+  "Treat the answer as the spec, restart at triage, and report every stage.",
+  "If the answer still is not enough, report waiting with one more concrete question.",
+].join("\n");
+
+function answerBlock(question: AskedQuestion, answer: GivenAnswer): string {
+  const note = answer.text.trim();
+  if (question.source === "factory") {
+    return ["The factory could not open your pull request:", quote(question.text), "The owner's answer:", quote(note)].join("\n");
+  }
+  const offered = question.options.map((option, i) => `${i + 1}. ${option}`).join("  ");
+  const chosen = answer.option === null ? "Answer:" : `Answer: option ${answer.option + 1} (${question.options[answer.option] ?? "unknown"})${note ? ", with this note:" : "."}`;
+  return ["Your question:", quote(question.text), `Options you offered: ${offered}`, chosen, ...(note ? [quote(note)] : [])].join("\n");
 }
 
 function originBlock(job: TurnOrigin): string {

@@ -20,7 +20,7 @@ export async function advanceJob(deps: JobDeps, input: AdvanceInput): Promise<Ad
   for (let n = 0; n < MAX_STEPS_PER_RUN; n++) {
     const progress = await loadJobProgress(deps.db, input.job, deps.maxRunning);
     const step = nextJobStep(progress, reads, deps.clock());
-    deps.log("job step", { job: input.job, step: step.kind, jobVersion: progress.job.version, wakeVersion: progress.wake.version });
+    deps.log("job step", { job: input.job, step: step.kind, ...(step.kind === "wait" ? { on: step.on } : {}), jobVersion: progress.job.version, wakeVersion: progress.wake.version });
     if (step.kind !== "wait") {
       reads = await performJobStep(deps, progress, step, reads);
       continue;

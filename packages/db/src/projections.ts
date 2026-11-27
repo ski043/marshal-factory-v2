@@ -1,14 +1,17 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { canTurnTransition, JobId, OUTCOMES, sourceOf, type TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, canTurnTransition, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
   attemptStarted,
   jobClaimed,
   jobStageChanged,
+  prFailed,
+  prFailureQuestion,
   prOpened,
   sandboxAttached,
   sandboxReserved,
   sessionReady,
+  stageReported,
   turnDispatched,
   turnEnded,
   turnRequested,
@@ -17,9 +20,10 @@ import {
 } from "@factory/events";
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import type { Db, Tx } from "./pool";
+import { type QuestionRow, questionRow } from "./question";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
 import { attempts, events, jobs, turns } from "./schema";
-import { parseStream } from "./streams";
+import { parseStream, turnStream } from "./streams";
 
 /**
  * A table kept from the log, in the same transaction as each append. It applies facts only:
@@ -49,10 +53,11 @@ const jobsProjection: Projection = {
       }
       case jobStageChanged.type: {
         const { to, move_id, at } = jobStageChanged.payload.parse(event.payload);
+        const asked = to === "waiting" ? await reportedQuestion(tx, move_id) : null;
         await updated(
           tx
             .update(jobs)
-            .set({ stage: to, stageAt: new Date(at), stageEventId: move_id })
+            .set({ stage: to, stageAt: new Date(at), stageEventId: move_id, ...(to === "waiting" ? (asked ? { question: asked } : {}) : { question: null }) })
             .where(eq(jobs.id, JobId.parse(event.job)))
             .returning({ id: jobs.id }),
         );
@@ -69,9 +74,34 @@ const jobsProjection: Projection = {
         await updated(tx.update(jobs).set({ prNumber: number, prUrl: url, prHead: head_sha }).where(eq(jobs.id, attemptKey(event).job)).returning({ id: jobs.id }));
         return;
       }
+      case prFailed.type: {
+        const { turn_id, reason, detail } = prFailed.payload.parse(event.payload);
+        const text = prFailureQuestion(reason, detail);
+        if (text === null) return;
+        const question = { id: factoryQuestionId(turn_id), source: "factory", text, options: [], turn: turn_id, askedAt: event.createdAt } as const;
+        await updated(tx.update(jobs).set({ question: questionRow(question) }).where(eq(jobs.id, attemptKey(event).job)).returning({ id: jobs.id }));
+        return;
+      }
     }
   },
 };
+
+/**
+ * The agent's question, read when its report's move lands rather than when the report is appended: ingest appends a
+ * whole batch of lines before it applies their moves, so an earlier report's move would clear a question set at append.
+ */
+async function reportedQuestion(tx: Tx, moveId: string): Promise<QuestionRow | null> {
+  const place = reportPlace(moveId);
+  if (!place) return null;
+  const turn = TurnId.parse(place.turn);
+  const [row] = await tx
+    .select({ payload: events.payload, createdAt: events.createdAt })
+    .from(events)
+    .where(and(eq(events.stream, turnStream(turn)), eq(events.streamVersion, place.seq), eq(events.type, stageReported.type)));
+  const report = row ? stageReported.payload.parse(row.payload) : null;
+  if (!row || report?.stage !== "waiting") return null;
+  return questionRow({ id: agentQuestionId(turn, place.seq), source: "agent", text: report.question.text, options: report.question.options, turn, askedAt: row.createdAt });
+}
 
 function attemptKey(event: LogEvent) {
   const key = parseStream(event.stream);

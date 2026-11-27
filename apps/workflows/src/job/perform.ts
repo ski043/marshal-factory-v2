@@ -1,4 +1,4 @@
-import type { JobProgress, JobStep, RunMemory } from "@factory/core";
+import { causeKey, type JobProgress, type JobStep, type RunMemory } from "@factory/core";
 import { dispatchFirstPr, dispatchTurn, endLostTurn, kickWaitingJobs, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import type { JobDeps } from "./deps";
 
@@ -7,9 +7,9 @@ type ActiveStep = Exclude<JobStep, { kind: "wait" }>;
 export async function performJobStep(deps: JobDeps, p: JobProgress, step: ActiveStep, reads: RunMemory): Promise<RunMemory> {
   switch (step.kind) {
     case "request_turn": {
-      const request = { kind: step.kindOf, cause: step.cause, prompt: step.prompt, model: null, resume: "previous" } as const;
+      const request = { kind: step.kindOf, cause: step.cause, prompt: step.prompt, model: null, resume: "previous", move: step.move } as const;
       const result = await deps.db.transaction((tx) => requestTurn(tx, p, request, deps.maxRunning));
-      deps.log("reactor requested a turn", { job: p.job.id, cause: step.cause.kind, result: result.kind });
+      deps.log("reactor requested a turn", { job: p.job.id, cause: causeKey(step.cause), result: result.kind, ...(result.kind === "requested" ? { turn: result.turn, resume: result.resume !== null } : {}) });
       return reads;
     }
     case "dispatch_turn": {

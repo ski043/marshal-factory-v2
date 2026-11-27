@@ -1,6 +1,7 @@
-import { JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { agentQuestionId, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
+import { appendTurnLines, type Claimed, claimJob, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
+import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -196,14 +197,98 @@ describeDb("advanceJob against Postgres", () => {
     expect(tasks.starts.map((s) => s.key).filter((k) => k.startsWith("runTurn:")), "a failed job's turn is not revived").toEqual([`runTurn:${c.turn}:1`]);
   });
 
+  async function waitingJob() {
+    const c = await claim();
+    await record(c.turn, attached);
+    const lines = [
+      { kind: "event", seq: 1, event: { type: "session.ready", payload: { harness: "claude", harness_version: "1", session_id: "ses-ask", resumed: false, mode: "m" } } },
+      { kind: "event", seq: 2, event: { type: "stage.reported", payload: { stage: "waiting", summary: "two names fit", question: { text: "Which name?", options: ["max_items", "limit"] } } } },
+    ] satisfies ParsedLine[];
+    await pg.db.transaction(async (tx) => {
+      const rows = await appendTurnLines(tx, { job: c.job, turn: c.turn }, lines);
+      await moveStage(tx, c.job, { stage: "waiting", at: rows.at(-1)!.createdAt, eventId: reportMoveId(c.turn, 2) });
+    });
+    await record(c.turn, [{ kind: "turn_ended", outcome: "done", lastSeq: 2, costUsd: null }]);
+    const question = agentQuestionId(c.turn, 2);
+    expect(await recordIntent(pg.db, c.job, { kind: "answer", questionId: question, option: 1, text: "", by: "owner", requestId: randomUUID() })).toMatchObject({ ok: true });
+    return { ...c, question };
+  }
+
+  const turnsOf = (job: string) => pg.db.select({ id: schema.turns.id, n: schema.turns.n, kind: schema.turns.kind, prompt: schema.turns.prompt }).from(schema.turns).where(eq(schema.turns.job, job));
+
+  test("an answer requests one answer turn, moves waiting to queued with cause resume, freezes the session, and dispatches it once", async () => {
+    const w = await waitingJob();
+    const { deps: d, tasks } = deps();
+    await Promise.all([advanceJob(d, { job: w.job }), advanceJob(d, { job: w.job })]);
+    await advanceJob(d, { job: w.job });
+
+    const turn2 = (await turnsOf(w.job)).find((t) => t.n === 2);
+    expect(turn2).toMatchObject({ kind: "answer" });
+    expect(turn2?.prompt).toContain("Answer: option 2 (limit).");
+    expect((await turnsOf(w.job)).map((t) => t.n).sort()).toEqual([1, 2]);
+    const requested = (await attemptFacts(w, "turn.requested")).at(-1)?.payload;
+    expect(requested).toMatchObject({ n: 2, cause: { kind: "answer", question: w.question }, resume: { session_id: "ses-ask" } });
+    const moves = (await jobFacts(w, "job.stage_changed")).map((e) => e.payload as { to: string; cause: string; move_id: string });
+    expect(moves.at(-1)).toEqual(expect.objectContaining({ to: "queued", cause: "resume", move_id: `resume:${w.question}` }));
+    expect(new Set(tasks.starts.map((s) => s.key).filter((k) => k.startsWith("runTurn:")))).toEqual(new Set([`runTurn:${turn2?.id}:1`]));
+    expect(await attemptFacts(w, "turn.dispatched")).toHaveLength(1);
+  });
+
+  test("an answer recorded while the asking turn still runs is not kicked for a freed slot", async () => {
+    const c = await claim();
+    await record(c.turn, attached);
+    const report = { kind: "event", seq: 1, event: { type: "stage.reported", payload: { stage: "waiting", summary: "two fit", question: { text: "Which?", options: ["a", "b"] } } } } satisfies ParsedLine;
+    await pg.db.transaction(async (tx) => {
+      const [row] = await appendTurnLines(tx, { job: c.job, turn: c.turn }, [report]);
+      await moveStage(tx, c.job, { stage: "waiting", at: row!.createdAt, eventId: reportMoveId(c.turn, 1) });
+    });
+    expect(await recordIntent(pg.db, c.job, { kind: "answer", questionId: agentQuestionId(c.turn, 1), option: 0, text: "", by: "owner", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await jobsWaitingForSlot(pg.db, Number.MAX_SAFE_INTEGER)).not.toContain(c.job);
+  });
+
+  test("an answer while every slot is taken waits for a slot and requests no turn", async () => {
+    const w = await waitingJob();
+    const { deps: d, tasks } = deps();
+    const max = await otherLiveJobs(pg.db, w.job);
+    expect(await advanceJob({ ...d, maxRunning: max }, { job: w.job })).toMatchObject({ waiting: "slot" });
+    expect(await turnsOf(w.job)).toHaveLength(1);
+    expect(tasks.starts.filter((s) => s.key.startsWith("runTurn:"))).toEqual([]);
+    expect(await jobsWaitingForSlot(pg.db, Number.MAX_SAFE_INTEGER), "a freed slot kicks the answered job, not only queued ones").toContain(w.job);
+  });
+
+  test("an answered job takes a freed slot ahead of an older queued new job, since it already ran in this attempt", async () => {
+    const older = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Queue before the answer", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, await otherLiveJobs(pg.db, null));
+    expect(older.turn).toBeNull();
+    const w = await waitingJob();
+    const holder = await claim();
+    const queue = await jobsWaitingForSlot(pg.db, Number.MAX_SAFE_INTEGER);
+    expect(queue).toContain(older.job);
+    expect(queue.indexOf(w.job), "the answered job queues ahead of the older new job").toBeLessThan(queue.indexOf(older.job));
+    expect(queue.indexOf(w.job)).toBeGreaterThanOrEqual(0);
+
+    await record(holder.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
+    const max = (await otherLiveJobs(pg.db, null)) + queue.indexOf(w.job) + 1;
+    const { deps: d, tasks } = deps();
+    await kickWaitingJobs(pg.db, tasks, max, holder.turn);
+    const kicked = tasks.starts.map((s) => s.key);
+    expect(kicked).toContain(`advanceJob:${w.job}:slot:${holder.turn}`);
+    expect(kicked).not.toContain(`advanceJob:${older.job}:slot:${holder.turn}`);
+
+    expect(await advanceJob({ ...d, maxRunning: max }, { job: older.job }), "the older new job's own poll leaves the slot to the answered job").toMatchObject({ waiting: "slot" });
+    expect(await advanceJob({ ...d, maxRunning: max }, { job: w.job })).toMatchObject({ waiting: "turn" });
+    expect((await turnsOf(w.job)).map((t) => t.n).sort()).toEqual([1, 2]);
+    expect(await turnsOf(older.job)).toEqual([]);
+  });
+
   test("a lost turn the reactor ends hands its slot to the oldest waiting job", async () => {
     const c = await claim();
     const { deps: d, tasks } = deps(fakeRender(() => "canceled"));
     for (const generation of [1, 2, 3, 4, 5]) await dispatchTurn(pg.db, tasks, c.turn, { generation });
     await record(c.turn, attached);
-    const max = await otherLiveJobs(pg.db, null);
-    const waiter = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for the lost slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max);
+    const live = await otherLiveJobs(pg.db, null);
+    const waiter = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for the lost slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, live);
     expect(waiter.turn).toBeNull();
+    const max = live + (await jobsWaitingForSlot(pg.db, Number.MAX_SAFE_INTEGER)).indexOf(waiter.job);
 
     await advanceJob({ ...d, maxRunning: max, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) }, { job: c.job });
     expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["failed_lost"]);
@@ -231,7 +316,7 @@ describeDb("advanceJob against Postgres", () => {
     const c = await claim();
     const tasks = await retryingPr(c);
     await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "failed", reason: "secret_in_changes", detail: "leak" }, "trn-1");
-    for (let kick = 0; kick < 2; kick++) expect(await advanceJob(deps(fakeRender()).deps, { job: c.job })).toEqual({ job: c.job, waiting: "settled", steps: 1 });
+    for (let kick = 0; kick < 2; kick++) expect(await advanceJob(deps(fakeRender()).deps, { job: c.job }), "the refusal is the factory's open question").toEqual({ job: c.job, waiting: "answer", steps: 1 });
     expect(tasks.starts.map((s) => s.key)).toEqual([`openPr:${c.turn}:2`]);
     expect(await attemptFacts(c, "pr.dispatched")).toHaveLength(2);
   });

@@ -1,9 +1,27 @@
-import { isAfter, JOB_START, type JobCursor, OUTCOMES, parseCursor, type Stage, type StoredCause, type TurnId, type TurnOutcome, type TurnState } from "@factory/core";
+import {
+  agentQuestionId,
+  type Answer,
+  answerText,
+  factoryQuestionId,
+  isAfter,
+  JOB_START,
+  type JobCursor,
+  OUTCOMES,
+  parseCursor,
+  type Question,
+  reportMoveId,
+  type QuestionId,
+  type Stage,
+  type StoredCause,
+  type TurnId,
+  type TurnOutcome,
+  type TurnState,
+} from "@factory/core";
 import type { FeedEvent } from "@factory/db";
-import { clip, isRetriablePrFailure, type PrRequest, type StageReport, type StoredPrFailure } from "@factory/events";
+import { clip, isRetriablePrFailure, type PrRequest, prFailureQuestion, type StageReport, type StoredPrFailure } from "@factory/events";
 import { outcomeText } from "./format";
 
-export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started" } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; costUsd: number | null };
+export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started"; sandboxId: string } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; costUsd: number | null };
 
 export type Diff = { path: string; added: number; removed: number };
 
@@ -19,6 +37,7 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "pr"; turn: TurnId; request: PrRequest | null }
   | { kind: "pr_opened"; turn: TurnId; number: number; url: string }
   | { kind: "pr_failed"; turn: TurnId; reason: StoredPrFailure; detail: string }
+  | { kind: "answer"; by: string; text: string }
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string }
 );
 
@@ -38,11 +57,19 @@ export interface TurnSummary {
   pr: TurnPr | null;
 }
 
+export type OpenQuestion = Omit<Question, "askedAt">;
+
+export type GivenAnswer = Omit<Answer, "questionId">;
+
 export interface JobView {
   title: string | null;
   repo: string | null;
   prompt: string | null;
   stage: Stage;
+  question: OpenQuestion | null;
+  /** The last waiting report, which becomes the question when its own move lands (the projection's rule). */
+  reported: { moveId: string; question: OpenQuestion } | null;
+  answers: Partial<Record<QuestionId, GivenAnswer>>;
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
   items: TimelineItem[];
@@ -53,7 +80,7 @@ export interface JobView {
   unloadedUpdates: FeedEvent[];
 }
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", turns: [], pr: null, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, reported: null, answers: {}, turns: [], pr: null, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const TIMELINE_WINDOW = 200;
 export const MESSAGE_TEXT_MAX = 64_000;
@@ -80,6 +107,8 @@ export function retriablePrTurn(view: JobView): TurnId | null {
   return turn?.outcome === "done" && result?.kind === "failed" && isRetriablePrFailure(result.reason) ? turn.id : null;
 }
 
+export const openQuestion = (view: JobView): OpenQuestion | null => (view.stage === "waiting" ? view.question : null);
+
 export function jobCost(view: JobView): number | null {
   const known = view.turns.map((t) => t.costUsd).filter((c): c is number => c !== null);
   return known.length === 0 ? null : Math.round(known.reduce((a, b) => a + b, 0) * 1e6) / 1e6;
@@ -94,7 +123,7 @@ export function foldFeed(view: JobView, events: readonly FeedEvent[], window: Fo
     return true;
   });
   if (fresh.length === 0) return view;
-  const next: JobView = { ...view, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
+  const next: JobView = { ...view, answers: { ...view.answers }, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
   const before = window.onlyBefore === undefined ? undefined : cursorOf(window.onlyBefore);
   // A windowed fold runs on the server, and every older page it hands out is folded through its cursor or a later one.
   const serverFold = window.keepNewest !== undefined;
@@ -159,6 +188,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "queued", title: event.payload.title, repo: event.payload.repo });
     case "job.stage_changed":
       view.stage = event.payload.to;
+      if (event.payload.to !== "waiting") view.question = null;
+      else if (view.reported?.moveId === event.payload.move_id) view.question = view.reported.question;
       if (event.payload.cause === "report") return;
       return add({ key, at, kind: "stage", from: event.payload.from, to: event.payload.to, cause: event.payload.cause });
     case "job.stage_refused":
@@ -173,7 +204,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "turn.started": {
       const t = summary(event.payload.turn_id);
       if (t) t.state = "running";
-      return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: nOf(event.payload.turn_id), mark: { phase: "started" } });
+      return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: nOf(event.payload.turn_id), mark: { phase: "started", sandboxId: event.payload.sandbox_id } });
     }
     case "turn.ended": {
       const { turn_id, outcome, cost_usd } = event.payload;
@@ -191,6 +222,12 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return;
     case "pr_retry.requested":
       return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "info", text: `${event.payload.by} asked to retry the PR.` });
+    case "answer.recorded": {
+      const { question_id, option, text, by } = event.payload;
+      view.answers[question_id] = { option, text, by };
+      const asked = view.question?.id === question_id ? view.question : null;
+      return add({ key, at, kind: "answer", by, text: asked ? answerText(asked, { option, text }) : text });
+    }
     case "sandbox.released":
       return add({ key, at, kind: "notice", turn: null, level: "info", text: "The sandbox was released." });
     case "pr.opened": {
@@ -202,6 +239,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "pr.failed": {
       const { turn_id, reason, detail } = event.payload;
       setPr(turn_id, { result: { kind: "failed", reason }, retrying: false });
+      const text = prFailureQuestion(reason, detail);
+      if (text) view.question = { id: factoryQuestionId(turn_id), source: "factory", text, options: [], turn: turn_id };
       return add({ key, at, kind: "pr_failed", turn: turn_id, reason, detail });
     }
     case "agent.message": {
@@ -231,6 +270,10 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return notice("warn", `Denied ${event.payload.title}: ${event.payload.reason}`);
     case "stage.reported":
       if (!turn) return;
+      if (event.payload.stage === "waiting") {
+        const { text, options } = event.payload.question;
+        view.reported = { moveId: reportMoveId(turn, feed.streamVersion), question: { id: agentQuestionId(turn, feed.streamVersion), source: "agent", text, options, turn } };
+      }
       return add({ key, at, kind: "report", turn, report: event.payload });
     case "pr.requested":
       if (!turn) return;
@@ -251,12 +294,16 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return notice("warn", `A ${event.payload.type} line was rejected (${event.payload.reason}): ${event.payload.detail}`);
     case "feed.unreadable":
       return notice("warn", `A stored ${event.payload.type} event (${event.payload.stream}#${feed.streamVersion}) could not be read: ${event.payload.reason}`);
+    case "session.ready": {
+      const { session_id, resumed } = event.payload;
+      const later = turn !== null && nOf(turn) > 1;
+      return notice("info", resumed ? `Resumed session ${session_id}.` : later ? `New session ${session_id} (the old one could not be loaded).` : `New session ${session_id}.`);
+    }
     case "attempt.started":
     case "delivery.recorded":
     case "sandbox.reserved":
     case "sandbox.attached":
     case "workspace.prepared":
-    case "session.ready":
     case "prompt.sent":
       return;
     default: {

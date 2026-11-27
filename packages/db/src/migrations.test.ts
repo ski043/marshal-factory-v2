@@ -11,6 +11,9 @@ import journal from "../drizzle/meta/_journal.json";
 import { migrate } from "./migrate";
 import { migrationCount } from "./migrations";
 import { createDatabase, type Database } from "./pool";
+import { isRetriablePrFailure, prFailureQuestion, StoredPrFailure } from "@factory/events";
+import { rebuild } from "./projections";
+import { QuestionRow } from "./question";
 import { ownerBinding } from "./schema";
 
 describeDb("migrations", () => {
@@ -89,6 +92,68 @@ describeDb("migrations one deploy at a time", () => {
 
       const { rows } = await client.query("select status, error from base_snapshots order by id");
       expect(rows).toEqual([1, 2, 3].map(() => ({ status: "failed", error: expect.stringContaining("abandoned at migration 0014") })));
+    } finally {
+      await client.end();
+      rmSync(staged, { recursive: true, force: true });
+      await database.drop();
+    }
+  });
+
+  test("0016 backfills the question of every job already waiting, agent or factory, exactly as db:rebuild sets it", async () => {
+    const database = await freshDatabase({});
+    const source = fileURLToPath(new URL("../drizzle", import.meta.url));
+    const staged = mkdtempSync(join(tmpdir(), "factory-migrations-"));
+    mkdirSync(join(staged, "meta"));
+    const stage = (entries: typeof journal.entries) => {
+      for (const entry of entries) copyFileSync(join(source, `${entry.tag}.sql`), join(staged, `${entry.tag}.sql`));
+      writeFileSync(join(staged, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
+    };
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      stage(journal.entries.slice(0, journal.entries.findIndex((entry) => entry.tag === "0016_jobs_question")));
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+      const event = (stream: string, version: number, job: string, type: string, payload: unknown) =>
+        client.query("insert into events (stream, stream_version, job, type, version, source, payload) values ($1, $2, $3, $4, 1, 'test', $5)", [stream, version, job, type, payload]);
+      async function waitingJob(name: string, moveId: string, before: (job: string) => Promise<unknown>) {
+        const job = `dashboard:${name}`;
+        await event(`job:${job}`, 1, job, "job.claimed", { key: `d-${name}`, title: name, repo: "acme/web" });
+        await event(`attempt:${job}#1`, 1, job, "attempt.started", {});
+        await before(job);
+        const at = new Date().toISOString();
+        await event(`job:${job}`, 2, job, "job.stage_changed", { from: "queued", to: "waiting", cause: moveId.slice(0, moveId.indexOf(":")), move_id: moveId, at });
+        await client.query("insert into jobs (id, source, key, title, repo, stage, stage_at, stage_event_id, attempt) values ($1, 'dashboard', $2, $3, 'acme/web', 'waiting', $4, $5, 1)", [job, `d-${name}`, name, at, moveId]);
+        await client.query("insert into attempts (job, n) values ($1, 1)", [job]);
+      }
+      const turn = (name: string) => `turn_${name.replace(/[^a-z]/g, "")}`;
+      await waitingJob("agent", `report:${turn("agent")}:2`, (job) =>
+        event(`turn:${turn("agent")}`, 2, job, "stage.reported", { stage: "waiting", summary: "two fit", question: { text: "Which name?", options: ["a", "b"] } }),
+      );
+      const reasons = StoredPrFailure.options;
+      for (const reason of reasons) {
+        await waitingJob(reason, `pr_result:waiting:${turn(reason)}`, (job) => event(`attempt:${job}#1`, 2, job, "pr.failed", { turn_id: turn(reason), reason, detail: `detail of ${reason}` }));
+      }
+
+      stage(journal.entries);
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+      const questions = async () => Object.fromEntries((await client.query("select id, question from jobs order by id")).rows.map((r) => [r.id, r.question]));
+      const backfilled = await questions();
+
+      expect(backfilled["dashboard:agent"]).toMatchObject({ id: `q:${turn("agent")}:2`, source: "agent", text: "Which name?", options: ["a", "b"] });
+      for (const reason of reasons) {
+        const asked = backfilled[`dashboard:${reason}`];
+        if (isRetriablePrFailure(reason)) expect(asked, `${reason} keeps Retry PR`).toBeNull();
+        else expect(asked, `${reason} gets the factory question`).toMatchObject({ id: `q:${turn(reason)}:pr`, source: "factory", options: [], text: prFailureQuestion(reason, `detail of ${reason}`) });
+      }
+      for (const row of Object.values(backfilled)) if (row !== null) expect(QuestionRow.safeParse(row).success, "a backfilled row parses as jobs.question").toBe(true);
+
+      const replayed = createDatabase(database.url, 1);
+      try {
+        await rebuild(replayed.db);
+      } finally {
+        await replayed.end();
+      }
+      expect(await questions(), "db:rebuild gives every job the question the backfill gave it").toEqual(backfilled);
     } finally {
       await client.end();
       rmSync(staged, { recursive: true, force: true });
