@@ -187,6 +187,23 @@ describe("a moved base", () => {
     expect(recorded.at(-1)).toBe(merged.headSha);
   });
 
+  test.each([
+    ["checked before the merge commit is made", Number.POSITIVE_INFINITY, 0],
+    ["refused by GitHub when a cut-short tree listing hid it", 1, 1],
+  ] as const)("a main that changed .github/workflows is refused as base_changes_workflows, %s, and the branch stays", async (_how, listingLimit, commits) => {
+    const first = await prs.openOrUpdate(target, firstChange(), heads());
+    if (first.kind !== "pr") throw new Error("expected a PR");
+    const moved = github.pushAsHuman(repo, "main", { "README.md": "hello world\n", ".github/workflows/ci.yml": "on: push\n" });
+    github.treeListingLimit = listingLimit;
+    const before = posts("/git/commits");
+
+    const outcome = await prs.openOrUpdate(conflictTarget(moved), resolved(moved), heads([first.headSha], [baseSha, moved]));
+
+    expect(outcome).toMatchObject({ kind: "refused", reason: "base_changes_workflows", detail: expect.stringContaining(".github/workflows") });
+    expect(github.refs.get(`${repo}#factory/FAC-5`)).toBe(first.headSha);
+    expect(posts("/git/commits") - before).toBe(commits);
+  });
+
   test("a later push on the same base has one parent", async () => {
     const { first, moved } = await openThenMoveMain();
     const merged = await prs.openOrUpdate(conflictTarget(moved), resolved(moved), heads([first], [baseSha, moved]));
@@ -227,14 +244,12 @@ describe("a moved base", () => {
 });
 
 test("conflict markers are refused as unresolved_markers", async () => {
-  const marked = changes([
-    { path: "README.md", mode: "100644", contentBase64: b64("<<<<<<< HEAD\nHELLO\n=======\nhello world\n>>>>>>> origin/main\n") },
-    { path: "docs/guide.md", mode: "100644", contentBase64: b64("Title\n=======\n") },
-  ]);
+  const resolved = "<<<<<<< HEAD\nHELLO\n=======\nhello world\n>>>>>>> origin/main\n";
+  const marked = changes([{ path: "README.md", mode: "100644", contentBase64: b64(resolved) }], { markers: ["README.md"] });
   expect(await prs.openOrUpdate(target, marked, heads())).toEqual({ kind: "refused", reason: "unresolved_markers", detail: "Conflict markers in README.md" });
   expect(github.writes(), "refused before GitHub is called").toEqual([]);
-  const underlined = changes([{ path: "docs/guide.md", mode: "100644", contentBase64: b64("Title\n=======\n\n<<<<<<<< not a marker, eight wide\n") }]);
-  expect(await prs.openOrUpdate(target, underlined, heads())).toMatchObject({ kind: "pr" });
+  const fixture = changes([{ path: "README.md", mode: "100644", contentBase64: b64(resolved) }], { markers: [] });
+  expect(await prs.openOrUpdate(target, fixture, heads()), "marker lines the driver found on the base too are pushed").toMatchObject({ kind: "pr" });
 });
 
 test("a digest trailer counts only as the commit message's last line", async () => {

@@ -202,6 +202,7 @@ describe("DriverHost", () => {
       expect(set).toEqual({
         baseSha: base,
         truncated: false,
+        markers: [],
         files: [
           { path: "README.md", mode: "100644", contentBase64: b64("HELLO\n") },
           { path: "big.bin", mode: "100644", contentBase64: b64(big) },
@@ -216,9 +217,9 @@ describe("DriverHost", () => {
 
     test("past maxFiles, maxFileBytes or maxBytes the set is truncated and carries no files", async () => {
       const limits = { maxFiles: 100, maxBytes: 10 * 1024 * 1024, maxFileBytes: 10 * 1024 * 1024 };
-      expect((await host.changes(turn, base, { ...limits, maxFiles: 5 })).set).toEqual({ baseSha: base, files: [], truncated: true });
-      expect((await host.changes(turn, base, { ...limits, maxFileBytes: 1024 })).set).toEqual({ baseSha: base, files: [], truncated: true });
-      expect((await host.changes(turn, base, { ...limits, maxBytes: 1024 * 1024 })).set).toEqual({ baseSha: base, files: [], truncated: true });
+      expect((await host.changes(turn, base, { ...limits, maxFiles: 5 })).set).toEqual({ baseSha: base, files: [], truncated: true, markers: [] });
+      expect((await host.changes(turn, base, { ...limits, maxFileBytes: 1024 })).set).toEqual({ baseSha: base, files: [], truncated: true, markers: [] });
+      expect((await host.changes(turn, base, { ...limits, maxBytes: 1024 * 1024 })).set).toEqual({ baseSha: base, files: [], truncated: true, markers: [] });
       expect((await host.changes(turn, base, limits)).set.files).toHaveLength(6);
     });
 
@@ -265,6 +266,7 @@ describe("DriverHost", () => {
       expect(set).toEqual({
         baseSha: sha,
         truncated: false,
+        markers: [],
         files: [
           { path: ".gitattributes", mode: "100644", contentBase64: b64("* filter=evil diff=evil\n") },
           { path: "a.txt", mode: "100644", contentBase64: b64("changed\n") },
@@ -303,12 +305,34 @@ describe("DriverHost", () => {
       gitAt(at, "commit", "-q", "-m", "base");
       const sha = gitAt(at, "rev-parse", "HEAD");
       await host.putInput(clean, fields(clean, { cwd: "/workspace/clean" }));
-      expect(await host.changes(clean, sha)).toEqual({ set: { baseSha: sha, files: [], truncated: false }, containsBase: true });
+      expect(await host.changes(clean, sha)).toEqual({ set: { baseSha: sha, files: [], truncated: false, markers: [] }, containsBase: true });
       gitAt(at, "checkout", "-q", "-b", "elsewhere");
       gitAt(at, "commit", "-q", "--allow-empty", "-m", "off main");
       const elsewhere = gitAt(at, "rev-parse", "HEAD");
       gitAt(at, "checkout", "-q", "main");
       expect((await host.changes(clean, elsewhere)).containsBase, "HEAD lacks a commit made off its history").toBe(false);
+      gitAt(at, "checkout", "-q", "--orphan", "unborn");
+      await expect(host.changes(clean, sha), "a HEAD git cannot read fails the command instead of answering false").rejects.toThrow();
+      gitAt(at, "checkout", "-q", "main");
+    });
+
+    test("markers name only files that add conflict marker lines their base does not hold", async () => {
+      const marked = newTurn();
+      const at = `${api.root}/workspace/marked`;
+      mkdirSync(at, { recursive: true });
+      gitAt(at, "init", "-q", "-b", "main");
+      writeFileSync(`${at}/fixture.txt`, "<<<<<<< ours\nkept on main\n>>>>>>> theirs\n");
+      writeFileSync(`${at}/app.ts`, "export {};\n");
+      gitAt(at, "add", "-A");
+      gitAt(at, "commit", "-q", "-m", "base");
+      const sha = gitAt(at, "rev-parse", "HEAD");
+      await host.putInput(marked, fields(marked, { cwd: "/workspace/marked" }));
+      writeFileSync(`${at}/fixture.txt`, "<<<<<<< ours\nedited on the branch\n>>>>>>> theirs\n");
+      expect((await host.changes(marked, sha)).set.markers, "the fixture's markers were already on the base").toEqual([]);
+      writeFileSync(`${at}/app.ts`, "<<<<<<< HEAD\nexport const a = 1;\n=======\nexport const a = 2;\n>>>>>>> origin/main\n");
+      writeFileSync(`${at}/new.ts`, ">>>>>>> origin/main\n");
+      writeFileSync(`${at}/fixture.txt`, "<<<<<<< ours\n<<<<<<< ours\nedited twice\n>>>>>>> theirs\n");
+      expect((await host.changes(marked, sha)).set.markers).toEqual(["app.ts", "fixture.txt", "new.ts"]);
     });
   });
 });

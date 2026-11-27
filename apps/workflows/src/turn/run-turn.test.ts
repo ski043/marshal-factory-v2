@@ -7,7 +7,7 @@ import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox"
 import { describeDb, FAKE_ACP_AGENT, freshDatabase, GitHttpRepo, LocalSandboxApi, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { asc, eq, sql } from "drizzle-orm";
 import { auditTurn } from "../ops/audit";
@@ -873,7 +873,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     }
 
     test(
-      "fetches main into origin/main with the token from a fresh git dir, so the checkout's own config cannot redirect it",
+      "fetches main into origin/main through root's own mirror, so the checkout's own config cannot redirect the token",
       async () => {
         const c = await conflictTurn();
         try {
@@ -884,6 +884,8 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
           expect((await runTurn(c.s.deps, c.turn, run("trn-conflict"))).outcome).toBe("done");
           expect((await loadTurnProgress(pg.db, c.turn)).turn.baseRefresh).toEqual({ sha: main });
           expect(c.originMain()).toBe(main);
+          const input = TurnInput.parse(JSON.parse(readFileSync(turnPaths(`${api.root}/factory`, c.turn).input, "utf8")));
+          expect(input.prompt, "the prompt names the main it fetched").toContain(`origin/main is at ${main}.`);
         } finally {
           c.from.dispose();
         }
@@ -904,6 +906,71 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
           expect(spawns(c.s), "the conflict turn's agent never started").toBe(1);
         } finally {
           rmSync(`${api.root}/workspace/.leak-${c.key}`, { force: true });
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+
+    const holdingToken = (token: string) =>
+      [`${api.root}/workspace`, `${api.root}/factory`].flatMap((dir) =>
+        [...new Bun.Glob("**/*").scanSync({ cwd: dir, dot: true, onlyFiles: true, followSymlinks: false })].map((path) => `${dir}/${path}`).filter((path) => readFileSync(path).includes(token)),
+      );
+
+    test(
+      "paths the agent planted in the workspace, a symlink at the lock path or a directory there, neither redirect root's writes nor strand the token",
+      async () => {
+        const c = await conflictTurn();
+        const victim = `${api.root}/victim-${c.key}`;
+        try {
+          const main = c.from.commit({ "MAIN.md": "main moved\n" });
+          writeFileSync(victim, "root's file\n");
+          symlinkSync(victim, `${api.root}/workspace/.${c.key}.prepare`);
+          mkdirSync(`${api.root}/workspace/.${c.key}.refresh`);
+          mkdirSync(`${api.root}/workspace/.factory-secrets`, { recursive: true });
+          expect((await runTurn(c.s.deps, c.turn, run("trn-conflict"))).outcome).toBe("done");
+          expect(readFileSync(victim, "utf8"), "the symlink's target is untouched").toBe("root's file\n");
+          expect((await loadTurnProgress(pg.db, c.turn)).turn.baseRefresh).toEqual({ sha: main });
+          expect(holdingToken(c.from.token), "files holding the token").toEqual([]);
+        } finally {
+          rmSync(`${api.root}/workspace/.${c.key}.prepare`, { force: true });
+          rmSync(`${api.root}/workspace/.${c.key}.refresh`, { recursive: true, force: true });
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+
+    test(
+      "a fetch that fails on the last attempt ends the turn failed_start and leaves no token file behind",
+      async () => {
+        const c = await conflictTurn();
+        try {
+          c.s.deps.source = { mode: "clone", access: async () => ({ kind: "granted" }), mint: async () => ({ cloneUrl: "http://127.0.0.1:9/gone.git", token: c.from.token, revoke: async () => {} }) };
+          expect(await runTurn(c.s.deps, c.turn, run("trn-conflict", true))).toEqual({ turnId: c.turn, outcome: "failed_start" });
+          expect(holdingToken(c.from.token), "files holding the token").toEqual([]);
+        } finally {
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+
+    test(
+      "the agent's user takes main from a bundle with auto gc off, so a checkout set to gc at once loses nothing it holds",
+      async () => {
+        const c = await conflictTurn();
+        try {
+          const main = c.from.commit({ "MAIN.md": "main moved\n" });
+          const git = (...args: string[]) => Bun.spawnSync(["git", "-C", c.checkout, ...args]).stdout.toString().trim();
+          for (const [key, value] of [["gc.auto", "1"], ["gc.autoDetach", "false"], ["maintenance.autoDetach", "false"], ["gc.pruneExpire", "now"]] as const) git("config", key, value);
+          const dangling = Bun.spawnSync(["bash", "-c", `cd '${c.checkout}' && for i in $(seq 1 4000); do s=$(echo "loose $i" | git hash-object -w --stdin); case $s in 17*) echo $s; exit 0;; esac; done; exit 1`]).stdout.toString().trim();
+          expect(dangling, "a loose object in objects/17, which gc --auto counts").toMatch(/^17/);
+          expect((await runTurn(c.s.deps, c.turn, run("trn-conflict"))).outcome).toBe("done");
+          expect(c.originMain()).toBe(main);
+          expect(Bun.spawnSync(["git", "-C", c.checkout, "cat-file", "-e", dangling]).exitCode, "no gc ran in the checkout").toBe(0);
+          expect(Bun.spawnSync(["git", "-C", c.checkout, "cat-file", "-e", "HEAD"]).exitCode).toBe(0);
+        } finally {
           c.from.dispose();
         }
       },

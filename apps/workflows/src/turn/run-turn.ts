@@ -80,7 +80,7 @@ async function afterStepFailed(deps: TurnDeps, p: TurnProgress, step: ActiveStep
 const inputOf = (p: TurnProgress, cwd: string, llm: TurnDeps["llm"]): TurnInputFields => ({
   turn_id: p.turn.id,
   input_id: p.turn.id,
-  prompt: turnPrompt(p.turn.kind, p.turn.prompt),
+  prompt: turnPrompt(p.turn.kind, p.turn.baseRefresh ? `${p.turn.prompt}\n\norigin/main is at ${p.turn.baseRefresh.sha}.` : p.turn.prompt),
   resume: p.turn.resume ? { session_id: p.turn.resume.sessionId } : null,
   cwd,
   model: p.turn.model,
