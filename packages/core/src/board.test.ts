@@ -20,6 +20,8 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   stopRequested: false,
   observed: null,
   rounds: NO_ROUNDS,
+  reviews: [],
+  reviewTurns: [],
   ...over,
 });
 
@@ -92,10 +94,15 @@ describe("the board", () => {
     expect(card({ costUsd: 0.5 }, 0.25).attention).toEqual({ kind: "handover", reason: "This job has spent its $0.25 cap, so CI fixes stopped." });
     expect(card({ stage: "implementing", rounds: { ciFix: 3, conflict: 0, review: 0 } }).attention, "a fix turn still at work is no handover").toBeNull();
     const green = { ...red, checks: { kind: "read" as const, value: { kind: "success" as const, names: ["test"] } } };
-    expect(card({ observed: green, rounds: { ciFix: 0, conflict: 0, review: 5 } }).attention).toEqual({ kind: "handover", reason: "The review loop gave up after 5 rounds." });
     const conflicting = { ...green, mergeable: "conflicting" as const };
     expect(card({ observed: conflicting, rounds: { ciFix: 0, conflict: 2, review: 0 } }).attention, "a conflict round left needs no handover").toBeNull();
     expect(card({ observed: conflicting, rounds: { ciFix: 0, conflict: 3, review: 0 } }).attention).toEqual({ kind: "handover", reason: "The pull request still conflicts with main after 3 conflict rounds." });
+    const asked = { id: 9, by: "jan", human: true, state: "changes_requested" as const, at: "2026-11-26T11:00:00.000Z", body: "Rename it." };
+    const fiveDone = Array.from({ length: 5 }, (_, i) => ({ cause: { kind: "changes" as const, from: "review" as const, review: 100 + i }, requestedAt: new Date("2026-11-26T10:30:00Z") }));
+    const atCap = { observed: green, rounds: { ciFix: 0, conflict: 0, review: 5 }, reviewTurns: fiveDone };
+    expect(card({ ...atCap, reviews: [asked] }).attention, "an unanswered review past the cap").toEqual({ kind: "handover", reason: "The review loop gave up after 5 rounds." });
+    expect(card({ ...atCap, reviews: [] }).attention, "the cap with no review waiting is no handover").toBeNull();
+    expect(card({ ...atCap, reviews: [asked, { ...asked, id: 10, state: "approved", body: "" }] }).attention, "an approval cleared the request").toBeNull();
   });
 
   test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {
