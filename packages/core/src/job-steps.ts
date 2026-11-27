@@ -481,6 +481,8 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
 
 function wantedMerge(p: JobProgress, read: PrObservation | null): Effect | null {
   if (p.merge || p.job.stage !== "pr" || p.intents.stop || !p.pr || !read || read.state !== "open" || read.number !== p.pr.number) return null;
+  // GitHub computes mergeability in seconds: the press waits for it instead of being spent on a refusal.
+  if (read.mergeable === "unknown") return null;
   const head = read.headSha;
   const base = { op: "merge_pr", number: read.number, headSha: head, method: MERGE_METHOD } as const;
   const approval = p.approvals.find((a) => a.headSha === head && !p.effects.has(mergeEffectId(p.job.id, head, { approval: a.requestId })));
