@@ -706,6 +706,13 @@ describe("merge effects", () => {
     expect(decideEffects(atPr({ intents: { stop }, effects: new Map([leased("other-run", after(0))]) }), read(green), now), "another run's expired lease").toMatchObject({ kind: "cancel_effect", attempt: 1 });
   });
 
+  test("an owner approval waits while GitHub computes mergeability, then merges", () => {
+    const p = atPr({ approvals: [approval("r1")] });
+    const unknown = { ...green, mergeable: "unknown" as const };
+    expect(opOf(decideEffects(p, read(unknown), now))).toBeNull();
+    expect(decideEffects(p, read(green), now)).toMatchObject({ kind: "perform_effect", effect: { id: ownerMerge("r1").id } });
+  });
+
   test("an effect over the run's read budget waits a minute, so a merged job still gets its comment", () => {
     const merged = atPr({ job: { stage: "merged", stageCause: "merged" }, merge: { via: "factory", sha: "b".repeat(40) } });
     expect(decideEffects(merged, read(green, { githubGets: GITHUB_READS.perRun }), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "effect" });
