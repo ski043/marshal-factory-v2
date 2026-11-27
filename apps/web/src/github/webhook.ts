@@ -1,4 +1,4 @@
-import { hintKick, type JobId, type TaskStarter } from "@factory/core";
+import { hintKick, type JobId, type TaskStarter, watchHintKick } from "@factory/core";
 import { type Db, kickJobs, recordDelivery } from "@factory/db";
 import { parseDelivery, WEBHOOK_MAX_BYTES } from "@factory/github";
 
@@ -50,13 +50,15 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
   }
   const recorded = await recordDelivery(deps.db, parsed.delivery, receivedAt, clock);
   say("delivery recorded", { delivery: parsed.delivery.id, event: parsed.delivery.name, duplicate: recorded.duplicate, jobs: recorded.jobs.length, ms: clock().getTime() - receivedAt.getTime() });
-  if (recorded.jobs.length > 0) deps.afterResponse(() => kick(deps, recorded.jobs, receivedAt));
+  if (recorded.jobs.length > 0) deps.afterResponse(() => kick(deps, recorded.jobs, recorded.watched, receivedAt));
   return new Response(null, { status: 202 });
 }
 
-async function kick(deps: WebhookDeps, jobs: JobId[], at: Date) {
+async function kick(deps: WebhookDeps, jobs: JobId[], watched: JobId[], at: Date) {
   try {
-    await kickJobs(await deps.tasks(), jobs, hintKick(at));
+    const tasks = await deps.tasks();
+    await kickJobs(tasks, jobs.filter((job) => !watched.includes(job)), hintKick(at));
+    if (watched.length > 0) await kickJobs(tasks, watched, watchHintKick(at));
   } catch (error) {
     (deps.log ?? log)("hint kicks did not start; the wake rows stay due", { jobs: jobs.length, error: String(error) });
   }

@@ -1,4 +1,4 @@
-import { GitHubError, GrantMissing, UnexpectedBody } from "@factory/github";
+import { GitHubError, GrantMissing, GraphQLRefused, UnexpectedBody } from "@factory/github";
 import { expect, test } from "bun:test";
 import { readFailureOf } from "./read-failure";
 
@@ -10,6 +10,8 @@ test.each([
   ["a suspended installation", new GitHubError(403, "POST", "/app/installations/1/access_tokens", "This installation has been suspended"), "refused"],
   ["a renamed repo", new GitHubError(422, "POST", "/app/installations/1/access_tokens", "Validation Failed"), "refused"],
   ["a PR gone from GitHub", new GitHubError(404, "GET", "/repos/a/b/pulls/1", "Not Found"), "refused"],
+  ["a GraphQL FORBIDDEN", new GraphQLRefused("RevertPull", [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }]), "refused"],
+  ["a GraphQL rate limit", new GraphQLRefused("RevertTarget", [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }]), "outage"],
   ["a 502", new GitHubError(502, "GET", "/repos/a/b/pulls/1", "Bad Gateway"), "outage"],
   ["a 429", new GitHubError(429, "GET", "/repos/a/b/pulls/1", ""), "outage"],
   ["a rate-limit 403", new GitHubError(403, "GET", "/repos/a/b/pulls/1", "API rate limit exceeded"), "outage"],

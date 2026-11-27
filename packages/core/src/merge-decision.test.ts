@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { MergeAssessment } from "./assessment";
-import { decideMerge, effectiveAutonomy, factBlockers, FOREIGN_HEAD, MERGE_AUTONOMY_CAP, mergeGate, type MergeInput, NO_CI, policyReasons } from "./merge-decision";
+import { decideMerge, factBlockers, factoryAutonomy, FOREIGN_HEAD, mergeGate, type MergeInput, NO_CI, policyReasons } from "./merge-decision";
 
 const HEAD = "a".repeat(40);
 const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
@@ -50,12 +50,11 @@ describe("the merge decision", () => {
     expect(factBlockers(input({}, { files: [{ path: ".factory/setup.json", additions: 1, deletions: 0 }] }))).toEqual(["The pull request edits what the checks trust: .factory/setup.json."]);
   });
 
-  test("autonomy is capped at trial: a confident green PR is would_merge, and only an effective auto merges", () => {
-    expect(MERGE_AUTONOMY_CAP).toBe("trial");
-    expect(effectiveAutonomy("auto")).toBe("trial");
-    expect(effectiveAutonomy("off")).toBe("off");
-    expect(decideMerge(input())).toEqual({ outcome: "would_merge", blockers: [], reasons: [], waitingOn: [] });
-    expect(mergeGate(input(), "auto")).toEqual(["The factory may not merge on its own while autonomy is trial."]);
+  test("a confident green PR merges at auto and is would_merge at trial, now that a revert is proven", () => {
+    expect(decideMerge(input({ autonomy: "auto" }))).toEqual({ outcome: "merge", blockers: [], reasons: [], waitingOn: [] });
+    expect(mergeGate(input({ autonomy: "auto" }), "auto")).toEqual([]);
+    expect(decideMerge(input({ autonomy: "trial" }))).toEqual({ outcome: "would_merge", blockers: [], reasons: [], waitingOn: [] });
+    expect(mergeGate(input({ autonomy: "trial" }), "auto")).toEqual(["The factory may not merge on its own while autonomy is trial."]);
     expect(decideMerge(input({ autonomy: "off" }))).toMatchObject({ outcome: "handover", reasons: ["Autonomy is off, so the factory does not merge on its own."] });
   });
 
@@ -63,5 +62,16 @@ describe("the merge decision", () => {
     const waiting = input({}, { mergeable: "unknown", checks: { kind: "read", value: { kind: "pending", names: [] } } });
     expect(decideMerge(waiting)).toMatchObject({ outcome: "pending", waitingOn: ["GitHub's mergeability check", "checks"] });
     expect(decideMerge({ ...waiting, waitedMs: 61 * 60_000 })).toMatchObject({ outcome: "handover", reasons: ["GitHub's mergeability check, checks didn't finish within 60 minutes."] });
+  });
+
+  test("FACTORY_AUTONOMY unset is auto, and a value that is not a level fails toward trial with a log line", () => {
+    const warned: string[] = [];
+    const warn = (msg: string) => void warned.push(msg);
+    expect(factoryAutonomy({}, warn)).toBe("auto");
+    expect(factoryAutonomy({ FACTORY_AUTONOMY: "off" }, warn)).toBe("off");
+    expect(factoryAutonomy({ FACTORY_AUTONOMY: "auto" }, warn)).toBe("auto");
+    expect(warned).toEqual([]);
+    for (const value of ["Trial", "trial ", "AUTO", "yes"]) expect(factoryAutonomy({ FACTORY_AUTONOMY: value }, warn), value).toBe("trial");
+    expect(warned).toHaveLength(4);
   });
 });

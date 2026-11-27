@@ -3,6 +3,7 @@ import type { DecisionOutcome } from "./merge-decision";
 import type { ChecksAtHead, Readable } from "./pr-view";
 import { type Stage, STAGES, type StoredCause } from "./stages";
 import { OUTCOMES, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
+import { type WatchEnd, watchUntil } from "./watch";
 
 /** One column per stage, in stage order. */
 export const BOARD_COLUMNS: readonly Stage[] = STAGES;
@@ -20,6 +21,16 @@ export interface DecisionRow {
   outcome: DecisionOutcome;
   blockers: string[];
   reasons: string[];
+}
+
+/** The factory's own merge and its watch, from the merges projection. `state` is null while watched. */
+export interface WatchRow {
+  at: Date;
+  /** "reverting" once a revert effect started, "retrying" once the owner pressed Retry revert, until the watch ends. */
+  state: WatchEnd | "reverting" | "retrying" | null;
+  detail: string | null;
+  revertNumber: number | null;
+  retried: boolean;
 }
 
 /** A job's row as `listBoard` reads it: the job, its cost over every turn, and the latest turn of its current attempt. */
@@ -41,6 +52,7 @@ export interface BoardRow {
   observed: { state: "open" | "closed" | "merged"; checks: Readable<ChecksAtHead>; headOwned: boolean; mergeable: "mergeable" | "conflicting" | "unknown" } | null;
   decision: DecisionRow | null;
   merging: string | null;
+  watch: WatchRow | null;
 }
 
 export type Attention =
@@ -53,11 +65,16 @@ export type Attention =
   | { kind: "closed" }
   | { kind: "merging" }
   | { kind: "would_merge" }
-  | { kind: "handover"; reason: string };
+  | { kind: "handover"; reason: string }
+  | { kind: "watching"; until: Date }
+  | { kind: "reverting" }
+  | { kind: "reverted"; number: number }
+  | { kind: "revert_failed"; reason: string }
+  | { kind: "red_preexisting" };
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "observed" | "stageCause" | "decision" | "merging"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "observed" | "stageCause" | "decision" | "merging" | "watch"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
@@ -84,14 +101,36 @@ export interface MergeOffer {
   prState: "open" | "closed" | "merged" | null;
   decision: Pick<DecisionRow, "headSha" | "blockers"> | null;
   merging: string | null;
+  watch: Pick<WatchRow, "state" | "retried"> | null;
 }
 
-export function jobActions(s: MergeOffer): { merge: { headSha: string } | null } {
+export function jobActions(s: MergeOffer): { merge: { headSha: string } | null; retryRevert: boolean } {
   const offered = s.stage === "pr" && !s.stopRequested && s.prState === "open" && s.decision !== null && s.decision.blockers.length === 0 && s.merging === null;
-  return { merge: offered && s.decision ? { headSha: s.decision.headSha } : null };
+  return { merge: offered && s.decision ? { headSha: s.decision.headSha } : null, retryRevert: s.stage === "merged" && s.watch?.state === "revert_failed" && !s.watch.retried };
 }
 
-export function attentionOf(row: BoardRow): Attention | null {
+function watchAttention(watch: WatchRow, now: Date): Attention | null {
+  switch (watch.state) {
+    case null: {
+      const until = watchUntil(watch);
+      return now < until ? { kind: "watching", until } : null;
+    }
+    case "reverting":
+    case "retrying":
+      return { kind: "reverting" };
+    case "reverted":
+      return watch.revertNumber ? { kind: "reverted", number: watch.revertNumber } : null;
+    case "revert_failed":
+      return { kind: "revert_failed", reason: watch.detail ?? "The revert failed." };
+    case "red_preexisting":
+      return { kind: "red_preexisting" };
+    case "green":
+    case "expired":
+      return null;
+  }
+}
+
+export function attentionOf(row: BoardRow, now: Date): Attention | null {
   const outcome = row.turn?.outcome;
   const terminal = row.stage === "failed" || row.stage === "merged";
   if (row.stopRequested && !terminal) return { kind: "stopping" };
@@ -101,6 +140,7 @@ export function attentionOf(row: BoardRow): Attention | null {
   if (row.stage === "waiting" && row.prFailure) return { kind: "pr_failed", reason: row.prFailure };
   if (row.stage === "queued" && !row.turn) return { kind: "slot" };
   if (outcome === "interrupted" && !terminal) return { kind: "interrupted" };
+  if (row.stage === "merged") return row.watch ? watchAttention(row.watch, now) : null;
   if (row.stage !== "pr" || row.observed?.state !== "open") return null;
   if (row.merging) return { kind: "merging" };
   const decision = row.decision;
@@ -109,8 +149,8 @@ export function attentionOf(row: BoardRow): Attention | null {
   return reason ? { kind: "handover", reason } : null;
 }
 
-export function boardCard(full: BoardRow): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, observed: _o, stageCause: _c, decision: _d, merging: _m, ...row } = full;
+export function boardCard(full: BoardRow, now: Date = new Date()): BoardCard {
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, observed: _o, stageCause: _c, decision: _d, merging: _m, watch: _w, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
-  return { ...row, live, attention: attentionOf(full), ci: ciOf(full) };
+  return { ...row, live, attention: attentionOf(full, now), ci: ciOf(full) };
 }

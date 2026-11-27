@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { BaseSnapshotBuildId, ChecksAtHead, DecisionRow, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState } from "@factory/core";
+import type { BaseSnapshotBuildId, ChecksAtHead, DecisionRow, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
 import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core";
@@ -69,6 +69,12 @@ export const merges = pgTable(
     headSha: text("head_sha"),
     method: text("method").$type<MergeMethod>(),
     trigger: text("trigger").$type<MergeTrigger>(),
+    mainBefore: text("main_before"),
+    watchState: text("watch_state").$type<WatchEnd | "reverting" | "retrying">(),
+    watchDetail: text("watch_detail"),
+    comparedSha: text("compared_sha"),
+    revertNumber: integer("revert_number"),
+    revertRetried: boolean("revert_retried").notNull().default(false),
   },
   (t) => [primaryKey({ columns: [t.job, t.attempt] })],
 );

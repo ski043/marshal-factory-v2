@@ -138,3 +138,23 @@ export async function approveMerge(_previous: MergeFormState, form: FormData): P
     return { kind: "error", message: "The merge could not reach the database. Try again in a minute." };
   }
 }
+
+export type RevertFormState = { kind: "idle" } | { kind: "recorded" } | { kind: "error"; message: string };
+
+const RevertForm = z.strictObject({ job: JobId, requestId: z.uuid() });
+
+export async function retryRevert(_previous: RevertFormState, form: FormData): Promise<RevertFormState> {
+  const owner = await requireOwner();
+  const input = RevertForm.safeParse({ job: form.get("job"), requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: "The retry request is incomplete." };
+  const { job, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, job, { kind: "retry_revert", by: owner.githubLogin, requestId });
+    if (result.ok) return { kind: "recorded" };
+    if (result.refusal === "not_allowed" && "revert" in result && result.revert === "already_retried") return { kind: "error", message: "The revert was already retried once." };
+    return { kind: "error", message: "Retry revert is offered only after a revert failed." };
+  } catch (error) {
+    log("retryRevert failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The retry could not reach the database. Try again in a minute." };
+  }
+}

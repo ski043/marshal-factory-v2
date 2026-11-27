@@ -1,4 +1,4 @@
-import { type BoardRow, causeOf, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
+import { type BoardRow, causeOf, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
 import { prDispatched, prFailed, prOpened, StoredPrFailure } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
@@ -30,6 +30,11 @@ interface Raw extends Record<string, unknown> {
   pr_mergeable: "mergeable" | "conflicting" | "unknown" | null;
   decision: DecisionRow | null;
   merging: string | null;
+  merged_at: Date | string | null;
+  watch_state: WatchRow["state"];
+  watch_detail: string | null;
+  revert_number: number | null;
+  revert_retried: boolean | null;
 }
 
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
@@ -37,8 +42,10 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
     select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging,
       cost.usd as cost_usd, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
-      j.question->>'text' as question, j.stop_requested_at is not null as stop_requested
+      j.question->>'text' as question, j.stop_requested_at is not null as stop_requested,
+      m.at as merged_at, m.watch_state, m.watch_detail, m.revert_number, m.revert_retried
     from jobs j
+    left join merges m on m.job = j.id and m.attempt = j.attempt and m.via = 'factory' 
     left join lateral (select id, kind, state, outcome, started_at, requested_at from turns where job = j.id and attempt = j.attempt order by n desc limit 1) t on true
     left join lateral (select sum(coalesce(cost_usd, session_cost_usd)) as usd from turns where job = j.id) cost on true
     left join lateral (
@@ -66,5 +73,6 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
     observed: r.pr_state && r.checks ? { state: r.pr_state, checks: r.checks, headOwned: r.pr_head_owned ?? true, mergeable: r.pr_mergeable ?? "unknown" } : null,
     decision: r.decision,
     merging: r.merging,
+    watch: r.merged_at === null ? null : { at: new Date(r.merged_at), state: r.watch_state, detail: r.watch_detail, revertNumber: r.revert_number, retried: r.revert_retried ?? false },
   }));
 }

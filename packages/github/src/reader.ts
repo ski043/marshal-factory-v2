@@ -2,8 +2,9 @@ import { type CheckRunFact, clipText, type ReviewComment, type CommitStatuses, t
 import { z } from "zod";
 import { type AppCredentials, type Grant, gitHubApp, GrantMissing } from "./app";
 import { upsertComment } from "./comments";
-import { type Fetch, GITHUB_API, GitHubError, gitHubCall, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
+import { type Fetch, GITHUB_API, GitHubError, gitHubCall, gitHubGraphQL, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
 import { type GrantCall, type MergeAnswer, type MergePin, mergePull } from "./merge";
+import { type FindRevert, findRevert, type GraphQLCall, type RevertPull, type RevertTarget, revertPullRequest, revertTarget } from "./revert";
 
 export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number | null; baseBranch: string; title: string };
 export type Review = PrSnapshot["reviews"][number];
@@ -24,7 +25,8 @@ export interface CheckRunDetail {
 
 export interface PrReader {
   pull(repo: RepoFullName, number: number): Promise<PullRead>;
-  checks(repo: RepoFullName, sha: string): Promise<Readable<{ runs: CheckRunFact[]; statuses: CommitStatuses }>>;
+  /** One page of each list; `runsTotal` and `statuses.totalCount` say whether there are more. */
+  checks(repo: RepoFullName, sha: string): Promise<Readable<{ runs: CheckRunFact[]; runsTotal: number; statuses: CommitStatuses }>>;
   requiredChecks(repo: RepoFullName, branch: string): Promise<string[]>;
   reviews(repo: RepoFullName, number: number): Promise<Review[]>;
   /** The first SNAPSHOT_LIMITS.files changed files; the pull's changedFiles says whether there are more. */
@@ -35,6 +37,13 @@ export interface PrReader {
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
   merge(repo: RepoFullName, number: number, pin: MergePin): Promise<MergeAnswer>;
   upsertComment(repo: RepoFullName, number: number, marker: string, body: string, botLogin: string): Promise<{ commentId: number; action: "created" | "edited" }>;
+  /** Changed files' paths, page after page up to `maxPages`; `complete` says whether that read them all. */
+  allFiles(repo: RepoFullName, number: number, maxPages?: number): Promise<{ paths: string[]; complete: boolean }>;
+  commit(repo: RepoFullName, sha: string): Promise<CommitRead>;
+  branchHead(repo: RepoFullName, branch: string): Promise<string>;
+  revertTarget(repo: RepoFullName, number: number): Promise<RevertTarget>;
+  revert(repo: RepoFullName, target: Pick<RevertTarget, "id">, text: { title: string; body: string }): Promise<RevertPull>;
+  findRevert(repo: RepoFullName, number: number, marker: string, options?: FindRevert): Promise<(RevertPull & { author: string | null }) | null>;
   reads(): { gets: number; posts: number; requests: number };
 }
 
@@ -70,6 +79,23 @@ const CheckRunDetails = z.object({
     }),
   ),
 });
+const Commit = z.object({
+  parents: z.array(z.object({ sha: z.string() })),
+  author: z.object({ name: z.string() }),
+  committer: z.object({ email: z.string() }),
+  verification: z.object({ verified: z.boolean() }).nullish(),
+});
+/** GitHub's own committer: a signature verifies against this address only when GitHub's key made it. */
+const GITHUB_COMMITTER = "noreply@github.com";
+export interface CommitRead {
+  parents: string[];
+  author: string;
+  /** Committed and signed by GitHub itself, as revertPullRequest's commit is; an author name alone is free text. */
+  byGitHub: boolean;
+}
+const Ref = z.object({ object: z.object({ sha: z.string() }) });
+/** GitHub lists at most 3,000 files of a PR. */
+const FILE_PAGES_MAX = 30;
 const ReviewComments = z.array(z.object({ path: z.string(), line: z.number().nullish(), original_line: z.number().nullish(), body: z.string() }));
 const Annotations = z.array(z.object({ path: z.string(), start_line: z.number(), annotation_level: z.string(), message: z.string() }));
 
@@ -124,6 +150,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     const authorization = `token ${await token(repo, grant)}`;
     return gitHubCall(counted, { ...request, path: `${repoPath(repo)}${request.path}`, authorization }, schema, retry);
   };
+  const graphql: GraphQLCall = async (repo, grant, request, data) => gitHubGraphQL(counted, `token ${await token(repo, grant)}`, request, data, retry);
   const get = <S extends z.ZodType>(repo: RepoFullName, grant: ReadGrant, path: string, schema: S) => call(repo, grant, { method: "GET", path }, schema);
   const readable = async <T>(read: () => Promise<T>): Promise<Readable<T>> => {
     try {
@@ -159,7 +186,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
           get(repo, "checksRead", `/commits/${sha}/status?per_page=${PAGE}`, Statuses),
         ]);
         const checkRuns = runs.check_runs.map((r) => ({ ...r, name: label(r.name) }));
-        return { runs: checkRuns, statuses: { totalCount: statuses.total_count, statuses: statuses.statuses.map((st) => ({ ...st, context: label(st.context) })) } };
+        return { runs: checkRuns, runsTotal: runs.total_count, statuses: { totalCount: statuses.total_count, statuses: statuses.statuses.map((st) => ({ ...st, context: label(st.context) })) } };
       }),
     async requiredChecks(repo, branch) {
       try {
@@ -222,6 +249,23 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
       }),
     merge: (repo, number, pin) => mergePull(call, repo, number, pin),
     upsertComment: (repo, number, marker, body, botLogin) => upsertComment(call, repo, number, marker, body, botLogin),
+    async allFiles(repo, number, maxPages = FILE_PAGES_MAX) {
+      const paths: string[] = [];
+      for (let page = 1; page <= Math.min(maxPages, FILE_PAGES_MAX); page++) {
+        const batch = await get(repo, "prRead", `/pulls/${number}/files?per_page=${PAGE}&page=${page}`, Files);
+        paths.push(...batch.map((f) => f.filename));
+        if (batch.length < PAGE) return { paths, complete: true };
+      }
+      return { paths, complete: false };
+    },
+    async commit(repo, sha) {
+      const commit = await get(repo, "prRead", `/git/commits/${sha}`, Commit);
+      return { parents: commit.parents.map((p) => p.sha), author: commit.author.name, byGitHub: commit.committer.email === GITHUB_COMMITTER && (commit.verification?.verified ?? false) };
+    },
+    branchHead: async (repo, branch) => (await get(repo, "prRead", `/git/ref/heads/${encodeURIComponent(branch)}`, Ref)).object.sha,
+    revertTarget: (repo, number) => revertTarget(graphql, repo, number),
+    revert: (repo, target, text) => revertPullRequest(graphql, repo, target, text),
+    findRevert: (repo, number, marker, options) => findRevert(call, repo, number, marker, options),
     reads: () => ({ ...counts }),
   };
 }

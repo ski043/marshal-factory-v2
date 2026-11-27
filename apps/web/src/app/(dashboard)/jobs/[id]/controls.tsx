@@ -1,8 +1,8 @@
 "use client";
 
-import { ANSWER_TEXT_MAX, answerText, MESSAGE_TEXT_MAX } from "@factory/core";
+import { ANSWER_TEXT_MAX, answerText, MESSAGE_TEXT_MAX, watchUntil } from "@factory/core";
 import { PR_FAILURE_HINTS } from "@factory/events";
-import { CircleDotIcon, GitMergeIcon, MessageCircleQuestionIcon, RotateCcwIcon, SendIcon, SquareIcon } from "lucide-react";
+import { CircleDotIcon, GitMergeIcon, MessageCircleQuestionIcon, RotateCcwIcon, SendIcon, SquareIcon, Undo2Icon } from "lucide-react";
 import { useActionState, useState } from "react";
 import {
   AlertDialog,
@@ -17,8 +17,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { type AnswerState, answerQuestion, approveMerge, type ControlFormState, controlJob, type MergeFormState, retryPr } from "../../../../jobs/actions";
-import { canInterrupt, type GivenAnswer, isStopping, type JobView, latestTurn, mergeOffer, type MessageRoute, messageRoute, type OpenQuestion, retriablePrTurn, stopOf } from "../../../../live/timeline";
+import { type AnswerState, answerQuestion, approveMerge, type ControlFormState, controlJob, type MergeFormState, type RevertFormState, retryPr, retryRevert } from "../../../../jobs/actions";
+import { canInterrupt, type GivenAnswer, isStopping, type JobView, latestTurn, mergeOffer, type MessageRoute, messageRoute, type OpenQuestion, retriablePrTurn, revertRetryOffered, stopOf } from "../../../../live/timeline";
 
 function RetryPr({ turn }: { turn: string }) {
   const [state, action, pending] = useActionState(retryPr, { error: null });
@@ -272,7 +272,64 @@ function MergeButton({ job, headSha }: { job: string; headSha: string }) {
 
 const OUTCOME_TITLE = { merge: "Merging", would_merge: "Would merge", pending: "Waiting", handover: "Handed over" } as const;
 
+function RetryRevertButton({ job }: { job: string }) {
+  const [requestId] = useState(() => crypto.randomUUID());
+  const [state, action, pending] = useActionState<RevertFormState, FormData>(retryRevert, { kind: "idle" });
+  return (
+    <form action={action} className="flex flex-col items-end gap-1">
+      <input type="hidden" name="job" value={job} />
+      <input type="hidden" name="requestId" value={requestId} />
+      <Button type="submit" size="sm" variant="destructive" disabled={pending || state.kind === "recorded"} className="press">
+        {pending || state.kind === "recorded" ? <Spinner data-icon="inline-start" /> : <Undo2Icon data-icon="inline-start" />}
+        Retry revert
+      </Button>
+      {state.kind === "error" ? (
+        <p className="text-xs text-destructive" aria-live="polite">
+          {state.message}
+        </p>
+      ) : null}
+    </form>
+  );
+}
+
+const WATCH_TITLE = {
+  watching: "Watching main",
+  window_passed: "The watch window ended",
+  reverting: "Reverting",
+  retrying: "Retrying the revert",
+  green: "Main stayed green",
+  expired: "The watch ended",
+  red_preexisting: "Main was already red",
+  reverted: "Reverted",
+  revert_failed: "Main is red; the revert failed",
+} as const;
+
+function WatchPanel({ job, view }: { job: string; view: JobView }) {
+  const watch = view.merge.watch;
+  if (view.stage !== "merged" || !watch) return null;
+  const failed = watch.state === "revert_failed";
+  const passed = watch.state === null && Date.now() >= watchUntil(watch).getTime();
+  const title = passed ? "window_passed" : (watch.state ?? "watching");
+  const detail = watch.state === null ? (passed ? null : "The factory reads main's checks at the merge for 60 minutes, and reverts the merge if it turned main red.") : watch.detail;
+  const busy = (watch.state === null && !passed) || watch.state === "reverting" || watch.state === "retrying";
+  return (
+    <section aria-label="Watch" className={`flex flex-col gap-1 rounded-lg border px-3 py-2.5 text-sm ${failed ? "border-destructive/40 bg-destructive/5" : ""}`}>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <p className={`flex items-center gap-1.5 font-medium ${failed ? "text-destructive" : ""}`}>
+          {busy ? <Spinner className="size-3.5" /> : null}
+          {WATCH_TITLE[title]}
+          {watch.state === "reverted" && watch.revertNumber ? <span className="font-normal text-muted-foreground">#{watch.revertNumber}</span> : null}
+        </p>
+        {revertRetryOffered(view) ? <RetryRevertButton job={job} /> : null}
+      </div>
+      {detail ? <p className="break-words text-pretty text-muted-foreground">{detail}</p> : null}
+      {failed && watch.retried ? <p className="text-pretty text-xs text-destructive">The retry failed too. Restore main by hand.</p> : null}
+    </section>
+  );
+}
+
 export function MergePanel({ job, view }: { job: string; view: JobView }) {
+  if (view.stage === "merged") return <WatchPanel job={job} view={view} />;
   const { decision, merging, prState } = view.merge;
   if (view.stage !== "pr" || prState !== "open" || !decision) return null;
   const offer = mergeOffer(view);

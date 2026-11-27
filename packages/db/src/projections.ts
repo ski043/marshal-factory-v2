@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { agentQuestionId, canTurnTransition, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, attemptOfMergeId, canTurnTransition, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
   attemptStarted,
@@ -16,6 +16,8 @@ import {
   prFailureQuestion,
   prObserved,
   prOpened,
+  revertRetryRequested,
+  watchEnded,
   sandboxAttached,
   sandboxReserved,
   sessionReady,
@@ -122,6 +124,9 @@ const jobsProjection: Projection = {
       case effectStarted.type: {
         const { effect_id, args } = effectStarted.payload.parse(event.payload);
         if (args.op === "merge_pr") await tx.update(jobs).set({ merging: effect_id }).where(eq(jobs.id, JobId.parse(event.job)));
+        if (args.op === "revert_pr" && !args.retry) {
+          await tx.update(merges).set({ watchState: "reverting" }).where(and(eq(merges.job, JobId.parse(event.job)), eq(merges.attempt, attemptOfMergeId(args.mergeId)), sql`${merges.watchState} is null`));
+        }
         return;
       }
       case effectFinished.type:
@@ -245,9 +250,22 @@ const turnsProjection: Projection = {
 const mergesProjection: Projection = {
   table: "merges",
   async apply(tx, event) {
-    if (event.type !== mergeRecorded.type) return;
-    const { attempt, number, sha, via, by, head_sha, method, trigger } = mergeRecorded.payload.parse(event.payload);
-    await tx.insert(merges).values({ job: JobId.parse(event.job), attempt, number, sha, via, by, at: event.createdAt, headSha: head_sha ?? null, method: method ?? null, trigger: trigger ?? null });
+    const ofMerge = (mergeId: string) => and(eq(merges.job, JobId.parse(event.job)), eq(merges.attempt, attemptOfMergeId(mergeId)));
+    switch (event.type) {
+      case mergeRecorded.type: {
+        const { attempt, number, sha, via, by, head_sha, method, trigger, main_before } = mergeRecorded.payload.parse(event.payload);
+        await tx.insert(merges).values({ job: JobId.parse(event.job), attempt, number, sha, via, by, at: event.createdAt, headSha: head_sha ?? null, method: method ?? null, trigger: trigger ?? null, mainBefore: main_before ?? null });
+        return;
+      }
+      case watchEnded.type: {
+        const { merge_id, state, detail, compared_sha, revert_number } = watchEnded.payload.parse(event.payload);
+        await tx.update(merges).set({ watchState: state, watchDetail: detail, comparedSha: compared_sha, revertNumber: revert_number }).where(ofMerge(merge_id));
+        return;
+      }
+      case revertRetryRequested.type:
+        await tx.update(merges).set({ watchState: "retrying", revertRetried: true }).where(ofMerge(revertRetryRequested.payload.parse(event.payload).merge_id));
+        return;
+    }
   },
 };
 

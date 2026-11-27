@@ -8,11 +8,14 @@ export const AUTONOMY_LEVELS = ["off", "trial", "auto"] as const;
 export const autonomySchema = z.enum(AUTONOMY_LEVELS);
 export type Autonomy = z.infer<typeof autonomySchema>;
 
-export const factoryAutonomy = (env: Record<string, string | undefined>): Autonomy => autonomySchema.catch("auto").parse(env.FACTORY_AUTONOMY);
-
-export const MERGE_AUTONOMY_CAP: Autonomy = "trial";
-
-export const effectiveAutonomy = (configured: Autonomy): Autonomy => (AUTONOMY_LEVELS.indexOf(configured) <= AUTONOMY_LEVELS.indexOf(MERGE_AUTONOMY_CAP) ? configured : MERGE_AUTONOMY_CAP);
+export function factoryAutonomy(env: Record<string, string | undefined>, warn: (msg: string, fields: Record<string, unknown>) => void = () => {}): Autonomy {
+  const set = env.FACTORY_AUTONOMY;
+  if (set === undefined || set === "") return "auto";
+  const parsed = autonomySchema.safeParse(set);
+  if (parsed.success) return parsed.data;
+  warn("FACTORY_AUTONOMY is not off, trial or auto, so the factory runs at trial", { length: set.length });
+  return "trial";
+}
 
 export const CHECKS_TIMEOUT_MS = 60 * 60_000;
 /** How long a head with no check run and no status may wait for CI to start before it counts as having none. */
@@ -98,7 +101,7 @@ export function policyReasons(input: MergeInput): string[] {
   if (input.pr.filesTruncated) reasons.push("The PR changes more files than the factory read, so it could not check them all.");
   reasons.push(...input.limits);
   if (input.refused) reasons.push(input.refused);
-  if (effectiveAutonomy(input.autonomy) === "off") reasons.push("Autonomy is off, so the factory does not merge on its own.");
+  if (input.autonomy === "off") reasons.push("Autonomy is off, so the factory does not merge on its own.");
   return [...new Set(reasons)];
 }
 
@@ -112,12 +115,12 @@ export function decideMerge(input: MergeInput): MergeVerdict {
     const late = `${waitingOn.join(", ")} didn't finish within ${CHECKS_TIMEOUT_MS / 60_000} minutes.`;
     return { outcome: "handover", blockers, reasons: [late.charAt(0).toUpperCase() + late.slice(1)], waitingOn };
   }
-  return { outcome: effectiveAutonomy(input.autonomy) === "auto" ? "merge" : "would_merge", blockers, reasons, waitingOn };
+  return { outcome: input.autonomy === "auto" ? "merge" : "would_merge", blockers, reasons, waitingOn };
 }
 
 export function mergeGate(input: MergeInput, via: "auto" | "owner"): string[] {
   const blockers = factBlockers(input);
   if (via === "owner") return blockers;
-  const capped = effectiveAutonomy(input.autonomy) === "auto" ? [] : [`The factory may not merge on its own while autonomy is ${effectiveAutonomy(input.autonomy)}.`];
+  const capped = input.autonomy === "auto" ? [] : [`The factory may not merge on its own while autonomy is ${input.autonomy}.`];
   return [...blockers, ...policyReasons(input), ...capped];
 }

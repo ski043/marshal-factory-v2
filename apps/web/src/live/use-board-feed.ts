@@ -12,7 +12,12 @@ export interface BoardState {
 }
 
 /** JSON carries dates as strings; `new Date` takes either. */
-const revive = (card: BoardCard): BoardCard => ({ ...card, stageAt: new Date(card.stageAt), live: card.live && { ...card.live, since: new Date(card.live.since) } });
+const revive = (card: BoardCard): BoardCard => ({
+  ...card,
+  stageAt: new Date(card.stageAt),
+  live: card.live && { ...card.live, since: new Date(card.live.since) },
+  attention: card.attention?.kind === "watching" ? { ...card.attention, until: new Date(card.attention.until) } : card.attention,
+});
 
 const byStageAt = (a: BoardCard, b: BoardCard) => b.stageAt.getTime() - a.stageAt.getTime() || a.id.localeCompare(b.id);
 

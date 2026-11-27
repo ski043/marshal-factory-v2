@@ -4,6 +4,7 @@ import {
   type Autonomy,
   type EffectId,
   type EffectView,
+  mergeIdOf,
   type MergeApproval,
   type MergeAssessment,
   type RecordedDecision,
@@ -49,6 +50,8 @@ import {
   prPushing,
   prRequested,
   prRetryRequested,
+  revertRetryRequested,
+  watchEnded,
   sandboxAttached,
   sandboxReleased,
   sandboxReserved,
@@ -131,8 +134,16 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
           observed = { fingerprint, state: observation.state, author: observation.author };
           observedHeads.push({ sha: observation.headSha, at: fact.createdAt });
         } else if (fact.type === mergeRecorded.type) {
-          const { attempt: of, via, sha } = mergeRecorded.payload.parse(fact.payload);
-          if (of === attempt) merge = { via, sha };
+          const { attempt: of, via, sha, number, method, main_before } = mergeRecorded.payload.parse(fact.payload);
+          if (of === attempt) merge = { id: mergeIdOf(job, attempt), via, sha, number, method: method ?? null, mainBefore: main_before ?? null, at: fact.createdAt, ended: [], retry: null };
+        } else if (fact.type === watchEnded.type) {
+          const { merge_id, state, retry, compared_sha, detail, revert_number } = watchEnded.payload.parse(fact.payload);
+          const watched = merge as JobProgress["merge"];
+          if (watched?.id === merge_id) merge = { ...watched, ended: [...watched.ended, { state, retry, compared: compared_sha, detail, revertNumber: revert_number }] };
+        } else if (fact.type === revertRetryRequested.type) {
+          const { merge_id, by, request_id } = revertRetryRequested.payload.parse(fact.payload);
+          const watched = merge as JobProgress["merge"];
+          if (watched?.id === merge_id) merge = { ...watched, retry: { requestId: request_id, by } };
         } else if (fact.type === mergeDecided.type) {
           const { attempt: of, head_sha, outcome, blockers, reasons, waiting_on, fingerprint } = mergeDecided.payload.parse(fact.payload);
           if (of === attempt) decision = { headSha: head_sha, outcome, blockers, reasons, waitingOn: waiting_on, fingerprint, seq: fact.streamVersion };
@@ -326,6 +337,13 @@ function jobFact(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" | 
         idempotencyKey: `merge-decided:${job}#${p.attempt.n}:${p.job.version}:${fact.fingerprint}`,
       };
     }
+    case "watch_ended":
+      return {
+        type: watchEnded,
+        source: "workflows",
+        payload: { merge_id: fact.mergeId, state: fact.state, retry: fact.retry, compared_sha: fact.compared, detail: clip(fact.detail, TITLE_MAX), revert_number: fact.revertNumber },
+        idempotencyKey: `watch-ended:${fact.mergeId}${fact.retry ? ":retry" : ""}`,
+      };
     case "pr_observed": {
       const { at: _, ...observation } = fact.observation;
       return {

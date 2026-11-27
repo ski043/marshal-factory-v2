@@ -72,6 +72,10 @@ export const HINT_BUCKET_MS = 5_000;
 
 export const hintKick = (now: Date): KickReason => ({ cause: "hint", id: String(Math.floor(now.getTime() / HINT_BUCKET_MS)) });
 
+export const WATCH_HINT_BUCKET_MS = 30_000;
+
+export const watchHintKick = (now: Date): KickReason => ({ cause: "hint", id: `watch:${Math.floor(now.getTime() / WATCH_HINT_BUCKET_MS)}` });
+
 export const WAKE_REKICK_MS = 15 * 60_000;
 
 export function wakeKick(wakeAt: Date, now: Date): KickReason {

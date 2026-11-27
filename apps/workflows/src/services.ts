@@ -153,7 +153,7 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
     return await run({
       db: database.db,
       runId,
-      autonomy: factoryAutonomy(env),
+      autonomy: factoryAutonomy(env, (msg, fields) => console.error(JSON.stringify({ level: "warn", component: "workflows", msg, ...fields }))),
       tasks,
       maxRunning: maxRunningJobs(env),
       spendCapUsd: jobSpendCapUsd(env, JOB_LIMITS.jobSpendUsd),

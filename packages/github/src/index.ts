@@ -1,12 +1,13 @@
 export * from "./app";
 export * from "./changes";
-export { jobCommentMarker } from "./comments";
+export { jobCommentMarker, revertMarker } from "./comments";
 export * from "./config";
-export { type Fetch, GitHubError, GitSha, RATE_LIMIT_RETRY, type RetryPolicy, UnexpectedBody } from "./http";
+export { type Fetch, GitHubError, GitSha, GraphQLRefused, RATE_LIMIT_RETRY, type RetryPolicy, UnexpectedBody } from "./http";
 export * from "./manifest";
 export type { MergeAnswer, MergePin } from "./merge";
 export { type BranchHeads, DIGEST_TRAILER, FactoryBranch, type PushRefusal, type Secret } from "./push";
 export * from "./pulls";
+export type { RevertPull, RevertTarget } from "./revert";
 export { prBody, prTitle } from "./text";
 export * from "./reader";
 export * from "./webhook";

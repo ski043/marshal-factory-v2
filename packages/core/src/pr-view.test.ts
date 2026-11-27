@@ -37,6 +37,15 @@ describe("classifyChecks", () => {
     expect(classifyChecks(report, seen, at(0))).toEqual({ kind: "failure", failed: [{ name: "test", runId: 3 }, { name: "deploy", runId: null }] });
   });
 
+  test("a failed name listed twice is one entry, so the cap of 50 counts names, not runs", () => {
+    const twice = Array.from({ length: 60 }, (_, i) => run(`t${i % 30}`, "completed", "failure", i + 1));
+    const later = Array.from({ length: 30 }, (_, i) => run(`u${i}`, "completed", "failure", 100 + i));
+    const checks = classifyChecks({ runs: [...twice, ...later], statuses: noStatuses, required: null }, seen, at(0));
+    const names = checks.kind === "failure" ? checks.failed.map((f) => f.name) : [];
+    expect(names).toEqual([...Array.from({ length: 30 }, (_, i) => `t${i}`), ...Array.from({ length: 20 }, (_, i) => `u${i}`)]);
+    expect(checks.kind === "failure" && checks.failed[0], "the first run of a name is the one kept").toEqual({ name: "t0", runId: 1 });
+  });
+
   test("Bugbot alone is nothing reported", () => {
     expect(classifyChecks({ runs: [run("Cursor Bugbot", "completed", "success")], statuses: noStatuses, required: [] }, seen, at(DEFAULT_NO_CI_GRACE_MS))).toEqual({ kind: "none" });
   });

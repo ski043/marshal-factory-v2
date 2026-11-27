@@ -21,6 +21,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   observed: null,
   decision: null,
   merging: null,
+  watch: null,
   ...over,
 });
 
@@ -95,7 +96,7 @@ describe("the board", () => {
   test("jobActions offers Merge only when the decision has no fact blockers and no approval or merge effect for the head is open", () => {
     const head = "a".repeat(40);
     const offer = (over: Partial<MergeOffer> = {}) =>
-      jobActions({ stage: "pr", stopRequested: false, prState: "open", decision: { headSha: head, blockers: [] }, merging: null, ...over }).merge;
+      jobActions({ stage: "pr", stopRequested: false, prState: "open", decision: { headSha: head, blockers: [] }, merging: null, watch: null, ...over }).merge;
     expect(offer()).toEqual({ headSha: head });
     expect(offer({ decision: { headSha: head, blockers: ["Checks are still running on the latest commit."] } })).toBeNull();
     expect(offer({ merging: `merge:dashboard:j1:${head}:r1` }), "an open approval or merge effect").toBeNull();
@@ -109,5 +110,26 @@ describe("the board", () => {
     const closed = boardCard(row({ stage: "failed", stageCause: "closed", turn: { kind: "start", state: "done", outcome: "interrupted", since } }));
     expect(closed.attention).toEqual({ kind: "closed" });
     expect(boardCard(row({ stage: "merged", observed: { state: "merged", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true, mergeable: "unknown" } })).ci).toBeNull();
+  });
+
+  test("a factory merge shows its watch on the card: Watching until the window ends, Reverted #n, or the failed revert, and Retry revert is offered once", () => {
+    const at = new Date("2026-11-27T10:00:00Z");
+    const merged = (watch: BoardRow["watch"], now = new Date("2026-11-27T10:05:00Z")) => boardCard(row({ stage: "merged", watch }), now).attention;
+    const watch = { at, state: null, detail: null, revertNumber: null, retried: false };
+    expect(merged(watch)).toEqual({ kind: "watching", until: new Date("2026-11-27T11:00:00Z") });
+    expect(merged(watch, new Date("2026-11-27T11:00:00Z")), "a watch that never ended shows nothing past its window").toBeNull();
+    expect(merged({ ...watch, state: "reverting" })).toEqual({ kind: "reverting" });
+    expect(merged({ ...watch, state: "reverted", revertNumber: 14 })).toEqual({ kind: "reverted", number: 14 });
+    expect(merged({ ...watch, state: "revert_failed", detail: "FORBIDDEN" })).toEqual({ kind: "revert_failed", reason: "FORBIDDEN" });
+    expect(merged({ ...watch, state: "retrying", retried: true })).toEqual({ kind: "reverting" });
+    expect(merged({ ...watch, state: "red_preexisting" })).toEqual({ kind: "red_preexisting" });
+    expect(merged({ ...watch, state: "green" })).toBeNull();
+    expect(merged(null), "a human merge has no watch").toBeNull();
+
+    const retry = (over: Partial<MergeOffer>) => jobActions({ stage: "merged", stopRequested: false, prState: "merged", decision: null, merging: null, watch: { state: "revert_failed", retried: false }, ...over }).retryRevert;
+    expect(retry({})).toBe(true);
+    expect(retry({ watch: { state: "revert_failed", retried: true } })).toBe(false);
+    expect(retry({ watch: { state: "reverted", retried: false } })).toBe(false);
+    expect(retry({ watch: null })).toBe(false);
   });
 });

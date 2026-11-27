@@ -1,7 +1,7 @@
 "use client";
 
 import type { BoardCard as Card } from "@factory/core";
-import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestIcon, MessageCircleQuestionIcon } from "lucide-react";
+import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, EyeIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestIcon, MessageCircleQuestionIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { Spinner } from "@/components/ui/spinner";
@@ -54,6 +54,39 @@ function Attention({ card }: { card: Card }) {
       </p>
     );
   }
+  if (attention.kind === "watching") {
+    return (
+      <p className="flex items-center gap-1 text-xs text-muted-foreground">
+        <EyeIcon aria-hidden className="size-3 shrink-0" />
+        Watching main until {attention.until.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+      </p>
+    );
+  }
+  if (attention.kind === "reverting") {
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
+        <Spinner className="size-3" />
+        Reverting
+      </p>
+    );
+  }
+  if (attention.kind === "reverted") {
+    return (
+      <p className="flex items-center gap-1 text-xs text-warning">
+        <Undo2Icon aria-hidden className="size-3 shrink-0" />
+        Reverted #{attention.number}
+      </p>
+    );
+  }
+  if (attention.kind === "revert_failed") {
+    return (
+      <p className="flex gap-1 text-xs text-destructive">
+        <TriangleAlertIcon aria-hidden className="mt-px size-3 shrink-0" />
+        <span className="line-clamp-2">Main is red; the revert failed</span>
+      </p>
+    );
+  }
+  if (attention.kind === "red_preexisting") return <p className="text-xs text-muted-foreground">Main was already red before this merge</p>;
   if (attention.kind === "question") {
     return (
       <p className="flex gap-1 text-xs text-warning">

@@ -1,7 +1,7 @@
 import { commentEffectId, type Effect, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
 import { type Claimed, claimJob, createDatabase, type Database, loadJobProgress, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { jobCommentMarker, prReader } from "@factory/github";
+import { jobCommentMarker, prReader, revertMarker } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -18,7 +18,7 @@ const repo = RepoFullName.parse("acme/web");
 
 class Crashed extends Error {}
 
-describeDb("the merge and comment effects", () => {
+describeDb("the merge, revert and comment effects", () => {
   let database: TestDatabase;
   let pg: Database;
   beforeAll(async () => {
@@ -88,7 +88,7 @@ describeDb("the merge and comment effects", () => {
 
     const gets: number[] = [];
     const counted = { ...deps, log: (msg: string, fields?: Record<string, unknown>) => void (msg === "github.reads" && gets.push(fields?.gets as number)) };
-    expect(await advanceJob(counted, { job: c.job }), "Render's retry of the same run performs the same attempt again").toMatchObject({ waiting: "settled" });
+    expect(await advanceJob(counted, { job: c.job }), "Render's retry of the same run performs the same attempt again, then watches main").toMatchObject({ waiting: "watch" });
     expect(Math.max(...gets), "the replay run stays within 8 GETs").toBeLessThanOrEqual(8);
     expect(puts(github), "the replay finds our merge and sends no second PUT").toHaveLength(1);
     expect((await jobFacts(c, "merge.recorded")).map((e) => e.payload)).toEqual([
@@ -113,7 +113,7 @@ describeDb("the merge and comment effects", () => {
     expect((await jobFacts(c, "merge.decided")).map((e) => e.payload)).toMatchObject([{ outcome: "handover", blockers: [], reasons: [NO_CI, "The agent didn't report an assessment."] }]);
     expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
     gets.length = 0;
-    expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "watch" });
     expect(github.merges, "the full read with the rules leaves room for the merge").toHaveLength(1);
     expect(Math.max(...gets)).toBeLessThanOrEqual(8);
   });
@@ -244,5 +244,154 @@ describeDb("the merge and comment effects", () => {
       [2, false],
     ]);
     expect(github.comments).toHaveLength(2);
+  });
+
+  async function mergedByOwner() {
+    const setup = await withGreenPr();
+    const { c, github, deps } = setup;
+    github.files.set(1, [{ filename: "hello.txt", additions: 1, deletions: 0 }]);
+    const mainBefore = github.refs.get(`${repo}#main`) ?? "";
+    await advanceJob(deps, { job: c.job });
+    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await advanceJob(deps, { job: c.job }), "the merge run cannot afford main's read too, so it waits for the next").toMatchObject({ waiting: "watch" });
+    const mergeSha = github.merges[0]?.sha ?? "";
+    expect(github.commits.get(mergeSha)?.parents[0], "the fake lands the squash on main").toBe(mainBefore);
+    return { ...setup, mergeSha, mainBefore, mergeId: `${c.job}#1` };
+  }
+
+  const redMain = (github: FakeGitHub, mergeSha: string) => {
+    github.checkRuns.set(mergeSha, [{ id: 40, name: "main-only", status: "completed", conclusion: "failure", app: "github-actions" }]);
+    const before = github.commits.get(mergeSha)?.parents[0];
+    if (before && !github.checkRuns.has(before)) github.checkRuns.set(before, [{ id: 39, name: "main-only", status: "completed", conclusion: "success", app: "github-actions" }]);
+  };
+  const reverts = (github: FakeGitHub, mergeId: string, retry = false) => github.pulls.filter((pr) => pr.body.includes(revertMarker(mergeId, retry)));
+  const watchEnds = async (c: Started<Claimed>) => (await jobFacts(c, "watch.ended")).map((e) => e.payload);
+  const gotGets = (deps: JobDeps, gets: number[]): JobDeps => ({ ...deps, log: (msg, fields) => void (msg === "github.reads" && gets.push(fields?.gets as number)) });
+
+  test("a crash after the revert PR is created finds it by marker and opens no second one", async () => {
+    const { c, github, deps, mergeSha, mergeId, mainBefore } = await mergedByOwner();
+    redMain(github, mergeSha);
+    const crashing = { ...deps, crash: (point: string) => (point === "after-revert-created" ? Promise.reject(new Crashed(point)) : undefined) };
+    await expect(advanceJob(crashing, { job: c.job })).rejects.toBeInstanceOf(Crashed);
+    expect(reverts(github, mergeId)).toHaveLength(1);
+    expect(await jobFacts(c, "effect.finished").then((f) => f.filter((e) => (e.payload as { effect_id: string }).effect_id === `revert:${mergeId}`)), "the crash came before the finish").toHaveLength(0);
+    expect(await pg.db.select({ state: schema.merges.watchState }).from(schema.merges).where(eq(schema.merges.job, c.job)), "the card shows Reverting while the revert runs").toEqual([{ state: "reverting" }]);
+
+    const gets: number[] = [];
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(gotGets(deps, gets), { job: c.job });
+    expect(github.graphqlOps.filter((op) => op === "RevertPull"), "the replay found the marked PR instead of asking GitHub again").toHaveLength(1);
+    expect(reverts(github, mergeId)).toHaveLength(1);
+    expect(github.merges.map((m) => m.number), "the revert merged without waiting for its CI").toEqual([1, 2]);
+    expect(github.merges[1]?.message).toBe(`Reverted by Marshal Factory: main went red at ${mergeSha.slice(0, 7)} (main-only).`);
+    expect(await watchEnds(c)).toEqual([{ merge_id: mergeId, state: "reverted", retry: false, compared_sha: mainBefore, detail: `Reverted in #2: main went red at ${mergeSha.slice(0, 7)} (main-only).`, revert_number: 2 }]);
+    expect(Math.max(...gets), "each watch run stays within 8 GETs").toBeLessThanOrEqual(8);
+    const [row] = await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
+    expect(row?.stage, "the job stays merged").toBe("merged");
+    expect(await pg.db.select({ state: schema.merges.watchState, revert: schema.merges.revertNumber }).from(schema.merges).where(eq(schema.merges.job, c.job))).toEqual([{ state: "reverted", revert: 2 }]);
+    expect(github.comments.filter((cm) => cm.body.includes(jobCommentMarker(c.job))), "the status comment names the revert").toMatchObject([{ body: expect.stringContaining("Reverted in #2") }]);
+  });
+
+  test("a revert PR whose files are not a subset is refused, and the owner's one Retry revert runs again", async () => {
+    const { c, github, deps, mergeSha, mergeId } = await mergedByOwner();
+    redMain(github, mergeSha);
+    const crashing = { ...deps, crash: (point: string) => (point === "after-revert-created" ? Promise.reject(new Crashed(point)) : undefined) };
+    await expect(advanceJob(crashing, { job: c.job })).rejects.toBeInstanceOf(Crashed);
+    const [revert] = reverts(github, mergeId);
+    github.files.set(revert?.number ?? 0, [{ filename: "hello.txt", additions: 0, deletions: 1 }, { filename: ".github/workflows/ci.yml", additions: 1, deletions: 0 }]);
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(deps, { job: c.job });
+    expect(github.merges.map((m) => m.number), "nothing but the original merged").toEqual([1]);
+    expect(await watchEnds(c)).toMatchObject([{ state: "revert_failed", retry: false, revert_number: 2, detail: "The revert PR #2 touches files #1 did not: .github/workflows/ci.yml." }]);
+    expect(await advanceJob(deps, { job: c.job }), "no automatic retry").toMatchObject({ waiting: "settled" });
+
+    const requestId = randomUUID();
+    expect(await recordIntent(pg.db, c.job, { kind: "retry_revert", by: "jan", requestId })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, c.job, { kind: "retry_revert", by: "jan", requestId: randomUUID() }), "one retry per merge").toMatchObject({ ok: false, refusal: "not_allowed", revert: "already_retried" });
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 1; run++) await advanceJob(deps, { job: c.job });
+    expect((await watchEnds(c)).at(-1)).toMatchObject({ state: "reverted", retry: true, revert_number: 3 });
+    expect([reverts(github, mergeId).map((pr) => pr.number), reverts(github, mergeId, true).map((pr) => pr.number)], "the retry opens a fresh revert PR").toEqual([[2], [3]]);
+    expect(github.merges.map((m) => m.number)).toEqual([1, 3]);
+  });
+
+  test("a revert's merge is never watched", async () => {
+    const { c, github, deps, mergeSha, mergeId } = await mergedByOwner();
+    redMain(github, mergeSha);
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(deps, { job: c.job });
+    expect(github.merges).toHaveLength(2);
+    redMain(github, github.merges[1]?.sha ?? "");
+    const before = github.calls.length;
+    expect(await advanceJob(deps, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect(github.calls.slice(before).filter((call) => call.path.includes("/check-runs")), "nothing reads main at the revert's merge").toEqual([]);
+    expect((await jobFacts(c, "merge.recorded")).map((e) => (e.payload as { number: number }).number), "a revert's merge writes no merge.recorded").toEqual([1]);
+    expect(await watchEnds(c)).toHaveLength(1);
+    expect(reverts(github, mergeId)).toHaveLength(1);
+  });
+
+  test("a main already red at parents[0] ends red_preexisting and opens no revert", async () => {
+    const { c, github, deps, mergeSha, mainBefore } = await mergedByOwner();
+    redMain(github, mergeSha);
+    github.checkRuns.set(mainBefore, [{ id: 41, name: "main-only", status: "completed", conclusion: "failure", app: "github-actions" }]);
+    await advanceJob(deps, { job: c.job });
+    expect(await watchEnds(c)).toMatchObject([{ state: "red_preexisting", compared_sha: mainBefore, revert_number: null }]);
+    expect(github.graphqlOps).not.toContain("RevertPull");
+    expect(github.merges).toHaveLength(1);
+  });
+
+  test("a green main ends the watch green", async () => {
+    const { c, github, deps, mergeSha } = await mergedByOwner();
+    github.checkRuns.set(mergeSha, [{ id: 42, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
+    expect(await advanceJob(deps, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect(await watchEnds(c)).toMatchObject([{ state: "green", compared_sha: null }]);
+  });
+
+  test("a PR someone else opened with the revert marker is never adopted as the revert", async () => {
+    const { c, github, deps, mergeSha, mergeId } = await mergedByOwner();
+    redMain(github, mergeSha);
+    github.refs.set(`${repo}#someone/fake-revert`, "e".repeat(40));
+    github.pulls.push({ repo, number: 2, head: "someone/fake-revert", base: "main", title: "Revert", body: revertMarker(mergeId, false), state: "open", merged: null, draft: false, mergeable: true, author: "mallory" });
+    github.files.set(2, [{ filename: "hello.txt", additions: 5, deletions: 0 }]);
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(deps, { job: c.job });
+    expect(github.graphqlOps.filter((op) => op === "RevertPull"), "the factory opened its own revert").toHaveLength(1);
+    expect(github.merges.map((m) => m.number), "the foreign PR never merged").toEqual([1, 3]);
+    expect(await watchEnds(c)).toMatchObject([{ state: "reverted", revert_number: 3 }]);
+  });
+
+  test("a revert past one page of files is refused, never assumed a subset, so every merge_revert run stays within 8 GETs", async () => {
+    const { c, github, deps, mergeSha } = await mergedByOwner();
+    github.files.set(1, Array.from({ length: 100 }, (_, i) => ({ filename: `f${i}.txt`, additions: 1, deletions: 0 })));
+    redMain(github, mergeSha);
+    const gets: number[] = [];
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(gotGets(deps, gets), { job: c.job });
+    expect(await watchEnds(c)).toMatchObject([{ state: "revert_failed", detail: "#1 or its revert #2 changes more files than the factory can check in one run, so a human merges the revert." }]);
+    expect(github.merges).toHaveLength(1);
+    expect(Math.max(...gets)).toBeLessThanOrEqual(8);
+  });
+
+  test("merge_revert pins its PUT to the head revert_pr returned, and a revert PR someone pushed to is refused", async () => {
+    const { c, github, deps, mergeSha, mergeId } = await mergedByOwner();
+    redMain(github, mergeSha);
+    const crashing = { ...deps, crash: (point: string) => (point === "after-revert-created" ? Promise.reject(new Crashed(point)) : undefined) };
+    await expect(advanceJob(crashing, { job: c.job })).rejects.toBeInstanceOf(Crashed);
+    const [revert] = reverts(github, mergeId);
+    await advanceJob(deps, { job: c.job });
+    const opened = (await jobFacts(c, "effect.finished")).map((e) => e.payload as { effect_id: string; result: { headSha?: string } }).find((e) => e.effect_id === `revert:${mergeId}`);
+    expect(opened?.result.headSha).toBe(github.headOf(revert?.number ?? 0));
+    expect(await watchEnds(c), "the replay run cannot afford merge_revert's reads too").toEqual([]);
+    github.refs.set(`${repo}#${revert?.head}`, "f".repeat(40));
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(deps, { job: c.job });
+    expect(await watchEnds(c)).toMatchObject([{ state: "revert_failed", detail: expect.stringContaining("head moved") }]);
+    expect(github.merges).toHaveLength(1);
+  });
+
+  test("a replay after the revert PR was created refuses it when someone pushed to it in between, even a signed commit claiming the bot", async () => {
+    const { c, github, deps, mergeSha, mergeId } = await mergedByOwner();
+    redMain(github, mergeSha);
+    const crashing = { ...deps, crash: (point: string) => (point === "after-revert-created" ? Promise.reject(new Crashed(point)) : undefined) };
+    await expect(advanceJob(crashing, { job: c.job })).rejects.toBeInstanceOf(Crashed);
+    const [revert] = reverts(github, mergeId);
+    const forged = { name: github.bot.name, email: "collaborator@example.com" };
+    github.pushAsHuman(repo, revert?.head ?? "", { "hello.txt": "changed\n" }, { claimedAs: forged, signed: true });
+    for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(deps, { job: c.job });
+    expect(await watchEnds(c)).toMatchObject([{ state: "revert_failed", detail: `The revert PR #${revert?.number} has a commit the factory did not make, so it is not merged.` }]);
+    expect(github.merges).toHaveLength(1);
   });
 });

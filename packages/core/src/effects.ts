@@ -10,7 +10,9 @@ const reasons = z.array(z.string().max(500)).max(40);
 export const MERGE_TRIGGERS = ["auto", "owner"] as const;
 export type MergeTrigger = (typeof MERGE_TRIGGERS)[number];
 
-export const COMMENT_EVENTS = ["decided", "merged", "stopped"] as const;
+export const COMMENT_EVENTS = ["decided", "merged", "stopped", "reverted", "revert_failed"] as const;
+
+const checkNames = z.array(z.string().min(1).max(200)).max(50);
 
 export const Effect = z.discriminatedUnion("op", [
   z.strictObject({
@@ -22,6 +24,29 @@ export const Effect = z.discriminatedUnion("op", [
     via: z.enum(MERGE_TRIGGERS),
     approval: z.string().max(200).nullable(),
   }),
+  z.strictObject({
+    op: z.literal("revert_pr"),
+    id: EffectId,
+    mergeId: z.string().min(1).max(200),
+    retry: z.boolean(),
+    number: z.number().int().positive(),
+    redSha: sha,
+    comparedSha: sha.nullable(),
+    failed: checkNames,
+  }),
+  z.strictObject({
+    op: z.literal("merge_revert"),
+    id: EffectId,
+    mergeId: z.string().min(1).max(200),
+    number: z.number().int().positive(),
+    revertNumber: z.number().int().positive(),
+    /** The head revert_pr returned: the PUT is pinned to it, so a revert someone pushed to is never merged. */
+    revertHead: sha,
+    method: z.enum(MERGE_METHODS),
+    redSha: sha,
+    comparedSha: sha.nullable(),
+    failed: checkNames,
+  }),
   z.strictObject({ op: z.literal("pr_comment"), id: EffectId, number: z.number().int().positive(), event: z.enum(COMMENT_EVENTS), cause: z.string().min(1).max(200) }),
 ]);
 export type Effect = z.infer<typeof Effect>;
@@ -29,7 +54,8 @@ export type EffectOp = Effect["op"];
 export type EffectOf<Op extends EffectOp> = Extract<Effect, { op: Op }>;
 
 export const EffectResult = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("merged"), mergeSha: sha, method: z.enum(MERGE_METHODS) }),
+  z.strictObject({ kind: z.literal("merged"), mergeSha: sha, method: z.enum(MERGE_METHODS), mainBefore: sha.nullable().optional() }),
+  z.strictObject({ kind: z.literal("revert_opened"), number: z.number().int().positive(), headSha: sha, found: z.boolean() }),
   z.strictObject({ kind: z.literal("head_moved") }),
   z.strictObject({ kind: z.literal("blocked"), message: z.string().max(1_000) }),
   z.strictObject({ kind: z.literal("refused"), reasons }),
@@ -37,9 +63,16 @@ export const EffectResult = z.discriminatedUnion("kind", [
 ]);
 export type EffectResult = z.infer<typeof EffectResult>;
 
-export type EffectResultOf<Op extends EffectOp> = Op extends "merge_pr" ? Extract<EffectResult, { kind: "merged" | "head_moved" | "blocked" | "refused" }> : Extract<EffectResult, { kind: "commented" | "refused" }>;
+type ResultKinds = { merge_pr: "merged" | "head_moved" | "blocked" | "refused"; revert_pr: "revert_opened" | "refused"; merge_revert: "merged" | "blocked" | "refused"; pr_comment: "commented" | "refused" };
+export type EffectResultOf<Op extends EffectOp> = Extract<EffectResult, { kind: ResultKinds[Op] }>;
 
 export const mergeEffectId = (job: string, head: string, trigger: "auto" | { approval: string }) => `merge:${job}:${head}:${trigger === "auto" ? "auto" : trigger.approval}` as EffectId;
+/** A merge id is `<job>#<attempt>`: one merge per attempt, and every watch and revert id derives from it. */
+export const mergeIdOf = (job: string, attempt: number) => `${job}#${attempt}`;
+export const attemptOfMergeId = (mergeId: string) => Number(mergeId.slice(mergeId.lastIndexOf("#") + 1));
+
+export const revertEffectId = (mergeId: string, retry: boolean) => `revert:${mergeId}${retry ? ":retry" : ""}` as EffectId;
+export const revertMergeEffectId = (mergeId: string, retry: boolean) => `revert-merge:${mergeId}${retry ? ":retry" : ""}` as EffectId;
 export const commentEffectId = (job: string, number: number, cause: string) => `comment:${job}:${number}:${cause}` as EffectId;
 
 export type EffectState =

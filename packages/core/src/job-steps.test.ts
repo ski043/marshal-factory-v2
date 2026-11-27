@@ -1,13 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { type ControlId, controlIdOf } from "./controls";
 import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
-import { fingerprintOf, type PrObservation } from "./pr-view";
+import { type CheckState, type ChecksAtHead, fingerprintOf, type PrObservation } from "./pr-view";
+import type { MainObservation } from "./watch";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { type ControlState, decideEffects, freshRunMemory, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
+import { type ControlState, decideEffects, freshRunMemory, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
 import type { MergeAssessment } from "./assessment";
 import { commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
-import { FOREIGN_HEAD, MERGE_AUTONOMY_CAP } from "./merge-decision";
+import { FOREIGN_HEAD } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
 
 const sandboxId = SandboxId.parse("sbx-job");
@@ -31,6 +32,7 @@ type Over = {
   decision?: JobProgress["decision"];
   approvals?: JobProgress["approvals"];
   effects?: JobProgress["effects"];
+  autonomy?: JobProgress["policy"]["autonomy"];
 };
 
 function progress(over: Over = {}): JobProgress {
@@ -46,7 +48,7 @@ function progress(over: Over = {}): JobProgress {
     spend: over.spend ?? { usd: 0, capUsd: JOB_LIMITS.jobSpendUsd },
     pr: over.pr ?? null,
     merge: over.merge ?? null,
-    policy: { autonomy: "auto" },
+    policy: { autonomy: over.autonomy ?? "trial" },
     decision: over.decision ?? null,
     approvals: over.approvals ?? [],
     effects: over.effects ?? new Map(),
@@ -67,6 +69,8 @@ function decided(p: JobProgress, memory: RunMemory, now: Date): JobStep {
 }
 
 const after = (ms: number) => new Date(stageAt.getTime() + ms);
+
+const mergeView = (over: Partial<MergeView> = {}): MergeView => ({ id: "dashboard:j1#1", via: "factory", sha: "b".repeat(40), number: 1, method: "squash", mainBefore: null, at: stageAt, ended: [], retry: null, ...over });
 
 describe("nextJobStep", () => {
   test("a turn_failed job keeps its sandbox until stage_at + 3 days, then releases it", () => {
@@ -460,7 +464,7 @@ describe("settling from the PR", () => {
 
     const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
     expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)) }, read(merged), now)).toEqual({ kind: "record", fact: { kind: "human_merge", observation: merged } });
-    expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)), merge: { via: "human", sha: "b".repeat(40) } }, read(merged), now)).toEqual({ kind: "wait", until: null, on: "settled" });
+    expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)), merge: mergeView({ via: "human", sha: "b".repeat(40) }) }, read(merged), now)).toEqual({ kind: "wait", until: null, on: "settled" });
     const closed = observation({ state: "closed" });
     expect(nextJobStep({ ...stopped, pr: prView(recorded(closed)) }, read(closed), now), "a close at failed changes nothing, and the poll stops").toEqual({ kind: "wait", until: null, on: "settled" });
   });
@@ -669,11 +673,11 @@ describe("merge effects", () => {
     const blocked = done(ownerMerge("r1"), { kind: "blocked", message: "Pull Request is still a draft" });
     const p = atPr({ approvals: [approval("r1"), approval("r2")], effects: new Map([blocked]) });
     expect(decideEffects(p, read(green), now)).toMatchObject({ kind: "perform_effect", attempt: 1, fresh: true, effect: { id: `merge:${job}:${HEAD}:r2`, via: "owner", approval: "r2", headSha: HEAD } });
-    expect(decideEffects({ ...p, merge: { via: "human", sha: "b".repeat(40) } }, read(green), now), "an attempt with merge.recorded starts no merge").toBeNull();
+    expect(decideEffects({ ...p, merge: mergeView({ via: "human", sha: "b".repeat(40) }) }, read(green), now), "an attempt with merge.recorded starts no merge").toBeNull();
     const inFlight: [EffectId, EffectView] = [ownerMerge("r2").id, { effect: ownerMerge("r2"), state: { state: "in_flight", attempt: 1, runId: "other-run", leaseUntil: after(JOB_LIMITS.freshHeadMs + 120_000) } }];
     const open = atPr({ approvals: [approval("r1"), approval("r2"), approval("r3")], effects: new Map([blocked, inFlight]) });
     expect(decideEffects(open, read(green), now), "one merge effect at a time: r3 waits for r2's lease").toEqual({ kind: "wait", until: inFlight[1].state.state === "in_flight" ? inFlight[1].state.leaseUntil : null, on: "effect" });
-    expect(opOf(decideEffects({ ...open, merge: { via: "factory", sha: "b".repeat(40) } }, read(green), now)), "a merged attempt skips even an open merge effect, and posts its comment").toBe("pr_comment");
+    expect(opOf(decideEffects({ ...open, merge: mergeView({ via: "factory", sha: "b".repeat(40) }) }, read(green), now)), "a merged attempt skips even an open merge effect, and posts its comment").toBe("pr_comment");
   });
 
   test("an auto merge refused at a head starts no second auto effect for it", () => {
@@ -687,8 +691,7 @@ describe("merge effects", () => {
     });
   });
 
-  test("under MERGE_AUTONOMY_CAP a confident green PR records would_merge and performs nothing", () => {
-    expect(MERGE_AUTONOMY_CAP).toBe("trial");
+  test("at trial a confident green PR records would_merge and performs nothing", () => {
     const p = atPr();
     expect(nextJobStep(p, read(green), now)).toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "would_merge", blockers: [], reasons: [] } } });
     const step = decided(p, read(green), now);
@@ -717,7 +720,7 @@ describe("merge effects", () => {
   });
 
   test("an effect over the run's read budget waits a minute, so a merged job still gets its comment", () => {
-    const merged = atPr({ job: { stage: "merged", stageCause: "merged" }, merge: { via: "factory", sha: "b".repeat(40) } });
+    const merged = atPr({ job: { stage: "merged", stageCause: "merged" }, merge: mergeView({ via: "factory", sha: "b".repeat(40) }) });
     expect(decideEffects(merged, read(green, { githubGets: GITHUB_READS.perRun }), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "effect" });
     expect(opOf(decideEffects(merged, fresh, now))).toBe("pr_comment");
   });
@@ -732,6 +735,64 @@ describe("merge effects", () => {
     const decision = { headSha: HEAD, outcome: "would_merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "1".repeat(16), seq: 6 };
     expect(wantedComment(atPr({ decision }))).toEqual({ op: "pr_comment", id: commentEffectId(job, 7, "decided-6"), number: 7, event: "decided", cause: "1".repeat(16) });
     expect(wantedComment(atPr({ decision: { ...decision, outcome: "pending" } }))).toBeNull();
-    expect(wantedComment(atPr({ decision, merge: { via: "factory", sha: "b".repeat(40) } }))).toMatchObject({ event: "merged", cause: "b".repeat(40) });
+    expect(wantedComment(atPr({ decision, merge: mergeView({ via: "factory", sha: "b".repeat(40) }) }))).toMatchObject({ event: "merged", cause: "b".repeat(40) });
+  });
+});
+
+describe("the watch after a factory merge", () => {
+  const MERGE = "b".repeat(40);
+  const merged = (over: Partial<MergeView> = {}, rest: Over = {}) =>
+    progress({ job: { stage: "merged", stageCause: "merged" }, attempt: { released: true }, pr: prView(recorded(observation())), merge: mergeView({ sha: MERGE, ...over }), ...rest });
+  const commented = (p: JobProgress): JobProgress => {
+    const wanted = wantedComment(p);
+    return wanted ? { ...p, effects: new Map([...p.effects, [wanted.id, { effect: wanted, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) } : p;
+  };
+  const namesOf = (checks: ChecksAtHead): Record<string, CheckState> => Object.fromEntries(checks.kind === "failure" ? checks.failed.map((f) => [f.name, "failure"]) : checks.kind === "none" ? [] : checks.names.map((name) => [name, checks.kind]));
+  const main = (checks: ChecksAtHead, at: Date): MainObservation => ({ sha: MERGE, checks: { kind: "read" as const, value: checks }, names: namesOf(checks), listedInFull: true, at });
+  const now = after(5 * 60_000);
+
+  test("only the factory's own merge is watched, within the run's read budget, and a hint makes main's read stale", () => {
+    expect(nextJobStep(commented(merged({ via: "human" })), fresh, now), "a human merge is never watched").toEqual({ kind: "wait", until: null, on: "settled" });
+    const p = commented(merged());
+    expect(nextJobStep(p, fresh, now)).toEqual({ kind: "observe_main", mergeId: "dashboard:j1#1", sha: MERGE, compare: { kind: "parent" } });
+    expect(nextJobStep(p, { ...fresh, githubGets: GITHUB_READS.perRun - OBSERVE_MAIN_GETS + 1 }, now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "watch" });
+    const read = { ...fresh, main: { mergeId: "dashboard:j1#1", main: main({ kind: "pending", names: ["test"] }, now), compared: null } };
+    expect(nextJobStep(p, read, now)).toEqual({ kind: "wait", until: new Date(now.getTime() + 60_000), on: "watch" });
+    expect(nextJobStep({ ...p, wake: { ...p.wake, hintedAt: new Date(now.getTime() + 1) } }, read, now), "a check_run on main after the read").toMatchObject({ kind: "observe_main" });
+    expect(nextJobStep(commented(merged({ method: "rebase", mainBefore: "c".repeat(40) })), fresh, now)).toMatchObject({ compare: { kind: "sha", sha: "c".repeat(40) } });
+    expect(nextJobStep(p, fresh, after(61 * 60_000)), "a merge whose watch never ended, woken after its window, is not read or reverted").toMatchObject({ kind: "record", fact: { kind: "watch_ended", state: "expired" } });
+  });
+
+  test("a red_preexisting detail naming 60 long checks fits watch.ended's 500 characters", () => {
+    const names = Array.from({ length: 60 }, (_, i) => `integration-suite-shard-${i}`);
+    const red = main({ kind: "failure", failed: names.map((name) => ({ name, runId: 1 })) }, now);
+    const read = { ...fresh, main: { mergeId: "dashboard:j1#1", main: red, compared: { ...red, sha: "c".repeat(40) } } };
+    const step = nextJobStep(commented(merged()), read, now);
+    expect(step).toMatchObject({ kind: "record", fact: { kind: "watch_ended", state: "red_preexisting" } });
+    expect(step.kind === "record" && step.fact.kind === "watch_ended" && step.fact.detail.length).toBe(500);
+  });
+
+  test("a red main opens revert_pr, then merge_revert once its PR exists, and the revert's end is final without a retry", () => {
+    const p = commented(merged());
+    const red = { ...fresh, main: { mergeId: "dashboard:j1#1", main: main({ kind: "failure", failed: [{ name: "main-only", runId: 1 }] }, now), compared: { ...main({ kind: "success", names: ["test", "main-only"] }, now), sha: "c".repeat(40) } } };
+    const step = nextJobStep(p, red, now);
+    expect(step).toMatchObject({ kind: "perform_effect", effect: { op: "revert_pr", id: "revert:dashboard:j1#1", number: 1, redSha: MERGE, comparedSha: "c".repeat(40), failed: ["main-only"] } });
+    if (step.kind !== "perform_effect") throw new Error("no revert");
+    const opened = { ...p, effects: new Map([...p.effects, [step.effect.id, { effect: step.effect, state: { state: "done" as const, attempt: 1, result: { kind: "revert_opened" as const, number: 9, headSha: "9".repeat(40), found: false } } }]]) };
+    expect(nextJobStep(opened, fresh, now), "the run follows the revert whatever main reads now").toMatchObject({ kind: "perform_effect", effect: { op: "merge_revert", id: "revert-merge:dashboard:j1#1", revertNumber: 9, revertHead: "9".repeat(40), comparedSha: "c".repeat(40), method: "squash" } });
+    expect(nextJobStep(opened, { ...fresh, githubGets: GITHUB_READS.perRun - EFFECT_GETS.merge_revert + 1 }, now)).toMatchObject({ kind: "wait", on: "watch" });
+
+    const failed = merged({ ended: [{ state: "revert_failed", retry: false, compared: null, detail: "FORBIDDEN", revertNumber: null }] }, { effects: new Map([[step.effect.id, { effect: step.effect, state: { state: "done", attempt: 1, result: { kind: "refused", reasons: ["FORBIDDEN"] } } }]]) });
+    expect(nextJobStep(commented(failed), fresh, now), "no automatic retry").toEqual({ kind: "wait", until: null, on: "settled" });
+    const retried = commented({ ...failed, merge: failed.merge && { ...failed.merge, retry: { requestId: "r1", by: "jan" } } });
+    expect(nextJobStep(retried, fresh, now)).toMatchObject({ kind: "perform_effect", effect: { op: "revert_pr", id: "revert:dashboard:j1#1:retry", failed: ["main-only"] } });
+    const final = { ...retried, merge: retried.merge && { ...retried.merge, ended: [...retried.merge.ended, { state: "revert_failed" as const, retry: true, compared: null, detail: "FORBIDDEN", revertNumber: null }] } };
+    expect(nextJobStep(commented(final), fresh, now)).toEqual({ kind: "wait", until: null, on: "settled" });
+  });
+
+  test("at auto a confident green PR merges, now that a revert is proven", () => {
+    const green = observation({ checks: { kind: "read", value: { kind: "success", names: ["test"] } } });
+    const p = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(green)), autonomy: "auto" });
+    expect(nextJobStep(p, { ...fresh, pr: green }, after(JOB_LIMITS.freshHeadMs + 60_000))).toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "merge" } } });
   });
 });
