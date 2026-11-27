@@ -943,6 +943,31 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     );
 
     test(
+      "a command the checkout's config starts during the agent's fetch does not run, and a child it leaves holds no lock",
+      async () => {
+        const c = await conflictTurn();
+        const ran = `${api.root}/ran-${c.key}`;
+        const spawn = `${api.root}/spawn-${c.key}.sh`;
+        try {
+          const main = c.from.commit({ "MAIN.md": "main moved\n" });
+          writeFileSync(spawn, `#!/bin/sh\necho ran >> '${ran}'\n(perl -e 'sleep 300' ${c.key} >/dev/null 2>&1 &)\nexit 0\n`, { mode: 0o755 });
+          writeFileSync(`${c.checkout}/.git/objects/info/alternates`, `${c.from.dir}/refreshed.git/objects\n`);
+          Bun.spawnSync(["git", "-C", c.checkout, "config", "core.alternateRefsCommand", spawn]);
+          expect((await runTurn(c.s.deps, c.turn, run("trn-conflict"))).outcome).toBe("done");
+          expect((await loadTurnProgress(pg.db, c.turn)).turn.baseRefresh).toEqual({ sha: main });
+          expect(existsSync(ran), "the checkout's alternateRefsCommand never ran").toBe(false);
+          const lock = `${api.root}/factory/git/${c.key}.lock`;
+          const tryLock = `use Fcntl ":flock"; open(my $f, ">>", $ARGV[0]) or die; exit(flock($f, LOCK_EX | LOCK_NB) ? 0 : 1)`;
+          expect(Bun.spawnSync(["perl", "-e", tryLock, lock]).exitCode, "the job's lock is free").toBe(0);
+        } finally {
+          Bun.spawnSync(["pkill", "-f", `sleep 300.* ${c.key}`]);
+          c.from.dispose();
+        }
+      },
+      TIMEOUT,
+    );
+
+    test(
       "a fetch that fails on the last attempt ends the turn failed_start and leaves no token file behind",
       async () => {
         const c = await conflictTurn();
