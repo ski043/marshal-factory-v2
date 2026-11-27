@@ -522,6 +522,18 @@ describeDb("advanceJob against Postgres", () => {
     expect(calls.filter((x) => x.path.endsWith("/installation")).length, "one installation lookup per run").toBe(1);
   });
 
+  test("GitHub text Postgres would refuse (a pair split at the clip, NUL, a lone surrogate) is stored as pr.observed", async () => {
+    const { c, github, deps: d } = await withPr();
+    github.reviews.set(1, [{ id: 9, login: "jan", type: "User", state: "COMMENTED", body: `${"x".repeat(998)}😀${"y".repeat(10)}`, submittedAt: "2026-11-27T10:00:00Z" }]);
+    github.files.set(1, [{ filename: "src/a\u0000b\ud83d.ts", additions: 1, deletions: 0 }]);
+    github.checkRuns.set(HEAD, [{ id: 3, name: "test \udc00\u0000", status: "in_progress", conclusion: null, app: "github-actions" }]);
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "ci" });
+    const [stored] = (await jobFacts(c, "pr.observed")).map((e) => e.payload as { observation: { reviews: { body: string }[]; files: { path: string }[] } });
+    expect(stored?.observation.reviews[0]?.body).toBe(`${"x".repeat(998)}…`);
+    expect(stored?.observation.files[0]?.path).toBe("src/ab.ts");
+    expect((await jobRow(c))?.checks).toEqual({ kind: "read", value: { kind: "pending", names: ["test "] } });
+  });
+
   test("a checks grant the installation lacks reads missing_permission on the jobs row, never no CI", async () => {
     const { c, github, deps: d } = await withPr();
     github.installationPermissions.set(1, { contents: "write", pull_requests: "write", checks: "read", metadata: "read" });

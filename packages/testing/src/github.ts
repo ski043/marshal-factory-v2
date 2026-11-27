@@ -458,6 +458,7 @@ export class FakeGitHub {
       merged_by: pull.merged ? { login: pull.merged.by, type: "User" } : null,
       mergeable: pull.state === "open" ? pull.mergeable : null,
       user: { login: pull.author, type: "Bot" },
+      changed_files: this.files.get(pull.number)?.length ?? 0,
       head: { sha: this.refs.get(`${pull.repo}#${pull.head}`) ?? "", ref: pull.head },
       base: { ref: pull.base },
     };

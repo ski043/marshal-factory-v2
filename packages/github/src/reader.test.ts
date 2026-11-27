@@ -80,8 +80,9 @@ test("reviews keep humans apart from bots, and files read one page of 100 in one
     { id: 2, by: "cursor[bot]", human: false, state: "commented", at: "2026-11-27T10:01:00.000Z", body: "" },
   ]);
   const gets = read.reads().gets;
-  const { files, truncated } = await read.files(repo, 1);
-  expect([files.length, truncated, read.reads().gets - gets]).toEqual([SNAPSHOT_LIMITS.files, true, 1]);
+  const files = await read.files(repo, 1);
+  expect([files.length, read.reads().gets - gets]).toEqual([SNAPSHOT_LIMITS.files, 1]);
+  expect((await read.pull(repo, 1)).changedFiles, "the pull says how many there are").toBe(301);
 });
 
 test("a job log tail reads under the logs grant, and without Actions read says so", async () => {
@@ -98,5 +99,5 @@ test("names and paths longer than a snapshot holds are clipped, so the observati
   const read = reader();
   const checks = await read.checks(repo, head);
   expect(checks.kind === "read" && checks.value.runs[0]?.name.length).toBe(SNAPSHOT_LIMITS.name);
-  expect((await read.files(repo, 1)).files[0]?.path.length).toBe(SNAPSHOT_LIMITS.path);
+  expect((await read.files(repo, 1))[0]?.path.length).toBe(SNAPSHOT_LIMITS.path);
 });

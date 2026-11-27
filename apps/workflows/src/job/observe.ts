@@ -8,7 +8,7 @@ export interface ObserveOptions {
 
 /** At most GITHUB_READS.fullObserve requests: the rules are read only once nothing reported past the grace, the one case they decide. */
 export async function observePr(reader: PrReader, repo: RepoFullName, number: number, { seenAt, now }: ObserveOptions): Promise<PrObservation> {
-  const pull = await reader.pull(repo, number);
+  const { changedFiles, ...pull } = await reader.pull(repo, number);
   const [checks, reviews, files] = await Promise.all([reader.checks(repo, pull.headSha), reader.reviews(repo, number), reader.files(repo, number)]);
   const at = now();
   const headSeenAt = seenAt?.get(pull.headSha) ?? at;
@@ -21,13 +21,13 @@ export async function observePr(reader: PrReader, repo: RepoFullName, number: nu
     checks: classified,
     bugbot: checks.kind === "read" ? bugbotReviewOf(checks.value.runs) : { state: "pending" },
     reviews,
-    files: files.files,
-    filesTruncated: files.truncated,
+    files,
+    filesTruncated: changedFiles > files.length,
   });
 }
 
 /** The pull alone, for a mergeability GitHub had not computed. Null when the head moved: that needs a full read. */
 export async function rereadPull(reader: PrReader, repo: RepoFullName, previous: PrObservation, now: () => Date): Promise<PrObservation | null> {
-  const pull = await reader.pull(repo, previous.number);
+  const { changedFiles: _, ...pull } = await reader.pull(repo, previous.number);
   return pull.headSha === previous.headSha ? { ...previous, ...pull, at: now() } : null;
 }

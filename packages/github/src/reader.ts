@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type AppCredentials, gitHubApp, GrantMissing } from "./app";
 import { type Fetch, GITHUB_API, GitHubError, gitHubCall, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
 
-export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable">;
+export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number };
 export type Review = PrSnapshot["reviews"][number];
 export interface Annotation {
   path: string;
@@ -17,7 +17,8 @@ export interface PrReader {
   checks(repo: RepoFullName, sha: string): Promise<Readable<{ runs: CheckRunFact[]; statuses: CommitStatuses }>>;
   requiredChecks(repo: RepoFullName, branch: string): Promise<string[]>;
   reviews(repo: RepoFullName, number: number): Promise<Review[]>;
-  files(repo: RepoFullName, number: number): Promise<{ files: PrSnapshot["files"]; truncated: boolean }>;
+  /** The first SNAPSHOT_LIMITS.files changed files; the pull's changedFiles says whether there are more. */
+  files(repo: RepoFullName, number: number): Promise<PrSnapshot["files"]>;
   annotations(repo: RepoFullName, checkRunId: number): Promise<Readable<Annotation[]>>;
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
   /** Every HTTP request this reader made, its App's installation lookups and token mints included. */
@@ -35,6 +36,7 @@ const Pull = z.object({
   user: z.object({ login: z.string() }),
   head: z.object({ sha: z.string() }),
   base: z.object({ ref: z.string() }),
+  changed_files: z.number().int().nonnegative().default(0),
 });
 const CheckRuns = z.object({ total_count: z.number(), check_runs: z.array(z.object({ id: z.number(), name: z.string(), status: z.string(), conclusion: z.string().nullable() })) });
 const Statuses = z.object({ total_count: z.number(), statuses: z.array(z.object({ context: z.string(), state: z.string() })) });
@@ -99,7 +101,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
       return { kind: "read", value: await read() };
     } catch (error) {
       if (!(error instanceof GrantMissing) || error.grant === "prRead") throw error;
-      return { kind: "missing_permission", grant: error.grant as ReadGrant, needs: [...error.needs], detail: error.detail.slice(0, 500) };
+      return { kind: "missing_permission", grant: error.grant as ReadGrant, needs: [...error.needs], detail: clipText(error.detail, 500) };
     }
   };
 
@@ -116,6 +118,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
         mergedSha: pull.merged ? (pull.merge_commit_sha ?? null) : null,
         mergedBy: pull.merged && pull.merged_by ? label(pull.merged_by.login) : null,
         mergeable: pull.mergeable === null ? "unknown" : pull.mergeable ? "mergeable" : "conflicting",
+        changedFiles: pull.changed_files,
       };
     },
     checks: (repo, sha) =>
@@ -148,8 +151,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     },
     async files(repo, number) {
       const batch = await get(repo, "prRead", `/pulls/${number}/files?per_page=${SNAPSHOT_LIMITS.files}`, Files);
-      const files = batch.map((f) => ({ path: clipText(f.filename, SNAPSHOT_LIMITS.path), additions: f.additions, deletions: f.deletions }));
-      return { files, truncated: batch.length >= SNAPSHOT_LIMITS.files };
+      return batch.map((f) => ({ path: clipText(f.filename, SNAPSHOT_LIMITS.path), additions: f.additions, deletions: f.deletions }));
     },
     annotations: (repo, checkRunId) =>
       readable(async () => {

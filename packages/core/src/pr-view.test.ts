@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_NO_CI_GRACE_MS } from "./merge-decision";
-import { type CheckReport, classifyChecks, fingerprintOf, fitSnapshot, missingPermissionText, PrSnapshot, SNAPSHOT_LIMITS, SNAPSHOT_MAX_BYTES } from "./pr-view";
+import { type CheckReport, classifyChecks, clipText, fingerprintOf, fitSnapshot, missingPermissionText, PrSnapshot, SNAPSHOT_LIMITS, SNAPSHOT_MAX_BYTES } from "./pr-view";
 
 const seen = new Date("2026-11-27T10:00:00Z");
 const at = (ms: number) => new Date(seen.getTime() + ms);
@@ -100,5 +100,16 @@ describe("fitSnapshot", () => {
 
   test("a snapshot that fits is unchanged", () => {
     expect(fitSnapshot(snapshot())).toEqual(snapshot());
+  });
+});
+
+describe("clipText", () => {
+  test("a cut never splits a surrogate pair, and NUL and lone surrogates are dropped", () => {
+    const body = `${"x".repeat(998)}😀${"y".repeat(10)}`;
+    const clipped = clipText(body, 1_000);
+    expect(clipped).toBe(`${"x".repeat(998)}…`);
+    expect(/\p{Cs}/u.test(clipped), "no lone surrogate").toBe(false);
+    expect(clipText(`${"x".repeat(997)}😀${"y".repeat(10)}`, 1_000)).toBe(`${"x".repeat(997)}😀…`);
+    expect(clipText("a\u0000b\ud83dc\ude00d😀", 100)).toBe("abcd😀");
   });
 });

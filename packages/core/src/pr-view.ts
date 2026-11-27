@@ -16,7 +16,17 @@ export type Readable<T> = { kind: "read"; value: T } | MissingPermission;
 
 /** What one pr.observed may hold, so a busy PR stays under the event payload cap. Readers clip to these. */
 export const SNAPSHOT_LIMITS = { name: 200, path: 300, reviewBody: 1_000, reviews: 50, files: 100 } as const;
-export const clipText = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1)}…`);
+/** NUL and lone surrogates, which Postgres jsonb refuses. With the u flag a well-formed pair is one code point, so only lone halves match. */
+const UNSTORABLE = /\u0000|\p{Cs}/gu;
+
+/** GitHub text made storable and cut to `max` UTF-16 units, never inside a surrogate pair. */
+export function clipText(text: string, max: number): string {
+  const clean = text.replace(UNSTORABLE, "");
+  if (clean.length <= max) return clean;
+  const high = clean.charCodeAt(max - 2);
+  const cut = high >= 0xd800 && high <= 0xdbff ? max - 2 : max - 1;
+  return `${clean.slice(0, cut)}…`;
+}
 
 const name = z.string().min(1).max(SNAPSHOT_LIMITS.name);
 const FailedCheck = z.strictObject({ name, runId: z.number().int().positive().nullable() });
