@@ -917,23 +917,24 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         [...new Bun.Glob("**/*").scanSync({ cwd: dir, dot: true, onlyFiles: true, followSymlinks: false })].map((path) => `${dir}/${path}`).filter((path) => readFileSync(path).includes(token)),
       );
 
-    test(
-      "paths the agent planted in the workspace, a symlink at the lock path or a directory there, neither redirect root's writes nor strand the token",
-      async () => {
+    test.each(["a symlink to a root file", "a directory"] as const)(
+      "%s the agent planted at the workspace lock path neither redirects root's writes nor strands the token",
+      async (planted) => {
         const c = await conflictTurn();
+        const lock = `${api.root}/workspace/.${c.key}.prepare`;
         const victim = `${api.root}/victim-${c.key}`;
         try {
           const main = c.from.commit({ "MAIN.md": "main moved\n" });
           writeFileSync(victim, "root's file\n");
-          symlinkSync(victim, `${api.root}/workspace/.${c.key}.prepare`);
-          mkdirSync(`${api.root}/workspace/.${c.key}.refresh`);
-          mkdirSync(`${api.root}/workspace/.factory-secrets`, { recursive: true });
-          expect((await runTurn(c.s.deps, c.turn, run("trn-conflict"))).outcome).toBe("done");
+          if (planted === "a directory") mkdirSync(lock);
+          else symlinkSync(victim, lock);
+          mkdirSync(`${api.root}/workspace/.${c.key}.refresh`, { recursive: true });
+          expect((await runTurn(c.s.deps, c.turn, run("trn-conflict", true))).outcome).toBe("done");
           expect(readFileSync(victim, "utf8"), "the symlink's target is untouched").toBe("root's file\n");
           expect((await loadTurnProgress(pg.db, c.turn)).turn.baseRefresh).toEqual({ sha: main });
           expect(holdingToken(c.from.token), "files holding the token").toEqual([]);
         } finally {
-          rmSync(`${api.root}/workspace/.${c.key}.prepare`, { force: true });
+          rmSync(lock, { recursive: true, force: true });
           rmSync(`${api.root}/workspace/.${c.key}.refresh`, { recursive: true, force: true });
           c.from.dispose();
         }
@@ -964,8 +965,8 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
           const main = c.from.commit({ "MAIN.md": "main moved\n" });
           const git = (...args: string[]) => Bun.spawnSync(["git", "-C", c.checkout, ...args]).stdout.toString().trim();
           for (const [key, value] of [["gc.auto", "1"], ["gc.autoDetach", "false"], ["maintenance.autoDetach", "false"], ["gc.pruneExpire", "now"]] as const) git("config", key, value);
-          const dangling = Bun.spawnSync(["bash", "-c", `cd '${c.checkout}' && for i in $(seq 1 4000); do s=$(echo "loose $i" | git hash-object -w --stdin); case $s in 17*) echo $s; exit 0;; esac; done; exit 1`]).stdout.toString().trim();
-          expect(dangling, "a loose object in objects/17, which gc --auto counts").toMatch(/^17/);
+          const dangling = Bun.spawnSync(["bash", "-c", `cd '${c.checkout}' && n=0; for i in $(seq 1 6000); do s=$(echo "loose $i" | git hash-object -w --stdin); case $s in 17*) n=$((n+1)); [ $n -ge 3 ] && { echo $s; exit 0; };; esac; done; exit 1`]).stdout.toString().trim();
+          expect(dangling, "three loose objects in objects/17, past what gc --auto allows at gc.auto=1").toMatch(/^17/);
           expect((await runTurn(c.s.deps, c.turn, run("trn-conflict"))).outcome).toBe("done");
           expect(c.originMain()).toBe(main);
           expect(Bun.spawnSync(["git", "-C", c.checkout, "cat-file", "-e", dangling]).exitCode, "no gc ran in the checkout").toBe(0);
