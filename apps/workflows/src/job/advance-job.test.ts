@@ -51,6 +51,7 @@ describeDb("advanceJob against Postgres", () => {
       db: pg.db,
       tasks,
       maxRunning: NO_LIMIT,
+      spendCapUsd: 60,
       llmSettleMs: 0,
       sandboxes: { terminate: async (id) => void terminated.push(id) },
       deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),

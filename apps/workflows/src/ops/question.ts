@@ -1,4 +1,4 @@
-import { ANSWER_TEXT_MAX, AttemptNumber, type ControlState, ControlRequest, JobId, QuestionId, steerApplied, type TaskStarter, TurnId, type TurnView } from "@factory/core";
+import { ANSWER_TEXT_MAX, AttemptNumber, type ControlState, ControlRequest, controlOf, JobId, QuestionId, steerApplied, type TaskStarter, TurnId, type TurnView } from "@factory/core";
 import { controlReceived, driverFinished, promptSent, sessionReady } from "@factory/events";
 import { attemptStream, controlIntent, type Db, loadJobProgress, otherLiveJobs, prStateOf, questionOf, readStream, schema, submitIntent, turnHome } from "@factory/db";
 import { and, asc, eq, inArray } from "drizzle-orm";
@@ -31,7 +31,7 @@ type Line = { stream: string; type: string; seq: number; payload: unknown; at: D
 /** When each control reached the driver and was applied, read from the turn streams, so a lane can time click to applied. */
 function controlTimes(control: ControlState, turns: readonly TurnView[], lines: readonly Line[], requestedTurns: ReadonlyMap<string, Date>) {
   const received = lines.find((l) => l.type === controlReceived.type && controlReceived.payload.parse(l.payload).control_id === control.id);
-  const own = turns.find((t) => (t.cause.kind === "steer" || t.cause.kind === "changes") && t.cause.control === control.id);
+  const own = turns.find((t) => controlOf(t.cause) === control.id);
   let appliedAt: Date | null = null;
   if (control.kind === "steer") {
     const prompt = received && lines.find((l) => l.type === promptSent.type && l.stream === received.stream && l.seq > received.seq && promptSent.payload.parse(l.payload).source === "steer");

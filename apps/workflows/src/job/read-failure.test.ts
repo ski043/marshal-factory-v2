@@ -1,6 +1,6 @@
 import { GitHubError, GrantMissing, UnexpectedBody } from "@factory/github";
 import { expect, test } from "bun:test";
-import { readFailureOf } from "./perform";
+import { readFailureOf } from "./read-failure";
 
 const coded = (code: string, Shape: ErrorConstructor = TypeError) => Object.assign(new Shape("fetch failed"), { code });
 const named = (name: string) => Object.assign(new Error("gave up"), { name });

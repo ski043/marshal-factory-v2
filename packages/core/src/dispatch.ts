@@ -82,6 +82,14 @@ export function wakeKick(wakeAt: Date, now: Date): KickReason {
 const MAX_RUNNING_SETTING = "FACTORY_MAX_RUNNING_JOBS";
 export const DEFAULT_MAX_RUNNING = 3;
 
+const SPEND_CAP_SETTING = "FACTORY_JOB_SPEND_CAP_USD";
+
+/** The job spend past which no loop turn starts (JOB_LIMITS.jobSpendUsd unless the setting says otherwise). */
+export function jobSpendCapUsd(env: Record<string, string | undefined>, fallback: number): number {
+  const value = Number(env[SPEND_CAP_SETTING]);
+  return env[SPEND_CAP_SETTING] && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
 export function maxRunningJobs(env: Record<string, string | undefined>): number {
   const value = Number(env[MAX_RUNNING_SETTING]);
   return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_MAX_RUNNING;

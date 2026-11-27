@@ -1,11 +1,11 @@
 import type { ControlId, ControlKind } from "./controls";
 import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
-import { fingerprintOf, type PrObservation, type PrSnapshot } from "./pr-view";
+import { type FailedCheck, fingerprintOf, type PrObservation, type PrSnapshot } from "./pr-view";
 import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
-import { composeTurnPrompt } from "./prompts";
+import { type CiEvidence, composeTurnPrompt, type ReviewEvidence, reviewEvidenceOf } from "./prompts";
 import type { Answer, Question, QuestionId } from "./questions";
-import type { SandboxSlot, TurnCause, TurnKind, TurnState } from "./turns";
+import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnState } from "./turns";
 
 export const JOB_LIMITS = {
   keptSandboxMs: 3 * 24 * 3_600_000,
@@ -18,6 +18,13 @@ export const JOB_LIMITS = {
   quietPrPollMs: 10 * 60_000,
   freshHeadMs: 15 * 60_000,
   failedPrWatchMs: 30 * 24 * 3_600_000,
+  /** Per attempt. GitHub reviews count as review rounds; owner messages are not capped by round. */
+  ciFixRounds: 3,
+  conflictRounds: 3,
+  reviewRounds: 5,
+  turnsPerAttempt: 15,
+  /** Σ turn cost over the job; FACTORY_JOB_SPEND_CAP_USD overrides it. */
+  jobSpendUsd: 60,
 } as const;
 
 /** GitHub answers `mergeable: null` while it computes. */
@@ -26,8 +33,10 @@ export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } 
 /**
  * GitHub requests one reactor run may make (the perf budget), and the most a full read of a PR costs: the installation
  * lookup, the pull, check runs, statuses, reviews, one page of files and the rules. A pull re-read costs one.
+ * Evidence comes on top, once per loop turn, after the run's observation: CI evidence lists the check runs again and
+ * reads annotations and a log tail for at most 3 failed checks; review evidence reads one page of inline comments.
  */
-export const GITHUB_READS = { perRun: 8, fullObserve: 7 } as const;
+export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * 3, reviewEvidence: 1 } as const;
 
 export interface TurnView {
   id: TurnId;
@@ -86,6 +95,8 @@ export interface JobProgress {
     stop: ControlState | null;
   };
   capacity: { ahead: number; max: number };
+  /** The job's spend over every attempt, and the cap past which no loop turn starts. */
+  spend: { usd: number; capUsd: number };
   pr: PrView | null;
   merge: { via: "human" | "factory" } | null;
 }
@@ -103,6 +114,8 @@ export interface RunMemory {
   /** A PR read that failed this run, and when to try again: a minute for a transient failure, the quiet poll otherwise. */
   prUnreadable: { reason: string; retryMs: number } | null;
   githubGets: number;
+  /** What this run read for the loop turn it is about to request, keyed by that turn's cause. */
+  evidence: { key: string; read: Evidence } | { key: string; failed: "refused" | "outage"; reason: string } | null;
 }
 
 export const freshRunMemory = (): RunMemory => ({
@@ -115,7 +128,14 @@ export const freshRunMemory = (): RunMemory => ({
   unknownRereads: 0,
   prUnreadable: null,
   githubGets: 0,
+  evidence: null,
 });
+
+export type EvidenceNeed =
+  | { kind: "ci"; key: string; number: number; head: string; failed: readonly FailedCheck[] }
+  | { kind: "review"; key: string; number: number; review: PrSnapshot["reviews"][number] };
+
+export type Evidence = { kind: "ci"; ci: CiEvidence } | { kind: "review"; review: ReviewEvidence };
 
 export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr";
 
@@ -139,9 +159,10 @@ export type JobStep =
   | { kind: "end_pending_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
   | { kind: "abandon_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
   | { kind: "observe_pr"; number: number; only: "mergeability" | null }
+  | { kind: "collect_evidence"; need: EvidenceNeed }
   | { kind: "request_stop"; reason: "pr_closed" }
   | { kind: "record"; fact: ReactorFact }
-  | { kind: "wait"; until: Date | null; on: WaitReason };
+  | { kind: "wait"; until: Date | null; on: WaitReason; handover?: string };
 
 export type ReactorFact =
   | { kind: "control_settled"; control: ControlId; result: ControlSettle }
@@ -222,7 +243,7 @@ export function decideQuestion(p: JobProgress, now: Date): JobStep | null {
 /** A steer is applied once its turn sent a steer prompt after receiving it, or once a turn of its own was requested. */
 export function steerApplied(control: Pick<ControlState, "id">, turns: readonly TurnView[]): boolean {
   return turns.some((t) => {
-    if ((t.cause.kind === "steer" || t.cause.kind === "changes") && t.cause.control === control.id) return true;
+    if (controlOf(t.cause) === control.id) return true;
     const received = t.controls.find((c) => c.id === control.id);
     return received !== undefined && t.lastSteerPromptSeq !== null && t.lastSteerPromptSeq > received.receivedSeq;
   });
@@ -350,12 +371,112 @@ export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep |
   const read = currentRead(p, reads);
   if (p.job.stage !== "pr" || !p.pr || !read || read.state !== "open" || p.live || p.intents.stop) return null;
   if (read.checks.kind === "missing_permission" || !p.pr.ownedHeads.has(read.headSha)) return wait(later(now, JOB_LIMITS.quietPrPollMs), "owner");
+  const loop = decideCiFix(p, read, reads, now) ?? decideReview(p, read, reads, now);
+  if (loop) return loop;
   if (read.mergeable === "unknown") {
     return canReread(reads) ? wait(new Date(read.at.getTime() + MERGEABILITY_POLL.everyMs), "mergeability") : wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
   }
   const seenAt = p.pr.headSeenAt.get(read.headSha) ?? read.at;
   const busy = read.checks.value.kind === "pending" || now.getTime() - seenAt.getTime() < JOB_LIMITS.freshHeadMs;
   return busy ? wait(later(now, JOB_LIMITS.busyPrPollMs), "ci") : wait(later(now, JOB_LIMITS.quietPrPollMs), "owner");
+}
+
+export type LoopKind = "ci_fix" | "review";
+
+const ROUNDS: Readonly<Record<LoopKind, number>> = { ci_fix: JOB_LIMITS.ciFixRounds, review: JOB_LIMITS.reviewRounds };
+
+/** The loop turns of one kind this attempt already requested. */
+export function roundsOf(turns: readonly Pick<TurnView, "cause">[], kind: LoopKind): number {
+  return turns.filter((t) => (kind === "ci_fix" ? t.cause.kind === "ci_fix" : t.cause.kind === "changes" && t.cause.from === "review")).length;
+}
+
+const usd = (amount: number) => `$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
+
+export const ciGaveUp = (failing: readonly string[]) => `CI still fails after ${JOB_LIMITS.ciFixRounds} fix rounds${failing.length > 0 ? `: ${failing.join(", ")}` : "."}`;
+
+/** Why the factory may not start another loop turn: the job's spend, the attempt's turns, or this loop's rounds. */
+export function loopLimitOf(p: Pick<JobProgress, "spend" | "attempt">, kind: LoopKind, failing: readonly string[] = []): string | null {
+  if (p.spend.usd >= p.spend.capUsd) return `This job has spent ${usd(p.spend.usd)}, at or over its ${usd(p.spend.capUsd)} cap.`;
+  if (p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt) return `This attempt reached ${JOB_LIMITS.turnsPerAttempt} turns.`;
+  if (roundsOf(p.attempt.turns, kind) < ROUNDS[kind]) return null;
+  return kind === "ci_fix" ? ciGaveUp(failing) : `The review loop gave up after ${JOB_LIMITS.reviewRounds} rounds.`;
+}
+
+const handover = (now: Date, reason: string): Wait => ({ ...wait(later(now, JOB_LIMITS.quietPrPollMs), "owner"), handover: reason });
+
+interface LoopPlan {
+  kindOf: TurnKind;
+  cause: TurnCause;
+  move: TurnMove;
+  need: EvidenceNeed;
+  compose: (evidence: Evidence | null, unavailable: string | null) => string;
+}
+
+/** Reads the evidence once, then requests the turn with it. An outage retries in a minute; a refusal goes ahead without it. */
+function requestWithEvidence(p: JobProgress, reads: RunMemory, now: Date, plan: LoopPlan): JobStep {
+  if (p.capacity.ahead >= p.capacity.max) return wait(later(now, JOB_LIMITS.slotPollMs), "slot");
+  const got = reads.evidence?.key === plan.need.key ? reads.evidence : null;
+  if (!got) return { kind: "collect_evidence", need: plan.need };
+  if ("failed" in got && got.failed === "outage") return wait(later(now, JOB_LIMITS.busyPrPollMs), "pr");
+  const prompt = "read" in got ? plan.compose(got.read, null) : plan.compose(null, got.reason);
+  return { kind: "request_turn", kindOf: plan.kindOf, cause: plan.cause, prompt, move: plan.move };
+}
+
+const originOf = (p: JobProgress) => ({ task: p.job.task, branch: p.job.branch });
+
+/** Row 7: one CI-fix turn per failing head, while rounds, turns and spend are left. */
+function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
+  if (read.checks.kind !== "read" || read.checks.value.kind !== "failure") return null;
+  const failed = read.checks.value.failed;
+  const head = read.headSha;
+  const names = failed.map((f) => f.name);
+  if (p.attempt.turns.some((t) => t.cause.kind === "ci_fix" && t.cause.head === head)) return handover(now, `CI still fails at ${head.slice(0, 7)}, which already had its fix round: ${names.join(", ")}`);
+  const limit = loopLimitOf(p, "ci_fix", names);
+  if (limit) return handover(now, limit);
+  const round = roundsOf(p.attempt.turns, "ci_fix") + 1;
+  const cause: TurnCause = { kind: "ci_fix", head, round };
+  const loop = { pr: read.number, round, of: JOB_LIMITS.ciFixRounds };
+  return requestWithEvidence(p, reads, now, {
+    kindOf: "ci_fix",
+    cause,
+    move: { stage: "implementing", eventId: factoryEventId("ci_failed", head) },
+    need: { kind: "ci", key: causeKey(cause), number: read.number, head, failed },
+    compose: (evidence, unavailable) => {
+      const ci = evidence?.kind === "ci" ? evidence.ci : { checks: [], unread: [], unavailable };
+      return composeTurnPrompt({ kind: "ci_fix", head, loop, evidence: ci, job: originOf(p) });
+    },
+  });
+}
+
+const isBot = (login: string) => login.endsWith("[bot]");
+
+/** Row 8: a human review that asks for changes, submitted after the last changes turn, with no turn of its own. */
+function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
+  const lastChanges = p.attempt.turns.findLast((t) => t.cause.kind === "changes")?.requestedAt ?? null;
+  const answered = new Set(p.attempt.turns.flatMap((t) => (t.cause.kind === "changes" && t.cause.from === "review" ? [t.cause.review] : [])));
+  const review = read.reviews.findLast(
+    (r) =>
+      r.human &&
+      !isBot(r.by) &&
+      (r.state === "changes_requested" || (r.state === "commented" && r.body.trim() !== "")) &&
+      (!lastChanges || new Date(r.at) > lastChanges) &&
+      !answered.has(r.id),
+  );
+  if (!review) return null;
+  const limit = loopLimitOf(p, "review");
+  if (limit) return handover(now, limit);
+  const cause: TurnCause = { kind: "changes", from: "review", review: review.id };
+  const loop = { pr: read.number, round: roundsOf(p.attempt.turns, "review") + 1, of: JOB_LIMITS.reviewRounds };
+  return requestWithEvidence(p, reads, now, {
+    kindOf: "changes",
+    cause,
+    move: { stage: "implementing", eventId: factoryEventId("changes", "review", review.id) },
+    need: { kind: "review", key: causeKey(cause), number: read.number, review },
+    compose: (evidence, unavailable) => {
+      const quoted = evidence?.kind === "review" ? evidence.review : reviewEvidenceOf(review, [], unavailable);
+      return composeTurnPrompt({ kind: "review", loop, evidence: quoted, job: originOf(p) });
+    },
+  });
 }
 
 export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobStep {

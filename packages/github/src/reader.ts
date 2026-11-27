@@ -12,6 +12,22 @@ export interface Annotation {
   message: string;
 }
 
+/** A check run as CI evidence needs it: which app ran it, and what it said. GitHub's text, unclipped. */
+export interface CheckRunDetail {
+  id: number;
+  name: string;
+  conclusion: string | null;
+  app: string | null;
+  detailsUrl: string | null;
+  output: { title: string | null; summary: string | null; text: string | null; annotationsCount: number };
+}
+
+export interface ReviewComment {
+  path: string;
+  line: number | null;
+  body: string;
+}
+
 export interface PrReader {
   pull(repo: RepoFullName, number: number): Promise<PullRead>;
   checks(repo: RepoFullName, sha: string): Promise<Readable<{ runs: CheckRunFact[]; statuses: CommitStatuses }>>;
@@ -19,7 +35,9 @@ export interface PrReader {
   reviews(repo: RepoFullName, number: number): Promise<Review[]>;
   /** The first SNAPSHOT_LIMITS.files changed files; the pull's changedFiles says whether there are more. */
   files(repo: RepoFullName, number: number): Promise<PrSnapshot["files"]>;
+  checkRunDetails(repo: RepoFullName, sha: string): Promise<Readable<CheckRunDetail[]>>;
   annotations(repo: RepoFullName, checkRunId: number): Promise<Readable<Annotation[]>>;
+  reviewComments(repo: RepoFullName, number: number, review: number): Promise<ReviewComment[]>;
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
   /** Every HTTP request this reader made, its App's installation lookups and token mints included. */
   reads(): { gets: number; posts: number; requests: number };
@@ -45,12 +63,27 @@ const Reviews = z.array(
   z.object({ id: z.number(), user: z.object({ login: z.string(), type: z.string() }).nullable(), state: z.string(), body: z.string().nullable(), submitted_at: z.string().nullish() }),
 );
 const Files = z.array(z.object({ filename: z.string(), additions: z.number(), deletions: z.number() }));
+const CheckRunDetails = z.object({
+  check_runs: z.array(
+    z.object({
+      id: z.number(),
+      name: z.string(),
+      conclusion: z.string().nullable(),
+      app: z.object({ slug: z.string() }).nullish(),
+      details_url: z.string().nullish(),
+      output: z.object({ title: z.string().nullish(), summary: z.string().nullish(), text: z.string().nullish(), annotations_count: z.number().default(0) }).nullish(),
+    }),
+  ),
+});
+const ReviewComments = z.array(z.object({ path: z.string(), line: z.number().nullish(), original_line: z.number().nullish(), body: z.string() }));
 const Annotations = z.array(z.object({ path: z.string(), start_line: z.number(), annotation_level: z.string(), message: z.string() }));
 
 /** GitHub's rules API answers this on a plan without rulesets (PROVEN on the demo repo), which means nothing can be required. */
 const NO_RULES_PLAN = /Upgrade to GitHub Pro/i;
 const REVIEW_STATES = { APPROVED: "approved", CHANGES_REQUESTED: "changes_requested", COMMENTED: "commented", DISMISSED: "dismissed" } as const;
 const PAGE = 100;
+/** A log download that outlasts this costs the CI-fix turn its tail, not the reactor run. */
+const LOG_TIMEOUT_MS = 8_000;
 /** A name the snapshot requires non-empty; one that was only NUL or lone surrogates reads as a placeholder. */
 const label = (text: string) => clipText(text, SNAPSHOT_LIMITS.name) || "(unnamed)";
 
@@ -158,6 +191,22 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
         return path ? [{ path, additions: f.additions, deletions: f.deletions }] : [];
       });
     },
+    checkRunDetails: (repo, sha) =>
+      readable(async () => {
+        const { check_runs } = await get(repo, "checksRead", `/commits/${sha}/check-runs?filter=latest&per_page=${PAGE}`, CheckRunDetails);
+        return check_runs.map((r) => ({
+          id: r.id,
+          name: r.name,
+          conclusion: r.conclusion,
+          app: r.app?.slug ?? null,
+          detailsUrl: r.details_url ?? null,
+          output: { title: r.output?.title ?? null, summary: r.output?.summary ?? null, text: r.output?.text ?? null, annotationsCount: r.output?.annotations_count ?? 0 },
+        }));
+      }),
+    async reviewComments(repo, number, review) {
+      const comments = await get(repo, "prRead", `/pulls/${number}/reviews/${review}/comments?per_page=${PAGE}`, ReviewComments);
+      return comments.map((c) => ({ path: c.path, line: c.line ?? c.original_line ?? null, body: c.body }));
+    },
     annotations: (repo, checkRunId) =>
       readable(async () => {
         const annotations = await get(repo, "checksRead", `/check-runs/${checkRunId}/annotations?per_page=${PAGE}`, Annotations);
@@ -168,7 +217,11 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
         const authorization = `token ${await token(repo, "logs")}`;
         // The logs endpoint answers with a redirect to a plain-text download, not JSON.
         const path = `${repoPath(repo)}/actions/jobs/${jobId}/logs`;
-        const response = await counted(`${GITHUB_API}${path}`, { method: "GET", headers: { accept: "application/vnd.github+json", authorization, "user-agent": "marshal-factory" } });
+        const response = await counted(`${GITHUB_API}${path}`, {
+          method: "GET",
+          headers: { accept: "application/vnd.github+json", authorization, "user-agent": "marshal-factory" },
+          signal: AbortSignal.timeout(LOG_TIMEOUT_MS),
+        });
         if (!response.ok) throw new GitHubError(response.status, "GET", path, "");
         return (await response.text()).split("\n").slice(-lines).join("\n");
       }),
