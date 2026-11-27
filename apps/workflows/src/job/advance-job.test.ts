@@ -1,9 +1,10 @@
 import { agentQuestionId, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
-import type { ParsedLine } from "@factory/events";
-import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
+import { type ParsedLine, prOpened } from "@factory/events";
+import { prReader } from "@factory/github";
+import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -43,7 +44,7 @@ describeDb("advanceJob against Postgres", () => {
     await database?.drop();
   });
 
-  function deps(tasks = fakeRender()) {
+  function deps(tasks = fakeRender(), prReader: JobDeps["prReader"] = async () => null) {
     const terminated: SandboxId[] = [];
     const delivered: { turn: TurnId; message: ControlMessage }[] = [];
     const d: JobDeps = {
@@ -54,6 +55,7 @@ describeDb("advanceJob against Postgres", () => {
       sandboxes: { terminate: async (id) => void terminated.push(id) },
       deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),
       followTurn: async () => {},
+      prReader,
       crash: noJobCrash,
       clock: () => new Date(),
       sleep: async () => {},
@@ -467,5 +469,162 @@ describeDb("advanceJob against Postgres", () => {
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled" });
     expect(tasks.starts.filter((s) => s.task === "openPr"), "no new effect after a stop").toEqual([]);
     expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
+  });
+
+  const HEAD = "d".repeat(40);
+
+  async function withPr() {
+    const c = await claim();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
+    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "opened", number: 1, url: "https://github.com/acme/web/pull/1", headSha: HEAD }, "trn-pr-1");
+    const github = new FakeGitHub();
+    github.seedRepo("acme/web", { "README.md": "hi\n" });
+    github.refs.set("acme/web#factory/pr-1", HEAD);
+    github.pulls.push({ repo: "acme/web", number: 1, head: "factory/pr-1", base: "main", title: "t", body: "", state: "open", merged: null, draft: false, mergeable: true, author: github.bot.name });
+    const logs: { msg: string; fields: Record<string, unknown> | undefined }[] = [];
+    const reader = async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch);
+    const made = deps(undefined, reader);
+    return { c, github, logs, ...made, deps: { ...made.deps, log: (msg: string, fields?: Record<string, unknown>) => void logs.push({ msg, fields }) } };
+  }
+
+  const jobRow = async (c: Started<Claimed>) => (await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0];
+
+  test("an open PR's checks reach the jobs row as CI runs and passes, each change recorded once, within the read budget", async () => {
+    const { c, github, deps: d, logs } = await withPr();
+    github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "in_progress", conclusion: null, app: "github-actions" }]);
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "ci" });
+    expect((await jobRow(c))?.checks).toEqual({ kind: "read", value: { kind: "pending", names: ["test"] } });
+    expect(await advanceJob(d, { job: c.job }), "an identical read records nothing").toMatchObject({ waiting: "ci", steps: 1 });
+
+    github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
+    await advanceJob(d, { job: c.job });
+    expect((await jobRow(c))?.checks).toEqual({ kind: "read", value: { kind: "success", names: ["test"] } });
+    expect(await jobFacts(c, "pr.observed")).toHaveLength(2);
+    const reads = logs.filter((l) => l.msg === "github.reads").map((l) => l.fields?.gets as number);
+    expect(reads).toHaveLength(3);
+    expect(Math.max(...reads)).toBeLessThanOrEqual(8);
+  });
+
+  test.each([
+    ["a fresh head", 0, 2],
+    ["a head past the no-CI grace, which also reads the rules", JOB_LIMITS.freshHeadMs, 1],
+  ] as const)("a PR with nothing reported and mergeability GitHub never computes stays within 8 GETs per run: %s", async (_case, aheadMs, rereads) => {
+    const { c, github, deps: d, logs } = await withPr();
+    github.pull(1).mergeable = null;
+    let t = Date.now() + aheadMs;
+    const before = github.calls.length;
+    expect(await advanceJob({ ...d, clock: () => new Date(t), sleep: async (ms) => void (t += ms) }, { job: c.job })).toMatchObject({ waiting: "mergeability" });
+    const calls = github.calls.slice(before);
+    const [logged] = logs.filter((l) => l.msg === "github.reads").map((l) => l.fields);
+    expect(logged, "the log counts every request, the installation lookup and the mints included").toEqual({ job: c.job, gets: calls.filter((x) => x.method === "GET").length, posts: calls.filter((x) => x.method === "POST").length, requests: calls.length });
+    expect(logged?.gets).toBe(8);
+    expect(calls.filter((x) => x.method === "GET" && x.path.endsWith("/pulls/1")).length, "the full read's pull plus the re-reads the budget leaves").toBe(1 + rereads);
+    expect(calls.filter((x) => x.path.endsWith("/installation")).length, "one installation lookup per run").toBe(1);
+  });
+
+  test("GitHub text Postgres would refuse (a pair split at the clip, NUL, a lone surrogate) is stored as pr.observed", async () => {
+    const { c, github, deps: d } = await withPr();
+    github.reviews.set(1, [{ id: 9, login: "jan", type: "User", state: "COMMENTED", body: `${"x".repeat(998)}😀${"y".repeat(10)}`, submittedAt: "2026-11-27T10:00:00Z" }]);
+    github.files.set(1, [{ filename: "src/a\u0000b\ud83d.ts", additions: 1, deletions: 0 }]);
+    github.checkRuns.set(HEAD, [{ id: 3, name: "test \udc00\u0000", status: "in_progress", conclusion: null, app: "github-actions" }]);
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "ci" });
+    const [stored] = (await jobFacts(c, "pr.observed")).map((e) => e.payload as { observation: { reviews: { body: string }[]; files: { path: string }[] } });
+    expect(stored?.observation.reviews[0]?.body).toBe(`${"x".repeat(998)}…`);
+    expect(stored?.observation.files[0]?.path).toBe("src/ab.ts");
+    expect((await jobRow(c))?.checks).toEqual({ kind: "read", value: { kind: "pending", names: ["test "] } });
+  });
+
+  /** A reader whose every mint GitHub refuses the way it does for a suspended installation. */
+  const suspended = (github: FakeGitHub) => async () =>
+    prReader({ appId: github.appId, privateKey: github.privateKey }, async (url, init) =>
+      url.endsWith("/access_tokens") ? Response.json({ message: "This installation has been suspended" }, { status: 403 }) : github.fetch(url, init),
+    );
+
+  test("a stopped job whose installation is suspended waits instead of throwing, and stops polling after its 30 days", async () => {
+    const { c, github, deps: d } = await withPr();
+    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "pr" });
+    const refused = { ...d, prReader: suspended(github) };
+    const now = new Date();
+    expect(await advanceJob({ ...refused, clock: () => now }, { job: c.job })).toMatchObject({ waiting: "pr" });
+    const [wake] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(wake?.wakeAt?.getTime(), "a refusal waits the quiet poll").toBe(now.getTime() + JOB_LIMITS.quietPrPollMs);
+    const later = new Date(now.getTime() + JOB_LIMITS.failedPrWatchMs + 24 * 3_600_000);
+    expect(await advanceJob({ ...refused, clock: () => later }, { job: c.job })).toMatchObject({ waiting: "settled" });
+    const [after] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(after?.wakeAt).toBeNull();
+  });
+
+  test("a rate limit the retries outlasted is retried in a minute, not the quiet ten", async () => {
+    const { c, github, deps: d } = await withPr();
+    const limited = async () =>
+      prReader({ appId: github.appId, privateKey: github.privateKey }, async (url, init) =>
+        url.endsWith("/pulls/1") ? Response.json({ message: "API rate limit exceeded for installation." }, { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(Date.now() / 1000) + 3_600) } }) : github.fetch(url, init),
+      );
+    const now = new Date();
+    await advanceJob({ ...d, prReader: limited, clock: () => now }, { job: c.job });
+    const [wake] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(wake?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.busyPrPollMs);
+  });
+
+  test("a real Bun network failure reading the PR is an outage retried in a minute", async () => {
+    const { c, github, deps: d } = await withPr();
+    const unreachable = async () => prReader({ appId: github.appId, privateKey: github.privateKey }, (url, init) => fetch(url.replace("https://api.github.com", "http://127.0.0.1:1"), init));
+    const now = new Date();
+    await advanceJob({ ...d, prReader: unreachable, clock: () => now }, { job: c.job });
+    const [wake] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(wake?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.busyPrPollMs);
+  });
+
+  test("a bug inside the PR read fails the run loudly instead of reading as unreadable", async () => {
+    const { c, github, deps: d } = await withPr();
+    const real = prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch);
+    const broken = async () => ({ ...real, pull: async () => (undefined as unknown as { headSha: string }).headSha as never });
+    await expect(advanceJob({ ...d, prReader: broken }, { job: c.job })).rejects.toBeInstanceOf(TypeError);
+  });
+
+  test("a waiting job with an answer starts its turn while its PR cannot be read", async () => {
+    const w = await waitingJob();
+    await pg.db.transaction((tx) =>
+      insertEvents(tx, `attempt:${w.job}#1`, [{ type: prOpened, source: "test", payload: { turn_id: w.turn, number: 1, url: "https://github.com/acme/web/pull/1", head_sha: HEAD }, idempotencyKey: `pr-opened:${w.turn}` }]),
+    );
+    const github = new FakeGitHub();
+    github.seedRepo("acme/web", { "README.md": "hi\n" });
+    const { deps: d } = deps(undefined, suspended(github));
+    await advanceJob(d, { job: w.job });
+    expect((await turnsOf(w.job)).find((t) => t.n === 2)).toMatchObject({ kind: "answer" });
+  });
+
+  test("a checks grant the installation lacks reads missing_permission on the jobs row, never no CI", async () => {
+    const { c, github, deps: d } = await withPr();
+    github.installationPermissions.set(1, { contents: "write", pull_requests: "write", checks: "read", metadata: "read" });
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "owner" });
+    expect((await jobRow(c))?.checks).toMatchObject({ kind: "missing_permission", grant: "checksRead", needs: ["statuses"] });
+    expect((await jobRow(c))?.prState).toBe("open");
+  });
+
+  test("a stopped job's open PR merged by hand moves the job from failed to merged once", async () => {
+    const { c, github, deps: d } = await withPr();
+    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "pr" });
+    expect((await jobRow(c))?.stage).toBe("failed");
+
+    github.mergePull(1, "jan");
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled" });
+    const row = await jobRow(c);
+    expect([row?.stage, row?.prState]).toEqual(["merged", "merged"]);
+    expect((await jobFacts(c, "merge.recorded")).map((e) => e.payload)).toEqual([{ attempt: 1, number: 1, sha: github.pull(1).merged?.sha, via: "human", by: "jan" }]);
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled", steps: 0 });
+    expect(await pg.db.select().from(schema.merges).where(eq(schema.merges.job, c.job))).toHaveLength(1);
+  });
+
+  test("a PR closed on GitHub stops the job through the ladder: failed with cause closed, the sandbox released", async () => {
+    const { c, github, deps: d, terminated } = await withPr();
+    github.closePull(1);
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled" });
+    const row = await jobRow(c);
+    expect([row?.stage, row?.stageEventId, row?.prState]).toEqual(["failed", `closed:${c.job}#1`, "closed"]);
+    expect((await jobFacts(c, "control.requested")).map((e) => (e.payload as { reason: string }).reason)).toEqual(["pr_closed"]);
+    expect(terminated).toEqual([sandboxId]);
   });
 });

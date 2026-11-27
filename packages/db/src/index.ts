@@ -17,7 +17,7 @@ export { type AttemptAt, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, req
 export { endLostTurn, endPendingTurn, endTurnUnlessDecided, loadTurnProgress, recordTurnFact, type TurnFact, turnHome, UnknownTurn } from "./turns";
 export * as schema from "./schema";
 export * from "./streams";
-export { append, type Appended, type AppendOptions, insertEvents, MAX_PAYLOAD_BYTES, type NewEvent, VersionConflict } from "./store";
+export { append, type Appended, type AppendOptions, insertEvents, MAX_PAYLOAD_BYTES, type NewEvent, PayloadTooLarge, VersionConflict } from "./store";
 export * from "./github-app";
 export { BASE_BRANCH, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, type PrState, prStateOf, recordPrHead, recordPrResult, stopRequested, Superseded } from "./pr";
 export { questionOf } from "./question";

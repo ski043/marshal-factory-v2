@@ -3,7 +3,7 @@ import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnTo
 import { migrate } from "@factory/db/migrate";
 import { driverHost } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
-import { cloneAccess, gitHubApp, GitHubError, pullRequests, type Secret } from "@factory/github";
+import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
@@ -67,6 +67,14 @@ export function cloneSource(db: Db, env: Env): WorkspaceSource {
   };
 }
 
+/** The reactor passes REACTOR_READ_RETRY: it waits out no rate limit in the run, since its outage path retries in a minute. */
+export const REACTOR_READ_RETRY: RetryPolicy = { ...RATE_LIMIT_RETRY, attempts: 1 };
+
+export async function readerOf(db: Db, env: Env, retry: RetryPolicy = RATE_LIMIT_RETRY) {
+  const credentials = await gitHubAppCredentials(db, sealingKeysFrom(env));
+  return credentials ? prReader(credentials, fetch, retry) : null;
+}
+
 export interface RunOptions {
   crash: CrashHook;
   workspace?: WorkspaceSource["mode"];
@@ -124,6 +132,7 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
         const credentials = await gitHubAppCredentials(database.db, keys);
         return credentials ? pullRequests(gitHubApp(credentials), fetch, { secrets: prSecrets(keys, turn) }) : null;
       },
+      prReader: () => readerOf(database.db, env),
       crash: () => {},
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "pr", msg, ...fields })),
     });
@@ -151,11 +160,24 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
         const deps = await turnDepsOf(database.db, sandboxes, tasks, { crash: noCrash }, env);
         await runTurn(deps, turn, { runId: `advanceJob:${turn}`, last: false });
       },
+      prReader: () => readerOf(database.db, env, REACTOR_READ_RETRY),
       crash,
       clock: () => new Date(),
       sleep: (ms) => sleep(ms),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reactor", msg, ...fields })),
     });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withGitHubApp<T>(run: (credentials: AppCredentials) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "FACTORY_ENCRYPTION_KEY");
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
+  try {
+    const credentials = await gitHubAppCredentials(database.db, sealingKeysFrom(env));
+    if (!credentials) throw new Refused("no GitHub App is set up");
+    return await run(credentials);
   } finally {
     await database.end();
   }

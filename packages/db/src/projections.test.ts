@@ -62,6 +62,9 @@ describeDb("jobs projection", () => {
       prHead: null,
       question: null,
       stopRequestedAt: null,
+      prState: null,
+      checks: null,
+      prHeadOwned: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);

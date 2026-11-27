@@ -1,7 +1,7 @@
 import { AttemptNumber, JobId, type TaskAttempt, type TaskStarter, TurnId } from "@factory/core";
 import { type Db, kickJob, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult, Superseded } from "@factory/db";
 import { driverHost, type DriverHostOptions } from "@factory/driver/host";
-import { GitHubError, type PrOutcome, type PullRequests } from "@factory/github";
+import { GitHubError, type PrOutcome, type PrReader, type PullRequests } from "@factory/github";
 import type { SandboxClient } from "@factory/sandbox";
 import { z } from "zod";
 import { classify } from "../failure";
@@ -23,6 +23,7 @@ export interface PrDeps {
   sandboxes: SandboxClient;
   driver: DriverHostOptions;
   pullRequests: (turn: TurnId) => Promise<PullRequests | null>;
+  prReader: () => Promise<PrReader | null>;
   crash: (point: PrCrashPoint) => void | Promise<void>;
   log: (msg: string, fields?: Record<string, unknown>) => void;
 }
@@ -66,6 +67,18 @@ export async function openPr(deps: PrDeps, input: OpenPrInput, attempt: TaskAtte
 async function attemptPr(deps: PrDeps, handoff: PrHandoff): Promise<PrResult> {
   if (handoff.mode === "scratch") return { kind: "failed", reason: "scratch_workspace", detail: `the base ${handoff.base.sha} exists only in the sandbox` };
 
+  if (handoff.prNumber !== null) {
+    const reader = await deps.prReader();
+    if (!reader) return { kind: "failed", reason: "no_github_app", detail: "create the App from GitHub App setup" };
+    const state = await reader.pull(handoff.repo, handoff.prNumber).then(
+      (pull) => pull.state,
+      (error: unknown) => {
+        if (error instanceof GitHubError && error.status === 404 && error.path.endsWith(`/pulls/${handoff.prNumber}`)) return "gone";
+        throw error;
+      },
+    );
+    if (state !== "open") return { kind: "failed", reason: "pr_gone", detail: `PR #${handoff.prNumber} is ${state} on GitHub` };
+  }
   const changes = await driverHost(deps.sandboxes, handoff.sandboxId, deps.driver).changes(handoff.turn, handoff.base.sha);
   await deps.crash("after-changes");
   if (changes.files.length === 0 && !changes.truncated) return { kind: "empty" };

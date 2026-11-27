@@ -1,22 +1,44 @@
 import { createHash, createVerify, generateKeyPairSync, type KeyObject } from "node:crypto";
 
 type Level = "read" | "write";
-type Permissions = Record<string, Level>;
+type Permissions = Record<string, Level | "admin">;
 type Entry = { mode: string; sha: string };
 type Person = { name: string; email: string };
 type Signer = "web-flow" | null;
 type Commit = { tree: string; parents: string[]; message: string; author: Person; committer: Person; signer: Signer };
-type Pull = { repo: string; number: number; head: string; base: string; title: string; body: string; state: "open" | "closed" };
+export type FakePull = {
+  repo: string;
+  number: number;
+  head: string;
+  base: string;
+  title: string;
+  body: string;
+  state: "open" | "closed";
+  merged: { sha: string; by: string } | null;
+  draft: boolean;
+  /** What GitHub's `mergeable` says: null while it computes. */
+  mergeable: boolean | null;
+  author: string;
+};
+type Pull = FakePull;
+export type FakeCheckRun = { id: number; name: string; status: "queued" | "in_progress" | "completed"; conclusion: string | null; app: string };
+export type FakeReview = { id: number; login: string; type: "User" | "Bot"; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED"; body: string; submittedAt: string };
 type Token = { installation: number; repositories: string[]; permissions: Permissions };
 export type Throttle = { status: 403 | 429; retryAfterSeconds?: number; resetAt?: number };
 export type FakeFile = string | { mode: "100644" | "100755" | "120000"; content: string };
 export const HUMAN: Person = { name: "A Reviewer", email: "1234+reviewer@users.noreply.github.com" };
 export const WEB_FLOW: Person = { name: "GitHub", email: "noreply@github.com" };
 
-const APP_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write", checks: "read", metadata: "read" };
+const APP_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write", checks: "read", statuses: "read", actions: "read", metadata: "read" };
+/** GitHub's answer to the rules API on a private repo of a free plan. */
+export const RULES_PLAN_MESSAGE = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
 const sha1 = (value: string | Buffer) => createHash("sha1").update(value).digest("hex");
 const gitBlobSha = (content: Buffer) => createHash("sha1").update(`blob ${content.length}\0`).update(content).digest("hex");
-const allows = (granted: Level | undefined, needed: Level) => granted === "write" || granted === needed;
+const allows = (granted: Level | "admin" | undefined, needed: Level | "admin") => granted === "write" || granted === needed;
+
+class RawText {
+  constructor(readonly text: string) {}
+}
 
 class Refusal extends Error {
   constructor(
@@ -44,6 +66,15 @@ export class FakeGitHub {
   readonly pulls: Pull[] = [];
   readonly manifestCodes = new Map<string, Record<string, unknown>>();
   readonly tokenThrottles: Throttle[] = [];
+  /** The App's own permissions (GET /app). An installation holds its own set once its owner approves a change. */
+  appPermissions: Permissions = { ...APP_PERMISSIONS };
+  readonly installationPermissions = new Map<number, Permissions>();
+  readonly checkRuns = new Map<string, FakeCheckRun[]>();
+  readonly statuses = new Map<string, { context: string; state: "error" | "failure" | "pending" | "success" }[]>();
+  readonly reviews = new Map<number, FakeReview[]>();
+  readonly files = new Map<number, { filename: string; additions: number; deletions: number }[]>();
+  readonly jobLogs = new Map<number, string>();
+  rules: { required: string[] } | { refused: string } = { required: [] };
   /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */
   treeListingLimit = Number.POSITIVE_INFINITY;
   private readonly tokens = new Map<string, Token>();
@@ -71,6 +102,7 @@ export class FakeGitHub {
     }
     try {
       const [status, result] = this.route(method, parsed, body, authorization);
+      if (result instanceof RawText) return new Response(result.text, { status, headers: { "content-type": "text/plain" } });
       return status === 204 ? new Response(null, { status }) : Response.json(result, { status });
     } catch (error) {
       if (error instanceof Refusal) return Response.json({ message: error.message, ...(error.errors ? { errors: error.errors } : {}) }, { status: error.status });
@@ -80,6 +112,31 @@ export class FakeGitHub {
 
   writes() {
     return this.calls.filter((call) => call.method !== "GET" && !call.path.endsWith("/access_tokens"));
+  }
+
+  pull(number: number): Pull {
+    const pull = this.pulls.find((p) => p.number === number);
+    if (!pull) throw new Error(`no fake pull #${number}`);
+    return pull;
+  }
+
+  closePull(number: number) {
+    this.pull(number).state = "closed";
+  }
+
+  mergePull(number: number, by = "a-reviewer") {
+    const pull = this.pull(number);
+    pull.state = "closed";
+    pull.merged = { sha: createHash("sha1").update(`merge ${number}`).digest("hex"), by };
+  }
+
+  headOf(number: number): string {
+    const pull = this.pull(number);
+    return this.refs.get(`${pull.repo}#${pull.head}`) ?? "";
+  }
+
+  granted(installation: number): Permissions {
+    return this.installationPermissions.get(installation) ?? this.appPermissions;
   }
 
   seedRepo(repo: string, files: Record<string, FakeFile>, installation: number | null = 1, realLocalSha?: string): string {
@@ -153,11 +210,11 @@ export class FakeGitHub {
     if (method === "POST" && (match = at("/app-manifests/*/conversions"))) return this.convert(match[0] ?? "");
     if (method === "GET" && at("/app/installations")) {
       this.verifyJwt(authorization);
-      return [200, [...new Set(this.installations.values())].map((id) => ({ id, account: { login: "ski043" } }))];
+      return [200, [...new Set(this.installations.values())].map((id) => ({ id, account: { login: "ski043" }, permissions: this.granted(id), events: [] }))];
     }
     if (method === "GET" && at("/app")) {
       this.verifyJwt(authorization);
-      return [200, { id: Number(this.appId), slug: this.slug, name: "Marshal Factory (test)" }];
+      return [200, { id: Number(this.appId), slug: this.slug, name: "Marshal Factory (test)", permissions: this.appPermissions, events: [] }];
     }
     if (method === "POST" && (match = at("/app/installations/*/access_tokens"))) return this.mint(Number(match[0]), body, authorization);
     if (method === "DELETE" && at("/installation/token")) {
@@ -168,7 +225,7 @@ export class FakeGitHub {
       this.verifyJwt(authorization);
       const id = this.installations.get(`${match[0]}/${match[1]}`);
       if (id === undefined) throw new Refusal(404, "Not Found");
-      return [200, { id }];
+      return [200, { id, permissions: this.granted(id) }];
     }
 
     const repoMatch = at("/repos/*/*/**");
@@ -186,6 +243,7 @@ export class FakeGitHub {
       }
       return this.pullsRoute(method, repo, url.searchParams, body);
     }
+    if (method === "GET") return this.reads(repo, rest, url.searchParams, authorization);
     throw new Refusal(404, `no route for ${method} ${url.pathname}`);
   }
 
@@ -209,9 +267,10 @@ export class FakeGitHub {
 
   private mint(installation: number, body: Record<string, unknown>, authorization: string): [number, unknown] {
     this.verifyJwt(authorization);
-    const permissions = (body.permissions ?? APP_PERMISSIONS) as Permissions;
+    const held = this.granted(installation);
+    const permissions = (body.permissions ?? held) as Permissions;
     for (const [name, level] of Object.entries(permissions)) {
-      if (!allows(APP_PERMISSIONS[name], level)) throw new Refusal(422, `The permissions requested are not granted to this installation: ${name}`);
+      if (!allows(held[name], level)) throw new Refusal(422, "The permissions requested are not granted to this installation.");
     }
     const repositories = (body.repositories ?? []) as string[];
     const token: Token = { installation, repositories, permissions: { ...permissions, metadata: "read" } };
@@ -336,6 +395,75 @@ export class FakeGitHub {
     return (this.commits.get(sha)?.parents ?? []).some((parent) => this.descends(parent, ancestor));
   }
 
+  private reads(repo: string, rest: string, query: URLSearchParams, authorization: string): [number, unknown] {
+    const parts = rest.split("/");
+    const pullOf = (n: string) => {
+      const pull = this.pulls.find((p) => p.repo === repo && p.number === Number(n));
+      if (!pull) throw new Refusal(404, "Not Found");
+      return pull;
+    };
+    if (parts[0] === "pulls" && parts.length === 2) {
+      this.authorize(authorization, repo, "pull_requests", "read");
+      return [200, this.pullView(pullOf(parts[1] ?? ""))];
+    }
+    if (parts[0] === "pulls" && parts[2] === "reviews") {
+      this.authorize(authorization, repo, "pull_requests", "read");
+      const reviews = this.reviews.get(pullOf(parts[1] ?? "").number) ?? [];
+      return [200, reviews.map((r) => ({ id: r.id, user: { login: r.login, type: r.type }, state: r.state, body: r.body, submitted_at: r.submittedAt }))];
+    }
+    if (parts[0] === "pulls" && parts[2] === "files") {
+      this.authorize(authorization, repo, "pull_requests", "read");
+      const perPage = Number(query.get("per_page") ?? 30);
+      const page = Number(query.get("page") ?? 1);
+      return [200, (this.files.get(pullOf(parts[1] ?? "").number) ?? []).slice((page - 1) * perPage, page * perPage)];
+    }
+    if (parts[0] === "commits" && parts[2] === "check-runs") {
+      this.authorize(authorization, repo, "checks", "read");
+      const runs = this.checkRuns.get(parts[1] ?? "") ?? [];
+      return [200, { total_count: runs.length, check_runs: runs.map((r) => ({ id: r.id, name: r.name, status: r.status, conclusion: r.conclusion, app: { slug: r.app } })) }];
+    }
+    if (parts[0] === "commits" && parts[2] === "status") {
+      this.authorize(authorization, repo, "statuses", "read");
+      const statuses = this.statuses.get(parts[1] ?? "") ?? [];
+      const state = statuses.some((s) => s.state === "failure" || s.state === "error") ? "failure" : statuses.every((s) => s.state === "success") && statuses.length > 0 ? "success" : "pending";
+      return [200, { state, total_count: statuses.length, statuses }];
+    }
+    if (parts[0] === "check-runs" && parts[2] === "annotations") {
+      this.authorize(authorization, repo, "checks", "read");
+      return [200, [{ path: "src/app.test.ts", start_line: 3, end_line: 3, annotation_level: "failure", message: "expected 1 to be 2", title: null }]];
+    }
+    if (parts[0] === "actions" && parts[1] === "jobs" && parts[3] === "logs") {
+      this.authorize(authorization, repo, "actions", "read");
+      const log = this.jobLogs.get(Number(parts[2]));
+      if (log === undefined) throw new Refusal(404, "Not Found");
+      return [200, new RawText(log)];
+    }
+    if (parts[0] === "rules" && parts[1] === "branches") {
+      this.authorize(authorization, repo, "metadata", "read");
+      if ("refused" in this.rules) throw new Refusal(403, this.rules.refused);
+      return [200, this.rules.required.map((context) => ({ type: "required_status_checks", parameters: { required_status_checks: [{ context }] } }))];
+    }
+    throw new Refusal(404, `no route for GET ${rest}`);
+  }
+
+  private pullView(pull: Pull) {
+    return {
+      number: pull.number,
+      html_url: `https://github.com/${pull.repo}/pull/${pull.number}`,
+      title: pull.title,
+      state: pull.state,
+      draft: pull.draft,
+      merged: pull.merged !== null,
+      merge_commit_sha: pull.merged?.sha ?? null,
+      merged_by: pull.merged ? { login: pull.merged.by, type: "User" } : null,
+      mergeable: pull.state === "open" ? pull.mergeable : null,
+      user: { login: pull.author, type: "Bot" },
+      changed_files: this.files.get(pull.number)?.length ?? 0,
+      head: { sha: this.refs.get(`${pull.repo}#${pull.head}`) ?? "", ref: pull.head },
+      base: { ref: pull.base },
+    };
+  }
+
   private pullsRoute(method: string, repo: string, query: URLSearchParams, body: Record<string, unknown>): [number, unknown] {
     const view = (pull: Pull) => ({ number: pull.number, html_url: `https://github.com/${repo}/pull/${pull.number}`, title: pull.title });
     if (method === "GET") {
@@ -350,7 +478,19 @@ export class FakeGitHub {
     if (String(body.body).length > 65_536) throw new Refusal(422, "body is too long (maximum is 65536 characters)");
     if (!this.refs.has(`${repo}#${head}`)) throw new Refusal(422, "head does not exist");
     if (this.pulls.some((p) => p.repo === repo && p.head === head && p.state === "open")) throw new Refusal(422, "A pull request already exists");
-    const pull: Pull = { repo, number: this.pulls.length + 1, head, base: String(body.base), title: String(body.title), body: String(body.body), state: "open" };
+    const pull: Pull = {
+      repo,
+      number: this.pulls.length + 1,
+      head,
+      base: String(body.base),
+      title: String(body.title),
+      body: String(body.body),
+      state: "open",
+      merged: null,
+      draft: false,
+      mergeable: true,
+      author: this.bot.name,
+    };
     this.pulls.push(pull);
     return [201, view(pull)];
   }

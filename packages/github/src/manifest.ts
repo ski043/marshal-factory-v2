@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { REQUIRED_APP_CONFIG } from "./config";
 import { type Fetch, gitHubCall } from "./http";
 
 export const MANIFEST_FORM_URL = "https://github.com/settings/apps/new";
@@ -14,8 +15,8 @@ export function appManifest(baseUrl: string, suffix: string) {
     setup_url: `${origin}${SETUP_PATH}`,
     setup_on_update: true,
     public: false,
-    default_permissions: { contents: "write", pull_requests: "write", metadata: "read", checks: "read" },
-    default_events: [],
+    default_permissions: REQUIRED_APP_CONFIG.permissions,
+    default_events: REQUIRED_APP_CONFIG.events,
   } as const;
 }
 

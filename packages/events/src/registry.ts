@@ -26,8 +26,10 @@ import {
   jobClaimed,
   jobStageChanged,
   jobStageRefused,
+  mergeRecorded,
   prDispatched,
   prFailed,
+  prObserved,
   prOpened,
   prPushing,
   prRetryRequested,
@@ -82,6 +84,8 @@ export const FACTORY_SPECS = [
   controlRequested,
   controlDelivered,
   controlSettled,
+  prObserved,
+  mergeRecorded,
 ] as const;
 
 export const EVENT_SPECS = [...TURN_SPECS, ...FACTORY_SPECS] as const;

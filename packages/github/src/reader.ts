@@ -1,0 +1,177 @@
+import { type CheckRunFact, clipText, type CommitStatuses, type PrSnapshot, type Readable, type ReadGrant, type RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
+import { z } from "zod";
+import { type AppCredentials, gitHubApp, GrantMissing } from "./app";
+import { type Fetch, GITHUB_API, GitHubError, gitHubCall, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
+
+export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number | null; baseBranch: string };
+export type Review = PrSnapshot["reviews"][number];
+export interface Annotation {
+  path: string;
+  line: number;
+  level: string;
+  message: string;
+}
+
+export interface PrReader {
+  pull(repo: RepoFullName, number: number): Promise<PullRead>;
+  checks(repo: RepoFullName, sha: string): Promise<Readable<{ runs: CheckRunFact[]; statuses: CommitStatuses }>>;
+  requiredChecks(repo: RepoFullName, branch: string): Promise<string[]>;
+  reviews(repo: RepoFullName, number: number): Promise<Review[]>;
+  /** The first SNAPSHOT_LIMITS.files changed files; the pull's changedFiles says whether there are more. */
+  files(repo: RepoFullName, number: number): Promise<PrSnapshot["files"]>;
+  annotations(repo: RepoFullName, checkRunId: number): Promise<Readable<Annotation[]>>;
+  jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
+  /** Every HTTP request this reader made, its App's installation lookups and token mints included. */
+  reads(): { gets: number; posts: number; requests: number };
+}
+
+const Pull = z.object({
+  number: z.number().int().positive(),
+  state: z.enum(["open", "closed"]),
+  draft: z.boolean().default(false),
+  merged: z.boolean(),
+  merge_commit_sha: z.string().nullish(),
+  merged_by: z.object({ login: z.string() }).nullish(),
+  mergeable: z.boolean().nullable(),
+  user: z.object({ login: z.string() }),
+  head: z.object({ sha: z.string() }),
+  base: z.object({ ref: z.string() }),
+  changed_files: z.number().int().nonnegative().nullish(),
+});
+const CheckRuns = z.object({ total_count: z.number(), check_runs: z.array(z.object({ id: z.number(), name: z.string(), status: z.string(), conclusion: z.string().nullable() })) });
+const Statuses = z.object({ total_count: z.number(), statuses: z.array(z.object({ context: z.string(), state: z.string() })) });
+const Rules = z.array(z.object({ type: z.string(), parameters: z.object({ required_status_checks: z.array(z.object({ context: z.string() })).optional() }).optional() }));
+const Reviews = z.array(
+  z.object({ id: z.number(), user: z.object({ login: z.string(), type: z.string() }).nullable(), state: z.string(), body: z.string().nullable(), submitted_at: z.string().nullish() }),
+);
+const Files = z.array(z.object({ filename: z.string(), additions: z.number(), deletions: z.number() }));
+const Annotations = z.array(z.object({ path: z.string(), start_line: z.number(), annotation_level: z.string(), message: z.string() }));
+
+/** GitHub's rules API answers this on a plan without rulesets (PROVEN on the demo repo), which means nothing can be required. */
+const NO_RULES_PLAN = /Upgrade to GitHub Pro/i;
+const REVIEW_STATES = { APPROVED: "approved", CHANGES_REQUESTED: "changes_requested", COMMENTED: "commented", DISMISSED: "dismissed" } as const;
+const PAGE = 100;
+/** A name the snapshot requires non-empty; one that was only NUL or lone surrogates reads as a placeholder. */
+const label = (text: string) => clipText(text, SNAPSHOT_LIMITS.name) || "(unnamed)";
+
+/** Builds its own App on a counting fetch, so `reads()` covers every call the reader causes. */
+export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, retry: RetryPolicy = RATE_LIMIT_RETRY): PrReader {
+  const counts = { gets: 0, posts: 0, requests: 0 };
+  const counted: Fetch = (url, init) => {
+    counts.requests++;
+    if ((init.method ?? "GET") === "GET") counts.gets++;
+    else if (init.method === "POST") counts.posts++;
+    return fetchFn(url, init);
+  };
+  const app = gitHubApp(credentials, { fetch: counted });
+  const installations = new Map<string, Promise<number>>();
+  const installationOf = (repo: RepoFullName) => {
+    let id = installations.get(repo);
+    if (!id) {
+      id = app.installationId(repo);
+      id.catch(() => installations.delete(repo));
+      installations.set(repo, id);
+    }
+    return id;
+  };
+  const tokens = new Map<string, Promise<string>>();
+  const token = (repo: RepoFullName, grant: ReadGrant) => {
+    const key = `${repo}#${grant}`;
+    let minted = tokens.get(key);
+    if (!minted) {
+      // A refused grant stays refused for the reader's life; any other failure is minted again on the next read.
+      minted = installationOf(repo)
+        .then((id) => app.token(repo, grant, id))
+        .then(
+          (t) => t.token,
+          (error: unknown) => {
+            if (!(error instanceof GrantMissing)) tokens.delete(key);
+            throw error;
+          },
+        );
+      tokens.set(key, minted);
+    }
+    return minted;
+  };
+  const get = async <S extends z.ZodType>(repo: RepoFullName, grant: ReadGrant, path: string, schema: S) => {
+    const authorization = `token ${await token(repo, grant)}`;
+    return gitHubCall(counted, { method: "GET", path: `${repoPath(repo)}${path}`, authorization }, schema, retry);
+  };
+  const readable = async <T>(read: () => Promise<T>): Promise<Readable<T>> => {
+    try {
+      return { kind: "read", value: await read() };
+    } catch (error) {
+      if (!(error instanceof GrantMissing) || error.grant === "prRead") throw error;
+      return { kind: "missing_permission", grant: error.grant as ReadGrant, needs: [...error.needs], detail: clipText(error.detail, 500) };
+    }
+  };
+
+  return {
+    async pull(repo, number) {
+      const pull = await get(repo, "prRead", `/pulls/${number}`, Pull);
+      return {
+        number: pull.number,
+        state: pull.merged ? "merged" : pull.state,
+        draft: pull.draft,
+        headSha: pull.head.sha,
+        baseRef: label(pull.base.ref),
+        author: label(pull.user.login),
+        mergedSha: pull.merged ? (pull.merge_commit_sha ?? null) : null,
+        mergedBy: pull.merged && pull.merged_by ? label(pull.merged_by.login) : null,
+        mergeable: pull.mergeable === null ? "unknown" : pull.mergeable ? "mergeable" : "conflicting",
+        changedFiles: pull.changed_files ?? null,
+        baseBranch: pull.base.ref,
+      };
+    },
+    checks: (repo, sha) =>
+      readable(async () => {
+        const [runs, statuses] = await Promise.all([
+          get(repo, "checksRead", `/commits/${sha}/check-runs?filter=latest&per_page=${PAGE}`, CheckRuns),
+          get(repo, "checksRead", `/commits/${sha}/status?per_page=${PAGE}`, Statuses),
+        ]);
+        const checkRuns = runs.check_runs.map((r) => ({ ...r, name: label(r.name) }));
+        return { runs: checkRuns, statuses: { totalCount: statuses.total_count, statuses: statuses.statuses.map((st) => ({ ...st, context: label(st.context) })) } };
+      }),
+    async requiredChecks(repo, branch) {
+      try {
+        const rules = await get(repo, "prRead", `/rules/branches/${encodeURIComponent(branch)}`, Rules);
+        const checks = rules.filter((r) => r.type === "required_status_checks").flatMap((r) => r.parameters?.required_status_checks ?? []);
+        return [...new Set(checks.map((c) => label(c.context)))];
+      } catch (error) {
+        if (error instanceof GitHubError && error.status === 403 && NO_RULES_PLAN.test(error.message)) return [];
+        throw error;
+      }
+    },
+    async reviews(repo, number) {
+      const reviews = await get(repo, "prRead", `/pulls/${number}/reviews?per_page=${PAGE}`, Reviews);
+      return reviews.slice(-SNAPSHOT_LIMITS.reviews).flatMap((r) => {
+        const state = REVIEW_STATES[r.state as keyof typeof REVIEW_STATES];
+        if (!state || !r.submitted_at) return [];
+        const by = label(r.user?.login ?? "ghost");
+        return [{ id: r.id, by, human: r.user?.type === "User", state, at: new Date(r.submitted_at).toISOString(), body: clipText(r.body ?? "", SNAPSHOT_LIMITS.reviewBody) }];
+      });
+    },
+    async files(repo, number) {
+      const batch = await get(repo, "prRead", `/pulls/${number}/files?per_page=${SNAPSHOT_LIMITS.files}`, Files);
+      return batch.flatMap((f) => {
+        const path = clipText(f.filename, SNAPSHOT_LIMITS.path);
+        return path ? [{ path, additions: f.additions, deletions: f.deletions }] : [];
+      });
+    },
+    annotations: (repo, checkRunId) =>
+      readable(async () => {
+        const annotations = await get(repo, "checksRead", `/check-runs/${checkRunId}/annotations?per_page=${PAGE}`, Annotations);
+        return annotations.map((a) => ({ path: a.path, line: a.start_line, level: a.annotation_level, message: a.message }));
+      }),
+    jobLogTail: (repo, jobId, lines) =>
+      readable(async () => {
+        const authorization = `token ${await token(repo, "logs")}`;
+        // The logs endpoint answers with a redirect to a plain-text download, not JSON.
+        const path = `${repoPath(repo)}/actions/jobs/${jobId}/logs`;
+        const response = await counted(`${GITHUB_API}${path}`, { method: "GET", headers: { accept: "application/vnd.github+json", authorization, "user-agent": "marshal-factory" } });
+        if (!response.ok) throw new GitHubError(response.status, "GET", path, "");
+        return (await response.text()).split("\n").slice(-lines).join("\n");
+      }),
+    reads: () => ({ ...counts }),
+  };
+}

@@ -291,6 +291,13 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       const phase = event.payload.result;
       return setControl(event.payload.control_id, (c) => (c.phase === "applied" ? c : { ...c, phase }));
     }
+    case "pr.observed":
+      if (event.payload.observation.state !== "closed") return;
+      return add({ key, at, kind: "notice", turn: null, level: "warn", text: `PR #${event.payload.observation.number} was closed on GitHub.` });
+    case "merge.recorded": {
+      const { number, via, by } = event.payload;
+      return add({ key, at, kind: "notice", turn: null, level: "info", text: via === "human" ? `PR #${number} was merged on GitHub${by ? ` by ${by}` : ""}.` : `PR #${number} was merged.` });
+    }
     case "sandbox.released":
       return add({ key, at, kind: "notice", turn: null, level: "info", text: "The sandbox was released." });
     case "pr.opened": {

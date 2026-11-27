@@ -10,6 +10,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   repo: RepoFullName.parse("acme/web"),
   stage: "implementing",
   stageAt: new Date("2026-11-26T10:00:00Z"),
+  stageCause: null,
   attempt: 1,
   costUsd: 0.12,
   pr: null,
@@ -17,6 +18,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   prFailure: null,
   question: null,
   stopRequested: false,
+  observed: null,
   ...over,
 });
 
@@ -51,8 +53,8 @@ describe("the board", () => {
     expect(boardCard(row({ stage: "waiting", turn: done })).attention).toBeNull();
   });
 
-  test("the card carries no turn row, only live and attention", () => {
-    expect(Object.keys(boardCard(row())).sort()).toEqual(["attempt", "attention", "costUsd", "id", "key", "live", "pr", "repo", "stage", "stageAt", "title"]);
+  test("the card carries no turn row, only live, attention and CI", () => {
+    expect(Object.keys(boardCard(row())).sort()).toEqual(["attempt", "attention", "ci", "costUsd", "id", "key", "live", "pr", "repo", "stage", "stageAt", "title"]);
   });
 
   test("a queued job with no turn is waiting for a slot; once it has a turn it is not", () => {
@@ -66,5 +68,23 @@ describe("the board", () => {
     expect(boardCard(row({ stopRequested: true, stage: "failed", turn: { ...interrupted, outcome: "cancelled" } })).attention).toEqual({ kind: "failed", outcome: "cancelled" });
     expect(boardCard(row({ turn: interrupted })).attention).toEqual({ kind: "interrupted" });
     expect(boardCard(row({ stage: "merged", turn: interrupted })).attention).toBeNull();
+  });
+
+  test("an open PR's checks show on the card, and a missing checks grant is a handover, never no CI", () => {
+    const pr = { number: 7, url: "https://github.com/acme/web/pull/7" };
+    const at = (checks: NonNullable<BoardRow["observed"]>["checks"], headOwned = true) => boardCard(row({ stage: "pr", pr, observed: { state: "open", checks, headOwned } }));
+    expect(at({ kind: "read", value: { kind: "pending", names: ["test"] } }).ci).toEqual({ state: "running" });
+    expect(at({ kind: "read", value: { kind: "success", names: ["test"] } }).ci).toEqual({ state: "passed" });
+    expect(at({ kind: "read", value: { kind: "failure", failed: [{ name: "test", runId: 3 }] } }).ci).toEqual({ state: "failed", names: ["test"] });
+    expect(at({ kind: "read", value: { kind: "none" } }).ci).toEqual({ state: "none" });
+    const missing = at({ kind: "missing_permission", grant: "checksRead", needs: ["statuses"], detail: "422" });
+    expect([missing.ci, missing.attention]).toEqual([null, { kind: "handover", reason: "The App needs Commit statuses read" }]);
+    expect(at({ kind: "read", value: { kind: "success", names: [] } }, false).attention).toEqual({ kind: "handover", reason: "The branch has commits the factory did not make." });
+  });
+
+  test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {
+    const closed = boardCard(row({ stage: "failed", stageCause: "closed", turn: { kind: "start", state: "done", outcome: "interrupted", since } }));
+    expect(closed.attention).toEqual({ kind: "closed" });
+    expect(boardCard(row({ stage: "merged", observed: { state: "merged", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true } })).ci).toBeNull();
   });
 });

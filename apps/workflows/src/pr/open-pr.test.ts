@@ -3,7 +3,7 @@ import { append, appendTurnLines, claimJob, createDatabase, type Database, inser
 import { type StageReport, turnDispatched, turnRequested } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
-import { gitHubApp, pullRequests } from "@factory/github";
+import { gitHubApp, prReader, pullRequests } from "@factory/github";
 import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { describeDb, FAKE_ACP_AGENT, FakeGitHub, freshDatabase, GitHttpRepo, LocalSandboxApi, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -112,6 +112,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       sandboxes,
       driver: deps.driver,
       pullRequests: async () => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: fetchFn }), fetchFn),
+      prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, fetchFn),
       crash,
       log: () => {},
     });
@@ -213,6 +214,29 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       expect(await facts(claimed.job, "pr.opened"), "one pr.opened").toHaveLength(1);
       expect(await facts(claimed.job, "pr.failed")).toEqual([]);
       expect((await jobRow(claimed.job))?.stage).toBe("pr");
+    },
+    TIMEOUT,
+  );
+
+  test.each(["merged", "closed"] as const)(
+    "a follow-up turn whose PR was %s records pr_gone and pushes nothing",
+    async (gone) => {
+      const { claimed, input, github, prDeps, nextTurn } = await openPrInputAfterTurn(["printf 'HELLO\\n' > README.md", "printf 'more\\n' > NOTES.md"]);
+      expect(await openPr(prDeps(), input, attempt)).toMatchObject({ kind: "opened", number: 1 });
+      if (gone === "merged") github.mergePull(1, "jan");
+      else github.closePull(1);
+      const head = github.refs.get(`${REPO}#${github.pull(1).head}`);
+      const writes = github.writes().length;
+
+      const second = await nextTurn(2);
+      const stage = (await jobRow(claimed.job))?.stage;
+      expect(await openPr(prDeps(), second, attempt)).toEqual({ kind: "failed", reason: "pr_gone", detail: `PR #1 is ${gone} on GitHub` });
+      expect(github.writes().length, "nothing pushed and no second PR").toBe(writes);
+      expect(github.refs.get(`${REPO}#${github.pull(1).head}`)).toBe(head);
+      expect(github.pulls).toHaveLength(1);
+      expect((await facts(claimed.job, "pr.failed")).map((e) => e.payload)).toEqual([{ turn_id: second.turn_id, reason: "pr_gone", detail: `PR #1 is ${gone} on GitHub` }]);
+      const row = await jobRow(claimed.job);
+      expect([row?.stage, row?.question], "pr_gone moves no stage and asks nothing").toEqual([stage, null]);
     },
     TIMEOUT,
   );

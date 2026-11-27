@@ -2,7 +2,7 @@
 import type { RepoFullName } from "@factory/core";
 import { createPrivateKey, createSign, type KeyObject } from "node:crypto";
 import { z } from "zod";
-import { type Fetch, gitHubCall, repoPath } from "./http";
+import { type Fetch, GitHubError, gitHubCall, repoPath } from "./http";
 
 export interface AppCredentials {
   appId: string;
@@ -10,26 +10,45 @@ export interface AppCredentials {
 }
 
 type Level = "read" | "write";
-export type Permissions = Readonly<Partial<Record<"contents" | "pull_requests" | "checks", Level>>>;
+export type Permissions = Readonly<Partial<Record<"contents" | "pull_requests" | "checks" | "statuses" | "actions", Level>>>;
 
 export const GRANTS = {
   clone: { contents: "read" },
   push: { contents: "write" },
   // GitHub's permission table lists only pull_requests for POST /pulls, but on a private repo it answers 422 "not all refs are readable" without contents.
   pullRequests: { pull_requests: "write", contents: "read" },
+  prRead: { pull_requests: "read", contents: "read" },
+  checksRead: { checks: "read", statuses: "read" },
+  logs: { actions: "read" },
 } as const satisfies Record<string, Permissions>;
 export type Grant = keyof typeof GRANTS;
 
+/** A mint the installation cannot grant: GitHub refused it, or granted less than the grant asked for. */
+export class GrantMissing extends Error {
+  override readonly name = "GrantMissing";
+  constructor(
+    readonly grant: Grant,
+    readonly needs: readonly string[],
+    readonly detail: string,
+  ) {
+    super(`the installation cannot grant ${grant} (needs ${needs.join(", ")}): ${detail}`);
+  }
+}
+
 const IMPLIED: Readonly<Record<string, Level>> = { metadata: "read" };
 
-const Installation = z.object({ id: z.number().int().positive() });
+/** GitHub also answers admin and other levels for permissions the factory never asks for. */
+const Granted = z.record(z.string(), z.string());
+const Installation = z.object({ id: z.number().int().positive(), permissions: Granted.default({}) });
 const TokenResponse = z.object({
   token: z.string().min(1),
   expires_at: z.iso.datetime({ offset: true }),
   permissions: z.record(z.string(), z.enum(["read", "write"])),
 });
 
-const Installations = z.array(z.object({ id: z.number().int().positive(), account: z.object({ login: z.string() }).nullable() }));
+const Installations = z.array(
+  z.object({ id: z.number().int().positive(), account: z.object({ login: z.string() }).nullable(), permissions: Granted.default({}), events: z.array(z.string()).default([]) }),
+);
 export type Installations = z.infer<typeof Installations>;
 
 export interface InstallationToken {
@@ -37,11 +56,14 @@ export interface InstallationToken {
   expiresAt: Date;
 }
 
-const AppInfo = z.object({ slug: z.string().min(1) });
+const AppInfo = z.object({ slug: z.string().min(1), permissions: Granted.default({}), events: z.array(z.string()).default([]) });
+export type AppConfig = { permissions: Record<string, string>; events: string[] };
 
 export interface GitHubApp {
   /** The login of the bot user GitHub commits as when this App writes through the API: `<slug>[bot]`. */
   botLogin(): Promise<string>;
+  /** The permissions and events the App itself has (GET /app); an installation holds them only once its owner approves. */
+  config(): Promise<AppConfig>;
   installations(): Promise<Installations>;
   installationId(repo: RepoFullName): Promise<number>;
   token(repo: RepoFullName, grant: Grant, installationId?: number): Promise<InstallationToken>;
@@ -59,22 +81,37 @@ export function gitHubApp(credentials: AppCredentials, options: GitHubAppOptions
   const key = createPrivateKey(credentials.privateKey);
   const asApp = () => `Bearer ${appJwt(credentials.appId, key, now())}`;
 
-  const installationId = async (repo: RepoFullName) =>
-    (await gitHubCall(fetchFn, { method: "GET", path: `${repoPath(repo)}/installation`, authorization: asApp() }, Installation)).id;
+  const installationOf = (repo: RepoFullName) => gitHubCall(fetchFn, { method: "GET", path: `${repoPath(repo)}/installation`, authorization: asApp() }, Installation);
+  const installationId = async (repo: RepoFullName) => (await installationOf(repo)).id;
+  const appInfo = () => gitHubCall(fetchFn, { method: "GET", path: "/app", authorization: asApp() }, AppInfo);
 
   return {
-    botLogin: async () => `${(await gitHubCall(fetchFn, { method: "GET", path: "/app", authorization: asApp() }, AppInfo)).slug}[bot]`,
+    botLogin: async () => `${(await appInfo()).slug}[bot]`,
+    config: async () => {
+      const { permissions, events } = await appInfo();
+      return { permissions, events };
+    },
     installations: () => gitHubCall(fetchFn, { method: "GET", path: "/app/installations?per_page=100", authorization: asApp() }, Installations),
     installationId,
     async token(repo, grant, installation) {
       const permissions = GRANTS[grant];
       const id = installation ?? (await installationId(repo));
       const name = repo.slice(repo.indexOf("/") + 1);
-      const minted = await gitHubCall(
-        fetchFn,
-        { method: "POST", path: `/app/installations/${id}/access_tokens`, authorization: asApp(), body: { repositories: [name], permissions } },
-        TokenResponse,
-      );
+      let minted: z.output<typeof TokenResponse>;
+      try {
+        minted = await gitHubCall(
+          fetchFn,
+          { method: "POST", path: `/app/installations/${id}/access_tokens`, authorization: asApp(), body: { repositories: [name], permissions } },
+          TokenResponse,
+        );
+      } catch (error) {
+        // GitHub refuses a mint for a permission the installation was never approved for (422), rather than narrowing it.
+        if (!(error instanceof GitHubError) || error.status !== 422) throw error;
+        const held = (await installationOf(repo)).permissions;
+        const lacking = Object.entries(permissions).filter(([perm, level]) => held[perm] !== level && held[perm] !== "write").map(([perm]) => perm);
+        if (lacking.length === 0) throw error;
+        throw new GrantMissing(grant, lacking, error.message);
+      }
       assertGranted(grant, permissions, minted.permissions);
       return { token: minted.token, expiresAt: new Date(minted.expires_at) };
     },
@@ -88,6 +125,9 @@ function assertGranted(grant: Grant, wanted: Permissions, granted: Record<string
   const allowed: Record<string, Level> = { ...IMPLIED, ...wanted };
   const extra = Object.entries(granted).filter(([name, level]) => allowed[name] !== level);
   const missing = Object.entries(wanted).filter(([name, level]) => granted[name] !== level);
+  if (missing.length > 0 && extra.length === 0) {
+    throw new GrantMissing(grant, missing.map(([name]) => name), `GitHub granted ${JSON.stringify(granted)}`);
+  }
   if (extra.length > 0 || missing.length > 0) {
     throw new Error(`GitHub granted ${JSON.stringify(granted)} for the ${grant} grant, which asked for ${JSON.stringify(wanted)}`);
   }

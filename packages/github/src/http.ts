@@ -31,6 +31,11 @@ export class GitHubError extends Error {
   }
 }
 
+/** A success whose body is not what the API documents, such as a proxy's HTML page. */
+export class UnexpectedBody extends Error {
+  override readonly name = "UnexpectedBody";
+}
+
 export interface GitHubRequest {
   method: "GET" | "POST" | "PATCH" | "DELETE";
   path: string;
@@ -95,7 +100,7 @@ export async function gitHubCall<S extends z.ZodType>(fetchFn: Fetch, request: G
 
 function parsed<S extends z.ZodType>(request: GitHubRequest, schema: S, text: string): z.output<S> {
   const result = schema.safeParse(safeJson(text));
-  if (!result.success) throw new Error(`GitHub ${request.method} ${request.path} returned an unexpected body: ${z.prettifyError(result.error)}`);
+  if (!result.success) throw new UnexpectedBody(`GitHub ${request.method} ${request.path} returned an unexpected body: ${z.prettifyError(result.error)}`);
   return result.data;
 }
 

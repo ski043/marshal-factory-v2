@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { type ControlId, controlIdOf } from "./controls";
-import { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
+import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
+import { fingerprintOf, type PrObservation } from "./pr-view";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { type ControlState, freshRunMemory, JOB_LIMITS, type JobProgress, type JobStep, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
+import { type ControlState, freshRunMemory, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
 import { steerPrompt } from "./prompts";
 
 const sandboxId = SandboxId.parse("sbx-job");
@@ -21,18 +22,22 @@ type Over = {
   question?: JobProgress["question"];
   intents?: Partial<JobProgress["intents"]>;
   capacity?: JobProgress["capacity"];
+  pr?: PrView | null;
+  merge?: JobProgress["merge"];
 };
 
 function progress(over: Over = {}): JobProgress {
   const turns = over.attempt?.turns ?? [turn()];
   return {
-    job: { id: JobId.parse("dashboard:j1"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
+    job: { id: JobId.parse("dashboard:j1"), repo: RepoFullName.parse("ski043/marshal-factory-demo"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
     wake: { version: 2 },
     attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, ...over.attempt, turns },
     live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
     question: over.question ?? null,
     intents: { prRetries: [], answers: new Map(), controls: [], stop: null, ...over.intents },
     capacity: over.capacity ?? { ahead: 0, max: 3 },
+    pr: over.pr ?? null,
+    merge: over.merge ?? null,
   };
 }
 
@@ -370,5 +375,117 @@ describe("nextJobStep", () => {
         expect(ladder({ ...onPr, attempt: { turns: [interrupted] }, intents: { stop: delivered } }), "the interrupted turn moved nothing, so the one move is closed").toEqual(record({ kind: "job_settled", cause: "closed" }));
       });
     });
+  });
+});
+
+const HEAD = "a".repeat(40);
+const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, ownedHeads: new Set([HEAD]), headSeenAt: new Map([[HEAD, stageAt]]), observed: null, ...over });
+
+function observation(over: Partial<PrObservation> = {}): PrObservation {
+  return {
+    at: stageAt,
+    number: 7,
+    state: "open",
+    draft: false,
+    headSha: HEAD,
+    baseRef: "main",
+    author: "marshal-factory[bot]",
+    mergedSha: null,
+    mergedBy: null,
+    mergeable: "mergeable",
+    checks: { kind: "read", value: { kind: "pending", names: ["test"] } },
+    bugbot: { state: "pending" },
+    reviews: [],
+    files: [],
+    filesTruncated: false,
+    ...over,
+  };
+}
+
+const recorded = (o: PrObservation): Pick<PrView, "observed"> => ({ observed: { fingerprint: fingerprintOf(snapshotOf(o)), state: o.state } });
+const read = (o: PrObservation, over: Partial<RunMemory> = {}): RunMemory => ({ ...fresh, pr: o, ...over });
+
+describe("settling from the PR", () => {
+  test("a PR merged during a loop turn settles merged from implementing once the turn ends, and a PR closed then raises the pr_closed stop", () => {
+    const loop = turn({ id: TurnId.parse("turn_2"), n: 2, state: "running", cause: { kind: "steer", control: controlIdOf("steer", stageAt, "r1") } });
+    const during = progress({ job: { stage: "implementing", stageCause: "changes" }, attempt: { turns: [turn(), loop] }, pr: prView() });
+    expect(nextJobStep(during, fresh, after(1_000)), "never under a live turn").toEqual({ kind: "wait", until: after(JOB_LIMITS.silentTurnMs), on: "turn" });
+
+    const ended = progress({ job: { stage: "implementing", stageCause: "changes" }, attempt: { turns: [turn(), { ...loop, state: "done", pr: "failed" }] }, pr: prView() });
+    expect(nextJobStep(ended, fresh, after(1_000))).toEqual({ kind: "observe_pr", number: 7, only: null });
+    const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
+    expect(nextJobStep(ended, read(merged), after(1_000))).toMatchObject({ kind: "record", fact: { kind: "pr_observed", observation: merged, headOwned: true } });
+    expect(nextJobStep({ ...ended, pr: prView(recorded(merged)) }, read(merged), after(1_000))).toEqual({ kind: "record", fact: { kind: "human_merge", observation: merged } });
+
+    const closed = observation({ state: "closed" });
+    expect(nextJobStep({ ...ended, pr: prView(recorded(closed)) }, read(closed), after(1_000))).toEqual({ kind: "request_stop", reason: "pr_closed" });
+  });
+
+  test("a stopped job at failed moves to merged after a human merge, and wakes every 10 minutes while its PR is open", () => {
+    const open = observation();
+    const stopped = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { released: true, turns: [turn({ state: "cancelled" })] }, pr: prView(recorded(open)) });
+    const now = after(3_600_000);
+    expect(nextJobStep(stopped, fresh, now)).toEqual({ kind: "observe_pr", number: 7, only: null });
+    expect(nextJobStep(stopped, read(open), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "pr" });
+    const lastDay = after(JOB_LIMITS.failedPrWatchMs - 60_000);
+    expect(nextJobStep(stopped, read(open), lastDay), "the poll ends 30 days after the stop").toEqual({ kind: "wait", until: after(JOB_LIMITS.failedPrWatchMs), on: "pr" });
+    expect(nextJobStep(stopped, read(open), after(JOB_LIMITS.failedPrWatchMs))).toEqual({ kind: "wait", until: null, on: "settled" });
+    expect(nextJobStep(stopped, fresh, after(JOB_LIMITS.failedPrWatchMs)), "the wake at the window's end still reads once").toEqual({ kind: "observe_pr", number: 7, only: null });
+
+    const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
+    expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)) }, read(merged), now)).toEqual({ kind: "record", fact: { kind: "human_merge", observation: merged } });
+    expect(nextJobStep({ ...stopped, pr: prView(recorded(merged)), merge: { via: "human" } }, read(merged), now)).toEqual({ kind: "wait", until: null, on: "settled" });
+    const closed = observation({ state: "closed" });
+    expect(nextJobStep({ ...stopped, pr: prView(recorded(closed)) }, read(closed), now), "a close at failed changes nothing, and the poll stops").toEqual({ kind: "wait", until: null, on: "settled" });
+  });
+
+  test("a read whose mergeability is unknown is re-read 5 s later, three times in one run, then the job waits 60 s", () => {
+    const unknown = observation({ mergeable: "unknown", at: after(0) });
+    const atPr = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(unknown)) });
+    expect(nextJobStep(atPr, read(unknown), after(1_000))).toEqual({ kind: "wait", until: after(MERGEABILITY_POLL.everyMs), on: "mergeability" });
+    for (const rereads of [0, 1, 2]) {
+      const taken = observation({ mergeable: "unknown", at: after(rereads * MERGEABILITY_POLL.everyMs) });
+      expect(nextJobStep(atPr, read(taken, { unknownRereads: rereads }), after((rereads + 1) * MERGEABILITY_POLL.everyMs))).toEqual({ kind: "observe_pr", number: 7, only: "mergeability" });
+    }
+    const third = observation({ mergeable: "unknown", at: after(3 * MERGEABILITY_POLL.everyMs) });
+    const later = after(4 * MERGEABILITY_POLL.everyMs);
+    expect(nextJobStep(atPr, read(third, { unknownRereads: 3 }), later)).toEqual({ kind: "wait", until: new Date(later.getTime() + MERGEABILITY_POLL.thenMs), on: "mergeability" });
+  });
+
+  test("an open PR at pr polls every minute while CI runs, every 10 minutes once it settled, and a missing grant or foreign head is a handover", () => {
+    const now = after(JOB_LIMITS.freshHeadMs + 60_000);
+    const atPr = (o: PrObservation, pr: Partial<PrView> = {}) => progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView({ ...recorded(o), ...pr }) });
+    const running = observation();
+    expect(nextJobStep(atPr(running), read(running), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "ci" });
+    const passed = observation({ checks: { kind: "read", value: { kind: "success", names: ["test"] } } });
+    expect(nextJobStep(atPr(passed), read(passed), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
+    const missing = observation({ checks: { kind: "missing_permission", grant: "checksRead", needs: ["statuses"], detail: "422" } });
+    expect(nextJobStep(atPr(missing), read(missing), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
+    const foreign = observation({ headSha: "c".repeat(40) });
+    expect(nextJobStep(atPr(foreign), read(foreign), now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner" });
+  });
+
+  test("an identical read records nothing, and a PR at a working stage with no turn live is polled every 10 minutes", () => {
+    const open = observation();
+    const interrupted = progress({ job: { stage: "implementing", stageCause: "changes" }, attempt: { turns: [turn({ state: "done", pr: "failed" })] }, pr: prView(recorded(open)) });
+    expect(nextJobStep(interrupted, read(open), after(1_000))).toEqual({ kind: "wait", until: after(1_000 + JOB_LIMITS.quietPrPollMs), on: "pr" });
+  });
+
+  test("a failed job whose PR cannot be read is polled only until its 30 days end", () => {
+    const stopped = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { released: true, turns: [turn({ state: "cancelled" })] }, pr: prView() });
+    const unreadable = { ...fresh, prUnreadable: { reason: "GitHub answered 404", retryMs: JOB_LIMITS.quietPrPollMs } };
+    const now = after(3_600_000);
+    expect(nextJobStep(stopped, unreadable, now)).toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "pr" });
+    expect(nextJobStep(stopped, unreadable, after(JOB_LIMITS.failedPrWatchMs - 60_000))).toEqual({ kind: "wait", until: after(JOB_LIMITS.failedPrWatchMs), on: "pr" });
+    expect(nextJobStep(stopped, unreadable, after(JOB_LIMITS.failedPrWatchMs))).toEqual({ kind: "wait", until: null, on: "settled" });
+  });
+
+  test("mergeability re-reads stop at the run's GitHub budget, and a head that moved under one waits for the next run's full read", () => {
+    const unknown = observation({ mergeable: "unknown", at: after(0) });
+    const atPr = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(unknown)) });
+    const due = after(MERGEABILITY_POLL.everyMs);
+    expect(nextJobStep(atPr, read(unknown, { githubGets: GITHUB_READS.perRun - 1 }), due)).toEqual({ kind: "observe_pr", number: 7, only: "mergeability" });
+    expect(nextJobStep(atPr, read(unknown, { githubGets: GITHUB_READS.perRun }), due)).toEqual({ kind: "wait", until: new Date(due.getTime() + MERGEABILITY_POLL.thenMs), on: "mergeability" });
+    expect(nextJobStep(atPr, { ...fresh, githubGets: 2 }, due)).toEqual({ kind: "wait", until: new Date(due.getTime() + JOB_LIMITS.busyPrPollMs), on: "pr" });
   });
 });

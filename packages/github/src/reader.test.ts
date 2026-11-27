@@ -1,0 +1,120 @@
+import { RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
+import { FakeGitHub, RULES_PLAN_MESSAGE } from "@factory/testing";
+import { beforeEach, expect, test } from "bun:test";
+import { gitHubApp } from "./app";
+import { prReader } from "./reader";
+
+const repo = RepoFullName.parse("ski043/marshal-factory-demo");
+const INSTALLATION = 77;
+let github: FakeGitHub;
+let head: string;
+
+beforeEach(async () => {
+  github = new FakeGitHub();
+  github.seedRepo(repo, { "README.md": "hello\n" }, INSTALLATION);
+  head = github.pushAsHuman(repo, "factory/FAC-1", { "hello.txt": "hi\n" });
+  const token = (await gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }).token(repo, "pullRequests")).token;
+  await github.fetch(`https://api.github.com/repos/${repo}/pulls`, {
+    method: "POST",
+    headers: { authorization: `token ${token}` },
+    body: JSON.stringify({ title: "Say hello", body: "", head: "factory/FAC-1", base: "main" }),
+  });
+});
+
+const reader = () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch);
+
+test("a refused checksRead mint reads missing_permission while the PR still reads", async () => {
+  github.installationPermissions.set(INSTALLATION, { contents: "write", pull_requests: "write", checks: "read", metadata: "read" });
+  const read = reader();
+
+  expect(await read.pull(repo, 1)).toMatchObject({ number: 1, state: "open", headSha: head, mergeable: "mergeable" });
+  expect(await read.checks(repo, head)).toEqual({
+    kind: "missing_permission",
+    grant: "checksRead",
+    needs: ["statuses"],
+    detail: expect.stringContaining("not granted to this installation"),
+  });
+  expect(await read.checks(repo, head)).toMatchObject({ kind: "missing_permission" });
+  expect(read.reads()).toMatchObject({ posts: 2 });
+});
+
+test("check runs and statuses read at the head with their own grant", async () => {
+  github.checkRuns.set(head, [{ id: 5, name: "test", status: "completed", conclusion: "failure", app: "github-actions" }]);
+  const checks = await reader().checks(repo, head);
+  expect(checks).toEqual({ kind: "read", value: { runs: [{ id: 5, name: "test", status: "completed", conclusion: "failure" }], statuses: { totalCount: 0, statuses: [] } } });
+  expect(github.minted.at(-1)?.permissions).toEqual({ checks: "read", statuses: "read", metadata: "read" });
+});
+
+test("the rules 403 'Upgrade to GitHub Pro' reads none required, another 403 is an error", async () => {
+  github.rules = { refused: RULES_PLAN_MESSAGE };
+  expect(await reader().requiredChecks(repo, "main")).toEqual([]);
+  github.rules = { refused: "Resource not accessible by integration" };
+  await expect(reader().requiredChecks(repo, "main")).rejects.toThrow("returned 403");
+  github.rules = { required: ["test", "test"] };
+  expect(await reader().requiredChecks(repo, "main")).toEqual(["test"]);
+});
+
+test("a merged PR reads merged with its commit and who merged it, and a closed one closed", async () => {
+  github.mergePull(1, "jan");
+  expect(await reader().pull(repo, 1)).toMatchObject({ state: "merged", mergedBy: "jan", mergedSha: expect.stringMatching(/^[0-9a-f]{40}$/) });
+  github.pull(1).merged = null;
+  expect(await reader().pull(repo, 1)).toMatchObject({ state: "closed", mergedSha: null, mergedBy: null });
+});
+
+test("mergeability GitHub has not computed reads unknown", async () => {
+  github.pull(1).mergeable = null;
+  expect((await reader().pull(repo, 1)).mergeable).toBe("unknown");
+  github.pull(1).mergeable = false;
+  expect((await reader().pull(repo, 1)).mergeable).toBe("conflicting");
+});
+
+test("reviews keep humans apart from bots, and files read one page of 100 in one GET", async () => {
+  github.reviews.set(1, [
+    { id: 1, login: "jan", type: "User", state: "CHANGES_REQUESTED", body: "rename it", submittedAt: "2026-11-27T10:00:00Z" },
+    { id: 2, login: "cursor[bot]", type: "Bot", state: "COMMENTED", body: "", submittedAt: "2026-11-27T10:01:00Z" },
+  ]);
+  github.files.set(1, Array.from({ length: 301 }, (_, i) => ({ filename: `f${i}.ts`, additions: 1, deletions: 0 })));
+  const read = reader();
+  expect(await read.reviews(repo, 1)).toEqual([
+    { id: 1, by: "jan", human: true, state: "changes_requested", at: "2026-11-27T10:00:00.000Z", body: "rename it" },
+    { id: 2, by: "cursor[bot]", human: false, state: "commented", at: "2026-11-27T10:01:00.000Z", body: "" },
+  ]);
+  const gets = read.reads().gets;
+  const files = await read.files(repo, 1);
+  expect([files.length, read.reads().gets - gets]).toEqual([SNAPSHOT_LIMITS.files, 1]);
+  expect((await read.pull(repo, 1)).changedFiles, "the pull says how many there are").toBe(301);
+});
+
+test("a job log tail reads under the logs grant, and without Actions read says so", async () => {
+  github.jobLogs.set(9, "one\ntwo\nthree");
+  expect(await reader().jobLogTail(repo, 9, 2)).toEqual({ kind: "read", value: "two\nthree" });
+  github.installationPermissions.set(INSTALLATION, { contents: "write", pull_requests: "write", checks: "read", statuses: "read", metadata: "read" });
+  expect(await reader().jobLogTail(repo, 9, 2)).toMatchObject({ kind: "missing_permission", grant: "logs", needs: ["actions"] });
+});
+
+test("names and paths longer than a snapshot holds are clipped, so the observation still records", async () => {
+  const long = "x".repeat(500);
+  github.checkRuns.set(head, [{ id: 5, name: long, status: "completed", conclusion: "success", app: "github-actions" }]);
+  github.files.set(1, [{ filename: `${long}/${long}.ts`, additions: 1, deletions: 0 }]);
+  const read = reader();
+  const checks = await read.checks(repo, head);
+  expect(checks.kind === "read" && checks.value.runs[0]?.name.length).toBe(SNAPSHOT_LIMITS.name);
+  expect((await read.files(repo, 1))[0]?.path.length).toBe(SNAPSHOT_LIMITS.path);
+});
+
+test("a name GitHub sends as only NUL or lone surrogates reads as a placeholder, and such a path is dropped", async () => {
+  github.checkRuns.set(head, [{ id: 5, name: "\u0000", status: "completed", conclusion: "failure", app: "github-actions" }]);
+  github.statuses.set(head, [{ context: "\ud800", state: "pending" }]);
+  github.files.set(1, [{ filename: "\u0000", additions: 1, deletions: 0 }, { filename: "ok.ts", additions: 1, deletions: 0 }]);
+  const read = reader();
+  const checks = await read.checks(repo, head);
+  expect(checks.kind === "read" && [checks.value.runs[0]?.name, checks.value.statuses.statuses[0]?.context]).toEqual(["(unnamed)", "(unnamed)"]);
+  expect(await read.files(repo, 1)).toEqual([{ path: "ok.ts", additions: 1, deletions: 0 }]);
+});
+
+test("the rules are asked for the raw base branch, not the clipped label", async () => {
+  const branch = `release/${"r".repeat(250)}`;
+  github.pull(1).base = branch;
+  const pull = await reader().pull(repo, 1);
+  expect([pull.baseBranch, pull.baseRef.length]).toEqual([branch, SNAPSHOT_LIMITS.name]);
+});

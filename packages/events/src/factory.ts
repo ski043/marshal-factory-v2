@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { ANSWER_TEXT_MAX, AttemptNumber, CONTROL_KINDS, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { ANSWER_TEXT_MAX, AttemptNumber, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -99,7 +99,7 @@ export const prDispatched = defineEvent(
   z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId, generation: z.number().int().min(2).optional() }),
 );
 
-export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed", "no_changes"] as const;
+export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed", "no_changes", "pr_gone"] as const;
 export type PrFailure = (typeof PR_FAILURES)[number];
 export const PR_FAILURE_RETRIABLE = {
   no_github_app: true,
@@ -111,6 +111,7 @@ export const PR_FAILURE_RETRIABLE = {
   github_files: false,
   secret_in_changes: false,
   no_changes: false,
+  pr_gone: false,
 } as const satisfies Record<PrFailure, boolean>;
 /** Reasons no build writes any more, which stored rows still carry. */
 export const RETIRED_PR_FAILURES = ["workflow_files"] as const;
@@ -129,6 +130,7 @@ export const PR_FAILURE_TEXT: Record<StoredPrFailure, string> = {
   head_unknown: "No PR: the branch has commits the factory did not make",
   open_failed: "No PR: opening it failed on every try",
   no_changes: "No PR: the turn changed no files",
+  pr_gone: "No push: the job's PR was merged or closed on GitHub",
 };
 
 export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
@@ -142,10 +144,11 @@ export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
   github_files: "The factory never pushes files under .github. Ask the agent to leave them out.",
   secret_in_changes: "Remove the secret from the change and the PR text before anything is pushed.",
   no_changes: "The agent finished without editing any file. Tell it what to change.",
+  pr_gone: "The factory settles the job from the PR's state on GitHub: Merged, or Closed on GitHub.",
 };
 
 export const prFailureQuestion = (reason: StoredPrFailure, detail: string): string | null =>
-  isRetriablePrFailure(reason) ? null : `${PR_FAILURE_TEXT[reason]} (${detail}). ${PR_FAILURE_HINTS[reason]}`;
+  isRetriablePrFailure(reason) || reason === "pr_gone" ? null : `${PR_FAILURE_TEXT[reason]} (${detail}). ${PR_FAILURE_HINTS[reason]}`;
 
 export const prOpened = defineEvent(
   "attempt",
@@ -195,3 +198,23 @@ export const controlDelivered = defineEvent("job", "control.delivered", 1, z.str
 
 /** A control that has nothing left to act on. Key `control-settled:<job>:<control_id>`. */
 export const controlSettled = defineEvent("job", "control.settled", 1, z.strictObject({ control_id: ControlId, result: z.enum(["no_turn", "superseded_by_stop", "superseded_by_interrupt"]) }));
+
+/**
+ * A read of the attempt's PR whose fingerprint differs from the last one recorded (contract §5.1). `head_owned`: the head is one
+ * the attempt pushed, so the board can name a foreign push without the attempt stream. Key
+ * `pr-observed:<job>#<attempt>:<job stream version>:<fingerprint>`, fenced on the job stream head the reactor read.
+ */
+export const prObserved = defineEvent(
+  "job",
+  "pr.observed",
+  1,
+  z.strictObject({ attempt: AttemptNumber, fingerprint: z.string().regex(/^[0-9a-f]{16}$/), head_owned: z.boolean(), observation: PrSnapshot }),
+);
+
+/** The attempt's PR was merged. `via: "human"` is a merge on GitHub the reactor observed (§5.6). Key `merge-recorded:<job>#<attempt>`. */
+export const mergeRecorded = defineEvent(
+  "job",
+  "merge.recorded",
+  1,
+  z.strictObject({ attempt: AttemptNumber, number: z.number().int().positive(), sha: sha.nullable(), via: z.enum(["human", "factory"]), by: name.nullable() }),
+);

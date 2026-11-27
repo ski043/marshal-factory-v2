@@ -31,6 +31,10 @@ import { jobOfStream, parseStream } from "./streams";
 
 export const MAX_PAYLOAD_BYTES = 256 * 1024;
 
+export class PayloadTooLarge extends Error {
+  override readonly name = "PayloadTooLarge";
+}
+
 export interface NewEvent<S extends z.ZodType = z.ZodType> {
   type: EventSpec<string, S>;
   /** Who wrote it, such as `workflows` or `web`. */
@@ -106,7 +110,7 @@ export async function insertEvents(tx: Tx, stream: string, batch: readonly NewEv
     if (event.type.stream !== key.kind) throw new Error(`${event.type.type} belongs on a ${event.type.stream} stream, not ${stream}`);
     if (event.job && streamJob && event.job !== streamJob) throw new Error(`${event.type.type} names job ${event.job} on ${stream}`);
     const payload = JSON.stringify(event.type.payload.parse(event.payload));
-    if (Buffer.byteLength(payload) > MAX_PAYLOAD_BYTES) throw new Error(`${event.type.type} payload is larger than ${MAX_PAYLOAD_BYTES / 1024} KB`);
+    if (Buffer.byteLength(payload) > MAX_PAYLOAD_BYTES) throw new PayloadTooLarge(`${event.type.type} payload is larger than ${MAX_PAYLOAD_BYTES / 1024} KB`);
 
     const statement = insert(stream, streamJob ?? event.job ?? null, event, payload, expected);
     let rows: Row[];
