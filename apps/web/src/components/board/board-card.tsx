@@ -1,7 +1,7 @@
 "use client";
 
 import type { BoardCard as Card } from "@factory/core";
-import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, GitPullRequestClosedIcon, GitPullRequestIcon, MessageCircleQuestionIcon } from "lucide-react";
+import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestIcon, MessageCircleQuestionIcon } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { Spinner } from "@/components/ui/spinner";
@@ -38,6 +38,22 @@ function Attention({ card }: { card: Card }) {
     );
   }
   if (attention.kind === "handover") return <p className="line-clamp-2 text-xs text-warning">{attention.reason}</p>;
+  if (attention.kind === "would_merge") {
+    return (
+      <p className="flex items-center gap-1 text-xs text-success">
+        <GitMergeIcon aria-hidden className="size-3 shrink-0" />
+        Would merge
+      </p>
+    );
+  }
+  if (attention.kind === "merging") {
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-muted-foreground" aria-live="polite">
+        <Spinner className="size-3" />
+        Merging
+      </p>
+    );
+  }
   if (attention.kind === "question") {
     return (
       <p className="flex gap-1 text-xs text-warning">

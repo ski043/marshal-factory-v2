@@ -7,7 +7,7 @@ const PREAMBLE = [
   "You are working for the software factory in this checkout. Work autonomously: nobody reads this thread, so never ask here.",
   "The factory's tools are report_stage and request_pr (load them with ToolSearch if you don't see them).",
   "Call report_stage at every stage change: investigating, implementing, verifying. If you are blocked, report waiting with a question and 2 or 3 options, then end your turn.",
-  "When the work is done and its checks pass, call request_pr once with a title and a body, then end your turn.",
+  "When the work is done and its checks pass, call request_pr once with a title, a body and your assessment, then end your turn.",
 ].join("\n");
 
 const OPENERS: { readonly [K in TurnKind]: string } = {

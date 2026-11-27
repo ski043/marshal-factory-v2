@@ -1,280 +1,139 @@
 import { z } from "zod";
 import type { MergeAssessment } from "./assessment";
-import { headEvidenceSchema, notVerifiedWhy, shortSha, type HeadEvidence } from "./evidence";
-import { uiFiles } from "./screenshots";
+import { matchesAny } from "./globs";
+import { missingPermissionText, type PrSnapshot } from "./pr-view";
+import { RECIPE_PATH } from "./recipe";
 
 export const AUTONOMY_LEVELS = ["off", "trial", "auto"] as const;
 export const autonomySchema = z.enum(AUTONOMY_LEVELS);
 export type Autonomy = z.infer<typeof autonomySchema>;
 
-export const AUTONOMY_LABELS: Record<Autonomy, string> = { off: "Off", trial: "Trial", auto: "Merge when confident" };
+/** FACTORY_AUTONOMY, default auto (settled); the cap below still holds it at trial. */
+export const factoryAutonomy = (env: Record<string, string | undefined>): Autonomy => autonomySchema.catch("auto").parse(env.FACTORY_AUTONOMY);
+
+/** The factory may not merge on its own until P2-17 proves an installation token can call revertPullRequest. P2-17 deletes this cap. */
+export const MERGE_AUTONOMY_CAP: Autonomy = "trial";
+
+/** The lower of the configured level and the cap. */
+export const effectiveAutonomy = (configured: Autonomy): Autonomy => (AUTONOMY_LEVELS.indexOf(configured) <= AUTONOMY_LEVELS.indexOf(MERGE_AUTONOMY_CAP) ? configured : MERGE_AUTONOMY_CAP);
 
 export const CHECKS_TIMEOUT_MS = 60 * 60_000;
 /** How long a head with no check run and no status may wait for CI to start before it counts as having none. */
 export const DEFAULT_NO_CI_GRACE_MS = 5 * 60_000;
-export const REVIEW_LABEL = "review";
-
-/** `requireBugbot` false means the repo has no Bugbot: its review is neither awaited nor read. */
-export type RepoPolicy = { autonomy: Autonomy; requireBugbot: boolean };
-export const DEFAULT_POLICY: RepoPolicy = { autonomy: "auto", requireBugbot: true };
 
 export const MERGE_OUTCOMES = ["merge", "handover", "pending"] as const;
-export type MergeOutcome = (typeof MERGE_OUTCOMES)[number];
+/** `would_merge` is what trial records for a merge: recorded, never performed. */
+export const DECISION_OUTCOMES = [...MERGE_OUTCOMES, "would_merge"] as const;
+export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
 export const MERGE_METHODS = ["squash", "merge", "rebase"] as const;
 export type MergeMethod = (typeof MERGE_METHODS)[number];
+/** The demo repo allows all three (PROVEN). Reading the repo's allowed methods would cost a read the run's budget does not have. */
+export const MERGE_METHOD: MergeMethod = "squash";
 
-/** Where a factory merge started: the timer's own decision, or the owner's approval in the inbox or in run detail. */
-export const MERGE_VIAS = ["auto", "inbox", "run_detail"] as const;
-export type MergeVia = (typeof MERGE_VIAS)[number];
+export const FOREIGN_HEAD = "The branch has commits the factory did not make.";
+export const NOT_FACTORY_PR = "The PR is not the factory's own PR against main.";
+export const NO_CI = "No CI ran on this repo. A human must review.";
+export const DRAFT = "The PR is a draft.";
+const CHECKS_RUNNING = "Checks are still running on the latest commit.";
+const MERGEABILITY_UNKNOWN = "GitHub is still checking whether the pull request merges cleanly.";
+const WAITS: Readonly<Record<string, string>> = { [CHECKS_RUNNING]: "checks", [MERGEABILITY_UNKNOWN]: "GitHub's mergeability check" };
 
-export const WATCH_STATES = ["watching", "green", "expired", "reverted", "revert_failed"] as const;
-export type WatchState = (typeof WATCH_STATES)[number];
+export const refusedReason = (detail: string) => `The factory's merge was refused: ${detail}`;
 
-/** What the factory merged; the post-merge watch reads the base branch at this commit. */
-export const factoryMergeSchema = z.object({
-  sha: z.string(),
-  method: z.enum(MERGE_METHODS),
-  at: z.string(),
-  base: z.string(),
-  title: z.string(),
-  /** The PR's commit count; a rebase merge put that many commits on the base. */
-  commits: z.number().int().positive(),
-  /** Absent on merges recorded before the entry point was kept. */
-  via: z.enum(MERGE_VIAS).optional(),
-});
-export type FactoryMerge = z.infer<typeof factoryMergeSchema>;
+const TRUSTED = [".github/**", RECIPE_PATH];
 
-export const watchSchema = z.object({
-  state: z.enum(WATCH_STATES),
-  until: z.string(),
-  /** The checks that failed on the base branch. */
-  failed: z.array(z.string()),
-  revertPr: z.string().nullable(),
-  /** Why the revert failed. */
-  reason: z.string().nullable(),
-});
-export type MergeWatch = z.infer<typeof watchSchema>;
-
-/** The most changed files a review summary lists; fileCount still counts them all. */
-export const REVIEW_FILE_LIMIT = 100;
-
-/** What the owner reviews in the inbox: the PR's changed files and Bugbot's findings at one head. */
-export const reviewSchema = z.object({
-  headSha: z.string(),
-  files: z.array(z.object({ path: z.string(), additions: z.number(), deletions: z.number() })),
-  fileCount: z.number().int(),
-  bugbot: z.object({
-    state: z.enum(["pending", "reviewed", "failed"]),
-    /** Unresolved findings by severity. */
-    high: z.number().int(),
-    medium: z.number().int(),
-    low: z.number().int(),
-    resolved: z.number().int(),
-  }),
-});
-export type ReviewSummary = z.infer<typeof reviewSchema>;
-
-export const verificationSchema = z.object({
-  sha: z.string(),
-  at: z.string(),
-  state: z.enum(["running", "failed"]),
-  reason: z.string().optional(),
-});
-export type RunnerVerificationRecord = z.infer<typeof verificationSchema>;
-
-/**
- * Whether the runner can settle an unproven head by running the checks itself: it may start, it is
- * running them, it tried and couldn't, or it can't for this job at all.
- */
-export type RunnerVerification = { kind: "available" } | { kind: "running" } | { kind: "failed"; reason: string } | { kind: "unavailable"; reason: string };
-
-export const mergeDecisionSchema = z.object({
-  outcome: z.enum(MERGE_OUTCOMES),
-  reasons: z.array(z.string()),
-  autonomy: autonomySchema,
-  evaluatedAt: z.string(),
-  /** The PR head the decision is about; null when autonomy is off and GitHub was not asked. */
-  headSha: z.string().nullable(),
-  /** When this head was first seen, so the checks timeout runs from the push, not the latest pass. */
-  headSeenAt: z.string().nullable(),
-  /** The stage event the decision read the assessment from. */
-  stageEventId: z.string().nullable(),
-  /** Why GitHub refused the factory's merge of this head; it is not tried again until the head moves. */
-  blocked: z.string().optional(),
-  /** Written right before the factory asks GitHub to merge, so a crash after the merge is recorded on a later pass. */
-  merging: z.object({ headSha: z.string(), method: z.enum(MERGE_METHODS), at: z.string(), via: z.enum(MERGE_VIAS).optional() }).optional(),
-  merged: factoryMergeSchema.optional(),
-  watch: watchSchema.optional(),
-  /** Fingerprints of the decision comments last posted on the PR and in the source. */
-  comments: z.object({ pr: z.string().optional(), source: z.string().optional() }).optional(),
-  /** The facts the decision read, for the inbox; absent when autonomy is off, which reads none. */
-  review: reviewSchema.optional(),
-  /** Set when the owner approved this head in the inbox or run detail; the merge then skips the agent's and the policy's reasons. */
-  approvedBy: z.string().optional(),
-  /** What the evidence proved about headSha when the decision read it; absent when autonomy is off or before evidence existed. */
-  evidence: headEvidenceSchema.optional(),
-  /** The runner's own run of the checks at headSha in the job's sandbox; at most one per head. */
-  verification: verificationSchema.optional(),
-});
-export type MergeDecision = z.infer<typeof mergeDecisionSchema>;
-
-/** `none`: no check run or status reported on the head past the grace period, and the base branch requires none. */
-export type CheckState = "success" | "pending" | "failure" | "none";
-export type BugbotFinding = { severity: "high" | "medium" | "low"; resolved: boolean };
-/** Bugbot's run on the head: still running (or not started), reviewed, or ended without a review. */
-export type BugbotReview = { state: "pending" } | { state: "reviewed" } | { state: "failed"; conclusion: string };
-export type ChangedFile = { path: string; additions: number; deletions: number };
-
-export type PrFacts = {
-  headSha: string;
-  mergeable: "mergeable" | "conflicting" | "unknown";
-  /** Every check run and commit status on the head, Bugbot's aside; pending also when none reported yet, none once the repo has no CI. */
-  checks: CheckState;
-  bugbot: { review: BugbotReview; findings: readonly BugbotFinding[] };
-  files: readonly ChangedFile[];
-};
-
-export type DecisionInput = {
-  policy: RepoPolicy;
+export interface MergeInput {
+  pr: Pick<PrSnapshot, "headSha" | "draft" | "mergeable" | "checks" | "baseRef" | "reviews" | "files" | "filesTruncated">;
+  /** The head is one the attempt pushed (pr.pushing or pr.opened). The PR number is the job's own pr.opened, so the App authored it. */
+  headOwned: boolean;
+  /** pr.requested's assessment of the turn that pushed the head; null when it reported none. */
   assessment: MergeAssessment | null;
-  labels: readonly string[];
-  /** Null only when autonomy is off, which never asks GitHub. */
-  pr: PrFacts | null;
-  headSeenAt: number;
-  now: number;
-  checksTimeoutMs?: number;
-  evidence: HeadEvidence;
-  runner: RunnerVerification;
-  /** Why the PR edits what its checks depend on (./trusted-checks). Any makes it a handover whatever the evidence says. */
-  trustEdits: readonly string[];
-  /** Whether the agent had the sandbox's headless browser, so a change to a page can come with screenshots. */
-  browser: boolean;
-};
-
-/** `verify` is set when only verification at the head stands between the PR and a merge, and the runner may run it. */
-export type Decision = { outcome: MergeOutcome; reasons: string[]; verify?: true };
-
-const minutes = (ms: number) => Math.round(ms / 60_000);
-
-function hardLimits(input: DecisionInput, pr: PrFacts) {
-  const reasons: string[] = [];
-  if (input.labels.some((l) => l.toLowerCase() === REVIEW_LABEL)) reasons.push(`The issue has the "${REVIEW_LABEL}" label.`);
-  if (pr.checks === "failure") reasons.push("A check failed on the latest commit.");
-  if (pr.mergeable === "conflicting") reasons.push("The pull request conflicts with its base branch.");
-  if (input.policy.requireBugbot) {
-    if (pr.bugbot.review.state === "failed") reasons.push(`Bugbot didn't complete its review (${pr.bugbot.review.conclusion}).`);
-    const open = pr.bugbot.findings.filter((f) => !f.resolved && f.severity !== "low");
-    if (open.length > 0) reasons.push(`Bugbot has ${open.length} unresolved medium or high finding${open.length === 1 ? "" : "s"}.`);
-  }
-  return reasons;
+  /** Round, turn and spend limits and the PR loops' give-ups at this head. */
+  limits: readonly string[];
+  /** Why the factory's own merge of this head came back blocked or refused. */
+  refused: string | null;
+  autonomy: Autonomy;
+  /** Since the head was first seen, so the checks timeout runs from the push. */
+  waitedMs: number;
 }
 
-function agentReasons({ assessment }: DecisionInput) {
+export interface MergeVerdict {
+  outcome: DecisionOutcome;
+  /** Facts that make any merge of this head wrong: the owner's Merge is offered only when this is empty. */
+  blockers: string[];
+  /** Why the factory may not merge on its own: the owner's Merge overrules every one. */
+  reasons: string[];
+  waitingOn: string[];
+}
+
+/** Human reviewers whose latest review that is not a comment asks for changes. */
+export function standingChangesRequested(reviews: PrSnapshot["reviews"]): string[] {
+  const latest = new Map<string, string>();
+  for (const r of reviews) if (r.human && !r.by.endsWith("[bot]") && r.state !== "commented") latest.set(r.by, r.state);
+  return [...latest].filter(([, state]) => state === "changes_requested").map(([by]) => by);
+}
+
+export function trustEditsOf(files: readonly { path: string }[]): string[] {
+  const hits = files.map((f) => f.path).filter((path) => matchesAny(path, TRUSTED));
+  if (hits.length === 0) return [];
+  return [`The pull request edits what the checks trust: ${hits.slice(0, 3).join(", ")}${hits.length > 3 ? ` and ${hits.length - 3} more` : ""}.`];
+}
+
+export function factBlockers(input: Pick<MergeInput, "pr" | "headOwned">): string[] {
+  const { pr } = input;
+  const blockers: string[] = [];
+  if (!input.headOwned) blockers.push(FOREIGN_HEAD);
+  if (pr.baseRef !== "main") blockers.push(NOT_FACTORY_PR);
+  if (pr.mergeable === "conflicting") blockers.push("The pull request conflicts with its base branch.");
+  if (pr.mergeable === "unknown") blockers.push(MERGEABILITY_UNKNOWN);
+  if (pr.checks.kind === "missing_permission") blockers.push(`${missingPermissionText(pr.checks)}.`);
+  else if (pr.checks.value.kind === "failure") blockers.push("A check failed on the latest commit.");
+  else if (pr.checks.value.kind === "pending") blockers.push(CHECKS_RUNNING);
+  const changes = standingChangesRequested(pr.reviews);
+  if (changes.length > 0) blockers.push(`A reviewer requested changes: ${changes.join(", ")}.`);
+  blockers.push(...trustEditsOf(pr.files));
+  return blockers;
+}
+
+function agentReasons({ assessment }: Pick<MergeInput, "assessment">): string[] {
   if (!assessment) return ["The agent didn't report an assessment."];
-  if (assessment.recommendation === "merge") return [];
+  if (assessment.recommendation === "merge" && assessment.confidence.confident) return [];
   return [`The agent isn't confident: ${assessment.confidence.reason ?? "it recommends handing over."}`];
 }
 
-function screenshotReasons({ assessment, browser }: DecisionInput, pr: PrFacts): string[] {
-  if (!browser || !assessment || assessment.screenshots?.length) return [];
-  const ui = uiFiles(pr.files.map((f) => f.path));
-  if (ui.length === 0) return [];
-  const named = ui.slice(0, 3).join(", ") + (ui.length > 3 ? ` and ${ui.length - 3} more` : "");
-  return [`The pull request changes UI files (${named}), but the agent attached no screenshots.`];
+export function policyReasons(input: MergeInput): string[] {
+  const reasons: string[] = [];
+  if (input.pr.checks.kind === "read" && input.pr.checks.value.kind === "none") reasons.push(NO_CI);
+  reasons.push(...agentReasons(input));
+  if (input.pr.draft) reasons.push(DRAFT);
+  if (input.pr.filesTruncated) reasons.push("The PR changes more files than the factory read, so it could not check them all.");
+  reasons.push(...input.limits);
+  if (input.refused) reasons.push(input.refused);
+  if (effectiveAutonomy(input.autonomy) === "off") reasons.push("Autonomy is off, so the factory does not merge on its own.");
+  return [...new Set(reasons)];
 }
 
-function evidenceReasons({ evidence, runner }: DecisionInput, pr: PrFacts): string[] {
-  const head = shortSha(pr.headSha);
-  switch (evidence.state) {
-    case "verified":
-      return [];
-    case "no_checks":
-      return ["No checks defined for this repo."];
-    case "failed":
-      return [`Checks failed at ${head}: ${evidence.failed.join(", ")}.`];
-    case "missing":
-    case "stale":
-    case "dirty":
-    case "incomplete":
-    case "untrusted":
-      switch (runner.kind) {
-        case "available":
-        case "running":
-          return [];
-        case "failed":
-          return [`Not verified at ${head}: ${notVerifiedWhy(evidence)}, and the factory couldn't run the checks itself: ${runner.reason}.`];
-        case "unavailable":
-          return [`Not verified at ${head}: ${notVerifiedWhy(evidence)}; ${runner.reason}.`];
-        default: {
-          const never: never = runner;
-          throw new Error(`unknown runner verification ${String(never)}`);
-        }
-      }
-    default: {
-      const never: never = evidence;
-      throw new Error(`unknown evidence state ${String(never)}`);
-    }
+export function decideMerge(input: MergeInput): MergeVerdict {
+  const blockers = factBlockers(input);
+  const reasons = policyReasons(input);
+  const waitingOn = blockers.flatMap((b) => WAITS[b] ?? []);
+  if (reasons.length > 0 || blockers.length > waitingOn.length) return { outcome: "handover", blockers, reasons, waitingOn };
+  if (waitingOn.length > 0) {
+    if (input.waitedMs < CHECKS_TIMEOUT_MS) return { outcome: "pending", blockers, reasons, waitingOn };
+    const late = `${waitingOn.join(", ")} didn't finish within ${CHECKS_TIMEOUT_MS / 60_000} minutes.`;
+    return { outcome: "handover", blockers, reasons: [late.charAt(0).toUpperCase() + late.slice(1)], waitingOn };
   }
-}
-
-const verificationWait = (pr: PrFacts) => `verification at ${shortSha(pr.headSha)}`;
-
-function waitingOn(input: DecisionInput, pr: PrFacts) {
-  const waiting: string[] = [];
-  if (pr.checks === "pending") waiting.push("checks");
-  if (input.policy.requireBugbot && pr.bugbot.review.state === "pending") waiting.push("Bugbot");
-  if (pr.mergeable === "unknown") waiting.push("GitHub's mergeability check");
-  if (evidenceReasons(input, pr).length === 0 && input.evidence.state !== "verified") waiting.push(verificationWait(pr));
-  return waiting;
-}
-
-/** Off evaluates nothing: the PR is ready for review, with no reasons to give. */
-export const OFF_DECISION: Decision = { outcome: "handover", reasons: [] };
-
-export function decideMerge(input: DecisionInput): Decision {
-  if (input.policy.autonomy === "off") return OFF_DECISION;
-  if (!input.pr) throw new Error("decideMerge needs the PR's facts unless autonomy is off");
-  const reasons = [...agentReasons(input), ...hardLimits(input, input.pr), ...screenshotReasons(input, input.pr), ...input.trustEdits, ...evidenceReasons(input, input.pr)];
-  if (reasons.length > 0) return { outcome: "handover", reasons };
-  const waiting = waitingOn(input, input.pr);
-  if (waiting.length > 0) {
-    const timeout = input.checksTimeoutMs ?? CHECKS_TIMEOUT_MS;
-    if (input.now - input.headSeenAt < timeout) {
-      const onlyVerification = waiting.length === 1 && waiting[0] === verificationWait(input.pr) && input.runner.kind === "available";
-      return { outcome: "pending", reasons: [`Waiting for ${waiting.join(", ")}.`], ...(onlyVerification && { verify: true as const }) };
-    }
-    return { outcome: "handover", reasons: [`${waiting.join(", ")} didn't finish within ${minutes(timeout)} minutes.`.replace(/^./, (c) => c.toUpperCase())] };
-  }
-  return { outcome: "merge", reasons: input.pr.checks === "none" ? [noCiReason(input.pr.headSha)] : [] };
-}
-
-/** Said on a merge where the factory's evidence at the head stood in for CI. */
-export const noCiReason = (headSha: string) => `No CI on this repo; relying on the factory's own checks at ${shortSha(headSha)}.`;
-
-export function reviewSummary(pr: Pick<PrFacts, "headSha" | "files" | "bugbot">): ReviewSummary {
-  const open = pr.bugbot.findings.filter((f) => !f.resolved);
-  const count = (severity: BugbotFinding["severity"]) => open.filter((f) => f.severity === severity).length;
-  return {
-    headSha: pr.headSha,
-    files: pr.files.slice(0, REVIEW_FILE_LIMIT).map(({ path, additions, deletions }) => ({ path, additions, deletions })),
-    fileCount: pr.files.length,
-    bugbot: { state: pr.bugbot.review.state, high: count("high"), medium: count("medium"), low: count("low"), resolved: pr.bugbot.findings.length - open.length },
-  };
+  return { outcome: effectiveAutonomy(input.autonomy) === "auto" ? "merge" : "would_merge", blockers, reasons, waitingOn };
 }
 
 /**
- * What still stops a merge the owner approved. Only facts about the PR count: the agent's
- * reasons, the policy's limits and Bugbot's findings are the owner's to overrule.
+ * What stops a merge at the moment of the PUT, from a read taken right before it. An owner's merge needs only the fact
+ * blockers empty; the factory's own needs the policy reasons empty too, and an effective autonomy of auto.
  */
-export function approvalBlockers(pr: Pick<PrFacts, "checks" | "mergeable">): string[] {
-  const reasons: string[] = [];
-  if (pr.checks === "failure") reasons.push("A check failed on the latest commit.");
-  if (pr.checks === "pending") reasons.push("Checks are still running on the latest commit.");
-  if (pr.mergeable === "conflicting") reasons.push("The pull request conflicts with its base branch.");
-  if (pr.mergeable === "unknown") reasons.push("GitHub is still checking whether the pull request merges cleanly.");
-  return reasons;
+export function mergeGate(input: MergeInput, via: "auto" | "owner"): string[] {
+  const blockers = factBlockers(input);
+  if (via === "owner") return blockers;
+  const capped = effectiveAutonomy(input.autonomy) === "auto" ? [] : [`The factory may not merge on its own while autonomy is ${effectiveAutonomy(input.autonomy)}.`];
+  return [...blockers, ...policyReasons(input), ...capped];
 }
-
-/** The reason a decision hands over when GitHub refuses the factory's merge. */
-export const blockedReason = (detail: string) => `The factory's GitHub App can't merge in this repo: ${detail}`;

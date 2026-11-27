@@ -1,4 +1,4 @@
-import type { SandboxId, TaskStarter, TurnId } from "@factory/core";
+import type { Autonomy, SandboxId, TaskStarter, TurnId } from "@factory/core";
 import type { Db } from "@factory/db";
 import type { ControlMessage } from "@factory/driver/host";
 import type { PrReader } from "@factory/github";
@@ -7,6 +7,9 @@ import type { JobCrashHook } from "./crash";
 
 export interface JobDeps {
   db: Db;
+  /** Render's task run id, the same across Render's retries of the run. */
+  runId: string;
+  autonomy: Autonomy;
   tasks: TaskStarter;
   maxRunning: number;
   spendCapUsd: number;

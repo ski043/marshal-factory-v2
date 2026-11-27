@@ -4,6 +4,7 @@ import { ZodError } from "zod";
 import type { ControlMessage } from "@factory/driver/host";
 import { classify } from "../failure";
 import type { JobDeps } from "./deps";
+import { performEffect } from "./effects";
 import { collectEvidence, observePr, rereadPull } from "./observe";
 import { readFailureOf } from "./read-failure";
 
@@ -115,6 +116,8 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       return observe(deps, p, step, reads);
     case "collect_evidence":
       return evidence(deps, p, step, reads);
+    case "perform_effect":
+      return performEffect(deps, p, step, reads);
     case "request_stop": {
       const result = await recordIntent(deps.db, p.job.id, { kind: "stop", by: "factory", requestId: null, reason: step.reason });
       deps.log("reactor stopped a job whose PR was closed on GitHub", { job: p.job.id, result });

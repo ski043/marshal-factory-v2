@@ -104,6 +104,11 @@ export class FakeGitHub {
   readonly jobLogs = new Map<number, string>();
   readonly reviewComments = new Map<number, FakeReviewComment[]>();
   rules: { required: string[] } | { refused: string } = { required: [] };
+  /** Every PUT /pulls/{n}/merge that merged, in order. */
+  readonly merges: { number: number; sha: string; method: string; title: string; message: string }[] = [];
+  /** Answered with 405 and this message instead of merging, while set: GitHub's text for a draft, a failing required check and the like. */
+  mergeRefusal: string | null = null;
+  readonly comments: { id: number; number: number; body: string; type: "User" | "Bot" }[] = [];
   /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */
   treeListingLimit = Number.POSITIVE_INFINITY;
   private readonly tokens = new Map<string, Token>();
@@ -285,8 +290,45 @@ export class FakeGitHub {
       }
       return this.pullsRoute(method, repo, url.searchParams, body);
     }
+    const merge = rest.match(/^pulls\/(\d+)\/merge$/);
+    if (method === "PUT" && merge) {
+      this.authorize(authorization, repo, "contents", "write");
+      return this.mergeRoute(repo, Number(merge[1]), body);
+    }
+    if (rest.startsWith("issues/")) return this.commentsRoute(method, repo, rest, body, authorization);
     if (method === "GET") return this.reads(repo, rest, url.searchParams, authorization);
     throw new Refusal(404, `no route for ${method} ${url.pathname}`);
+  }
+
+  private mergeRoute(repo: string, number: number, body: Record<string, unknown>): [number, unknown] {
+    const pull = this.pulls.find((p) => p.repo === repo && p.number === number);
+    if (!pull) throw new Refusal(404, "Not Found");
+    if (pull.state !== "open") throw new Refusal(405, "Pull Request is not mergeable");
+    if (body.sha !== undefined && body.sha !== this.refs.get(`${repo}#${pull.head}`)) throw new Refusal(409, "Head branch was modified. Review and try the merge again.");
+    if (this.mergeRefusal) throw new Refusal(405, this.mergeRefusal);
+    const sha = createHash("sha1").update(`merge ${number} ${this.merges.length}`).digest("hex");
+    pull.state = "closed";
+    pull.merged = { sha, by: this.bot.name };
+    this.merges.push({ number, sha, method: String(body.merge_method), title: String(body.commit_title), message: String(body.commit_message) });
+    return [200, { sha, merged: true, message: "Pull Request successfully merged" }];
+  }
+
+  private commentsRoute(method: string, repo: string, rest: string, body: Record<string, unknown>, authorization: string): [number, unknown] {
+    this.authorize(authorization, repo, "pull_requests", method === "GET" ? "read" : "write");
+    const view = (c: FakeGitHub["comments"][number]) => ({ id: c.id, body: c.body, user: { login: c.type === "Bot" ? this.bot.name : "a-reviewer", type: c.type } });
+    const listed = rest.match(/^issues\/(\d+)\/comments$/);
+    if (listed && method === "GET") return [200, this.comments.filter((c) => c.number === Number(listed[1])).slice(0, 100).map(view)];
+    if (listed && method === "POST") {
+      const comment = { id: 7000 + this.comments.length, number: Number(listed[1]), body: String(body.body), type: "Bot" as const };
+      this.comments.push(comment);
+      return [201, view(comment)];
+    }
+    const edited = rest.match(/^issues\/comments\/(\d+)$/);
+    const comment = edited && method === "PATCH" ? this.comments.find((c) => c.id === Number(edited[1])) : undefined;
+    if (!comment) throw new Refusal(404, "Not Found");
+    if (comment.type !== "Bot") throw new Refusal(403, "Resource not accessible by integration");
+    comment.body = String(body.body);
+    return [200, view(comment)];
   }
 
   private convert(code: string): [number, unknown] {

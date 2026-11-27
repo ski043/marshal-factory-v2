@@ -160,12 +160,14 @@ const FNV_OFFSET = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;
 const MASK = 0xffffffffffffffffn;
 
-/** Pure so the web bundle can import core. */
-export function fingerprintOf(snapshot: PrSnapshot): string {
+/** 16 hex digits of FNV-1a over the value's canonical JSON. Pure so the web bundle can import core. */
+export function hashOf(value: unknown): string {
   let hash = FNV_OFFSET;
-  for (const byte of new TextEncoder().encode(canonical(snapshot))) hash = ((hash ^ BigInt(byte)) * FNV_PRIME) & MASK;
+  for (const byte of new TextEncoder().encode(canonical(value))) hash = ((hash ^ BigInt(byte)) * FNV_PRIME) & MASK;
   return hash.toString(16).padStart(16, "0");
 }
+
+export const fingerprintOf = (snapshot: PrSnapshot): string => hashOf(snapshot);
 
 export const PERMISSION_LABELS: Readonly<Record<string, string>> = {
   contents: "Contents",

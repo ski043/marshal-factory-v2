@@ -1,4 +1,4 @@
-import { REPORTED_STAGES } from "@factory/core";
+import { assessmentInputSchema, normalizeAssessment, REPORTED_STAGES } from "@factory/core";
 import { PrRequest, StageReport, SUMMARY_MAX, TEXT_MAX, TITLE_MAX } from "@factory/events";
 import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
@@ -39,17 +39,29 @@ const TOOLS = [
     description: "Ask the factory to open a pull request for the work in this checkout. Call it once, when the work is done and checks pass. Then end your turn.",
     inputSchema: {
       type: "object",
-      properties: { title: { type: "string", minLength: 1, maxLength: 200 }, body: { type: "string", maxLength: TEXT_MAX } },
-      required: ["title", "body"],
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: 200 },
+        body: { type: "string", maxLength: TEXT_MAX },
+        assessment: { ...z.toJSONSchema(assessmentInputSchema, { io: "input", unrepresentable: "any" }), description: "Your assessment of the work: the factory decides whether to merge from it." },
+      },
+      required: ["title", "body", "assessment"],
       additionalProperties: false,
     },
   },
 ] as const;
 
+/** request_pr takes the assessment in either of its shapes and records it normalized, without screenshots: Phase 2 has no browser. */
+const PrRequestArgs = z
+  .strictObject({ title: PrRequest.shape.title, body: PrRequest.shape.body, assessment: assessmentInputSchema })
+  .transform(({ assessment, ...rest }) => {
+    const { screenshots: _, ...normalized } = normalizeAssessment(assessment);
+    return PrRequest.parse({ ...rest, assessment: normalized });
+  });
+
 const text = (message: string, isError = false) => ({ content: [{ type: "text", text: message }], ...(isError ? { isError: true } : {}) });
 
 function toRequest(name: unknown, args: unknown): ReportRequest | string {
-  const parsed = name === "report_stage" ? StageReport.safeParse(args) : name === "request_pr" ? PrRequest.safeParse(args) : null;
+  const parsed = name === "report_stage" ? StageReport.safeParse(args) : name === "request_pr" ? PrRequestArgs.safeParse(args) : null;
   if (!parsed) return `There is no tool ${JSON.stringify(name)}.`;
   if (!parsed.success) return `Invalid arguments: ${z.prettifyError(parsed.error)}`;
   return name === "report_stage" ? { tool: "report_stage", args: parsed.data as StageReport } : { tool: "request_pr", args: parsed.data as PrRequest };

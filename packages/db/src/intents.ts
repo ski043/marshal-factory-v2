@@ -1,5 +1,5 @@
-import { type Answer, type ControlReason, type ControlRequest, controlIdOf, type JobId, type QuestionId, type Stage, STEER_STAGES, type TaskStarter, type TurnId } from "@factory/core";
-import { answerRecorded, controlRequested, prRetryRequested } from "@factory/events";
+import { type Answer, type ControlReason, type ControlRequest, controlIdOf, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, type TaskStarter, type TurnId } from "@factory/core";
+import { answerRecorded, controlRequested, mergeApproved, prRetryRequested } from "@factory/events";
 import { eq, sql } from "drizzle-orm";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db } from "./pool";
@@ -31,11 +31,13 @@ export function controlIntent(request: ControlRequest, by: string): ControlInten
 export type Intent =
   | { kind: "retry_pr"; turn: TurnId; by: string; requestId: string }
   | { kind: "answer"; questionId: QuestionId; option: number | null; text: string; by: string; requestId: string }
+  | { kind: "approve_merge"; headSha: string; by: string; requestId: string }
   | ControlIntent;
 
 export type IntentRefusal =
   | { refusal: "job_unknown" }
   | { refusal: "not_allowed"; block: PrRetryBlock }
+  | { refusal: "not_allowed"; merge: "not_offered" | "head_moved" }
   | { refusal: "question_closed" }
   | { refusal: "not_an_option" }
   | { refusal: "already_answered"; answer: Answer }
@@ -54,6 +56,8 @@ export function recordIntent(db: Db, job: JobId, intent: Intent): Promise<Intent
       return recordAnswer(db, job, intent);
     case "retry_pr":
       return recordPrRetry(db, job, intent);
+    case "approve_merge":
+      return recordApproval(db, job, intent);
     case "steer":
     case "interrupt":
     case "stop":
@@ -101,6 +105,34 @@ async function recordControl(db: Db, job: JobId, intent: ControlIntent): Promise
         },
         idempotencyKey: key,
       };
+      await insertEvents(tx, jobStream(job), [event]);
+      await wakeJob(tx, job);
+      return { ok: true, intent: key };
+    }),
+  );
+}
+
+/**
+ * The owner's Merge press, admitted only when jobActions offers Merge under the row lock: the decision at this head has no
+ * fact blockers and no approval or merge effect is open. So a double click or two tabs record one approval.
+ */
+async function recordApproval(db: Db, job: JobId, intent: Extract<Intent, { kind: "approve_merge" }>): Promise<IntentResult> {
+  const key = `approve:${job}:${intent.requestId}`;
+  return withRetries(() =>
+    db.transaction(async (tx): Promise<IntentResult> => {
+      const [row] = await tx
+        .select({ stage: jobs.stage, attempt: jobs.attempt, prState: jobs.prState, decision: jobs.decision, merging: jobs.merging, stopped: jobs.stopRequestedAt })
+        .from(jobs)
+        .where(eq(jobs.id, job))
+        .for("update");
+      if (!row) return { ok: false, refusal: "job_unknown" };
+      const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
+      if (first) return { ok: true, intent: key };
+      if (row.stopped) return { ok: false, refusal: "already_stopped" };
+      const offer = jobActions({ stage: row.stage, stopRequested: false, prState: row.prState, decision: row.decision, merging: row.merging }).merge;
+      if (!offer) return { ok: false, refusal: "not_allowed", merge: "not_offered" };
+      if (offer.headSha !== intent.headSha) return { ok: false, refusal: "not_allowed", merge: "head_moved" };
+      const event: NewEvent = { type: mergeApproved, source: "web", payload: { attempt: row.attempt, head_sha: intent.headSha, by: intent.by, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
       await wakeJob(tx, job);
       return { ok: true, intent: key };

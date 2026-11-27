@@ -1,8 +1,8 @@
 import type { JobId, RepoFullName } from "./ids";
-import { ciGaveUp, CONFLICT_GAVE_UP, JOB_LIMITS, pendingReviewOf, REVIEW_GAVE_UP } from "./job-steps";
-import { type ChecksAtHead, missingPermissionText, type PrSnapshot, type Readable } from "./pr-view";
+import type { DecisionOutcome } from "./merge-decision";
+import type { ChecksAtHead, Readable } from "./pr-view";
 import { type Stage, STAGES, type StoredCause } from "./stages";
-import { OUTCOMES, type TurnCause, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
+import { OUTCOMES, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
 
 /** One column per stage, in stage order. */
 export const BOARD_COLUMNS: readonly Stage[] = STAGES;
@@ -14,6 +14,14 @@ export interface LoopRounds {
 }
 
 export const NO_ROUNDS: LoopRounds = { ciFix: 0, conflict: 0, review: 0 };
+
+/** The attempt's latest merge.decided as the jobs projection keeps it. */
+export interface DecisionRow {
+  headSha: string;
+  outcome: DecisionOutcome;
+  blockers: string[];
+  reasons: string[];
+}
 
 /** A job's row as `listBoard` reads it: the job, its cost over every turn, and the latest turn of its current attempt. */
 export interface BoardRow {
@@ -32,10 +40,9 @@ export interface BoardRow {
   question: string | null;
   stopRequested: boolean;
   observed: { state: "open" | "closed" | "merged"; checks: Readable<ChecksAtHead>; headOwned: boolean; mergeable: "mergeable" | "conflicting" | "unknown" } | null;
-  rounds: LoopRounds;
-  /** The latest observation's reviews and the attempt's review-caused turns, so the board applies the reactor's review rule. */
-  reviews: PrSnapshot["reviews"];
-  reviewTurns: { cause: TurnCause; requestedAt: Date }[];
+  decision: DecisionRow | null;
+  /** The merge effect open for the attempt, or the one an open approval will start. */
+  merging: string | null;
 }
 
 export type Attention =
@@ -46,17 +53,17 @@ export type Attention =
   | { kind: "slot" }
   | { kind: "interrupted" }
   | { kind: "closed" }
+  | { kind: "merging" }
+  | { kind: "would_merge" }
   | { kind: "handover"; reason: string };
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "observed" | "stageCause" | "rounds" | "reviews" | "reviewTurns"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "observed" | "stageCause" | "decision" | "merging"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
 }
-
-export const FOREIGN_HEAD = "The branch has commits the factory did not make.";
 
 export function ciOf(row: Pick<BoardRow, "stage" | "observed">): CardCi | null {
   const checks = row.observed?.state === "open" && row.stage !== "failed" && row.stage !== "merged" ? row.observed.checks : null;
@@ -73,8 +80,25 @@ export function ciOf(row: Pick<BoardRow, "stage" | "observed">): CardCi | null {
   }
 }
 
-/** Pure, from the row. Computed at read time, never stored, so it cannot drift from the facts. */
-export function attentionOf(row: BoardRow, spendCapUsd: number = JOB_LIMITS.jobSpendUsd): Attention | null {
+export interface MergeOffer {
+  stage: Stage;
+  stopRequested: boolean;
+  prState: "open" | "closed" | "merged" | null;
+  decision: Pick<DecisionRow, "headSha" | "blockers"> | null;
+  merging: string | null;
+}
+
+/**
+ * What the job page may offer (contract §10.4). Merge needs a decision at the PR's head with no fact blockers, and no approval
+ * or merge effect open for it; recordIntent checks the same under the row lock, so the page never offers what it would refuse.
+ */
+export function jobActions(s: MergeOffer): { merge: { headSha: string } | null } {
+  const offered = s.stage === "pr" && !s.stopRequested && s.prState === "open" && s.decision !== null && s.decision.blockers.length === 0 && s.merging === null;
+  return { merge: offered && s.decision ? { headSha: s.decision.headSha } : null };
+}
+
+/** Pure, from the row. Computed at read time from the recorded decision, so the board never derives a handover of its own. */
+export function attentionOf(row: BoardRow): Attention | null {
   const outcome = row.turn?.outcome;
   const terminal = row.stage === "failed" || row.stage === "merged";
   if (row.stopRequested && !terminal) return { kind: "stopping" };
@@ -84,19 +108,16 @@ export function attentionOf(row: BoardRow, spendCapUsd: number = JOB_LIMITS.jobS
   if (row.stage === "waiting" && row.prFailure) return { kind: "pr_failed", reason: row.prFailure };
   if (row.stage === "queued" && !row.turn) return { kind: "slot" };
   if (outcome === "interrupted" && !terminal) return { kind: "interrupted" };
-  const observed = row.stage === "pr" && row.observed?.state === "open" ? row.observed : null;
-  if (observed?.checks.kind === "missing_permission") return { kind: "handover", reason: missingPermissionText(observed.checks) };
-  if (observed && !observed.headOwned) return { kind: "handover", reason: FOREIGN_HEAD };
-  if (observed?.mergeable === "conflicting" && row.rounds.conflict >= JOB_LIMITS.conflictRounds) return { kind: "handover", reason: CONFLICT_GAVE_UP };
-  const failing = observed?.checks.kind === "read" && observed.checks.value.kind === "failure" ? observed.checks.value.failed.map((f) => f.name) : null;
-  if (failing && (row.costUsd ?? 0) >= spendCapUsd) return { kind: "handover", reason: `This job has spent its $${spendCapUsd} cap, so CI fixes stopped.` };
-  if (failing && row.rounds.ciFix >= JOB_LIMITS.ciFixRounds) return { kind: "handover", reason: ciGaveUp(failing) };
-  if (observed && row.rounds.review >= JOB_LIMITS.reviewRounds && pendingReviewOf(row.reviews, row.reviewTurns)) return { kind: "handover", reason: REVIEW_GAVE_UP };
-  return null;
+  if (row.stage !== "pr" || row.observed?.state !== "open") return null;
+  if (row.merging) return { kind: "merging" };
+  const decision = row.decision;
+  if (decision?.outcome === "would_merge") return { kind: "would_merge" };
+  const reason = decision?.outcome === "handover" ? (decision.blockers[0] ?? decision.reasons[0]) : undefined;
+  return reason ? { kind: "handover", reason } : null;
 }
 
-export function boardCard(full: BoardRow, spendCapUsd: number = JOB_LIMITS.jobSpendUsd): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, observed: _o, stageCause: _c, rounds: _r, reviews: _v, reviewTurns: _t, ...row } = full;
+export function boardCard(full: BoardRow): BoardCard {
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, observed: _o, stageCause: _c, decision: _d, merging: _m, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
-  return { ...row, live, attention: attentionOf(full, spendCapUsd), ci: ciOf(full) };
+  return { ...row, live, attention: attentionOf(full), ci: ciOf(full) };
 }

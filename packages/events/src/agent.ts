@@ -16,7 +16,17 @@ export const StageReport = z.discriminatedUnion("stage", [
 ]);
 export type StageReport = z.infer<typeof StageReport>;
 
-export const PrRequest = z.strictObject({ title: z.string().min(1).max(200), body: z.string().max(TEXT_MAX) });
+/** The agent's assessment as request_pr records it: assessmentInputSchema normalized to the current shape, screenshots aside. */
+export const PrAssessment = z.strictObject({
+  recommendation: z.enum(["merge", "handover"]),
+  interpretation: z.string().min(1).max(2000),
+  assumptions: z.array(z.string().min(1).max(500)).max(12),
+  confidence: z.strictObject({ confident: z.boolean(), reason: z.string().min(1).max(1000).optional() }),
+  notes: z.string().min(1).max(2000).optional(),
+});
+export type PrAssessment = z.infer<typeof PrAssessment>;
+
+export const PrRequest = z.strictObject({ title: z.string().min(1).max(200), body: z.string().max(TEXT_MAX), assessment: PrAssessment.optional() });
 export type PrRequest = z.infer<typeof PrRequest>;
 
 export const sessionReady = defineEvent(

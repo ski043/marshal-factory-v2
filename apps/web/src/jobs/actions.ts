@@ -117,3 +117,24 @@ export async function controlJob(_previous: ControlFormState, form: FormData): P
     return { kind: "error", message: "The control could not reach the database. Try again in a minute." };
   }
 }
+
+export type MergeFormState = { kind: "idle" } | { kind: "recorded" } | { kind: "error"; message: string };
+
+const MergeForm = z.strictObject({ job: JobId, headSha: z.string().regex(/^[0-9a-f]{40}$/), requestId: z.uuid() });
+
+export async function approveMerge(_previous: MergeFormState, form: FormData): Promise<MergeFormState> {
+  const owner = await requireOwner();
+  const input = MergeForm.safeParse({ job: form.get("job"), headSha: form.get("headSha"), requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: "The merge request is incomplete." };
+  const { job, headSha, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, job, { kind: "approve_merge", headSha, by: owner.githubLogin, requestId });
+    if (result.ok) return { kind: "recorded" };
+    if (result.refusal === "already_stopped") return { kind: "error", message: "The job is being stopped." };
+    if (result.refusal === "not_allowed" && "merge" in result && result.merge === "head_moved") return { kind: "error", message: "The PR's head moved. Merge is offered again once the factory decides at the new head." };
+    return { kind: "error", message: "Merge is not offered now: something blocks it, or a merge is already under way." };
+  } catch (error) {
+    log("approveMerge failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The merge could not reach the database. Try again in a minute." };
+  }
+}

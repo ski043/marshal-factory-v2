@@ -20,6 +20,10 @@ export const GRANTS = {
   prRead: { pull_requests: "read", contents: "read" },
   checksRead: { checks: "read", statuses: "read" },
   logs: { actions: "read" },
+  /** PUT /pulls/{n}/merge (PROVEN: Contents write). */
+  merge: { contents: "write" },
+  /** Issue comments on a PR (ASSUMED until P2-16's lane 3). */
+  comment: { pull_requests: "write" },
 } as const satisfies Record<string, Permissions>;
 export type Grant = keyof typeof GRANTS;
 
