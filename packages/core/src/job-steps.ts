@@ -1,6 +1,6 @@
 import type { MergeAssessment } from "./assessment";
 import type { ControlId, ControlKind } from "./controls";
-import { commentEffectId, type Effect, EffectId, type EffectView, isOpenEffect, mergeEffectId, nextEffectAttempt } from "./effects";
+import { commentEffectId, type Effect, EffectId, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt } from "./effects";
 import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
 import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeVerdict, refusedReason } from "./merge-decision";
 import { type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
@@ -460,7 +460,14 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
     const next = nextEffectAttempt(v.state, reads.runId, now);
     // No new merge attempt after a stop (contract §3.4); a replay of this run's own attempt still completes.
     const halted = v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
-    if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) return { kind: "cancel_effect", effect: v.effect, attempt: v.state.attempt, reason: STOPPED_MERGE };
+    if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) {
+      // An attempt that reached GitHub before the stop finishes to its result: the read shows our merge, and no PUT follows.
+      const landed = v.effect.op === "merge_pr" && read?.state === "merged" && mergedByFactory(read, v.effect);
+      if (!landed) return { kind: "cancel_effect", effect: v.effect, attempt: v.state.attempt, reason: STOPPED_MERGE };
+      const step = perform(v.effect, next.kind === "perform" ? next.attempt : v.state.attempt + 1, next.kind === "perform" ? next.fresh : true);
+      if (step) return step;
+      continue;
+    }
     if (next.kind === "wait") waits.push(wait(next.until, "effect"));
     if (next.kind !== "perform") continue;
     const step = perform(v.effect, next.attempt, next.fresh);

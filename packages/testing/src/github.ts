@@ -108,6 +108,8 @@ export class FakeGitHub {
   mergeRefusal: string | null = null;
   /** Statuses the next merge PUTs answer before GitHub merges, such as a 502. */
   readonly mergeFailures: number[] = [];
+  /** Statuses the next merge PUTs answer after GitHub merged: the merge landed, the answer was lost. */
+  readonly lostMergeAnswers: number[] = [];
   readonly comments: { id: number; number: number; body: string; type: "User" | "Bot" }[] = [];
   /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */
   treeListingLimit = Number.POSITIVE_INFINITY;
@@ -312,6 +314,8 @@ export class FakeGitHub {
     pull.state = "closed";
     pull.merged = { sha, by: this.bot.name };
     this.merges.push({ number, sha, method: String(body.merge_method), title: body.commit_title === undefined ? `${pull.title} (#${number})` : String(body.commit_title), message: String(body.commit_message) });
+    const lost = this.lostMergeAnswers.shift();
+    if (lost) throw new Refusal(lost, "Server Error");
     return [200, { sha, merged: true, message: "Pull Request successfully merged" }];
   }
 

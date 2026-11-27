@@ -7,9 +7,9 @@ import {
   type EffectResultOf,
   type JobProgress,
   type JobStep,
+  mergedByFactory,
   mergeGate,
   STOPPED_MERGE,
-  type PrObservation,
   type RunMemory,
 } from "@factory/core";
 import { failEffect, finishEffect, startEffect } from "@factory/db";
@@ -29,8 +29,6 @@ type Perform<Op extends EffectOp> = (ctx: EffectContext, effect: EffectOf<Op>) =
 
 const short = (sha: string) => sha.slice(0, 7);
 
-/** Merged at the pinned head by the App, which authored the PR: a human's merge of the same head stays the observer's to record. */
-const ours = (pull: Pick<PrObservation, "headSha" | "mergedSha" | "mergedBy" | "author">, e: EffectOf<"merge_pr">) => pull.headSha === e.headSha && pull.mergedSha !== null && pull.mergedBy === pull.author;
 
 async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<EffectResultOf<"merge_pr">> {
   const { reader, p, deps } = ctx;
@@ -38,7 +36,7 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
   if (!ctx.gate) throw new Error(`merge effect ${e.id} has no decision input`);
   // The run observed the PR moments ago, so a replay after a crash finds our own merge there and sends no second PUT.
   const pull = ctx.gate.observed;
-  if (pull.state === "merged") return ours(pull, e) ? { kind: "merged", mergeSha: pull.mergedSha ?? "", method: e.method } : { kind: "head_moved" };
+  if (pull.state === "merged") return mergedByFactory(pull, e) ? { kind: "merged", mergeSha: pull.mergedSha ?? "", method: e.method } : { kind: "head_moved" };
   if (pull.state !== "open" || pull.headSha !== e.headSha) return { kind: "head_moved" };
   if (p.intents.stop) return { kind: "refused", reasons: [STOPPED_MERGE] };
   const gate = mergeGate(ctx.gate, e.via);
@@ -57,7 +55,7 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
       return { kind: "head_moved" };
     case "refused": {
       const again = await reader.pull(repo, e.number);
-      if (again.state === "merged" && ours(again, e)) return { kind: "merged", mergeSha: again.mergedSha ?? "", method: e.method };
+      if (again.state === "merged" && mergedByFactory(again, e)) return { kind: "merged", mergeSha: again.mergedSha ?? "", method: e.method };
       return { kind: "blocked", message: answer.message };
     }
   }
