@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { type ControlId, controlIdOf } from "./controls";
 import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
-import { type ChecksAtHead, fingerprintOf, type PrObservation } from "./pr-view";
+import { type CheckState, type ChecksAtHead, fingerprintOf, type PrObservation } from "./pr-view";
+import type { MainObservation } from "./watch";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
 import { type ControlState, decideEffects, freshRunMemory, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
@@ -746,7 +747,8 @@ describe("the watch after a factory merge", () => {
     const wanted = wantedComment(p);
     return wanted ? { ...p, effects: new Map([...p.effects, [wanted.id, { effect: wanted, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) } : p;
   };
-  const main = (checks: ChecksAtHead, at: Date) => ({ sha: MERGE, checks: { kind: "read" as const, value: checks }, pending: [], at });
+  const namesOf = (checks: ChecksAtHead): Record<string, CheckState> => Object.fromEntries(checks.kind === "failure" ? checks.failed.map((f) => [f.name, "failure"]) : checks.kind === "none" ? [] : checks.names.map((name) => [name, checks.kind]));
+  const main = (checks: ChecksAtHead, at: Date): MainObservation => ({ sha: MERGE, checks: { kind: "read" as const, value: checks }, names: namesOf(checks), listedInFull: true, at });
   const now = after(5 * 60_000);
 
   test("only the factory's own merge is watched, within the run's read budget, and a hint makes main's read stale", () => {
@@ -761,9 +763,18 @@ describe("the watch after a factory merge", () => {
     expect(nextJobStep(p, fresh, after(61 * 60_000)), "a merge whose watch never ended, woken after its window, is not read or reverted").toMatchObject({ kind: "record", fact: { kind: "watch_ended", state: "expired" } });
   });
 
+  test("a red_preexisting detail naming 60 long checks fits watch.ended's 500 characters", () => {
+    const names = Array.from({ length: 60 }, (_, i) => `integration-suite-shard-${i}`);
+    const red = main({ kind: "failure", failed: names.map((name) => ({ name, runId: 1 })) }, now);
+    const read = { ...fresh, main: { mergeId: "dashboard:j1#1", main: red, compared: { ...red, sha: "c".repeat(40) } } };
+    const step = nextJobStep(commented(merged()), read, now);
+    expect(step).toMatchObject({ kind: "record", fact: { kind: "watch_ended", state: "red_preexisting" } });
+    expect(step.kind === "record" && step.fact.kind === "watch_ended" && step.fact.detail.length).toBe(500);
+  });
+
   test("a red main opens revert_pr, then merge_revert once its PR exists, and the revert's end is final without a retry", () => {
     const p = commented(merged());
-    const red = { ...fresh, main: { mergeId: "dashboard:j1#1", main: main({ kind: "failure", failed: [{ name: "main-only", runId: 1 }] }, now), compared: { ...main({ kind: "success", names: ["test"] }, now), sha: "c".repeat(40) } } };
+    const red = { ...fresh, main: { mergeId: "dashboard:j1#1", main: main({ kind: "failure", failed: [{ name: "main-only", runId: 1 }] }, now), compared: { ...main({ kind: "success", names: ["test", "main-only"] }, now), sha: "c".repeat(40) } } };
     const step = nextJobStep(p, red, now);
     expect(step).toMatchObject({ kind: "perform_effect", effect: { op: "revert_pr", id: "revert:dashboard:j1#1", number: 1, redSha: MERGE, comparedSha: "c".repeat(40), failed: ["main-only"] } });
     if (step.kind !== "perform_effect") throw new Error("no revert");

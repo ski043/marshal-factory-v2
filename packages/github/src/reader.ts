@@ -25,7 +25,8 @@ export interface CheckRunDetail {
 
 export interface PrReader {
   pull(repo: RepoFullName, number: number): Promise<PullRead>;
-  checks(repo: RepoFullName, sha: string): Promise<Readable<{ runs: CheckRunFact[]; statuses: CommitStatuses }>>;
+  /** One page of each list; `runsTotal` and `statuses.totalCount` say whether there are more. */
+  checks(repo: RepoFullName, sha: string): Promise<Readable<{ runs: CheckRunFact[]; runsTotal: number; statuses: CommitStatuses }>>;
   requiredChecks(repo: RepoFullName, branch: string): Promise<string[]>;
   reviews(repo: RepoFullName, number: number): Promise<Review[]>;
   /** The first SNAPSHOT_LIMITS.files changed files; the pull's changedFiles says whether there are more. */
@@ -185,7 +186,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
           get(repo, "checksRead", `/commits/${sha}/status?per_page=${PAGE}`, Statuses),
         ]);
         const checkRuns = runs.check_runs.map((r) => ({ ...r, name: label(r.name) }));
-        return { runs: checkRuns, statuses: { totalCount: statuses.total_count, statuses: statuses.statuses.map((st) => ({ ...st, context: label(st.context) })) } };
+        return { runs: checkRuns, runsTotal: runs.total_count, statuses: { totalCount: statuses.total_count, statuses: statuses.statuses.map((st) => ({ ...st, context: label(st.context) })) } };
       }),
     async requiredChecks(repo, branch) {
       try {

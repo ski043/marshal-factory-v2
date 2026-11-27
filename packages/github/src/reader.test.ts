@@ -41,7 +41,7 @@ test("a refused checksRead mint reads missing_permission while the PR still read
 test("check runs and statuses read at the head with their own grant", async () => {
   github.checkRuns.set(head, [{ id: 5, name: "test", status: "completed", conclusion: "failure", app: "github-actions" }]);
   const checks = await reader().checks(repo, head);
-  expect(checks).toEqual({ kind: "read", value: { runs: [{ id: 5, name: "test", status: "completed", conclusion: "failure" }], statuses: { totalCount: 0, statuses: [] } } });
+  expect(checks).toEqual({ kind: "read", value: { runs: [{ id: 5, name: "test", status: "completed", conclusion: "failure" }], runsTotal: 1, statuses: { totalCount: 0, statuses: [] } } });
   expect(github.minted.at(-1)?.permissions).toEqual({ checks: "read", statuses: "read", metadata: "read" });
 });
 

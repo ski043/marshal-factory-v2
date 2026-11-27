@@ -1,24 +1,34 @@
-import type { MergeMethod } from "./merge-decision";
-import { type CheckReport, type ChecksAtHead, classifyChecks, missingPermissionText, type Readable } from "./pr-view";
+import { DEFAULT_NO_CI_GRACE_MS, type MergeMethod } from "./merge-decision";
+import { type CheckReport, type CheckState, type ChecksAtHead, checkFactsOf, classifyChecks, missingPermissionText, NAMES_MAX, type Readable } from "./pr-view";
 
 export const WATCH = { windowMs: 60 * 60_000, pollMs: 60_000 } as const;
 
 export const WATCH_ENDS = ["green", "expired", "red_preexisting", "reverted", "revert_failed"] as const;
 export type WatchEnd = (typeof WATCH_ENDS)[number];
+export const WATCH_DETAIL_MAX = 500;
 
 export interface MainObservation {
   sha: string;
   checks: Readable<ChecksAtHead>;
-  pending: string[];
+  names: Readonly<Record<string, CheckState>>;
+  listedInFull: boolean;
   at: Date;
 }
 
-export function mainObservationOf(sha: string, report: Readable<Pick<CheckReport, "runs" | "statuses">>, mergedAt: Date, now: Date): MainObservation {
-  if (report.kind !== "read") return { sha, checks: report, pending: [], at: now };
-  const runs = report.value.runs.filter((run) => run.conclusion !== "cancelled");
-  const onlyCancelled = report.value.runs.filter((run) => run.conclusion === "cancelled" && !runs.some((other) => other.name === run.name)).map((run) => run.name);
-  const pending = [...runs.filter((run) => run.status !== "completed").map((run) => run.name), ...onlyCancelled, ...report.value.statuses.statuses.filter((st) => st.state === "pending").map((st) => st.context)];
-  return { sha, checks: { kind: "read", value: classifyChecks({ runs, statuses: report.value.statuses, required: null }, mergedAt, now) }, pending: [...new Set(pending)], at: now };
+const RANK: Readonly<Record<CheckState, number>> = { success: 0, pending: 1, failure: 2 };
+
+export function mainObservationOf(sha: string, report: Readable<Pick<CheckReport, "runs" | "statuses"> & { runsTotal: number }>, mergedAt: Date, now: Date): MainObservation {
+  if (report.kind !== "read") return { sha, checks: report, names: {}, listedInFull: false, at: now };
+  const { runs: listed, runsTotal, statuses } = report.value;
+  const runs = listed.filter((run) => run.conclusion !== "cancelled");
+  const names: Record<string, CheckState> = {};
+  for (const fact of checkFactsOf({ runs, statuses })) {
+    const was = names[fact.name];
+    if (was === undefined || RANK[fact.state] > RANK[was]) names[fact.name] = fact.state;
+  }
+  for (const run of listed) if (run.conclusion === "cancelled") names[run.name] ??= "pending";
+  const listedInFull = runsTotal <= listed.length && statuses.totalCount <= statuses.statuses.length;
+  return { sha, checks: { kind: "read", value: classifyChecks({ runs, statuses, required: null }, mergedAt, now) }, names, listedInFull, at: now };
 }
 
 export interface WatchedMerge {
@@ -47,27 +57,28 @@ export type WatchVerdict =
 
 export const watchUntil = (m: Pick<WatchedMerge, "at">) => new Date(m.at.getTime() + WATCH.windowMs);
 
-const failingNames = (checks: Readable<ChecksAtHead> | undefined) => (checks?.kind === "read" && checks.value.kind === "failure" ? [...new Set(checks.value.failed.map((f) => f.name))] : []);
-
 export function decideWatch(m: Pick<WatchedMerge, "at">, main: MainObservation, compared: MainObservation | null, now: Date): WatchVerdict {
   const until = watchUntil(m);
+  const doubt = (detail: string, waitUntil = until): WatchVerdict =>
+    now < waitUntil ? { kind: "wait", until: new Date(Math.min(waitUntil.getTime(), now.getTime() + WATCH.pollMs)) } : { kind: "end", state: "expired", detail };
   if (main.checks.kind === "missing_permission") return { kind: "end", state: "expired", detail: `${missingPermissionText(main.checks)}, so the factory cannot judge main and never reverts on a guess.` };
   const checks = main.checks.value;
   if (checks.kind === "success") return { kind: "end", state: "green", detail: `Main is green at ${main.sha.slice(0, 7)}: ${checks.names.join(", ") || "every check passed"}.` };
-  if (checks.kind === "pending" || checks.kind === "none") {
-    if (now < until) return { kind: "wait", until: new Date(Math.min(until.getTime(), now.getTime() + WATCH.pollMs)) };
-    return { kind: "end", state: "expired", detail: checks.kind === "none" ? "No CI ran on main within the watch, so nothing is reverted." : "Main's checks did not finish within the watch." };
-  }
+  if (checks.kind === "pending" || checks.kind === "none") return doubt(checks.kind === "none" ? "No CI ran on main within the watch, so nothing is reverted." : "Main's checks did not finish within the watch.");
   if (main.at >= until) return { kind: "end", state: "expired", detail: "Main was read red only after the watch ended, so nothing is reverted." };
-  const failed = failingNames(main.checks);
-  const before = new Set(failingNames(compared?.checks));
-  const caused = failed.filter((name) => !before.has(name));
+  const failed = Object.keys(main.names).filter((name) => main.names[name] === "failure");
+  const caused = failed.filter((name) => compared?.names[name] !== "failure");
   if (compared && caused.length === 0) return { kind: "end", state: "red_preexisting", detail: `${failed.join(", ")} already failed at ${compared.sha.slice(0, 7)}, before this merge.` };
-  const reported = compared?.checks.kind === "read" && !(compared.checks.value.kind === "pending" && compared.checks.value.names.length === 0);
-  const settled = reported && !caused.some((name) => compared.pending.includes(name));
-  if (!settled) {
-    if (now < until) return { kind: "wait", until: new Date(Math.min(until.getTime(), now.getTime() + WATCH.pollMs)) };
-    return { kind: "end", state: "expired", detail: "The commit before the merge never finished its checks within the watch, so nothing is reverted." };
+  const unreported = compared?.checks.kind !== "read" || (compared.checks.value.kind === "pending" && compared.checks.value.names.length === 0);
+  if (!compared || unreported) return doubt("The commit before the merge never finished its checks within the watch, so nothing is reverted.");
+  const at = `${compared.sha.slice(0, 7)}, the commit before the merge`;
+  if (!main.listedInFull || !compared.listedInFull || failed.length > NAMES_MAX) return doubt(`Main's or ${at}'s checks run past what one read lists, so the factory cannot tell which failures this merge caused, and nothing is reverted.`);
+  const running = caused.filter((name) => compared.names[name] === "pending");
+  if (running.length > 0) return doubt(`${running.join(", ")} never finished at ${at}, so nothing is reverted.`);
+  const absent = caused.filter((name) => compared.names[name] === undefined);
+  if (absent.length > 0) {
+    const graceEnds = new Date(Math.min(until.getTime(), m.at.getTime() + DEFAULT_NO_CI_GRACE_MS));
+    return doubt(`${absent.join(", ")} failed on main but has no run at ${at}, so this merge is not proven to have caused it, and nothing is reverted.`, graceEnds);
   }
   return { kind: "revert", failed: caused };
 }

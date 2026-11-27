@@ -32,7 +32,7 @@ const name = z.string().min(1).max(SNAPSHOT_LIMITS.name);
 const FailedCheck = z.strictObject({ name, runId: z.number().int().positive().nullable() });
 export type FailedCheck = z.infer<typeof FailedCheck>;
 
-const NAMES_MAX = 50;
+export const NAMES_MAX = 50;
 export const ChecksAtHead = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("none") }),
   z.strictObject({ kind: z.literal("pending"), names: z.array(name).max(NAMES_MAX) }),
@@ -119,17 +119,24 @@ const isBugbot = (run: CheckRunFact) => /bugbot/i.test(run.name);
 
 export const nothingReported = (report: Pick<CheckReport, "runs" | "statuses">) => report.runs.every(isBugbot) && report.statuses.totalCount === 0;
 
+export type CheckState = "pending" | "success" | "failure";
+
 /**
  * Suites never count: a foreign App's suite sits queued with no run. Statuses count only when GitHub lists some, since
  * its combined state reads pending with none.
  */
-export function classifyChecks(report: CheckReport, headSeenAt: Date, now: Date, graceMs = DEFAULT_NO_CI_GRACE_MS): ChecksAtHead {
-  const checks = [
-    ...report.runs.filter((run) => !isBugbot(run)).map((run) => ({ name: run.name, runId: run.id, state: run.status !== "completed" ? "pending" : PASSING.has(run.conclusion ?? "") ? "success" : "failure" })),
-    ...(report.statuses.totalCount > 0 ? report.statuses.statuses : []).map((s) => ({ name: s.context, runId: null, state: s.state === "success" ? "success" : s.state === "pending" ? "pending" : "failure" })),
+export function checkFactsOf(report: Pick<CheckReport, "runs" | "statuses">): { name: string; runId: number | null; state: CheckState }[] {
+  return [
+    ...report.runs.filter((run) => !isBugbot(run)).map((run) => ({ name: run.name, runId: run.id, state: run.status !== "completed" ? "pending" : PASSING.has(run.conclusion ?? "") ? "success" : "failure" }) as const),
+    ...(report.statuses.totalCount > 0 ? report.statuses.statuses : []).map((s) => ({ name: s.context, runId: null, state: s.state === "success" ? "success" : s.state === "pending" ? "pending" : "failure" }) as const),
   ];
-  const named = (state: string) => [...new Set(checks.filter((c) => c.state === state).map((c) => c.name))].slice(0, NAMES_MAX);
-  const failed = checks.filter((c) => c.state === "failure").slice(0, NAMES_MAX);
+}
+
+export function classifyChecks(report: CheckReport, headSeenAt: Date, now: Date, graceMs = DEFAULT_NO_CI_GRACE_MS): ChecksAtHead {
+  const checks = checkFactsOf(report);
+  const named = (state: CheckState) => [...new Set(checks.filter((c) => c.state === state).map((c) => c.name))].slice(0, NAMES_MAX);
+  const failing = checks.filter((c) => c.state === "failure");
+  const failed = failing.filter((c, i) => failing.findIndex((other) => other.name === c.name) === i).slice(0, NAMES_MAX);
   if (failed.length > 0) return { kind: "failure", failed: failed.map(({ name, runId }) => ({ name, runId })) };
   if (checks.length === 0) {
     const required = report.required ?? [];

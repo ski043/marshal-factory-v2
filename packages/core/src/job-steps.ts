@@ -3,13 +3,13 @@ import type { ControlId, ControlKind } from "./controls";
 import { commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, revertEffectId, revertMergeEffectId } from "./effects";
 import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
 import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeMethod, type MergeVerdict, refusedReason } from "./merge-decision";
-import { type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
+import { clipText, type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
 import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
 import { type CiEvidence, composeTurnPrompt, EVIDENCE_MAX, type ReviewEvidence, reviewEvidenceOf } from "./prompts";
 import type { Answer, Question, QuestionId } from "./questions";
 import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnState } from "./turns";
-import { type ComparedCommit, comparedCommitOf, decideWatch, type MainObservation, WATCH, type WatchEnd, watchUntil } from "./watch";
+import { type ComparedCommit, comparedCommitOf, decideWatch, type MainObservation, WATCH, WATCH_DETAIL_MAX, type WatchEnd, watchUntil } from "./watch";
 
 export const JOB_LIMITS = {
   keptSandboxMs: 3 * 24 * 3_600_000,
@@ -579,7 +579,7 @@ export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): Jo
   if ((first && !retry) || m.ended.some((e) => e.retry)) return null;
   const end = (state: WatchEnd, detail: string, revertNumber: number | null, compared: string | null = null): JobStep => ({
     kind: "record",
-    fact: { kind: "watch_ended", mergeId: m.id, state, retry, compared, detail, revertNumber },
+    fact: { kind: "watch_ended", mergeId: m.id, state, retry, compared, detail: clipText(detail, WATCH_DETAIL_MAX), revertNumber },
   });
   const affordable = (gets: number) => affordableGets(reads, gets);
   const overBudget = wait(later(now, JOB_LIMITS.busyPrPollMs), "watch");
