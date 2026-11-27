@@ -293,9 +293,14 @@ describe("nextJobStep", () => {
         expect(ladder({ attempt: { turns: [running] } }), "a running turn: its run is cancelled first, so runTurn cannot end the turn").toEqual({ kind: "cancel_run", turn: turnId, runId: "trn-1" });
         expect(ladder({ attempt: { turns: [running] } }, cancelled), "then the stop file goes up").toEqual({ kind: "deliver_control", control: stop, turn: turnId, sandboxId });
         const delivered = control("stop", { delivered: { turn: turnId, at: now } });
-        expect(ladder({ attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled), "then this run follows the driver to the turn's end").toEqual({ kind: "follow_turn", turn: turnId });
-        expect(ladder({ attempt: { turns: [running] }, intents: { stop: delivered } }, { ...cancelled, followedTurns: new Set([turnId]) }), "a follow that did not end it falls to turn health").toMatchObject({
+        expect(ladder({ attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled), "then this run follows the driver to the turn's end, at most until the abandon time").toEqual({
+          kind: "follow_turn",
+          turn: turnId,
+          until: new Date(now.getTime() + JOB_LIMITS.stoppedTurnAbandonMs),
+        });
+        expect(ladder({ attempt: { turns: [running] }, intents: { stop: delivered } }, { ...cancelled, followedTurns: new Set([turnId]) }), "a follow that did not end it leaves the turn to turn health until the abandon time").toEqual({
           kind: "wait",
+          until: after(JOB_LIMITS.silentTurnMs),
           on: "turn",
         });
         expect(ladder({ attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled, new Date(now.getTime() + JOB_LIMITS.stoppedTurnAbandonMs)), "5 min after delivery the sandbox goes and the turn ends").toEqual({
@@ -310,7 +315,19 @@ describe("nextJobStep", () => {
         expect(ladder({ attempt: { turns: [{ ...pendingTurn, dispatch: null }] } }), "an undispatched turn has no run to cancel").toEqual({ kind: "end_pending_turn", turn: turnId, outcome: "cancelled" });
 
         expect(ladder({ job: { stage: "implementing" }, attempt: { turns: [interrupted] } }), "no live turn, stage not terminal: the job fails with stop").toEqual(record({ kind: "job_settled", cause: "stop" }));
-        expect(ladder({ job: { stage: "verifying" }, attempt: { turns: [turn({ state: "done", pr: "dispatched" })] } }), "an openPr in flight finishes before the stop moves the stage").toEqual({ kind: "wait", until: null, on: "turn" });
+        expect(ladder({ job: { stage: "verifying" }, attempt: { turns: [turn({ state: "done", pr: "dispatched" })] } }), "an openPr in flight finishes before the stop moves the stage").toEqual({
+          kind: "wait",
+          until: new Date(now.getTime() + JOB_LIMITS.silentTurnMs),
+          on: "turn",
+        });
+        const doneNoPr = { job: { stage: "verifying" }, attempt: { turns: [turn({ state: "done", pr: "none" })] } } as const;
+        expect(ladder(doneNoPr), "a done turn with no PR yet: is its runTurn run still going to dispatch one?").toEqual({ kind: "check_run", runId: "trn-1" });
+        expect(ladder(doneNoPr, { ...fresh, runs: new Map([["trn-1", "running"]]) }), "the run is alive: poll it, the reactor starts no PR itself").toEqual({
+          kind: "wait",
+          until: new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs),
+          on: "turn",
+        });
+        expect(ladder(doneNoPr, { ...fresh, runs: new Map([["trn-1", "succeeded"]]) }), "the run is over and dispatched nothing: no new PR after a stop").toEqual(record({ kind: "job_settled", cause: "stop" }));
         expect(ladder({ job: { stage: "pr" }, attempt: { turns: [turn({ state: "done", pr: "opened" })] } }), "once the PR result is in, the job fails with stop and the PR stays open").toEqual(record({ kind: "job_settled", cause: "stop" }));
         expect(ladder({ job: { stage: "queued", stageCause: null }, attempt: { sandbox: { state: "none", name: "fx-a" }, turns: [] } }), "a queued job with no turn fails with stop and starts nothing").toEqual(
           record({ kind: "job_settled", cause: "stop" }),

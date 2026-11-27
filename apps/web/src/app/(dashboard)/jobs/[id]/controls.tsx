@@ -4,6 +4,16 @@ import { ANSWER_TEXT_MAX, answerText, MESSAGE_TEXT_MAX } from "@factory/core";
 import { PR_FAILURE_HINTS } from "@factory/events";
 import { CircleDotIcon, MessageCircleQuestionIcon, RotateCcwIcon, SendIcon, SquareIcon } from "lucide-react";
 import { useActionState, useState } from "react";
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
@@ -158,20 +168,60 @@ function MessageBox({ job, route }: { job: string; route: MessageRoute }) {
   );
 }
 
-function ControlButton({ job, action, children, icon: Icon, variant }: { job: string; action: "interrupt" | "stop"; children: string; icon: typeof SquareIcon; variant: "outline" | "destructive" }) {
+function useControl(job: string, action: "interrupt" | "stop") {
   const [requestId] = useState(() => crypto.randomUUID());
   const [state, formAction, pending] = useActionState(controlJob, { kind: "idle" });
-  return (
-    <form action={formAction} className="flex flex-col items-end gap-1">
+  const fields = (
+    <>
       <input type="hidden" name="job" value={job} />
       <input type="hidden" name="action" value={action} />
       <input type="hidden" name="requestId" value={requestId} />
-      <Button type="submit" variant={variant} size="sm" disabled={pending} className="press">
-        {pending ? <Spinner data-icon="inline-start" /> : <Icon data-icon="inline-start" />}
-        {children}
+    </>
+  );
+  return { state, formAction, pending, fields };
+}
+
+function InterruptButton({ job }: { job: string }) {
+  const { state, formAction, pending, fields } = useControl(job, "interrupt");
+  return (
+    <form action={formAction} className="flex flex-col items-end gap-1">
+      {fields}
+      <Button type="submit" variant="outline" size="sm" disabled={pending} className="press">
+        {pending ? <Spinner data-icon="inline-start" /> : <CircleDotIcon data-icon="inline-start" />}
+        Interrupt
       </Button>
       <ControlError state={state} />
     </form>
+  );
+}
+
+function StopButton({ job }: { job: string }) {
+  const { state, formAction, pending, fields } = useControl(job, "stop");
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <AlertDialog>
+        <AlertDialogTrigger render={<Button variant="destructive" size="sm" disabled={pending} className="press" />}>
+          {pending ? <Spinner data-icon="inline-start" /> : <SquareIcon data-icon="inline-start" />}
+          Stop job
+        </AlertDialogTrigger>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Stop this job?</AlertDialogTitle>
+            <AlertDialogDescription>Ends the job and frees its slot. The PR stays open.</AlertDialogDescription>
+          </AlertDialogHeader>
+          <form action={formAction}>
+            {fields}
+            <AlertDialogFooter>
+              <AlertDialogCancel>Keep running</AlertDialogCancel>
+              <Button type="submit" variant="destructive" disabled={pending} className="press">
+                Stop job
+              </Button>
+            </AlertDialogFooter>
+          </form>
+        </AlertDialogContent>
+      </AlertDialog>
+      <ControlError state={state} />
+    </div>
   );
 }
 
@@ -192,16 +242,8 @@ export function JobControls({ job, view }: { job: string; view: JobView }) {
     <section aria-label="Controls" className="flex flex-col gap-3 rounded-lg border px-3 py-3">
       {route ? <MessageBox job={job} route={route} /> : null}
       <div className="flex flex-wrap items-start justify-end gap-2">
-        {canInterrupt(view) ? (
-          <ControlButton key={latestTurn(view)?.id} job={job} action="interrupt" icon={CircleDotIcon} variant="outline">
-            Interrupt
-          </ControlButton>
-        ) : null}
-        {stoppable ? (
-          <ControlButton job={job} action="stop" icon={SquareIcon} variant="destructive">
-            Stop job
-          </ControlButton>
-        ) : null}
+        {canInterrupt(view) ? <InterruptButton key={latestTurn(view)?.id} job={job} /> : null}
+        {stoppable ? <StopButton job={job} /> : null}
       </div>
     </section>
   );

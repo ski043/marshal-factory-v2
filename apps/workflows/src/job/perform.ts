@@ -88,8 +88,10 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       return reads;
     }
     case "follow_turn": {
-      await deps.followTurn(step.turn);
-      deps.log("reactor followed a stopped turn to its end", { job: p.job.id, turn: step.turn });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const abandoned = new Promise<false>((resolve) => (timer = setTimeout(() => resolve(false), Math.max(0, step.until.getTime() - deps.clock().getTime()))));
+      const ended = await Promise.race([deps.followTurn(step.turn).then(() => true), abandoned]).finally(() => clearTimeout(timer));
+      deps.log(ended ? "reactor followed a stopped turn to its end" : "a stopped turn's driver did not finish before the abandon time", { job: p.job.id, turn: step.turn });
       return { ...reads, followedTurns: new Set([...reads.followedTurns, step.turn]) };
     }
     case "end_pending_turn": {

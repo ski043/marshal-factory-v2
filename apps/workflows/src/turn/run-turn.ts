@@ -14,10 +14,12 @@ export interface TurnResult {
 
 type ActiveStep = Exclude<TurnStep, { kind: "finished" }>;
 
-export async function runTurn(deps: TurnDeps, turnId: TurnId, attempt: TaskAttempt): Promise<TurnResult> {
+/** `openPr: false` is the reactor following a stopped turn: no new effect starts after a stop (contract §3.4). */
+export async function runTurn(deps: TurnDeps, turnId: TurnId, attempt: TaskAttempt, { openPr = true }: { openPr?: boolean } = {}): Promise<TurnResult> {
   for (;;) {
     const progress = await loadTurnProgress(deps.db, turnId);
-    const step = nextTurnStep(progress);
+    const next = nextTurnStep(progress);
+    const step: TurnStep = next.kind === "dispatch_pr" && !openPr && progress.turn.life.phase === "ended" ? { kind: "finished", outcome: progress.turn.life.outcome } : next;
     if (step.kind === "finished") {
       await kickJob(deps.tasks, progress.job.id, { cause: "turn", id: turnId });
       await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, turnId);

@@ -123,7 +123,8 @@ export const latestTurn = (view: JobView): TurnSummary | null => view.turns.at(-
 export function retriablePrTurn(view: JobView): TurnId | null {
   const turn = latestTurn(view);
   const result = turn?.pr?.result;
-  return turn?.outcome === "done" && result?.kind === "failed" && isRetriablePrFailure(result.reason) ? turn.id : null;
+  const settled = stopOf(view) !== null || view.stage === "failed" || view.stage === "merged";
+  return !settled && turn?.outcome === "done" && result?.kind === "failed" && isRetriablePrFailure(result.reason) ? turn.id : null;
 }
 
 export const openQuestion = (view: JobView): OpenQuestion | null => (view.stage === "waiting" ? view.question : null);
@@ -142,7 +143,7 @@ export function messageRoute(view: JobView): MessageRoute | null {
   return view.stage === "pr" || turn.state === "done" ? "send_back" : "continue";
 }
 
-export const canInterrupt = (view: JobView): boolean => stopOf(view) === null && latestTurn(view)?.state === "running";
+export const canInterrupt = (view: JobView): boolean => messageRoute(view) !== null && latestTurn(view)?.state === "running";
 
 export function jobCost(view: JobView): number | null {
   const known = view.turns.map((t) => t.costUsd).filter((c): c is number => c !== null);

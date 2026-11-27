@@ -95,7 +95,7 @@ export type JobStep =
   | { kind: "release"; sandboxId: SandboxId }
   | { kind: "cancel_run"; turn: TurnId; runId: string }
   | { kind: "deliver_control"; control: ControlState; turn: TurnId; sandboxId: SandboxId }
-  | { kind: "follow_turn"; turn: TurnId }
+  | { kind: "follow_turn"; turn: TurnId; until: Date }
   | { kind: "end_pending_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
   | { kind: "abandon_turn"; turn: TurnId; sandboxId: SandboxId | null; outcome: "cancelled" | "interrupted" }
   | { kind: "record"; fact: ControlFact }
@@ -141,7 +141,7 @@ export function decideTurnHealth(p: JobProgress, reads: RunMemory, now: Date): J
 
 export function decidePrDispatch(p: JobProgress, reads: RunMemory): JobStep | null {
   const latest = p.attempt.turns.at(-1);
-  if (isTerminal(p) || !latest || latest.state !== "done" || latest.pr !== "none" || reads.checkedPrDispatch.has(latest.id)) return null;
+  if (isTerminal(p) || p.intents.stop || !latest || latest.state !== "done" || latest.pr !== "none" || reads.checkedPrDispatch.has(latest.id)) return null;
   return { kind: "dispatch_pr", turn: latest.id };
 }
 
@@ -198,23 +198,37 @@ export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep
   const outcome = stop.reason === "owner" ? "cancelled" : "interrupted";
   const live = p.live;
   if (live) {
-    if (reads.followedTurns.has(live.id)) return null;
+    const abandonAt = stop.delivered?.turn === live.id ? stop.delivered.at.getTime() + JOB_LIMITS.stoppedTurnAbandonMs : null;
+    const sandboxId = p.attempt.sandbox.state === "attached" ? p.attempt.sandbox.sandboxId : null;
+    if (abandonAt !== null && now.getTime() >= abandonAt) return { kind: "abandon_turn", turn: live.id, sandboxId, outcome };
+    if (reads.followedTurns.has(live.id)) return abandonAt === null ? null : wait(new Date(abandonAt), "turn");
     if (live.dispatch && !reads.cancelledRuns.has(live.dispatch.runId)) return { kind: "cancel_run", turn: live.id, runId: live.dispatch.runId };
     if (live.state === "pending") return { kind: "end_pending_turn", turn: live.id, outcome };
-    const sandboxId = p.attempt.sandbox.state === "attached" ? p.attempt.sandbox.sandboxId : null;
-    const delivered = stop.delivered?.turn === live.id ? stop.delivered : null;
-    if (!delivered) return sandboxId ? { kind: "deliver_control", control: stop, turn: live.id, sandboxId } : { kind: "abandon_turn", turn: live.id, sandboxId, outcome };
-    if (now.getTime() - delivered.at.getTime() >= JOB_LIMITS.stoppedTurnAbandonMs) return { kind: "abandon_turn", turn: live.id, sandboxId, outcome };
-    return { kind: "follow_turn", turn: live.id };
+    if (abandonAt === null) return sandboxId ? { kind: "deliver_control", control: stop, turn: live.id, sandboxId } : { kind: "abandon_turn", turn: live.id, sandboxId, outcome };
+    return { kind: "follow_turn", turn: live.id, until: new Date(abandonAt) };
   }
   if (!isTerminal(p)) {
-    const latest = p.attempt.turns.at(-1);
-    const prInFlight = latest?.state === "done" && (latest.pr === "dispatched" || (latest.pr === "none" && p.job.stage !== "waiting"));
-    if (prInFlight) return wait(null, "turn");
+    const prWait = waitForPrBeforeStop(p, reads, now);
+    if (prWait) return prWait;
     return { kind: "record", fact: { kind: "job_settled", cause: stop.reason === "owner" ? "stop" : "closed" } };
   }
   const queued = p.intents.controls.find((c) => !c.settled && !(c.kind === "steer" && steerApplied(c, p.attempt.turns)) && !(c.kind === "interrupt" && c.delivered));
   return queued ? { kind: "record", fact: { kind: "control_settled", control: queued.id, result: "superseded_by_stop" } } : null;
+}
+
+/**
+ * No new effect starts after a stop, but one in flight finishes first (contract §3.4): an openPr run already
+ * dispatched, or a done turn whose runTurn run is still alive and may dispatch one. Settling before either would
+ * move the job to failed under a PR result, which decideStage refuses.
+ */
+function waitForPrBeforeStop(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const latest = p.attempt.turns.at(-1);
+  if (latest?.state !== "done") return null;
+  if (latest.pr === "dispatched") return wait(new Date(now.getTime() + JOB_LIMITS.silentTurnMs), "turn");
+  if (latest.pr !== "none" || p.job.stage === "waiting" || !latest.dispatch) return null;
+  const run = reads.runs.get(latest.dispatch.runId);
+  if (run === undefined) return { kind: "check_run", runId: latest.dispatch.runId };
+  return RUN_IS_OVER[run] ? null : wait(new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs), "turn");
 }
 
 /** Where a message or an interrupt can act; a waiting job is answered through its question. */
