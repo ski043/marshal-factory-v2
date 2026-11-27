@@ -20,6 +20,7 @@ import { jobStream, turnStream } from "./streams";
 import { appendTurnLines, turnHead } from "./turn-log";
 import { loadPrHandoff, recordPrResult } from "./pr";
 import { requestTurn } from "./requests";
+import { recordIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
@@ -343,6 +344,17 @@ describeDb("turn storage on Postgres", () => {
       expect(await prFacts(c)).toEqual([{ type: "pr.failed", reason: "no_changes" }]);
       expect(await stageOf(c)).toBe("waiting");
       expect((await loadTurnProgress(pg.db, c.turn)).turn.prSettled).toBe(true);
+    });
+
+    test("a PR result that lands after a stop failed the job is recorded and moves no stage, so no job.stage_refused", async () => {
+      const c = await doneTurn();
+      const h = await handoff(c);
+      expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: `stop:${c.job}#${c.attempt}` }));
+      await recordPrResult(pg.db, h, { kind: "opened", number: 9, url: "https://github.com/acme/web/pull/9", headSha: "d".repeat(40) }, "trn-pr-1");
+      expect(await prFacts(c)).toEqual([{ type: "pr.opened", reason: undefined }]);
+      expect(await stageOf(c)).toBe("failed");
+      expect((await readStream(pg.db, jobStream(c.job))).filter((e) => e.type === "job.stage_refused")).toEqual([]);
     });
 
     async function endedTurn() {

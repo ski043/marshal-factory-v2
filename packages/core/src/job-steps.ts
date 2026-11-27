@@ -20,10 +20,12 @@ export interface TurnView {
   n: number;
   state: TurnState;
   dispatch: { generation: number; runId: string } | null;
+  requestedAt: Date;
   /** DB time of the turn's latest fact on its own stream or the attempt stream. */
   lastFactAt: Date;
   pr: "none" | "dispatched" | "opened" | "failed";
   prDispatchSeq: number | null;
+  prRunId: string | null;
   cause: TurnCause;
   controls: readonly { id: string; receivedSeq: number }[];
   lastSteerPromptSeq: number | null;
@@ -218,16 +220,16 @@ export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep
 
 /**
  * No new effect starts after a stop, but one in flight finishes first (contract §3.4): an openPr run already
- * dispatched, or a done turn whose runTurn run is still alive and may dispatch one. Settling before either would
- * move the job to failed under a PR result, which decideStage refuses.
+ * dispatched, or a done turn whose runTurn run is still alive and may dispatch one. Either may still push from the
+ * sandbox, which the release after job_settled would cut off. A run that is over, or lost, holds nothing up.
  */
 function waitForPrBeforeStop(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const latest = p.attempt.turns.at(-1);
   if (latest?.state !== "done") return null;
-  if (latest.pr === "dispatched") return wait(new Date(now.getTime() + JOB_LIMITS.silentTurnMs), "turn");
-  if (latest.pr !== "none" || p.job.stage === "waiting" || !latest.dispatch) return null;
-  const run = reads.runs.get(latest.dispatch.runId);
-  if (run === undefined) return { kind: "check_run", runId: latest.dispatch.runId };
+  const pending = latest.pr === "dispatched" ? latest.prRunId : latest.pr === "none" && p.job.stage !== "waiting" ? (latest.dispatch?.runId ?? null) : null;
+  if (!pending) return null;
+  const run = reads.runs.get(pending);
+  if (run === undefined) return { kind: "check_run", runId: pending };
   return RUN_IS_OVER[run] ? null : wait(new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs), "turn");
 }
 
@@ -241,15 +243,15 @@ export function decideControl(p: JobProgress, now: Date): JobStep | null {
   const live = p.live;
   const pollPending = () => wait(new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs), "turn");
   const controls = p.intents.controls;
+  // An interrupt is for the turn live when it was recorded; a blocked steer never holds it back for a later turn.
+  for (const control of controls) {
+    if (control.kind !== "interrupt" || control.settled || control.delivered) continue;
+    const forThisTurn = live !== null && live.requestedAt <= control.requestedAt;
+    if (!forThisTurn) return { kind: "record", fact: { kind: "control_settled", control: control.id, result: "no_turn" } };
+    return live.state === "running" && sandboxId ? { kind: "deliver_control", control, turn: live.id, sandboxId } : pollPending();
+  }
   for (const [i, control] of controls.entries()) {
-    if (control.settled) continue;
-    if (control.kind === "interrupt") {
-      if (control.delivered) continue;
-      if (live?.state === "running" && sandboxId) return { kind: "deliver_control", control, turn: live.id, sandboxId };
-      if (live) return pollPending();
-      return { kind: "record", fact: { kind: "control_settled", control: control.id, result: "no_turn" } };
-    }
-    if (control.kind !== "steer" || steerApplied(control, p.attempt.turns)) continue;
+    if (control.settled || control.kind !== "steer" || steerApplied(control, p.attempt.turns)) continue;
     if (control.delivered && p.attempt.turns.some((t) => t.id === control.delivered?.turn && isLive(t))) continue;
     if (controls.slice(i + 1).some((later) => later.kind === "interrupt" && later.delivered)) {
       return { kind: "record", fact: { kind: "control_settled", control: control.id, result: "superseded_by_interrupt" } };

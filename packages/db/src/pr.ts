@@ -1,7 +1,7 @@
 import { type AttemptNumber, attemptBranch, factoryEventId, type JobId, PR_BODY_MAX, PR_TITLE_MAX, RepoFullName, type SandboxId, type Stage, type TurnId } from "@factory/core";
 import { clip, type PrFailure, prDispatched, prFailed, prOpened, prPushing, prRequested, sandboxAttached, TITLE_MAX, turnRequested, workspacePrepared } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
-import type { Db } from "./pool";
+import type { Db, Queryable } from "./pool";
 import { type LogEvent, readStream } from "./read";
 import { events, jobs } from "./schema";
 import { moveStage } from "./stage";
@@ -188,13 +188,20 @@ export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult, set
         if (isSuperseded(facts, h.turn)) throw new Superseded(h.turn);
         const [row] = await insertEvents(tx, stream, [fact], { expectedVersion: facts.at(-1)?.streamVersion ?? 0 });
         if (row?.inserted) await wakeJob(tx, h.job);
-        const [job] = await tx.select({ stage: jobs.stage, now: sql<Date>`now()` }).from(jobs).where(eq(jobs.id, h.job));
+        const [job] = await tx.select({ stage: jobs.stage, stopped: jobs.stopRequestedAt, now: sql<Date>`now()` }).from(jobs).where(eq(jobs.id, h.job));
         if (!job) throw new Error(`job ${h.job} has no row`);
-        if (job.stage === stage) return;
+        // A PR that started before a stop keeps its result, but the stop owns the stage from then on.
+        if (job.stage === stage || job.stopped !== null) return;
         await moveStage(tx, h.job, { stage, at: row?.createdAt ?? new Date(job.now), eventId: factoryEventId("pr_result", stage, h.turn), branch: h.head.branch });
       });
     } catch (error) {
       if (!(error instanceof VersionConflict) || tries >= 3) throw error;
     }
   }
+}
+
+/** Whether the job's one stop was recorded, so a run about to start a new effect (openPr) stands down. */
+export async function stopRequested(db: Queryable, job: JobId): Promise<boolean> {
+  const [row] = await db.select({ at: jobs.stopRequestedAt }).from(jobs).where(eq(jobs.id, job));
+  return row?.at != null;
 }

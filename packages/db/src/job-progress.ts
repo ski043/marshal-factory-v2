@@ -116,7 +116,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
           }
           case turnRequested.type: {
             const { turn_id, n, cause = { kind: "start" } } = turnRequested.payload.parse(fact.payload);
-            turns.set(turn_id, { id: turn_id, n, state: "pending", dispatch: null, lastFactAt: fact.createdAt, pr: "none", prDispatchSeq: null, cause, controls: [], lastSteerPromptSeq: null });
+            turns.set(turn_id, { id: turn_id, n, state: "pending", dispatch: null, requestedAt: fact.createdAt, lastFactAt: fact.createdAt, pr: "none", prDispatchSeq: null, prRunId: null, cause, controls: [], lastSteerPromptSeq: null });
             break;
           }
           case turnDispatched.type: {
@@ -132,9 +132,11 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number): Promise
             update(turn_id, { state: OUTCOMES[outcome].state });
             break;
           }
-          case prDispatched.type:
-            update(prDispatched.payload.parse(fact.payload).turn_id, { prDispatchSeq: fact.seq });
+          case prDispatched.type: {
+            const { turn_id, run_id } = prDispatched.payload.parse(fact.payload);
+            update(turn_id, { prDispatchSeq: fact.seq, prRunId: run_id });
             break;
+          }
         }
       }
 

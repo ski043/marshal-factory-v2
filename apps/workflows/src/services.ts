@@ -149,7 +149,7 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
       deliverControl: (sandboxId, turn, message) => driverHost(sandboxes, sandboxId).control(turn, message),
       async followTurn(turn) {
         const deps = await turnDepsOf(database.db, sandboxes, tasks, { crash: noCrash }, env);
-        await runTurn(deps, turn, { runId: `advanceJob:${turn}`, last: false }, { openPr: false });
+        await runTurn(deps, turn, { runId: `advanceJob:${turn}`, last: false });
       },
       crash,
       clock: () => new Date(),

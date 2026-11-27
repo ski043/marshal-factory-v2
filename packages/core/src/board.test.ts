@@ -59,4 +59,12 @@ describe("the board", () => {
     expect(boardCard(row({ stage: "queued" })).attention).toEqual({ kind: "slot" });
     expect(boardCard(row({ stage: "queued", turn: { kind: "start", state: "pending", outcome: null, since } })).attention).toBeNull();
   });
+
+  test("a stop shows Stopping until the job is terminal, and an interrupted turn of a working job shows Interrupted", () => {
+    const interrupted = { kind: "start", state: "cancelled", outcome: "interrupted", since } as const;
+    expect(boardCard(row({ stopRequested: true, turn: { ...interrupted, state: "running", outcome: null } })).attention).toEqual({ kind: "stopping" });
+    expect(boardCard(row({ stopRequested: true, stage: "failed", turn: { ...interrupted, outcome: "cancelled" } })).attention).toEqual({ kind: "failed", outcome: "cancelled" });
+    expect(boardCard(row({ turn: interrupted })).attention).toEqual({ kind: "interrupted" });
+    expect(boardCard(row({ stage: "merged", turn: interrupted })).attention).toBeNull();
+  });
 });

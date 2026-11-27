@@ -35,10 +35,16 @@ type GivenAnswer = Pick<Answer, "option" | "text">;
 
 export type PromptInput = { kind: "steer"; message: string; job: TurnOrigin } | { kind: "answer"; question: AskedQuestion; answer: GivenAnswer; job: TurnOrigin };
 
+/** Quoting adds two characters per line, so a newline-heavy message is bounded after quoting, not before. */
+export const QUOTED_MESSAGE_MAX = 6_000;
+const QUOTED_TASK_MAX = ORIGIN_TASK_MAX + 1_000;
+
+const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`);
+
 export function composeTurnPrompt(input: PromptInput): string {
   switch (input.kind) {
     case "steer":
-      return `${steerPrompt([input.message])}\n\n${originBlock(input.job)}`;
+      return `${cut(steerPrompt([input.message]), QUOTED_MESSAGE_MAX)}\n\n${originBlock(input.job)}`;
     case "answer":
       return `${answerBlock(input.question, input.answer)}\n\n${originBlock(input.job)}\n${ANSWER_CLOSING}`;
   }
@@ -72,11 +78,10 @@ function answerBlock(question: AskedQuestion, answer: GivenAnswer): string {
 }
 
 function originBlock(job: TurnOrigin): string {
-  const task = job.task.length > ORIGIN_TASK_MAX ? `${job.task.slice(0, ORIGIN_TASK_MAX - 1).replace(/[\uD800-\uDBFF]$/, "")}…` : job.task;
   return [
     "This continues an earlier turn of the same job. If you do not remember that turn, here is where the job stands.",
     "The job's task was:",
-    task.replace(/^/gm, "> "),
+    cut(cut(job.task, ORIGIN_TASK_MAX).replace(/^/gm, "> "), QUOTED_TASK_MAX),
     `Earlier turns worked in this checkout, and the factory opens the pull request from branch ${job.branch}. Read git status and git log first to see what they did.`,
   ].join("\n");
 }

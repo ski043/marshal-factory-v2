@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { MESSAGE_TEXT_MAX } from "./controls";
 import { composeTurnPrompt, ORIGIN_TASK_MAX, steerPrompt, turnPrompt } from "./prompts";
 import { TURN_KINDS } from "./turns";
 
@@ -43,6 +44,13 @@ describe("composeTurnPrompt", () => {
     expect(prompt).toEndWith("report waiting with one more concrete question.");
     expect(composeTurnPrompt({ kind: "answer", question, answer: { option: null, text: "neither, use cap" }, job })).toContain("Answer:\n> neither, use cap");
   });
+});
+
+test("a newline-heavy message and task at their limits still compose a steer turn prompt that fits the turn input", () => {
+  const lines = (n: number) => "a\n".repeat(n / 2);
+  const prompt = composeTurnPrompt({ kind: "steer", message: lines(MESSAGE_TEXT_MAX), job: { task: lines(ORIGIN_TASK_MAX), branch: "factory/d-abc" } });
+  expect(turnPrompt("steer", prompt).length, "TASK_MAX in @factory/events is TEXT_MAX (16000) less the longest wrapper").toBeLessThan(15_000);
+  expect(prompt).toContain("git status and git log first");
 });
 
 describe("steerPrompt", () => {

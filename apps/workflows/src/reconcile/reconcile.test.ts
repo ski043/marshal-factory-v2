@@ -203,6 +203,18 @@ describeDb("reconcile against Postgres", () => {
     expect([young, owned, foreign].map(status)).toEqual(["running", "running", "running"]);
   });
 
+  test("a stop that cancelled runTurn between create and sandbox.attached leaves no sandbox past the next sweep", async () => {
+    const c = await claim().then(started);
+    await record(c.turn, [{ kind: "sandbox_reserved", name: sandboxNameOf(c.job, c.attempt) }, { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null }]);
+    expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
+    const w = world(() => new Date());
+    const created = await w.sandboxes.create({ name: sandboxNameOf(c.job, c.attempt), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+    w.api.sandboxes.get(created.id)!.createdAt = new Date(Date.now() - SWEEP.unownedGraceMs - 60_000);
+    const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 600_000);
+    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 1, swept: { unrecorded: 1 } });
+    expect(w.api.sandboxes.get(created.id)?.status).toBe("terminated");
+  });
+
   test("a failing step is reported and the steps after it still run", async () => {
     const c = await claim().then(started);
     await record(c.turn, [...attached, { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null }]);

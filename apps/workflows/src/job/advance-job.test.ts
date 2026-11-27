@@ -442,4 +442,17 @@ describeDb("advanceJob against Postgres", () => {
     expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["cancelled"]);
     expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
   });
+
+  test("a cancel Render refuses does not hold back the stop file", async () => {
+    const c = await claim();
+    const { deps: d, tasks, delivered } = deps(fakeRender(() => "running"));
+    await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+    let follows = 0;
+    const down = { ...d, tasks: { ...tasks, cancel: async () => Promise.reject(Object.assign(new Error("Service Unavailable"), { statusCode: 503 })) }, followTurn: async () => void follows++ };
+    await advanceJob(down, { job: c.job });
+    expect(delivered.map((x) => x.message.type), "the stop file went up after the cancel failed").toEqual(["stop"]);
+    expect(follows).toBe(1);
+  });
 });

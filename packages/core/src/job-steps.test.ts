@@ -12,7 +12,7 @@ const stageAt = new Date("2026-11-26T10:00:00Z");
 const fresh: RunMemory = freshRunMemory();
 
 function turn(over: Partial<TurnView> = {}): TurnView {
-  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, lastFactAt: stageAt, pr: "opened", prDispatchSeq: null, cause: { kind: "start" }, controls: [], lastSteerPromptSeq: null, ...over };
+  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, requestedAt: stageAt, lastFactAt: stageAt, pr: "opened", prDispatchSeq: null, prRunId: null, cause: { kind: "start" }, controls: [], lastSteerPromptSeq: null, ...over };
 }
 
 type Over = {
@@ -275,6 +275,14 @@ describe("nextJobStep", () => {
       expect(nextJobStep(progress({ attempt: { turns: [turn({ state: "cancelled", pr: "none", controls: [{ id: steerFirst.id, receivedSeq: 5 }] })] }, intents: { controls: [steerFirst, deliveredInterrupt] } }), fresh, now), "an interrupt pressed after a steer wins: no steer turn restarts the agent").toEqual(
         record({ kind: "control_settled", control: steerFirst.id, result: "superseded_by_interrupt" }),
       );
+      const later = turn({ id: TurnId.parse("turn_2"), n: 2, state: "running", pr: "none", requestedAt: after(15_000), cause: { kind: "changes", from: "owner", control: steer.id } });
+      expect(nextJobStep(progress({ job: { stage: "implementing" }, attempt: { turns: [turn({ state: "cancelled", pr: "none" }), later] }, intents: { controls: [steer, interrupt] } }), fresh, now), "an interrupt recorded for an earlier turn never reaches a later one").toEqual(
+        record({ kind: "control_settled", control: interrupt.id, result: "no_turn" }),
+      );
+      const blocked = control("steer", { requestedAt: after(9_000) });
+      expect(nextJobStep(progress({ job: { stage: "verifying" }, attempt: { turns: [turn({ state: "done", pr: "dispatched" })] }, intents: { controls: [blocked, interrupt] } }), fresh, now), "a steer waiting for a PR does not hold back the interrupt").toEqual(
+        record({ kind: "control_settled", control: interrupt.id, result: "no_turn" }),
+      );
       const deliveredSteer = control("steer", { delivered: { turn: turnId, at: now } });
       expect(nextJobStep(progress({ attempt: { turns: [running] }, intents: { controls: [deliveredSteer, interrupt] } }), fresh, now), "a delivered steer does not hold back a later interrupt").toEqual({
         kind: "deliver_control",
@@ -314,11 +322,14 @@ describe("nextJobStep", () => {
         expect(ladder({ attempt: { turns: [{ ...pendingTurn, dispatch: null }] } }), "an undispatched turn has no run to cancel").toEqual({ kind: "end_pending_turn", turn: turnId, outcome: "cancelled" });
 
         expect(ladder({ job: { stage: "implementing" }, attempt: { turns: [interrupted] } }), "no live turn, stage not terminal: the job fails with stop").toEqual(record({ kind: "job_settled", cause: "stop" }));
-        expect(ladder({ job: { stage: "verifying" }, attempt: { turns: [turn({ state: "done", pr: "dispatched" })] } }), "an openPr in flight finishes before the stop moves the stage").toEqual({
+        const prDispatched = { job: { stage: "verifying" }, attempt: { turns: [turn({ state: "done", pr: "dispatched", prRunId: "trn-pr" })] } } as const;
+        expect(ladder(prDispatched), "a dispatched openPr: is its run still going?").toEqual({ kind: "check_run", runId: "trn-pr" });
+        expect(ladder(prDispatched, { ...fresh, runs: new Map([["trn-pr", "running"]]) }), "an openPr in flight finishes before the stop moves the stage").toEqual({
           kind: "wait",
-          until: new Date(now.getTime() + JOB_LIMITS.silentTurnMs),
+          until: new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs),
           on: "turn",
         });
+        expect(ladder(prDispatched, { ...fresh, runs: new Map([["trn-pr", "failed"]]) }), "a lost openPr run holds the stop up no longer").toEqual(record({ kind: "job_settled", cause: "stop" }));
         const doneNoPr = { job: { stage: "verifying" }, attempt: { turns: [turn({ state: "done", pr: "none" })] } } as const;
         expect(ladder(doneNoPr), "a done turn with no PR yet: is its runTurn run still going to dispatch one?").toEqual({ kind: "check_run", runId: "trn-1" });
         expect(ladder(doneNoPr, { ...fresh, runs: new Map([["trn-1", "running"]]) }), "the run is alive: poll it, the reactor starts no PR itself").toEqual({
