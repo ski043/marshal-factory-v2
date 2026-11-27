@@ -92,8 +92,10 @@ export class FakeGitHub {
   appPermissions: Permissions = { ...APP_PERMISSIONS };
   /** The App's subscribed events. Only the App's settings page changes them; no API can. */
   appEvents: string[] = [];
-  /** PATCH /app/hook/config writes it; GET answers it with the secret masked, as GitHub does. */
+  /** Null like an App whose settings hold no webhook URL: GitHub answers 404 on /app/hook/config then. */
   hookConfig: { url: string; content_type: string; secret: string | null; insecure_ssl: string } | null = null;
+  /** Statuses the next calls to /app/hook/config answer instead of applying. */
+  readonly hookFailures: number[] = [];
   readonly installationPermissions = new Map<number, Permissions>();
   readonly checkRuns = new Map<string, FakeCheckRun[]>();
   readonly statuses = new Map<string, { context: string; state: "error" | "failure" | "pending" | "success" }[]>();
@@ -243,16 +245,16 @@ export class FakeGitHub {
       this.verifyJwt(authorization);
       return [200, { id: Number(this.appId), slug: this.slug, name: "Marshal Factory (test)", permissions: this.appPermissions, events: this.appEvents }];
     }
-    if (at("/app/hook/config")) {
+    if (at("/app/hook/config") && (method === "PATCH" || method === "GET")) {
       this.verifyJwt(authorization);
+      const failure = this.hookFailures.shift();
+      if (failure) throw new Refusal(failure, "Server Error");
+      if (!this.hookConfig) throw new Refusal(404, "Not Found");
       if (method === "PATCH") {
         const { url, content_type, secret, insecure_ssl } = body as Partial<NonNullable<FakeGitHub["hookConfig"]>>;
-        this.hookConfig = { url: url ?? this.hookConfig?.url ?? "", content_type: content_type ?? "form", secret: secret ?? this.hookConfig?.secret ?? null, insecure_ssl: insecure_ssl ?? "0" };
+        this.hookConfig = { url: url ?? this.hookConfig.url, content_type: content_type ?? this.hookConfig.content_type, secret: secret ?? this.hookConfig.secret, insecure_ssl: insecure_ssl ?? this.hookConfig.insecure_ssl };
       }
-      if (method === "PATCH" || method === "GET") {
-        const config = this.hookConfig ?? { url: "", content_type: "form", secret: null, insecure_ssl: "0" };
-        return [200, { ...config, secret: config.secret ? "********" : null }];
-      }
+      return [200, { ...this.hookConfig, secret: this.hookConfig.secret ? "********" : null }];
     }
     if (method === "POST" && (match = at("/app/installations/*/access_tokens"))) return this.mint(Number(match[0]), body, authorization);
     if (method === "DELETE" && at("/installation/token")) {

@@ -76,7 +76,7 @@ export async function webhookSecret(db: Queryable, keys: SealingKeys): Promise<s
   return row ? Secrets.parse(JSON.parse(unseal(keys, PURPOSE, row.secrets))).webhookSecret : null;
 }
 
-export async function setWebhookSecret(db: Queryable, keys: SealingKeys, secret: string): Promise<void> {
+export async function setWebhookSecret(db: Queryable, keys: SealingKeys, secret: string | null): Promise<void> {
   const [row] = await db.select({ secrets: githubApp.secrets }).from(githubApp);
   if (!row) throw new Error("no GitHub App is stored, so there is no webhook to configure");
   const secrets = Secrets.parse(JSON.parse(unseal(keys, PURPOSE, row.secrets)));
@@ -91,12 +91,19 @@ export async function setWebhookSecret(db: Queryable, keys: SealingKeys, secret:
 /**
  * One rotation at a time, GitHub's update included: two overlapping rotations could otherwise leave GitHub signing with
  * one secret while the receiver checks the other. The lock's transaction stays open across `publish`; the seal commits
- * on its own connection first, so GitHub never holds a secret the factory lacks.
+ * on its own connection first, so GitHub never holds a secret the factory lacks. A `publish` that throws puts the previous
+ * secret back, so a refused update never changes what the receiver verifies against.
  */
 export async function rotateWebhookSecret<T>(db: Db, keys: SealingKeys, secret: string, publish: () => Promise<T>): Promise<T> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext('github_app.webhook_rotation'))`);
+    const previous = await webhookSecret(db, keys);
     await setWebhookSecret(db, keys, secret);
-    return publish();
+    try {
+      return await publish();
+    } catch (error) {
+      await setWebhookSecret(db, keys, previous);
+      throw error;
+    }
   });
 }
