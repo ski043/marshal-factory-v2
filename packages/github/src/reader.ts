@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type AppCredentials, gitHubApp, GrantMissing } from "./app";
 import { type Fetch, GITHUB_API, GitHubError, gitHubCall, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
 
-export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number };
+export type PullRead = Pick<PrSnapshot, "number" | "state" | "draft" | "headSha" | "baseRef" | "author" | "mergedSha" | "mergedBy" | "mergeable"> & { changedFiles: number | null };
 export type Review = PrSnapshot["reviews"][number];
 export interface Annotation {
   path: string;
@@ -36,7 +36,7 @@ const Pull = z.object({
   user: z.object({ login: z.string() }),
   head: z.object({ sha: z.string() }),
   base: z.object({ ref: z.string() }),
-  changed_files: z.number().int().nonnegative().default(0),
+  changed_files: z.number().int().nonnegative().nullish(),
 });
 const CheckRuns = z.object({ total_count: z.number(), check_runs: z.array(z.object({ id: z.number(), name: z.string(), status: z.string(), conclusion: z.string().nullable() })) });
 const Statuses = z.object({ total_count: z.number(), statuses: z.array(z.object({ context: z.string(), state: z.string() })) });
@@ -118,7 +118,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
         mergedSha: pull.merged ? (pull.merge_commit_sha ?? null) : null,
         mergedBy: pull.merged && pull.merged_by ? label(pull.merged_by.login) : null,
         mergeable: pull.mergeable === null ? "unknown" : pull.mergeable ? "mergeable" : "conflicting",
-        changedFiles: pull.changed_files,
+        changedFiles: pull.changed_files ?? null,
       };
     },
     checks: (repo, sha) =>

@@ -1,4 +1,4 @@
-import { bugbotReviewOf, classifyChecks, DEFAULT_NO_CI_GRACE_MS, fitSnapshot, nothingReported, type PrObservation, type PrSnapshot, type RepoFullName } from "@factory/core";
+import { bugbotReviewOf, classifyChecks, DEFAULT_NO_CI_GRACE_MS, fitSnapshot, nothingReported, type PrObservation, type PrSnapshot, type RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
 import type { PrReader } from "@factory/github";
 
 export interface ObserveOptions {
@@ -22,7 +22,8 @@ export async function observePr(reader: PrReader, repo: RepoFullName, number: nu
     bugbot: checks.kind === "read" ? bugbotReviewOf(checks.value.runs) : { state: "pending" },
     reviews,
     files,
-    filesTruncated: changedFiles > files.length,
+    // GitHub may leave changed_files unset; a full page then may hide more.
+    filesTruncated: changedFiles === null ? files.length >= SNAPSHOT_LIMITS.files : changedFiles > files.length,
   });
 }
 
