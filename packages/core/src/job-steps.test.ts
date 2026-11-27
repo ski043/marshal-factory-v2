@@ -53,7 +53,6 @@ function progress(over: Over = {}): JobProgress {
   };
 }
 
-/** The step once the reactor recorded the decision it makes at this read and posted its status comment, as a later pass sees it. */
 function decided(p: JobProgress, memory: RunMemory, now: Date): JobStep {
   let at = p;
   for (;;) {
@@ -527,7 +526,6 @@ describe("settling from the PR", () => {
   });
 });
 
-/** The recorded handover: these fact blockers, and the given policy reason among the others. */
 const handover = (blockers: unknown, reason: unknown) => ({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "handover", blockers, reasons: expect.arrayContaining([reason]) } } });
 
 describe("the CI fix and review loops", () => {

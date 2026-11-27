@@ -33,11 +33,8 @@ export interface PrReader {
   annotations(repo: RepoFullName, checkRunId: number): Promise<Readable<Annotation[]>>;
   reviewComments(repo: RepoFullName, number: number, review: number): Promise<ReviewComment[]>;
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
-  /** The merge_pr effect's PUT, with the merge grant. */
   merge(repo: RepoFullName, number: number, pin: MergePin): Promise<MergeAnswer>;
-  /** The pr_comment effect's write, with the comment grant. */
   upsertComment(repo: RepoFullName, number: number, marker: string, body: string): Promise<{ commentId: number; action: "created" | "edited" }>;
-  /** Every HTTP request this reader made, its App's installation lookups, token mints and the effects' writes included. */
   reads(): { gets: number; posts: number; requests: number };
 }
 

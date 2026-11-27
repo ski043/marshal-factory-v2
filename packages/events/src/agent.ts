@@ -16,7 +16,6 @@ export const StageReport = z.discriminatedUnion("stage", [
 ]);
 export type StageReport = z.infer<typeof StageReport>;
 
-/** The agent's assessment as request_pr records it: assessmentInputSchema normalized to the current shape, screenshots aside. */
 export const PrAssessment = z.strictObject({
   recommendation: z.enum(["merge", "handover"]),
   interpretation: z.string().min(1).max(2000),

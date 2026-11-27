@@ -3,11 +3,9 @@ import { z } from "zod";
 import type { Grant } from "./app";
 import { GitHubError, type GitHubRequest } from "./http";
 
-/** A request made with a token for one grant, counted by the reader that owns it. */
 export type GrantCall = <S extends z.ZodType>(repo: RepoFullName, grant: Grant, request: Omit<GitHubRequest, "authorization">, schema: S) => Promise<z.output<S>>;
 
 export interface MergePin {
-  /** The head GitHub must still have: a moved head answers 409 (PROVEN). */
   sha: string;
   method: MergeMethod;
   title: string;

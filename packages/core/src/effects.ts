@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { MERGE_METHODS } from "./merge-decision";
 
-/** Derived from the cause, never random: merge:<job>:<head>:auto, merge:<job>:<head>:<approval request id>, comment:<job>:<number>:<cause>. */
 export const EffectId = z.string().min(1).max(200).brand<"EffectId">();
 export type EffectId = z.infer<typeof EffectId>;
 
@@ -38,7 +37,6 @@ export const EffectResult = z.discriminatedUnion("kind", [
 ]);
 export type EffectResult = z.infer<typeof EffectResult>;
 
-/** What each op may answer; a perform function that returns another kind is a bug the type catches. */
 export type EffectResultOf<Op extends EffectOp> = Op extends "merge_pr" ? Extract<EffectResult, { kind: "merged" | "head_moved" | "blocked" | "refused" }> : Extract<EffectResult, { kind: "commented" | "refused" }>;
 
 export const mergeEffectId = (job: string, head: string, trigger: "auto" | { approval: string }) => `merge:${job}:${head}:${trigger === "auto" ? "auto" : trigger.approval}` as EffectId;
@@ -58,7 +56,6 @@ export interface EffectView {
 
 export const EFFECT_RETRY = { attempts: 6, firstMs: 30_000, factor: 2, maxMs: 15 * 60_000, leaseMs: 5 * 60_000 } as const;
 
-/** The wait after a transient failure of `attempt`: 30 s, 1, 2, 4, 8 min, then 15; null once the attempts are spent. */
 export function effectBackoff(attempt: number, now: Date): Date | null {
   if (attempt >= EFFECT_RETRY.attempts) return null;
   return new Date(now.getTime() + Math.min(EFFECT_RETRY.maxMs, EFFECT_RETRY.firstMs * EFFECT_RETRY.factor ** (attempt - 1)));
@@ -66,10 +63,6 @@ export function effectBackoff(attempt: number, now: Date): Date | null {
 
 export type EffectNext = { kind: "perform"; attempt: number; fresh: boolean } | { kind: "wait"; until: Date } | { kind: "settled" };
 
-/**
- * Pure. An in_flight past its lease, or a retry past nextAt, is the next attempt; an in_flight of this very run (a Render
- * retry of the same run) performs the same attempt again without a new effect.started.
- */
 export function nextEffectAttempt(s: EffectState, runId: string, now: Date): EffectNext {
   switch (s.state) {
     case "none":

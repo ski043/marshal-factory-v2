@@ -31,7 +31,6 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
   const { reader, p, deps } = ctx;
   const repo = p.job.repo;
   const pull = await reader.pull(repo, e.number);
-  // A PR merges once on GitHub: a replay after a crash finds our own merge and sends no second PUT.
   if (pull.state === "merged") return pull.headSha === e.headSha && pull.mergedSha ? { kind: "merged", mergeSha: pull.mergedSha, method: e.method } : { kind: "head_moved" };
   if (pull.state !== "open" || pull.headSha !== e.headSha) return { kind: "head_moved" };
   if (!ctx.gate) throw new Error(`merge effect ${e.id} has no decision input`);
@@ -58,7 +57,6 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
   }
 }
 
-/** Factory text only: the decision's lists, the merge's sha. The agent's own reason stays on the job page. */
 export function commentBody(p: JobProgress, e: EffectOf<"pr_comment">): string {
   const lines = [jobCommentMarker(p.job.id), "**Marshal Factory**", ""];
   const d = p.decision;
@@ -83,7 +81,6 @@ export const EFFECTS: { readonly [Op in EffectOp]: Perform<Op> } = { merge_pr: m
 
 const perform = <Op extends EffectOp>(ctx: EffectContext, effect: EffectOf<Op>): Promise<EffectResult> => (EFFECTS[effect.op] as Perform<Op>)(ctx, effect);
 
-/** A refusal GitHub gave is the effect's answer; an outage retries with backoff; anything else is a bug and fails the run. */
 function refusalResult(effect: Effect, error: unknown): EffectResult | null {
   if (readFailureOf(error) !== "refused") return null;
   const message = error instanceof GitHubError ? (error.githubMessage ?? error.message) : error instanceof GrantMissing ? `The App lacks ${error.needs.join(", ")}: ${error.detail}` : String(error);

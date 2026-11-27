@@ -15,7 +15,6 @@ export interface LoopRounds {
 
 export const NO_ROUNDS: LoopRounds = { ciFix: 0, conflict: 0, review: 0 };
 
-/** The attempt's latest merge.decided as the jobs projection keeps it. */
 export interface DecisionRow {
   headSha: string;
   outcome: DecisionOutcome;
@@ -41,7 +40,6 @@ export interface BoardRow {
   stopRequested: boolean;
   observed: { state: "open" | "closed" | "merged"; checks: Readable<ChecksAtHead>; headOwned: boolean; mergeable: "mergeable" | "conflicting" | "unknown" } | null;
   decision: DecisionRow | null;
-  /** The merge effect open for the attempt, or the one an open approval will start. */
   merging: string | null;
 }
 
@@ -88,16 +86,11 @@ export interface MergeOffer {
   merging: string | null;
 }
 
-/**
- * What the job page may offer (contract §10.4). Merge needs a decision at the PR's head with no fact blockers, and no approval
- * or merge effect open for it; recordIntent checks the same under the row lock, so the page never offers what it would refuse.
- */
 export function jobActions(s: MergeOffer): { merge: { headSha: string } | null } {
   const offered = s.stage === "pr" && !s.stopRequested && s.prState === "open" && s.decision !== null && s.decision.blockers.length === 0 && s.merging === null;
   return { merge: offered && s.decision ? { headSha: s.decision.headSha } : null };
 }
 
-/** Pure, from the row. Computed at read time from the recorded decision, so the board never derives a handover of its own. */
 export function attentionOf(row: BoardRow): Attention | null {
   const outcome = row.turn?.outcome;
   const terminal = row.stage === "failed" || row.stage === "merged";

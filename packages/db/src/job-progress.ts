@@ -255,7 +255,6 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
   );
 }
 
-/** Each turn's latest pr.requested assessment. */
 async function assessmentsOf(tx: Queryable, ids: readonly TurnId[]): Promise<Map<TurnId, MergeAssessment>> {
   const assessed = new Map<TurnId, MergeAssessment>();
   if (ids.length === 0) return assessed;
@@ -295,14 +294,16 @@ async function steeringOf(tx: Queryable, ids: readonly TurnId[]): Promise<Map<Tu
   return steering;
 }
 
+/** One merge per attempt, whoever made it: the factory's merge effect and the human-merge observer share this key. */
+export const mergeRecordedKey = (p: Pick<JobProgress, "job" | "attempt">) => `merge-recorded:${p.job.id}#${p.attempt.n}`;
+
 /** merge.recorded keeps `by` to the event catalog's name length. */
 const MERGED_BY_MAX = 100;
 
 function jobFactEvent(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" }>): NewEvent {
-  const job = p.job.id;
   if (fact.kind === "human_merge") {
     const { number, mergedSha, mergedBy } = fact.observation;
-    return { type: mergeRecorded, source: "workflows", payload: { attempt: p.attempt.n, number, sha: mergedSha, via: "human", by: mergedBy && (clipText(mergedBy, MERGED_BY_MAX) || null) }, idempotencyKey: `merge-recorded:${job}#${p.attempt.n}` };
+    return { type: mergeRecorded, source: "workflows", payload: { attempt: p.attempt.n, number, sha: mergedSha, via: "human", by: mergedBy && (clipText(mergedBy, MERGED_BY_MAX) || null) }, idempotencyKey: mergeRecordedKey(p) };
   }
   return jobFact(p, fact);
 }

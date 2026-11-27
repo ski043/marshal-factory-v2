@@ -37,7 +37,6 @@ export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } 
  */
 export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * EVIDENCE_MAX.checks, reviewEvidence: 1 } as const;
 
-/** GETs an effect may make: merge_pr re-reads the pull, and once more after a 405; pr_comment lists the comments. */
 export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 2, pr_comment: 1 };
 
 export interface TurnView {
@@ -81,11 +80,9 @@ export interface PrView {
   ownedHeads: ReadonlySet<string>;
   headSeenAt: ReadonlyMap<string, Date>;
   observed: { fingerprint: string; state: PrSnapshot["state"] } | null;
-  /** pr.requested's assessment of the turn that pushed each owned head; null when that turn reported none. */
   assessments: ReadonlyMap<string, MergeAssessment | null>;
 }
 
-/** The attempt's latest merge.decided. */
 export interface RecordedDecision extends MergeVerdict {
   headSha: string;
   fingerprint: string;
@@ -117,7 +114,6 @@ export interface JobProgress {
   policy: { autonomy: Autonomy };
   decision: RecordedDecision | null;
   approvals: readonly MergeApproval[];
-  /** Every effect of the job by id, folded from effect.started, effect.finished and effect.failed. */
   effects: ReadonlyMap<EffectId, EffectView>;
 }
 
@@ -135,7 +131,6 @@ export interface RunMemory {
   prUnreadable: { reason: string; retryMs: number } | null;
   githubGets: number;
   evidence: EvidenceRead | null;
-  /** This run's id: an effect in flight under it is performed again on a retry of the run, without a new attempt. */
   runId: string;
 }
 
@@ -388,7 +383,6 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
   if (mergeabilityDue(p, read, reads, now)) return { kind: "observe_pr", number: pr.number, only: "mergeability" };
   const fingerprint = fingerprintOf(snapshotOf(read));
   if (fingerprint !== pr.observed?.fingerprint) return { kind: "record", fact: { kind: "pr_observed", observation: read, fingerprint, headOwned: pr.ownedHeads.has(read.headSha) } };
-  // A merge effect still open may have merged this PR itself: its next attempt records the merge, not the observer.
   if (read.state === "merged") return p.merge || openMergeEffect(p) ? null : { kind: "record", fact: { kind: "human_merge", observation: read } };
   if (read.state === "closed") return p.job.stage === "failed" || p.intents.stop ? null : { kind: "request_stop", reason: "pr_closed" };
   return p.job.stage === "pr" ? null : poll(JOB_LIMITS.quietPrPollMs);
@@ -407,14 +401,12 @@ export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep |
   if (p.decision?.fingerprint !== fingerprint) return { kind: "record", fact: { kind: "merge_decided", headSha: read.headSha, verdict, fingerprint } };
   if (read.mergeable === "unknown") return wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
   const seenAt = p.pr.headSeenAt.get(read.headSha) ?? read.at;
-  // An owned head whose CI still runs is watched closely: a failure starts the fix loop.
   if (p.pr.ownedHeads.has(read.headSha) && read.checks.kind === "read" && read.checks.value.kind === "pending") return wait(later(now, JOB_LIMITS.busyPrPollMs), "ci");
   const quiet = wait(later(now, now.getTime() - seenAt.getTime() < JOB_LIMITS.freshHeadMs ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs), "owner");
   const why = verdict.outcome === "handover" ? (verdict.blockers[0] ?? verdict.reasons[0]) : undefined;
   return why ? { ...quiet, handover: why } : quiet;
 }
 
-/** The decision's input at the PR's current head. */
 export function mergeInputOf(p: JobProgress, read: PrObservation, now: Date): MergeInput {
   const seenAt = p.pr?.headSeenAt.get(read.headSha) ?? read.at;
   return {
@@ -428,7 +420,6 @@ export function mergeInputOf(p: JobProgress, read: PrObservation, now: Date): Me
   };
 }
 
-/** The newest blocked or refused merge of this head, which the next decision names so the factory never retries it on its own. */
 function refusedAt(p: JobProgress, head: string): string | null {
   let why: string | null = null;
   for (const v of p.effects.values()) {
@@ -442,17 +433,11 @@ function refusedAt(p: JobProgress, head: string): string | null {
 
 const openMergeEffect = (p: JobProgress) => [...p.effects.values()].find((v) => v.effect.op === "merge_pr" && isOpenEffect(v)) ?? null;
 
-/**
- * Effects (contract §8). An open effect continues first, one at a time. A new merge effect starts only when the attempt has no
- * merge.recorded and no other merge effect is open: for an open owner approval of the current head, or for a merge decision
- * at it under auto. The PR's status comment follows the latest decision or merge.
- */
 export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const waits: Wait[] = [];
   const read = currentRead(p, reads);
   const affordable = (op: Effect["op"]) => reads.githubGets + EFFECT_GETS[op] <= GITHUB_READS.perRun;
   const perform = (effect: Effect, attempt: number, fresh: boolean): JobStep | null => {
-    // Over the run's read budget the effect waits for a later run; the PR's own polls schedule one.
     if (!affordable(effect.op)) return null;
     if (effect.op !== "merge_pr") return { kind: "perform_effect", effect, attempt, fresh, gate: null };
     if (!read || read.number !== effect.number) return null;
@@ -490,7 +475,6 @@ function wantedMerge(p: JobProgress, read: PrObservation | null): Effect | null 
   return null;
 }
 
-/** One status comment per job PR, edited as the job moves: after the factory's merge, or after a decision that needs the owner. */
 export function wantedComment(p: JobProgress): Extract<Effect, { op: "pr_comment" }> | null {
   if (!p.pr) return null;
   const number = p.pr.number;
@@ -518,13 +502,11 @@ export const CONFLICT_GAVE_UP = `The pull request still conflicts with main afte
 
 export const ciGaveUp = (failing: readonly string[]) => `CI still fails after ${JOB_LIMITS.ciFixRounds} fix rounds${failing.length > 0 ? `: ${failing.join(", ")}` : "."}`;
 
-/** Whether a loop may not take another round: the spend cap, the attempt's turns, or the loop's own rounds. */
 export const loopLimitOf = (p: Pick<JobProgress, "spend" | "attempt">, kind: LoopKind): boolean =>
   p.spend.usd >= p.spend.capUsd || p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt || roundsOf(p.attempt.turns, kind) >= ROUNDS[kind];
 
 const hadRoundAt = (p: JobProgress, kind: "ci_fix" | "conflict", head: string) => p.attempt.turns.some((t) => t.cause.kind === kind && t.cause.head === head);
 
-/** Why the PR loops stop at this head: the caps, and a head that already had its round. Policy reasons of the decision (contract §6.2). */
 export function loopReasons(p: JobProgress, read: PrObservation): string[] {
   const head = read.headSha;
   const failing = read.checks.kind === "read" && read.checks.value.kind === "failure" ? read.checks.value.failed.map((f) => f.name) : null;

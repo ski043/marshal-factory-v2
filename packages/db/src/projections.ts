@@ -109,7 +109,6 @@ const jobsProjection: Projection = {
       case mergeDecided.type: {
         const { attempt, head_sha, outcome, blockers, reasons } = mergeDecided.payload.parse(event.payload);
         const job = JobId.parse(event.job);
-        // An approval or effect for an older head ends with that head: its effect finishes head_moved or never starts.
         const ofThisHead = sql`case when ${jobs.merging} like ${`merge:${job}:${head_sha}:%`} then ${jobs.merging} end`;
         await tx.update(jobs).set({ decision: { headSha: head_sha, outcome, blockers, reasons }, merging: ofThisHead }).where(and(eq(jobs.id, job), eq(jobs.attempt, attempt)));
         return;

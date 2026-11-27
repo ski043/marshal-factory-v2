@@ -112,10 +112,6 @@ async function recordControl(db: Db, job: JobId, intent: ControlIntent): Promise
   );
 }
 
-/**
- * The owner's Merge press, admitted only when jobActions offers Merge under the row lock: the decision at this head has no
- * fact blockers and no approval or merge effect is open. So a double click or two tabs record one approval.
- */
 async function recordApproval(db: Db, job: JobId, intent: Extract<Intent, { kind: "approve_merge" }>): Promise<IntentResult> {
   const key = `approve:${job}:${intent.requestId}`;
   return withRetries(() =>

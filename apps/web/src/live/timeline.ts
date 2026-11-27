@@ -104,7 +104,6 @@ export interface JobView {
   unloadedUpdates: FeedEvent[];
 }
 
-/** The current attempt's merge decision and the merge open for it, as the jobs projection keeps them (jobActions reads both). */
 export interface MergeView {
   prState: "open" | "closed" | "merged" | null;
   decision: DecisionRow | null;
@@ -115,7 +114,6 @@ const NO_MERGE: MergeView = { prState: null, decision: null, merging: null };
 
 export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
-/** What the page offers: the same jobActions recordIntent checks under the row lock. */
 export const mergeOffer = (view: JobView) => jobActions({ stage: view.stage, stopRequested: stopOf(view) !== null, ...view.merge }).merge;
 
 export const TIMELINE_WINDOW = 200;

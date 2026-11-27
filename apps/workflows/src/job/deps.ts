@@ -7,7 +7,6 @@ import type { JobCrashHook } from "./crash";
 
 export interface JobDeps {
   db: Db;
-  /** Render's task run id, the same across Render's retries of the run. */
   runId: string;
   autonomy: Autonomy;
   tasks: TaskStarter;

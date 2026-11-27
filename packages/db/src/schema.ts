@@ -52,9 +52,7 @@ export const jobs = pgTable("jobs", {
   prHeadOwned: boolean("pr_head_owned"),
   prMergeable: text("pr_mergeable").$type<"mergeable" | "conflicting" | "unknown">(),
   rounds: jsonb("rounds").$type<LoopRounds>().notNull().default(sql`'{"ciFix":0,"conflict":0,"review":0}'::jsonb`),
-  /** The current attempt's latest merge.decided; cleared when an attempt starts. */
   decision: jsonb("decision").$type<DecisionRow>(),
-  /** The merge effect open for the attempt, or the one an open approval starts: Merge is not offered while it is set. */
   merging: text("merging"),
 });
 
@@ -68,7 +66,6 @@ export const merges = pgTable(
     via: text("via").$type<"human" | "factory">().notNull(),
     by: text("by"),
     at: timestamp("at", { withTimezone: true }).notNull(),
-    /** The head the factory's merge pinned, its method and its trigger; null for a human merge. */
     headSha: text("head_sha"),
     method: text("method").$type<MergeMethod>(),
     trigger: text("trigger").$type<MergeTrigger>(),

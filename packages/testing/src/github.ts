@@ -104,9 +104,7 @@ export class FakeGitHub {
   readonly jobLogs = new Map<number, string>();
   readonly reviewComments = new Map<number, FakeReviewComment[]>();
   rules: { required: string[] } | { refused: string } = { required: [] };
-  /** Every PUT /pulls/{n}/merge that merged, in order. */
   readonly merges: { number: number; sha: string; method: string; title: string; message: string }[] = [];
-  /** Answered with 405 and this message instead of merging, while set: GitHub's text for a draft, a failing required check and the like. */
   mergeRefusal: string | null = null;
   readonly comments: { id: number; number: number; body: string; type: "User" | "Bot" }[] = [];
   /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */

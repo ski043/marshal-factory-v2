@@ -8,13 +8,10 @@ export const AUTONOMY_LEVELS = ["off", "trial", "auto"] as const;
 export const autonomySchema = z.enum(AUTONOMY_LEVELS);
 export type Autonomy = z.infer<typeof autonomySchema>;
 
-/** FACTORY_AUTONOMY, default auto (settled); the cap below still holds it at trial. */
 export const factoryAutonomy = (env: Record<string, string | undefined>): Autonomy => autonomySchema.catch("auto").parse(env.FACTORY_AUTONOMY);
 
-/** The factory may not merge on its own until P2-17 proves an installation token can call revertPullRequest. P2-17 deletes this cap. */
 export const MERGE_AUTONOMY_CAP: Autonomy = "trial";
 
-/** The lower of the configured level and the cap. */
 export const effectiveAutonomy = (configured: Autonomy): Autonomy => (AUTONOMY_LEVELS.indexOf(configured) <= AUTONOMY_LEVELS.indexOf(MERGE_AUTONOMY_CAP) ? configured : MERGE_AUTONOMY_CAP);
 
 export const CHECKS_TIMEOUT_MS = 60 * 60_000;
@@ -22,13 +19,11 @@ export const CHECKS_TIMEOUT_MS = 60 * 60_000;
 export const DEFAULT_NO_CI_GRACE_MS = 5 * 60_000;
 
 export const MERGE_OUTCOMES = ["merge", "handover", "pending"] as const;
-/** `would_merge` is what trial records for a merge: recorded, never performed. */
 export const DECISION_OUTCOMES = [...MERGE_OUTCOMES, "would_merge"] as const;
 export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
 
 export const MERGE_METHODS = ["squash", "merge", "rebase"] as const;
 export type MergeMethod = (typeof MERGE_METHODS)[number];
-/** The demo repo allows all three (PROVEN). Reading the repo's allowed methods would cost a read the run's budget does not have. */
 export const MERGE_METHOD: MergeMethod = "squash";
 
 export const FOREIGN_HEAD = "The branch has commits the factory did not make.";
@@ -45,29 +40,21 @@ const TRUSTED = [".github/**", RECIPE_PATH];
 
 export interface MergeInput {
   pr: Pick<PrSnapshot, "headSha" | "draft" | "mergeable" | "checks" | "baseRef" | "reviews" | "files" | "filesTruncated">;
-  /** The head is one the attempt pushed (pr.pushing or pr.opened). The PR number is the job's own pr.opened, so the App authored it. */
   headOwned: boolean;
-  /** pr.requested's assessment of the turn that pushed the head; null when it reported none. */
   assessment: MergeAssessment | null;
-  /** Round, turn and spend limits and the PR loops' give-ups at this head. */
   limits: readonly string[];
-  /** Why the factory's own merge of this head came back blocked or refused. */
   refused: string | null;
   autonomy: Autonomy;
-  /** Since the head was first seen, so the checks timeout runs from the push. */
   waitedMs: number;
 }
 
 export interface MergeVerdict {
   outcome: DecisionOutcome;
-  /** Facts that make any merge of this head wrong: the owner's Merge is offered only when this is empty. */
   blockers: string[];
-  /** Why the factory may not merge on its own: the owner's Merge overrules every one. */
   reasons: string[];
   waitingOn: string[];
 }
 
-/** Human reviewers whose latest review that is not a comment asks for changes. */
 export function standingChangesRequested(reviews: PrSnapshot["reviews"]): string[] {
   const latest = new Map<string, string>();
   for (const r of reviews) if (r.human && !r.by.endsWith("[bot]") && r.state !== "commented") latest.set(r.by, r.state);
@@ -127,10 +114,6 @@ export function decideMerge(input: MergeInput): MergeVerdict {
   return { outcome: effectiveAutonomy(input.autonomy) === "auto" ? "merge" : "would_merge", blockers, reasons, waitingOn };
 }
 
-/**
- * What stops a merge at the moment of the PUT, from a read taken right before it. An owner's merge needs only the fact
- * blockers empty; the factory's own needs the policy reasons empty too, and an effective autonomy of auto.
- */
 export function mergeGate(input: MergeInput, via: "auto" | "owner"): string[] {
   const blockers = factBlockers(input);
   if (via === "owner") return blockers;

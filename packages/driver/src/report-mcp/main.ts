@@ -50,7 +50,6 @@ const TOOLS = [
   },
 ] as const;
 
-/** request_pr takes the assessment in either of its shapes and records it normalized, without screenshots: Phase 2 has no browser. */
 const PrRequestArgs = z
   .strictObject({ title: PrRequest.shape.title, body: PrRequest.shape.body, assessment: assessmentInputSchema })
   .transform(({ assessment, ...rest }) => {

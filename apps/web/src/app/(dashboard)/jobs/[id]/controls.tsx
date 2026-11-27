@@ -272,7 +272,6 @@ function MergeButton({ job, headSha }: { job: string; headSha: string }) {
 
 const OUTCOME_TITLE = { merge: "Merging", would_merge: "Would merge", pending: "Waiting", handover: "Handed over" } as const;
 
-/** The recorded decision at the PR's head: fact blockers first, then the reasons the owner's Merge overrules. */
 export function MergePanel({ job, view }: { job: string; view: JobView }) {
   const { decision, merging, prState } = view.merge;
   if (view.stage !== "pr" || prState !== "open" || !decision) return null;

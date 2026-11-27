@@ -1,15 +1,12 @@
 import { type Effect, EFFECT_RETRY, type EffectResult, factoryEventId, type JobId, type JobProgress } from "@factory/core";
 import { clip, effectFailed, effectFinished, effectStarted, mergeRecorded, TITLE_MAX } from "@factory/events";
+import { mergeRecordedKey } from "./job-progress";
 import type { Db, Tx } from "./pool";
 import { moveStage } from "./stage";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
 import { jobStream } from "./streams";
 import { wakeJob } from "./wakes";
 
-/**
- * effect.started, before the outside call. Fenced on the job version the reactor decided from, so two runs deciding from
- * the same facts start one performer; "conflict" and "already" mean reload and decide again.
- */
 export async function startEffect(db: Db, p: JobProgress, effect: Effect, attempt: number, runId: string, now: Date): Promise<"recorded" | "already" | "conflict"> {
   const event: NewEvent = {
     type: effectStarted,
@@ -28,7 +25,6 @@ export async function startEffect(db: Db, p: JobProgress, effect: Effect, attemp
   }
 }
 
-/** Appends at the stream's head: these facts are keyed per effect, so a retry or a second writer dedupes rather than conflicts. */
 async function appendKeyed(db: Db, job: JobId, batch: NewEvent[], then?: (tx: Tx, at: Date) => Promise<void>): Promise<"recorded" | "already"> {
   for (let tries = 1; ; tries++) {
     try {
@@ -45,10 +41,6 @@ async function appendKeyed(db: Db, job: JobId, batch: NewEvent[], then?: (tx: Tx
   }
 }
 
-/**
- * effect.finished, once per effect. A merge also records merge.recorded, keyed per attempt so the observer's later human_merge
- * dedupes against it, and moves the job to merged, all in one transaction.
- */
 export function finishEffect(db: Db, p: JobProgress, effect: Effect, attempt: number, result: EffectResult): Promise<"recorded" | "already"> {
   const finished: NewEvent = { type: effectFinished, source: "workflows", payload: { effect_id: effect.id, attempt, result }, idempotencyKey: `effect-finished:${effect.id}` };
   const merged = effect.op === "merge_pr" && result.kind === "merged" ? { effect, result } : null;
@@ -58,7 +50,7 @@ export function finishEffect(db: Db, p: JobProgress, effect: Effect, attempt: nu
           type: mergeRecorded,
           source: "workflows",
           payload: { attempt: p.attempt.n, number: merged.effect.number, sha: merged.result.mergeSha, via: "factory", by: null, head_sha: merged.effect.headSha, method: merged.result.method, trigger: merged.effect.via },
-          idempotencyKey: `merge-recorded:${p.job.id}#${p.attempt.n}`,
+          idempotencyKey: mergeRecordedKey(p),
         },
       ]
     : [];
@@ -67,7 +59,6 @@ export function finishEffect(db: Db, p: JobProgress, effect: Effect, attempt: nu
   });
 }
 
-/** A transient failure of one attempt; a null `nextAt` gives the effect up. */
 export function failEffect(db: Db, p: JobProgress, effect: Effect, attempt: number, error: string, nextAt: Date | null): Promise<"recorded" | "already"> {
   const event: NewEvent = {
     type: effectFailed,

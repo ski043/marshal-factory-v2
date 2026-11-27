@@ -25,7 +25,6 @@ export class GitHubError extends Error {
     readonly method: string,
     readonly path: string,
     detail: string,
-    /** GitHub's own `message`, verbatim, for the answers the factory shows the owner (a 405 from the merge PUT). */
     readonly githubMessage: string | null = null,
   ) {
     super(`GitHub ${method} ${path} returned ${status}${detail ? `: ${detail}` : ""}`);
