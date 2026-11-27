@@ -11,7 +11,8 @@ import { SmokeInput, smokeTurn } from "./ops/smoke";
 import { AdvanceInput, advanceJob } from "./job/advance-job";
 import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
-import { withJobDeps, withPrDeps, withTurnDeps } from "./services";
+import { ReconcileInput, reconcile } from "./reconcile/reconcile";
+import { withJobDeps, withPrDeps, withReconcileDeps, withTurnDeps } from "./services";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -39,6 +40,10 @@ task({ name: "advanceJob", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS
   const parsed = AdvanceInput.parse(input);
   return withJobDeps(parsed.ops?.crashAt ? jobCrashAt(parsed.ops.crashAt) : noJobCrash, (deps) => advanceJob(deps, parsed));
 });
+
+task({ name: "reconcile", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.reconcile, retry: RETRY.reconcile }, (_ctx, input: unknown) =>
+  withReconcileDeps((deps) => reconcile(deps, ReconcileInput.parse(input))),
+);
 
 task({ name: "smokeTurn", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeTurn(deps.db, deps.tasks, SmokeInput.parse(input), deps.maxRunning)));
 

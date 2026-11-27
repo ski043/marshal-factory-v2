@@ -6,6 +6,7 @@ import type { Db } from "./pool";
 import { requestTurn } from "./requests";
 import { append } from "./store";
 import { attemptStream, jobStream } from "./streams";
+import { wakeJob } from "./wakes";
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 
@@ -56,6 +57,7 @@ export async function claimJob(db: Db, input: JobDraft, max: number): Promise<Cl
       case "busy":
         return result.turn;
       case "no_slot":
+        await wakeJob(tx, job);
         return null;
       case "conflict":
         throw new Error(`job ${job} changed while it was claimed`);

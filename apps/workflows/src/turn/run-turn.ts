@@ -1,5 +1,5 @@
-import { nextTurnStep, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
-import { closeLlmAccess, kickJob, kickWaitingJobs, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
+import { nextTurnStep, openPrKey, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
+import { closeLlmAccess, endTurnUnlessDecided as endTurn, kickJob, kickWaitingJobs, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact } from "@factory/db";
 import { driverHost, type TurnInputFields, turnInputIssue } from "@factory/driver/host";
 import { classify, type Failure } from "../failure";
 import type { OpenPrInput } from "../pr/open-pr";
@@ -150,7 +150,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
       return;
     case "dispatch_pr": {
       const input: OpenPrInput = { job: p.job.id, attempt: p.attempt, turn_id: p.turn.id, request_seq: step.requestSeq };
-      const { runId: prRun } = await deps.tasks.start("openPr", [input], `openPr:${p.turn.id}`).catch((error: unknown) => Promise.reject(new OpenPrNotStarted("could not start openPr", { cause: error })));
+      const { runId: prRun } = await deps.tasks.start("openPr", [input], openPrKey(p.turn.id)).catch((error: unknown) => Promise.reject(new OpenPrNotStarted("could not start openPr", { cause: error })));
       await crash("after-pr-start");
       await recordTurnFact(db, p, { kind: "pr_dispatched", requestSeq: step.requestSeq, runId: prRun, generation: 1 });
       return;
@@ -174,8 +174,4 @@ const ended = async (deps: TurnDeps, p: TurnProgress, outcome: TurnOutcome) =>
     costUsd: p.turn.life.phase === "pending" ? null : await closeLlmAccess(deps.db, p.turn.id, { settleMs: deps.llm.openCallWaitMs }),
   }) as const;
 
-async function endTurnUnlessDecided(deps: TurnDeps, turn: TurnId, outcome: TurnOutcome): Promise<void> {
-  const fresh = await loadTurnProgress(deps.db, turn);
-  if (fresh.turn.life.phase === "ended" || fresh.turn.finished) return;
-  await recordTurnFact(deps.db, fresh, await ended(deps, fresh, outcome));
-}
+const endTurnUnlessDecided = (deps: TurnDeps, turn: TurnId, outcome: TurnOutcome) => endTurn(deps.db, turn, outcome, { settleMs: deps.llm.openCallWaitMs });

@@ -1,5 +1,5 @@
 import type { JobProgress, JobStep, RunMemory } from "@factory/core";
-import { dispatchTurn, recordJobFact, requestTurn, revivePr } from "@factory/db";
+import { dispatchFirstPr, dispatchTurn, endLostTurn, kickWaitingJobs, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import type { JobDeps } from "./deps";
 
 type ActiveStep = Exclude<JobStep, { kind: "wait" }>;
@@ -17,6 +17,26 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       deps.log("reactor dispatched a turn", { job: p.job.id, turn: step.turn, runId });
       await deps.crash("after-dispatch");
       return reads;
+    }
+    case "check_run": {
+      const status = await deps.tasks.status(step.runId);
+      deps.log("reactor read a silent turn's run", { job: p.job.id, runId: step.runId, status });
+      return { ...reads, runs: new Map([...reads.runs, [step.runId, status]]) };
+    }
+    case "revive_turn": {
+      const revived = await reviveTurn(deps.db, deps.tasks, step.turn);
+      deps.log("reactor revived a turn", { job: p.job.id, turn: step.turn, revived });
+      return revived === "alive" ? { ...reads, runs: new Map([...reads.runs, [step.runId, "unknown"]]) } : reads;
+    }
+    case "end_lost_turn":
+      await endLostTurn(deps.db, step.turn, { settleMs: deps.llmSettleMs });
+      deps.log("reactor failed a turn whose last generation was lost", { job: p.job.id, turn: step.turn });
+      await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, step.turn);
+      return reads;
+    case "dispatch_pr": {
+      const dispatched = await dispatchFirstPr(deps.db, deps.tasks, step.turn);
+      deps.log("reactor checked a done turn's PR dispatch", { job: p.job.id, turn: step.turn, dispatched });
+      return { ...reads, checkedPrDispatch: new Set([...reads.checkedPrDispatch, step.turn]) };
     }
     case "revive_pr": {
       const revived = await revivePr(deps.db, deps.tasks, step.turn);

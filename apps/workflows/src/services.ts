@@ -6,6 +6,7 @@ import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resol
 import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
 import type { PrDeps } from "./pr/open-pr";
+import type { ReconcileDeps } from "./reconcile/reconcile";
 import type { CrashHook } from "./turn/crash";
 import { Refused } from "./failure";
 import { type CloneCredential, type RepoAccess, TURN_TIMINGS, type TurnDeps, type WorkspaceSource } from "./turn/deps";
@@ -131,10 +132,28 @@ export async function withJobDeps<T>(crash: JobCrashHook, run: (deps: JobDeps) =
       db: database.db,
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
       maxRunning: maxRunningJobs(env),
+      llmSettleMs: LLM_SETTLE_MS,
       sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
       crash,
       clock: () => new Date(),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reactor", msg, ...fields })),
+    });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withReconcileDeps<T>(run: (deps: ReconcileDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "RENDER_API_KEY");
+  const apiKey = env.RENDER_API_KEY as string;
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
+  try {
+    return await run({
+      db: database.db,
+      tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
+      sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
+      clock: () => new Date(),
+      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reconcile", msg, ...fields })),
     });
   } finally {
     await database.end();

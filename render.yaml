@@ -67,6 +67,20 @@ services:
         sync: false
       - fromGroup: factory-shared
 
+  - type: cron
+    name: factory-reconcile
+    runtime: node
+    region: oregon
+    plan: starter
+    schedule: "* * * * *"
+    buildCommand: bun install --frozen-lockfile
+    startCommand: bun apps/reconcile/src/index.ts
+    envVars:
+      - key: BUN_VERSION
+        value: 1.4.5
+      - key: RENDER_API_KEY
+        sync: false
+
 envVarGroups:
   - name: factory-shared
     envVars:

@@ -1,5 +1,5 @@
-import { JOB_LIMITS, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { type Claimed, claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
+import { appendTurnLines, type Claimed, claimJob, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -11,7 +11,7 @@ import type { JobDeps } from "./deps";
 
 const sandboxId = SandboxId.parse("sbx-reactor1");
 
-function fakeRender(startedRunsLive = false): TaskStarter & { starts: { task: TaskName; key: string }[] } {
+function fakeRender(status: (runId: string) => RunStatus = () => "failed"): TaskStarter & { starts: { task: TaskName; key: string }[] } {
   const runs = new Map<string, string>();
   const starts: { task: TaskName; key: string }[] = [];
   return {
@@ -22,7 +22,7 @@ function fakeRender(startedRunsLive = false): TaskStarter & { starts: { task: Ta
       if (!runs.has(key)) runs.set(key, `trn-${runs.size + 1}`);
       return { runId: runs.get(key)! };
     },
-    status: async (runId): Promise<RunStatus> => (startedRunsLive && [...runs.values()].includes(runId) ? "running" : "failed"),
+    status: async (runId) => status(runId),
   };
 }
 
@@ -40,7 +40,7 @@ describeDb("advanceJob against Postgres", () => {
 
   function deps(tasks = fakeRender()) {
     const terminated: SandboxId[] = [];
-    const d: JobDeps = { db: pg.db, tasks, maxRunning: NO_LIMIT, sandboxes: { terminate: async (id) => void terminated.push(id) }, crash: noJobCrash, clock: () => new Date(), log: () => {} };
+    const d: JobDeps = { db: pg.db, tasks, maxRunning: NO_LIMIT, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, crash: noJobCrash, clock: () => new Date(), log: () => {} };
     return { deps: d, tasks, terminated };
   }
 
@@ -123,11 +123,98 @@ describeDb("advanceJob against Postgres", () => {
     expect(tasks.starts.map((s) => s.key)).toEqual([`runTurn:${turn?.id}:1`]);
   });
 
+  test("a cancelled run is revived as the next generation once its turn is 2 min silent, and generation 5's loss fails the job turn_failed", async () => {
+    const c = await claim();
+    const cancelled = new Set(["trn-1"]);
+    const { deps: d, tasks } = deps(fakeRender((runId) => (cancelled.has(runId) ? "canceled" : "running")));
+    await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    const later = { ...d, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) };
+
+    expect(await advanceJob(d, { job: c.job }), "a turn that just spoke is left alone").toMatchObject({ waiting: "turn", steps: 0 });
+    expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "turn" });
+    expect(tasks.starts.map((s) => s.key)).toEqual([`runTurn:${c.turn}:1`, `runTurn:${c.turn}:2`]);
+
+    for (const generation of [3, 4, 5]) cancelled.add((await dispatchTurn(pg.db, tasks, c.turn, { generation })).runId);
+    expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "kept_sandbox" });
+    expect(tasks.starts.map((s) => s.key).filter((k) => k.startsWith("runTurn:")), "no generation 6").toHaveLength(5);
+    expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["failed_lost"]);
+    const [job] = await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
+    expect(job?.stage).toBe("failed");
+    expect((await jobFacts(c, "job.stage_changed")).map((e) => (e.payload as { cause: string }).cause)).toContain("turn_failed");
+  });
+
+  test("a run that reads over and then alive to the revival waits another silent window instead of reviving again", async () => {
+    const c = await claim();
+    let reads = 0;
+    const { deps: d, tasks } = deps(fakeRender(() => (reads++ === 0 ? "canceled" : "running")));
+    await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    const now = new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000);
+
+    expect(await advanceJob({ ...d, clock: () => now }, { job: c.job })).toMatchObject({ waiting: "turn", steps: 2 });
+    expect(reads, "one check_run, one read inside the revival").toBe(2);
+    expect(tasks.starts.map((s) => s.key)).toEqual([`runTurn:${c.turn}:1`]);
+    const [wake] = await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
+    expect(wake?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.silentTurnMs);
+  });
+
+  test("generation 5's loss after its driver finished ends the turn with the driver's outcome", async () => {
+    const c = await claim();
+    const { deps: d, tasks } = deps(fakeRender(() => "canceled"));
+    for (const generation of [1, 2, 3, 4, 5]) await dispatchTurn(pg.db, tasks, c.turn, { generation });
+    await record(c.turn, attached);
+    const finished = { type: "driver.finished", payload: { stop: "end_turn", stopped_by: null, tokens: { input: 1, output: 2, cache_read: 0, cache_write: 0 }, error: null } } as const;
+    await pg.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, [{ kind: "event", seq: 1, event: finished }]));
+
+    await advanceJob({ ...d, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) }, { job: c.job });
+    expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["done"]);
+    expect(tasks.starts.map((s) => s.key), "the done turn opens its PR as runTurn would").toContain(`openPr:${c.turn}`);
+    expect(await attemptFacts(c, "pr.dispatched")).toHaveLength(1);
+  });
+
+  test("a done turn whose run died before it started openPr gets its PR from the reactor, once", async () => {
+    const c = await claim();
+    const { deps: d, tasks } = deps();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }]);
+    await Promise.all([advanceJob(d, { job: c.job }), advanceJob(d, { job: c.job })]);
+    expect(new Set(tasks.starts.map((s) => s.key))).toEqual(new Set([`openPr:${c.turn}`]));
+    expect(await attemptFacts(c, "pr.dispatched")).toHaveLength(1);
+  });
+
+  test("a job the agent reported failed while its turn ran frees its slot once the run is over", async () => {
+    const c = await claim();
+    const { deps: d, tasks } = deps(fakeRender(() => "canceled"));
+    await dispatchTurn(pg.db, tasks, c.turn);
+    await record(c.turn, attached);
+    await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: reportMoveId(c.turn, 1) }));
+    const live = await otherLiveJobs(pg.db, null);
+
+    expect(await advanceJob({ ...d, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) }, { job: c.job })).toMatchObject({ waiting: "settled" });
+    expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["failed_lost"]);
+    expect(await otherLiveJobs(pg.db, null)).toBe(live - 1);
+    expect(tasks.starts.map((s) => s.key).filter((k) => k.startsWith("runTurn:")), "a failed job's turn is not revived").toEqual([`runTurn:${c.turn}:1`]);
+  });
+
+  test("a lost turn the reactor ends hands its slot to the oldest waiting job", async () => {
+    const c = await claim();
+    const { deps: d, tasks } = deps(fakeRender(() => "canceled"));
+    for (const generation of [1, 2, 3, 4, 5]) await dispatchTurn(pg.db, tasks, c.turn, { generation });
+    await record(c.turn, attached);
+    const max = await otherLiveJobs(pg.db, null);
+    const waiter = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for the lost slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max);
+    expect(waiter.turn).toBeNull();
+
+    await advanceJob({ ...d, maxRunning: max, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) }, { job: c.job });
+    expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["failed_lost"]);
+    expect(tasks.starts.map((s) => s.key)).toContain(`advanceJob:${waiter.job}:slot:${c.turn}`);
+  });
+
   async function retryingPr(c: Started<Claimed>) {
     await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
     await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "failed", reason: "not_installed", detail: "install" }, "trn-pr-1");
     expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: "r0" })).toMatchObject({ ok: true });
-    const tasks = fakeRender(true);
+    const tasks = fakeRender((runId) => (runId === "trn-1" ? "running" : "failed"));
     expect(await advanceJob(deps(tasks).deps, { job: c.job })).toMatchObject({ waiting: "settled" });
     for (let i = 1; i <= 20; i++) expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: `r${i}` })).toMatchObject({ ok: true });
     return tasks;

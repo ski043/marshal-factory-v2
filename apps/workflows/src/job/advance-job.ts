@@ -1,4 +1,4 @@
-import { JobId, type RunMemory, nextJobStep, type WaitReason } from "@factory/core";
+import { freshRunMemory, JobId, type RunMemory, nextJobStep, type WaitReason } from "@factory/core";
 import { loadJobProgress, scheduleWake } from "@factory/db";
 import { z } from "zod";
 import type { JobDeps } from "./deps";
@@ -16,7 +16,7 @@ export interface AdvanceResult {
 export const MAX_STEPS_PER_RUN = 20;
 
 export async function advanceJob(deps: JobDeps, input: AdvanceInput): Promise<AdvanceResult> {
-  let reads: RunMemory = { triedRetries: new Set() };
+  let reads: RunMemory = freshRunMemory();
   for (let n = 0; n < MAX_STEPS_PER_RUN; n++) {
     const progress = await loadJobProgress(deps.db, input.job, deps.maxRunning);
     const step = nextJobStep(progress, reads, deps.clock());

@@ -14,5 +14,6 @@ export * from "./recipe";
 export * from "./screenshots";
 export * from "./sign-in";
 export * from "./stages";
+export * from "./sweep";
 export * from "./trusted-checks";
 export * from "./turns";

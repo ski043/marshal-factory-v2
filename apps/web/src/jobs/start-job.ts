@@ -34,7 +34,7 @@ export async function startJob(deps: StartJobDeps, owner: { githubLogin: string 
       await kickWaitingJobs(deps.db, tasks, deps.maxRunning, claimed.job);
     }
   } catch (error) {
-    const msg = claimed.turn ? "the first run did not start; the job page offers Resume" : "the reactor was not kicked; the job's wake row stays due";
+    const msg = claimed.turn ? "the first run did not start; the reconcile cron dispatches it" : "the reactor was not kicked; the job's wake row stays due";
     (deps.log ?? console.error)(msg, { job: claimed.job, error: String(error) });
   }
   return claimed;

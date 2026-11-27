@@ -7,6 +7,7 @@ export interface JobDeps {
   db: Db;
   tasks: TaskStarter;
   maxRunning: number;
+  llmSettleMs: number;
   sandboxes: Pick<SandboxClient, "terminate">;
   crash: JobCrashHook;
   clock: () => Date;

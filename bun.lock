@@ -11,6 +11,13 @@
         "typescript-eslint": "8.74.0",
       },
     },
+    "apps/reconcile": {
+      "name": "@factory/reconcile",
+      "dependencies": {
+        "@factory/core": "workspace:*",
+        "@factory/sandbox": "workspace:*",
+      },
+    },
     "apps/web": {
       "name": "@factory/web",
       "dependencies": {
@@ -308,6 +315,8 @@
     "@factory/events": ["@factory/events@workspace:packages/events"],
 
     "@factory/github": ["@factory/github@workspace:packages/github"],
+
+    "@factory/reconcile": ["@factory/reconcile@workspace:apps/reconcile"],
 
     "@factory/sandbox": ["@factory/sandbox@workspace:packages/sandbox"],
 

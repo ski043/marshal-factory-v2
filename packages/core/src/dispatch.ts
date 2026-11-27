@@ -1,7 +1,7 @@
-import type { JobId } from "./ids";
+import type { JobId, TurnId } from "./ids";
 import { isTerminalTurn, type TurnState } from "./turns";
 
-export type TaskName = "runTurn" | "openPr" | "advanceJob";
+export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile";
 export type RunStatus = "pending" | "running" | "succeeded" | "failed" | "canceled" | "unknown";
 
 export interface TaskStarter {
@@ -31,12 +31,13 @@ export interface RetryPolicy {
   backoffScaling: number;
 }
 
-export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900 } as const satisfies Record<TaskName, number>;
+export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300 } as const satisfies Record<TaskName, number>;
 
 export const RETRY = {
   runTurn: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 },
   openPr: { maxRetries: 4, waitDurationMs: 10_000, backoffScaling: 2 },
   advanceJob: { maxRetries: 3, waitDurationMs: 5_000, backoffScaling: 2 },
+  reconcile: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
 } as const satisfies Record<TaskName, RetryPolicy>;
 
 export interface TaskAttempt {
@@ -57,10 +58,19 @@ export const TASK_ATTEMPT_RETENTION_MS = Math.max(...(Object.keys(RETRY) as Task
 /** `n` counts from 1; Render runs a task 1 + maxRetries times. */
 export const taskAttempt = (task: TaskName, runId: string, n: number): TaskAttempt => ({ runId, last: n > RETRY[task].maxRetries });
 
-export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot"; id: string };
+export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot" | "wake"; id: string };
 
 /** One advanceJob run per reason: Render returns the first run for a repeated key. */
 export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}:${r.cause}:${r.id}`;
+
+export const openPrKey = (turn: TurnId, generation = 1): string => (generation === 1 ? `openPr:${turn}` : `openPr:${turn}:${generation}`);
+
+export const WAKE_REKICK_MS = 15 * 60_000;
+
+export function wakeKick(wakeAt: Date, now: Date): KickReason {
+  const rekick = Math.floor((now.getTime() - wakeAt.getTime()) / WAKE_REKICK_MS);
+  return { cause: "wake", id: rekick > 0 ? `${wakeAt.getTime()}+${rekick}` : String(wakeAt.getTime()) };
+}
 
 const MAX_RUNNING_SETTING = "FACTORY_MAX_RUNNING_JOBS";
 export const DEFAULT_MAX_RUNNING = 3;

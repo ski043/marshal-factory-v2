@@ -1,7 +1,6 @@
 "use server";
 
 import { maxRunningJobs, TurnId } from "@factory/core";
-import { revivalDecision, reviveTurn } from "@factory/db";
 import { redirect } from "next/navigation";
 import { jobPath } from "./paths";
 import { retryPr as retry } from "./retry-pr";
@@ -19,21 +18,6 @@ export async function createJob(_previous: ActionState, form: FormData): Promise
   if (!draft.success) return { error: draft.error.issues[0]?.message ?? "The form is incomplete." };
   const claimed = await startJob({ db: db().db, tasks, repo: demoRepo(), maxRunning: maxRunningJobs(process.env), log }, owner, draft.data);
   redirect(jobPath(claimed.job));
-}
-
-export async function resumeTurn(_previous: ActionState, form: FormData): Promise<ActionState> {
-  await requireOwner();
-  const turn = TurnId.safeParse(form.get("turn"));
-  if (!turn.success) return { error: "No turn to resume." };
-  const result = await reviveTurn(db().db, await tasks(), turn.data);
-  return { error: result === "done" ? "This turn has already ended." : null };
-}
-
-export async function canResume(turnId: string): Promise<boolean> {
-  await requireOwner();
-  const turn = TurnId.safeParse(turnId);
-  if (!turn.success) return false;
-  return (await revivalDecision(db().db, await tasks(), turn.data)).kind === "dispatch";
 }
 
 export async function retryPr(_previous: ActionState, form: FormData): Promise<ActionState> {

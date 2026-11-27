@@ -1,0 +1,218 @@
+import { BaseSnapshotBuildId, JOB_LIMITS, ProvisionHash, RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, SWEEP, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
+import {
+  claimJob,
+  createDatabase,
+  type Database,
+  dispatchTurn,
+  loadPrHandoff,
+  loadTurnProgress,
+  otherLiveJobs,
+  readStream,
+  recordPrResult,
+  recordTurnFact,
+  sandboxNameOf,
+  schema,
+  type TurnFact,
+} from "@factory/db";
+import { migrate } from "@factory/db/migrate";
+import { SandboxClient } from "@factory/sandbox";
+import { describeDb, FAKE_DEFAULT_GROUP, FakeSandboxApi, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { eq, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { advanceJob } from "../job/advance-job";
+import { noJobCrash } from "../job/crash";
+import type { JobDeps } from "../job/deps";
+import { reconcile, type ReconcileDeps } from "./reconcile";
+
+const sandboxId = SandboxId.parse("sbx-reconcile1");
+const minute = (at: Date) => new Date(Math.floor(at.getTime() / 60_000) * 60_000);
+const OFF_MINUTE = (at: Date) => new Date(minute(at).getTime() + 60_000 * (Math.floor(at.getTime() / 60_000) % 10 === 0 ? 1 : 0));
+
+describeDb("reconcile against Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 8);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+  beforeEach(async () => {
+    await pg.db.delete(schema.jobWakes);
+  });
+
+  function world(clock: () => Date, maxRunning = NO_LIMIT, reactorsStart: Promise<void> = Promise.resolve()) {
+    const runs = new Map<string, Promise<unknown>>();
+    const starts: { task: TaskName; key: string }[] = [];
+    const terminated: SandboxId[] = [];
+    const api = new FakeSandboxApi();
+    const tasks: TaskStarter = {
+      async start(task, args, key) {
+        starts.push({ task, key });
+        if (!runs.has(key)) runs.set(key, task === "advanceJob" ? reactorsStart.then(() => advanceJob(job, args[0] as { job: never })) : Promise.resolve());
+        await runs.get(key);
+        return { runId: `trn-${[...runs.keys()].indexOf(key) + 1}` };
+      },
+      status: async (): Promise<RunStatus> => "running",
+    };
+    const job: JobDeps = { db: pg.db, tasks, maxRunning, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, crash: noJobCrash, clock, log: () => {} };
+    const sandboxes = new SandboxClient(api, { pollMs: 0 });
+    const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, clock, log: () => {} };
+    return { deps, starts, terminated, api, sandboxes };
+  }
+
+  const claim = (max = NO_LIMIT) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max);
+
+  async function record(turn: TurnId, facts: TurnFact[]) {
+    for (const fact of facts) expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, turn), fact)).toBe("recorded");
+  }
+
+  const attached: TurnFact[] = [
+    { kind: "sandbox_reserved", name: "fx-reconcile" },
+    { kind: "sandbox_attached", name: "fx-reconcile", sandboxId, snapshotId: SnapshotId.parse("snp-reconcile1") },
+    { kind: "workspace_prepared", path: "/workspace/reconcile", baseSha: "f".repeat(40), mode: "clone" },
+    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000) },
+  ];
+
+  const facts = async (stream: string, type: string) => (await readStream(pg.db, stream)).filter((e) => e.type === type);
+  const kicks = (starts: { task: TaskName; key: string }[]) => starts.filter((s) => s.task === "advanceJob").map((s) => s.key);
+  const wakeOf = async (job: string) => (await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, job)))[0];
+
+  test("a turn_failed job's kept sandbox is released by the tick after stage_at + 3 days", async () => {
+    const c = await claim().then(started);
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
+    const now = new Date();
+    const early = world(() => now);
+    await reconcile(early.deps, { at: OFF_MINUTE(now).toISOString() });
+    expect(kicks(early.starts), "the turn's own wake is due, so the first tick kicks").toHaveLength(1);
+    expect(early.terminated, "the sandbox is kept").toEqual([]);
+    const kept = await wakeOf(c.job);
+    expect(kept?.wakeAt?.getTime()).toBeGreaterThan(now.getTime() + JOB_LIMITS.keptSandboxMs - 60_000);
+
+    const nextDay = world(() => new Date(now.getTime() + 86_400_000));
+    await reconcile(nextDay.deps, { at: OFF_MINUTE(now).toISOString() });
+    expect(kicks(nextDay.starts), "nothing is due a day later").toEqual([]);
+
+    const later = new Date((kept?.wakeAt?.getTime() ?? 0) + 1_000);
+    const due = world(() => later);
+    await reconcile(due.deps, { at: OFF_MINUTE(later).toISOString() });
+    expect(kicks(due.starts)).toEqual([`advanceJob:${c.job}:wake:${kept?.wakeAt?.getTime()}`]);
+    expect(due.terminated).toEqual([sandboxId]);
+    expect(await facts(`job:${c.job}`, "sandbox.released")).toHaveLength(1);
+    expect((await wakeOf(c.job))?.wakeAt).toBeNull();
+  });
+
+  test("facts whose kicks were lost are kicked by the next tick: a stop's release, a PR result, and a slot that freed", async () => {
+    const pr = await claim().then(started);
+    await record(pr.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
+    await pg.db.delete(schema.jobWakes);
+    const stopped = await claim().then(started);
+    await record(stopped.turn, [...attached, { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null }]);
+    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: pr.job, attempt: pr.attempt, turn: pr.turn, requestSeq: null }), { kind: "failed", reason: "not_installed", detail: "install" }, "trn-pr-1");
+
+    const holder = await claim().then(started);
+    await dispatchTurn(pg.db, world(() => new Date()).deps.tasks, holder.turn);
+    const full = await otherLiveJobs(pg.db, null);
+    const queued = await claim(full);
+    expect(queued.turn).toBeNull();
+    const now = new Date();
+    await advanceJob(
+      { db: pg.db, tasks: world(() => now).deps.tasks, maxRunning: full, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, crash: noJobCrash, clock: () => now, log: () => {} },
+      { job: queued.job },
+    );
+    expect((await wakeOf(queued.job))?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.slotPollMs);
+    await record(holder.turn, [{ kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
+
+    const tick = new Date(now.getTime() + JOB_LIMITS.slotPollMs + 1_000);
+    const w = world(() => tick, full);
+    await reconcile(w.deps, { at: OFF_MINUTE(tick).toISOString() });
+    const kicked = new Set(kicks(w.starts).map((key) => key.split(":wake:")[0]));
+    for (const job of [stopped.job, pr.job, queued.job]) expect(kicked).toContain(`advanceJob:${job}`);
+    expect(w.terminated, "the stopped job's sandbox is released").toContain(sandboxId);
+    const [turn] = await pg.db.select({ id: schema.turns.id }).from(schema.turns).where(eq(schema.turns.job, queued.job));
+    expect(w.starts.map((s) => s.key), "the queued job got its slot and its first run").toContain(`runTurn:${turn?.id}:1`);
+  });
+
+  test("two ticks in one minute start one reactor per wake", async () => {
+    const c = await claim().then(started);
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null }]);
+    const at = OFF_MINUTE(new Date()).toISOString();
+    const hold = Promise.withResolvers<void>();
+    const w = world(() => new Date(), NO_LIMIT, hold.promise);
+    const ticks = Promise.all([reconcile(w.deps, { at }), reconcile(w.deps, { at })]);
+    for (let i = 0; i < 400 && kicks(w.starts).length < 2; i++) await Bun.sleep(5);
+    hold.resolve();
+    await ticks;
+    const keys = kicks(w.starts);
+    expect(keys).toHaveLength(2);
+    expect(new Set(keys).size).toBe(1);
+    expect(await facts(`job:${c.job}`, "sandbox.released")).toHaveLength(1);
+  });
+
+  test("a stuck base snapshot build is abandoned and its builder terminated, and a fresh one is left alone", async () => {
+    const hash = ProvisionHash.parse("a".repeat(64));
+    const group = SandboxGroupId.parse(FAKE_DEFAULT_GROUP);
+    const build = async (staleSeconds: number, provisionHash: ProvisionHash) => {
+      const id = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
+      await pg.db.insert(schema.baseSnapshots).values({ id, provisionHash, sandboxGroupId: group, leaseOwner: "trn-builder", heartbeatAt: sql`now() - make_interval(secs => ${staleSeconds})` });
+      return id;
+    };
+    const stuck = await build(200, hash);
+    const fresh = await build(10, ProvisionHash.parse("b".repeat(64)));
+    const w = world(() => new Date());
+    const builder = await w.sandboxes.create({ name: stuck, groupId: group, source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+
+    expect((await reconcile(w.deps, { at: OFF_MINUTE(new Date()).toISOString() })).builds).toEqual({ abandoned: 1 });
+    const rows = await pg.db.select({ id: schema.baseSnapshots.id, status: schema.baseSnapshots.status }).from(schema.baseSnapshots);
+    expect(rows.find((r) => r.id === stuck)?.status).toBe("failed");
+    expect(rows.find((r) => r.id === fresh)?.status).toBe("building");
+    expect(w.api.sandboxes.get(builder.id)?.status).toBe("terminated");
+  });
+
+  test("the sweep runs every 10th minute, terminates old orphans and settled builders, and keeps young and live sandboxes", async () => {
+    const live = await claim().then(started);
+    const w = world(() => new Date());
+    const group = SandboxGroupId.parse(FAKE_DEFAULT_GROUP);
+    const make = async (name: string, ageMs: number) => {
+      const sandbox = await w.sandboxes.create({ name, groupId: group, source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+      const fake = w.api.sandboxes.get(sandbox.id)!;
+      fake.createdAt = new Date(Date.now() - ageMs);
+      return sandbox.id;
+    };
+    const old = SWEEP.unownedGraceMs + 60_000;
+    const failedBuild = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
+    await pg.db.insert(schema.baseSnapshots).values({ id: failedBuild, provisionHash: ProvisionHash.parse("c".repeat(64)), sandboxGroupId: group, status: "failed", error: "x", finishedAt: new Date() });
+    const orphan = await make("fx-000000000000000000000000", old);
+    const young = await make("fx-111111111111111111111111", 60_000);
+    const owned = await make(sandboxNameOf(live.job, live.attempt), old);
+    const settled = await make(failedBuild, old);
+    const foreign = await make("someone-elses", old);
+
+    const now = new Date();
+    const tenth = new Date(Math.floor(now.getTime() / 600_000) * 600_000 + 600_000);
+    expect((await reconcile(w.deps, { at: new Date(tenth.getTime() + 60_000).toISOString() })).sweep).toBe("not_this_minute");
+    expect(w.api.sandboxes.get(orphan)?.status).toBe("running");
+
+    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 5, swept: { orphan: 1, build_settled: 1 } });
+    const status = (id: string) => w.api.sandboxes.get(id)?.status;
+    expect([orphan, settled].map(status)).toEqual(["terminated", "terminated"]);
+    expect([young, owned, foreign].map(status)).toEqual(["running", "running", "running"]);
+  });
+
+  test("a failing step is reported and the steps after it still run", async () => {
+    const c = await claim().then(started);
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null }]);
+    const w = world(() => new Date());
+    w.api.failNext("list", Object.assign(new Error("Render 500"), { statusCode: 500 }));
+    await pg.db.execute(sql`insert into task_attempts (run_id, started_at, last_at) values ('trn-reconcile-expired', now() - interval '400 days', now() - interval '400 days')`);
+    const hour = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000);
+    const tick = await reconcile(w.deps, { at: hour.toISOString() });
+    expect(tick.sweep).toEqual({ error: "Render 500" });
+    expect(tick.prune).toEqual({ deleted: 1 });
+    expect(tick.kicks).toMatchObject({ due: 1, kicked: 1 });
+    expect((await reconcile(w.deps, { at: new Date(hour.getTime() + 60_000).toISOString() })).prune, "the prune runs hourly").toBe("not_this_minute");
+  });
+});

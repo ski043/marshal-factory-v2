@@ -1,0 +1,9 @@
+{
+  "name": "@factory/reconcile",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@factory/core": "workspace:*",
+    "@factory/sandbox": "workspace:*"
+  }
+}

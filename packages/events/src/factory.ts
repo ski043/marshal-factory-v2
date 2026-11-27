@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { AttemptNumber, Cause, JobId, RepoFullName, SandboxId, SnapshotId, Stage, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { AttemptNumber, JobId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -22,14 +22,14 @@ export const jobStageChanged = defineEvent(
   "job",
   "job.stage_changed",
   1,
-  z.strictObject({ from: Stage, to: Stage, cause: Cause, move_id: id, at: z.iso.datetime({ offset: true }) }),
+  z.strictObject({ from: Stage, to: Stage, cause: StoredCause, move_id: id, at: z.iso.datetime({ offset: true }) }),
 );
 
 export const jobStageRefused = defineEvent(
   "job",
   "job.stage_refused",
   1,
-  z.strictObject({ from: Stage, to: Stage, cause: Cause, move_id: id, reason: z.string().max(TITLE_MAX) }),
+  z.strictObject({ from: Stage, to: Stage, cause: StoredCause, move_id: id, reason: z.string().max(TITLE_MAX) }),
 );
 
 /** An attempt at a job starts. Its stream, `attempt:<job>#<n>`, names the attempt. */
