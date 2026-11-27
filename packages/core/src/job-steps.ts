@@ -210,7 +210,7 @@ export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep
     return { kind: "follow_turn", turn: live.id, until: new Date(abandonAt) };
   }
   if (!isTerminal(p)) {
-    const prWait = waitForPrBeforeStop(p, reads, now);
+    const prWait = waitForPrBeforeStop(p, stop, reads, now);
     if (prWait) return prWait;
     return { kind: "record", fact: { kind: "job_settled", cause: stop.reason === "owner" ? "stop" : "closed" } };
   }
@@ -223,14 +223,17 @@ export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep
  * dispatched, or a done turn whose runTurn run is still alive and may dispatch one. Either may still push from the
  * sandbox, which the release after job_settled would cut off. A run that is over, or lost, holds nothing up.
  */
-function waitForPrBeforeStop(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+function waitForPrBeforeStop(p: JobProgress, stop: ControlState, reads: RunMemory, now: Date): JobStep | null {
   const latest = p.attempt.turns.at(-1);
   if (latest?.state !== "done") return null;
+  const poll = wait(new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs), "turn");
+  // pr.pushing can land before pr.dispatched names the run; give that push the abandon window, not forever.
+  if (latest.pr === "dispatched" && !latest.prRunId) return now.getTime() < stop.requestedAt.getTime() + JOB_LIMITS.stoppedTurnAbandonMs ? poll : null;
   const pending = latest.pr === "dispatched" ? latest.prRunId : latest.pr === "none" && p.job.stage !== "waiting" ? (latest.dispatch?.runId ?? null) : null;
   if (!pending) return null;
   const run = reads.runs.get(pending);
   if (run === undefined) return { kind: "check_run", runId: pending };
-  return RUN_IS_OVER[run] ? null : wait(new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs), "turn");
+  return RUN_IS_OVER[run] ? null : poll;
 }
 
 /** Where a message or an interrupt can act; a waiting job is answered through its question. */

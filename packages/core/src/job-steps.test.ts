@@ -330,6 +330,9 @@ describe("nextJobStep", () => {
           on: "turn",
         });
         expect(ladder(prDispatched, { ...fresh, runs: new Map([["trn-pr", "failed"]]) }), "a lost openPr run holds the stop up no longer").toEqual(record({ kind: "job_settled", cause: "stop" }));
+        const pushing = { job: { stage: "verifying" }, attempt: { turns: [turn({ state: "done", pr: "dispatched", prRunId: null })] } } as const;
+        expect(ladder(pushing), "pr.pushing before pr.dispatched names the run: the push is polled").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs), on: "turn" });
+        expect(ladder(pushing, fresh, new Date(requestedAt.getTime() + JOB_LIMITS.stoppedTurnAbandonMs)), "for the abandon window only").toEqual(record({ kind: "job_settled", cause: "stop" }));
         const doneNoPr = { job: { stage: "verifying" }, attempt: { turns: [turn({ state: "done", pr: "none" })] } } as const;
         expect(ladder(doneNoPr), "a done turn with no PR yet: is its runTurn run still going to dispatch one?").toEqual({ kind: "check_run", runId: "trn-1" });
         expect(ladder(doneNoPr, { ...fresh, runs: new Map([["trn-1", "running"]]) }), "the run is alive: poll it, the reactor starts no PR itself").toEqual({
