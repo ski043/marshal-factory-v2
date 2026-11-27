@@ -128,14 +128,14 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
         } else if (fact.type === prObserved.type) {
           const { attempt: of, fingerprint, observation } = prObserved.payload.parse(fact.payload);
           if (of !== attempt) continue;
-          observed = { fingerprint, state: observation.state };
+          observed = { fingerprint, state: observation.state, author: observation.author };
           observedHeads.push({ sha: observation.headSha, at: fact.createdAt });
         } else if (fact.type === mergeRecorded.type) {
           const { attempt: of, via, sha } = mergeRecorded.payload.parse(fact.payload);
           if (of === attempt) merge = { via, sha };
         } else if (fact.type === mergeDecided.type) {
           const { attempt: of, head_sha, outcome, blockers, reasons, waiting_on, fingerprint } = mergeDecided.payload.parse(fact.payload);
-          if (of === attempt) decision = { headSha: head_sha, outcome, blockers, reasons, waitingOn: waiting_on, fingerprint };
+          if (of === attempt) decision = { headSha: head_sha, outcome, blockers, reasons, waitingOn: waiting_on, fingerprint, seq: fact.streamVersion };
         } else if (fact.type === mergeApproved.type) {
           const { attempt: of, head_sha, by, request_id } = mergeApproved.payload.parse(fact.payload);
           if (of === attempt) approvals.push({ requestId: request_id, headSha: head_sha, by });

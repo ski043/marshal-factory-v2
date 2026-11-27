@@ -37,7 +37,7 @@ export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } 
  */
 export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * EVIDENCE_MAX.checks, reviewEvidence: 1 } as const;
 
-export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 2, pr_comment: 1 };
+export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, pr_comment: 1 };
 
 export interface TurnView {
   id: TurnId;
@@ -79,13 +79,15 @@ export interface PrView {
   number: number;
   ownedHeads: ReadonlySet<string>;
   headSeenAt: ReadonlyMap<string, Date>;
-  observed: { fingerprint: string; state: PrSnapshot["state"] } | null;
+  observed: { fingerprint: string; state: PrSnapshot["state"]; author: string } | null;
   assessments: ReadonlyMap<string, MergeAssessment | null>;
 }
 
 export interface RecordedDecision extends MergeVerdict {
   headSha: string;
   fingerprint: string;
+  /** The merge.decided's job stream version, so a decision that returns to an earlier outcome is commented again. */
+  seq: number;
 }
 
 export interface MergeApproval {
@@ -180,7 +182,7 @@ export type JobStep =
   | { kind: "observe_pr"; number: number; only: "mergeability" | null }
   | { kind: "collect_evidence"; need: EvidenceNeed }
   | { kind: "request_stop"; reason: "pr_closed" }
-  | { kind: "perform_effect"; effect: Effect; attempt: number; fresh: boolean; gate: MergeInput | null }
+  | { kind: "perform_effect"; effect: Effect; attempt: number; fresh: boolean; gate: (MergeInput & { observed: PrObservation }) | null }
   | { kind: "record"; fact: ReactorFact }
   | { kind: "wait"; until: Date | null; on: WaitReason; handover?: string };
 
@@ -441,7 +443,7 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
     if (!affordable(effect.op)) return null;
     if (effect.op !== "merge_pr") return { kind: "perform_effect", effect, attempt, fresh, gate: null };
     if (!read || read.number !== effect.number) return null;
-    return { kind: "perform_effect", effect, attempt, fresh, gate: mergeInputOf(p, read, now) };
+    return { kind: "perform_effect", effect, attempt, fresh, gate: { ...mergeInputOf(p, read, now), observed: read } };
   };
   const open = [...p.effects.values()].filter((v) => isOpenEffect(v) && !(v.effect.op === "merge_pr" && p.merge));
   for (const v of open.sort((a, b) => Number(b.effect.op === "merge_pr") - Number(a.effect.op === "merge_pr"))) {
@@ -480,8 +482,10 @@ export function wantedComment(p: JobProgress): Extract<Effect, { op: "pr_comment
   const number = p.pr.number;
   if (p.merge?.via === "factory" && p.merge.sha) return { op: "pr_comment", id: commentEffectId(p.job.id, number, `merged-${p.merge.sha}`), number, event: "merged", cause: p.merge.sha };
   const d = p.decision;
-  if (p.merge || !d || (d.outcome !== "handover" && d.outcome !== "would_merge")) return null;
-  return { op: "pr_comment", id: commentEffectId(p.job.id, number, `decided-${d.fingerprint}`), number, event: "decided", cause: d.fingerprint };
+  if (p.merge || !d) return null;
+  if (p.intents.stop) return { op: "pr_comment", id: commentEffectId(p.job.id, number, "stopped"), number, event: "stopped", cause: "stopped" };
+  if (d.outcome !== "handover" && d.outcome !== "would_merge") return null;
+  return { op: "pr_comment", id: commentEffectId(p.job.id, number, `decided-${d.seq}`), number, event: "decided", cause: d.fingerprint };
 }
 
 export type LoopKind = "ci_fix" | "conflict" | "review";

@@ -34,7 +34,7 @@ export interface PrReader {
   reviewComments(repo: RepoFullName, number: number, review: number): Promise<ReviewComment[]>;
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
   merge(repo: RepoFullName, number: number, pin: MergePin): Promise<MergeAnswer>;
-  upsertComment(repo: RepoFullName, number: number, marker: string, body: string): Promise<{ commentId: number; action: "created" | "edited" }>;
+  upsertComment(repo: RepoFullName, number: number, marker: string, body: string, botLogin: string): Promise<{ commentId: number; action: "created" | "edited" }>;
   reads(): { gets: number; posts: number; requests: number };
 }
 
@@ -221,7 +221,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
         return (await response.text()).split("\n").slice(-lines).join("\n");
       }),
     merge: (repo, number, pin) => mergePull(call, repo, number, pin),
-    upsertComment: (repo, number, marker, body) => upsertComment(call, repo, number, marker, body),
+    upsertComment: (repo, number, marker, body, botLogin) => upsertComment(call, repo, number, marker, body, botLogin),
     reads: () => ({ ...counts }),
   };
 }

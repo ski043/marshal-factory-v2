@@ -307,7 +307,7 @@ export class FakeGitHub {
     const sha = createHash("sha1").update(`merge ${number} ${this.merges.length}`).digest("hex");
     pull.state = "closed";
     pull.merged = { sha, by: this.bot.name };
-    this.merges.push({ number, sha, method: String(body.merge_method), title: String(body.commit_title), message: String(body.commit_message) });
+    this.merges.push({ number, sha, method: String(body.merge_method), title: body.commit_title === undefined ? `${pull.title} (#${number})` : String(body.commit_title), message: String(body.commit_message) });
     return [200, { sha, merged: true, message: "Pull Request successfully merged" }];
   }
 

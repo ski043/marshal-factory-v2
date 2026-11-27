@@ -10,7 +10,7 @@ const reasons = z.array(z.string().max(500)).max(40);
 export const MERGE_TRIGGERS = ["auto", "owner"] as const;
 export type MergeTrigger = (typeof MERGE_TRIGGERS)[number];
 
-export const COMMENT_EVENTS = ["decided", "merged"] as const;
+export const COMMENT_EVENTS = ["decided", "merged", "stopped"] as const;
 
 export const Effect = z.discriminatedUnion("op", [
   z.strictObject({

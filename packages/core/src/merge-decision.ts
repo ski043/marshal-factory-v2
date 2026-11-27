@@ -39,7 +39,7 @@ export const refusedReason = (detail: string) => `The factory's merge was refuse
 const TRUSTED = [".github/**", RECIPE_PATH];
 
 export interface MergeInput {
-  pr: Pick<PrSnapshot, "headSha" | "draft" | "mergeable" | "checks" | "baseRef" | "reviews" | "files" | "filesTruncated">;
+  pr: Pick<PrSnapshot, "headSha" | "draft" | "mergeable" | "checks" | "baseRef" | "author" | "reviews" | "files" | "filesTruncated">;
   headOwned: boolean;
   assessment: MergeAssessment | null;
   limits: readonly string[];
@@ -71,7 +71,7 @@ export function factBlockers(input: Pick<MergeInput, "pr" | "headOwned">): strin
   const { pr } = input;
   const blockers: string[] = [];
   if (!input.headOwned) blockers.push(FOREIGN_HEAD);
-  if (pr.baseRef !== "main") blockers.push(NOT_FACTORY_PR);
+  if (pr.baseRef !== "main" || !pr.author.endsWith("[bot]")) blockers.push(NOT_FACTORY_PR);
   if (pr.mergeable === "conflicting") blockers.push("The pull request conflicts with its base branch.");
   if (pr.mergeable === "unknown") blockers.push(MERGEABILITY_UNKNOWN);
   if (pr.checks.kind === "missing_permission") blockers.push(`${missingPermissionText(pr.checks)}.`);
@@ -94,6 +94,7 @@ export function policyReasons(input: MergeInput): string[] {
   if (input.pr.checks.kind === "read" && input.pr.checks.value.kind === "none") reasons.push(NO_CI);
   reasons.push(...agentReasons(input));
   if (input.pr.draft) reasons.push(DRAFT);
+  if (input.pr.files.some((f) => f.path === "package.json")) reasons.push("The pull request edits package.json, and the factory did not compare its check scripts.");
   if (input.pr.filesTruncated) reasons.push("The PR changes more files than the factory read, so it could not check them all.");
   reasons.push(...input.limits);
   if (input.refused) reasons.push(input.refused);

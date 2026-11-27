@@ -8,7 +8,6 @@ export type GrantCall = <S extends z.ZodType>(repo: RepoFullName, grant: Grant, 
 export interface MergePin {
   sha: string;
   method: MergeMethod;
-  title: string;
   message: string;
 }
 
@@ -19,7 +18,8 @@ const Merged = z.object({ sha: z.string().regex(/^[0-9a-f]{40}$/), merged: z.lit
 const REFUSALS = new Set([403, 404, 405, 422]);
 
 export async function mergePull(call: GrantCall, repo: RepoFullName, number: number, pin: MergePin): Promise<MergeAnswer> {
-  const body = { sha: pin.sha, merge_method: pin.method, commit_title: pin.title, commit_message: pin.message };
+  // No commit_title: GitHub titles the commit "<PR title> (#n)", the title the factory opened the PR with.
+  const body = { sha: pin.sha, merge_method: pin.method, commit_message: pin.message };
   try {
     const merged = await call(repo, "merge", { method: "PUT", path: `/pulls/${number}/merge`, body }, Merged);
     return { kind: "merged", sha: merged.sha };

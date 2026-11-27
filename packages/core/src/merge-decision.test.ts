@@ -7,7 +7,7 @@ const confident: MergeAssessment = { recommendation: "merge", interpretation: "C
 const success: MergeInput["pr"]["checks"] = { kind: "read", value: { kind: "success", names: ["test"] } };
 
 const input = (over: Partial<MergeInput> = {}, pr: Partial<MergeInput["pr"]> = {}): MergeInput => ({
-  pr: { headSha: HEAD, draft: false, mergeable: "mergeable", checks: success, baseRef: "main", reviews: [], files: [{ path: "hello.txt", additions: 1, deletions: 0 }], filesTruncated: false, ...pr },
+  pr: { headSha: HEAD, draft: false, mergeable: "mergeable", checks: success, baseRef: "main", author: "marshal-factory[bot]", reviews: [], files: [{ path: "hello.txt", additions: 1, deletions: 0 }], filesTruncated: false, ...pr },
   headOwned: true,
   assessment: confident,
   limits: [],

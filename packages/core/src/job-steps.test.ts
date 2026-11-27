@@ -59,7 +59,7 @@ function decided(p: JobProgress, memory: RunMemory, now: Date): JobStep {
     const step = nextJobStep(at, memory, now);
     if (step.kind === "record" && step.fact.kind === "merge_decided") {
       const { headSha, verdict, fingerprint } = step.fact;
-      at = { ...at, job: { ...at.job, version: at.job.version + 1 }, decision: { headSha, ...verdict, fingerprint } };
+      at = { ...at, job: { ...at.job, version: at.job.version + 1 }, decision: { headSha, ...verdict, fingerprint, seq: at.job.version + 1 } };
     } else if (step.kind === "perform_effect" && step.effect.op === "pr_comment") {
       at = { ...at, effects: new Map([...at.effects, [step.effect.id, { effect: step.effect, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) };
     } else return step;
@@ -428,7 +428,7 @@ function observation(over: Partial<PrObservation> = {}): PrObservation {
   };
 }
 
-const recorded = (o: PrObservation): Pick<PrView, "observed"> => ({ observed: { fingerprint: fingerprintOf(snapshotOf(o)), state: o.state } });
+const recorded = (o: PrObservation): Pick<PrView, "observed"> => ({ observed: { fingerprint: fingerprintOf(snapshotOf(o)), state: o.state, author: o.author } });
 const read = (o: PrObservation, over: Partial<RunMemory> = {}): RunMemory => ({ ...fresh, pr: o, ...over });
 
 describe("settling from the PR", () => {
@@ -677,7 +677,7 @@ describe("merge effects", () => {
   });
 
   test("an auto merge refused at a head starts no second auto effect for it", () => {
-    const decision = { headSha: HEAD, outcome: "merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "0".repeat(16) };
+    const decision = { headSha: HEAD, outcome: "merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "0".repeat(16), seq: 5 };
     expect(decideEffects(atPr({ decision }), read(green), now)).toMatchObject({ kind: "perform_effect", effect: { id: `merge:${job}:${HEAD}:auto`, via: "auto" } });
     const refused = atPr({ decision, effects: new Map([done(autoMerge, { kind: "refused", reasons: ["No CI ran on this repo. A human must review."] })]) });
     expect(decideEffects(refused, read(green), now)).toBeNull();
@@ -696,8 +696,8 @@ describe("merge effects", () => {
   });
 
   test("the status comment follows the latest decision and the factory's merge, under one marker id per cause", () => {
-    const decision = { headSha: HEAD, outcome: "would_merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "1".repeat(16) };
-    expect(wantedComment(atPr({ decision }))).toEqual({ op: "pr_comment", id: commentEffectId(job, 7, `decided-${"1".repeat(16)}`), number: 7, event: "decided", cause: "1".repeat(16) });
+    const decision = { headSha: HEAD, outcome: "would_merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "1".repeat(16), seq: 6 };
+    expect(wantedComment(atPr({ decision }))).toEqual({ op: "pr_comment", id: commentEffectId(job, 7, "decided-6"), number: 7, event: "decided", cause: "1".repeat(16) });
     expect(wantedComment(atPr({ decision: { ...decision, outcome: "pending" } }))).toBeNull();
     expect(wantedComment(atPr({ decision, merge: { via: "factory", sha: "b".repeat(40) } }))).toMatchObject({ event: "merged", cause: "b".repeat(40) });
   });
