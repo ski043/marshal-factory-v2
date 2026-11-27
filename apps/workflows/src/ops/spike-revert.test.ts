@@ -40,7 +40,7 @@ test("a squash-merged PR gets one revert PR over the same files, minted with con
       method: "squash",
       mergeSha: github.pull(number).merged?.sha ?? "",
       outcome: "created",
-      revert: { number: 2, url: `https://github.com/${repo}/pull/2`, headRef: `revert-${number}-factory/d-1` },
+      revert: { number: 2, url: `https://github.com/${repo}/pull/2`, headRef: `revert-${number}-factory/d-1`, headSha: github.headOf(2) },
       files: { original: ["marker.txt", "src/a.ts"], revert: ["marker.txt", "src/a.ts"], subset: true },
     },
   ]);

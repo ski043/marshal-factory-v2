@@ -25,6 +25,7 @@ export interface RevertPull {
   number: number;
   url: string;
   headRef: string;
+  headSha: string;
 }
 
 const TARGET = `query RevertTarget($owner: String!, $name: String!, $number: Int!) {
@@ -60,13 +61,13 @@ const Target = z.object({
 });
 
 const REVERT = `mutation RevertPull($input: RevertPullRequestInput!) {
-  revertPullRequest(input: $input) { revertPullRequest { number url headRefName } }
+  revertPullRequest(input: $input) { revertPullRequest { number url headRefName headRefOid } }
 }`;
 
-const Reverted = z.object({ revertPullRequest: z.object({ revertPullRequest: z.object({ number: z.number().int().positive(), url: z.string(), headRefName: z.string() }) }) });
+const Reverted = z.object({ revertPullRequest: z.object({ revertPullRequest: z.object({ number: z.number().int().positive(), url: z.string(), headRefName: z.string(), headRefOid: z.string() }) }) });
 
 const Listed = z.array(
-  z.object({ number: z.number().int().positive(), html_url: z.string(), body: z.string().nullish(), head: z.object({ ref: z.string() }), user: z.object({ login: z.string() }).nullable() }),
+  z.object({ number: z.number().int().positive(), html_url: z.string(), body: z.string().nullish(), head: z.object({ ref: z.string(), sha: z.string() }), user: z.object({ login: z.string() }).nullable() }),
 );
 /** The contract's window: the newest 30 PRs of any state. */
 const FIND_WINDOW = 30;
@@ -92,7 +93,7 @@ export async function revertPullRequest(graphql: GraphQLCall, repo: RepoFullName
   const input = { pullRequestId: target.id, title: text.title, body: text.body };
   const { revertPullRequest: payload } = await graphql(repo, "revert", { operation: "RevertPull", query: REVERT, variables: { input } }, Reverted);
   const pull = payload.revertPullRequest;
-  return { number: pull.number, url: pull.url, headRef: pull.headRefName };
+  return { number: pull.number, url: pull.url, headRef: pull.headRefName, headSha: pull.headRefOid };
 }
 
 export interface FindRevert {
@@ -108,5 +109,5 @@ export async function findRevert(call: GrantCall, repo: RepoFullName, number: nu
   const found = pulls.find(
     (p) => p.number !== number && (options.author === undefined || p.user?.login === options.author) && (p.body?.includes(marker) || (options.anyBranch && p.head.ref.startsWith(`revert-${number}-`))),
   );
-  return found ? { number: found.number, url: found.html_url, headRef: found.head.ref, author: found.user?.login ?? null } : null;
+  return found ? { number: found.number, url: found.html_url, headRef: found.head.ref, headSha: found.head.sha, author: found.user?.login ?? null } : null;
 }

@@ -24,15 +24,27 @@ export const Effect = z.discriminatedUnion("op", [
     via: z.enum(MERGE_TRIGGERS),
     approval: z.string().max(200).nullable(),
   }),
-  z.strictObject({ op: z.literal("revert_pr"), id: EffectId, mergeId: z.string().min(1).max(200), retry: z.boolean(), number: z.number().int().positive(), redSha: sha, failed: checkNames }),
+  z.strictObject({
+    op: z.literal("revert_pr"),
+    id: EffectId,
+    mergeId: z.string().min(1).max(200),
+    retry: z.boolean(),
+    number: z.number().int().positive(),
+    redSha: sha,
+    comparedSha: sha.nullable(),
+    failed: checkNames,
+  }),
   z.strictObject({
     op: z.literal("merge_revert"),
     id: EffectId,
     mergeId: z.string().min(1).max(200),
     number: z.number().int().positive(),
     revertNumber: z.number().int().positive(),
+    /** The head revert_pr returned: the PUT is pinned to it, so a revert someone pushed to is never merged. */
+    revertHead: sha,
     method: z.enum(MERGE_METHODS),
     redSha: sha,
+    comparedSha: sha.nullable(),
     failed: checkNames,
   }),
   z.strictObject({ op: z.literal("pr_comment"), id: EffectId, number: z.number().int().positive(), event: z.enum(COMMENT_EVENTS), cause: z.string().min(1).max(200) }),
@@ -43,7 +55,7 @@ export type EffectOf<Op extends EffectOp> = Extract<Effect, { op: Op }>;
 
 export const EffectResult = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("merged"), mergeSha: sha, method: z.enum(MERGE_METHODS), mainBefore: sha.nullable().optional() }),
-  z.strictObject({ kind: z.literal("revert_opened"), number: z.number().int().positive(), found: z.boolean() }),
+  z.strictObject({ kind: z.literal("revert_opened"), number: z.number().int().positive(), headSha: sha, found: z.boolean() }),
   z.strictObject({ kind: z.literal("head_moved") }),
   z.strictObject({ kind: z.literal("blocked"), message: z.string().max(1_000) }),
   z.strictObject({ kind: z.literal("refused"), reasons }),

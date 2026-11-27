@@ -417,7 +417,7 @@ export class FakeGitHub {
       const pull: Pull = { repo, number: this.pulls.length + 1, head, base: original.base, title: input.title ?? `Revert "${original.title}"`, body: input.body ?? "", state: "open", merged: null, draft: false, mergeable: true, author: this.bot.name };
       this.pulls.push(pull);
       this.files.set(pull.number, (this.files.get(original.number) ?? []).map((f) => ({ filename: f.filename, additions: f.deletions, deletions: f.additions })));
-      return [200, { data: { revertPullRequest: { revertPullRequest: { number: pull.number, url: `https://github.com/${repo}/pull/${pull.number}`, headRefName: head } } } }];
+      return [200, { data: { revertPullRequest: { revertPullRequest: { number: pull.number, url: `https://github.com/${repo}/pull/${pull.number}`, headRefName: head, headRefOid: this.refs.get(`${repo}#${head}`) ?? "" } } } }];
     }
     return refused("UNKNOWN", `the fake has no GraphQL operation ${operation}`);
   }
@@ -651,7 +651,7 @@ export class FakeGitHub {
   }
 
   private pullsRoute(method: string, repo: string, query: URLSearchParams, body: Record<string, unknown>): [number, unknown] {
-    const view = (pull: Pull) => ({ number: pull.number, html_url: `https://github.com/${repo}/pull/${pull.number}`, title: pull.title, body: pull.body, state: pull.state, head: { ref: pull.head }, user: { login: pull.author } });
+    const view = (pull: Pull) => ({ number: pull.number, html_url: `https://github.com/${repo}/pull/${pull.number}`, title: pull.title, body: pull.body, state: pull.state, head: { ref: pull.head, sha: this.refs.get(`${repo}#${pull.head}`) ?? "" }, user: { login: pull.author } });
     if (method === "GET") {
       const head = query.get("head")?.split(":")[1];
       const base = query.get("base");

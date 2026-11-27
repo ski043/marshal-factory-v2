@@ -72,6 +72,14 @@ export const HINT_BUCKET_MS = 5_000;
 
 export const hintKick = (now: Date): KickReason => ({ cause: "hint", id: String(Math.floor(now.getTime() / HINT_BUCKET_MS)) });
 
+/**
+ * A watched merge reads main once a minute anyway, and every push to main hints every watched job, so its hints start
+ * at most one run per 30 s: with its minute wake, at most 3 starts a minute per watched merge.
+ */
+export const WATCH_HINT_BUCKET_MS = 30_000;
+
+export const watchHintKick = (now: Date): KickReason => ({ cause: "hint", id: `watch:${Math.floor(now.getTime() / WATCH_HINT_BUCKET_MS)}` });
+
 export const WAKE_REKICK_MS = 15 * 60_000;
 
 export function wakeKick(wakeAt: Date, now: Date): KickReason {

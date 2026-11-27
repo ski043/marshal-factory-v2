@@ -595,28 +595,29 @@ export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): Jo
   if (revertMerge) {
     if (isOpenEffect(revertMerge) || revertMerge.effect.op !== "merge_revert") return null;
     const failed = failureOf(revertMerge);
-    if (failed !== null) return end("revert_failed", failed, revertMerge.effect.revertNumber);
-    return end("reverted", `Reverted in #${revertMerge.effect.revertNumber}: main went red at ${m.sha.slice(0, 7)} (${revertMerge.effect.failed.join(", ")}).`, revertMerge.effect.revertNumber);
+    if (failed !== null) return end("revert_failed", failed, revertMerge.effect.revertNumber, revertMerge.effect.comparedSha);
+    const { revertNumber, comparedSha, failed: names } = revertMerge.effect;
+    return end("reverted", `Reverted in #${revertNumber}: main went red at ${m.sha.slice(0, 7)} (${names.join(", ")}).`, revertNumber, comparedSha);
   }
   if (revert) {
     if (isOpenEffect(revert) || revert.effect.op !== "revert_pr") return null;
     const failed = failureOf(revert);
-    if (failed !== null) return end("revert_failed", failed, null);
+    if (failed !== null) return end("revert_failed", failed, null, revert.effect.comparedSha);
     const opened = effectResult(revert);
-    if (opened?.kind !== "revert_opened") return end("revert_failed", "The revert effect ended without a revert PR.", null);
+    if (opened?.kind !== "revert_opened") return end("revert_failed", "The revert effect ended without a revert PR.", null, revert.effect.comparedSha);
     if (!affordable(EFFECT_GETS.merge_revert)) return overBudget;
-    const { mergeId, number, redSha, failed: names } = revert.effect;
-    const effect: EffectOf<"merge_revert"> = { op: "merge_revert", id: revertMergeEffectId(m.id, retry), mergeId, number, revertNumber: opened.number, method: m.method, redSha, failed: names };
+    const { mergeId, number, redSha, comparedSha, failed: names } = revert.effect;
+    const effect: EffectOf<"merge_revert"> = { op: "merge_revert", id: revertMergeEffectId(m.id, retry), mergeId, number, revertNumber: opened.number, revertHead: opened.headSha, method: m.method, redSha, comparedSha, failed: names };
     return { kind: "perform_effect", effect, attempt: 1, fresh: true, gate: null };
   }
-  const openRevert = (redSha: string, failed: string[]): JobStep => {
+  const openRevert = (redSha: string, failed: string[], comparedSha: string | null): JobStep => {
     if (!affordable(EFFECT_GETS.revert_pr)) return overBudget;
-    const effect: EffectOf<"revert_pr"> = { op: "revert_pr", id: revertEffectId(m.id, retry), mergeId: m.id, retry, number: m.number, redSha, failed };
+    const effect: EffectOf<"revert_pr"> = { op: "revert_pr", id: revertEffectId(m.id, retry), mergeId: m.id, retry, number: m.number, redSha, comparedSha, failed };
     return { kind: "perform_effect", effect, attempt: 1, fresh: true, gate: null };
   };
   if (retry) {
     const tried = p.effects.get(revertEffectId(m.id, false))?.effect;
-    return openRevert(m.sha, tried?.op === "revert_pr" ? tried.failed : []);
+    return tried?.op === "revert_pr" ? openRevert(m.sha, tried.failed, tried.comparedSha) : openRevert(m.sha, [], null);
   }
 
   const compare = comparedCommitOf({ method: m.method, mainBefore: m.mainBefore });
@@ -637,7 +638,7 @@ export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): Jo
     case "end":
       return end(verdict.state, verdict.detail, null, read.compared?.sha ?? null);
     case "revert":
-      return openRevert(m.sha, verdict.failed);
+      return openRevert(m.sha, verdict.failed, read.compared?.sha ?? null);
   }
 }
 

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { MergeAssessment } from "./assessment";
-import { decideMerge, factBlockers, FOREIGN_HEAD, mergeGate, type MergeInput, NO_CI, policyReasons } from "./merge-decision";
+import { decideMerge, factBlockers, factoryAutonomy, FOREIGN_HEAD, mergeGate, type MergeInput, NO_CI, policyReasons } from "./merge-decision";
 
 const HEAD = "a".repeat(40);
 const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
@@ -62,5 +62,16 @@ describe("the merge decision", () => {
     const waiting = input({}, { mergeable: "unknown", checks: { kind: "read", value: { kind: "pending", names: [] } } });
     expect(decideMerge(waiting)).toMatchObject({ outcome: "pending", waitingOn: ["GitHub's mergeability check", "checks"] });
     expect(decideMerge({ ...waiting, waitedMs: 61 * 60_000 })).toMatchObject({ outcome: "handover", reasons: ["GitHub's mergeability check, checks didn't finish within 60 minutes."] });
+  });
+
+  test("FACTORY_AUTONOMY unset is auto, and a value that is not a level fails toward trial with a log line", () => {
+    const warned: string[] = [];
+    const warn = (msg: string) => void warned.push(msg);
+    expect(factoryAutonomy({}, warn)).toBe("auto");
+    expect(factoryAutonomy({ FACTORY_AUTONOMY: "off" }, warn)).toBe("off");
+    expect(factoryAutonomy({ FACTORY_AUTONOMY: "auto" }, warn)).toBe("auto");
+    expect(warned).toEqual([]);
+    for (const value of ["Trial", "trial ", "AUTO", "yes"]) expect(factoryAutonomy({ FACTORY_AUTONOMY: value }, warn), value).toBe("trial");
+    expect(warned).toHaveLength(4);
   });
 });

@@ -58,7 +58,7 @@ export async function spikeRevert(credentials: AppCredentials, input: z.output<t
       prs.push({ ...facts, outcome: "found_foreign", revert, author });
       continue;
     }
-    if (found) answer = { outcome: "found", revert: { number: found.number, url: found.url, headRef: found.headRef } };
+    if (found) answer = { outcome: "found", revert: { number: found.number, url: found.url, headRef: found.headRef, headSha: found.headSha } };
     else {
       try {
         const body = `Revert spike for #${number}: proves an installation token can call revertPullRequest. Nothing merges this PR.\n\n${marker}`;

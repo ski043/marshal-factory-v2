@@ -70,8 +70,8 @@ export const merges = pgTable(
     method: text("method").$type<MergeMethod>(),
     trigger: text("trigger").$type<MergeTrigger>(),
     mainBefore: text("main_before"),
-    /** A WatchEnd, or "retrying" between the owner's Retry revert and its final end; null while watched. */
-    watchState: text("watch_state").$type<WatchEnd | "retrying">(),
+    /** A WatchEnd; "reverting" or "retrying" while a revert runs; null while watched. */
+    watchState: text("watch_state").$type<WatchEnd | "reverting" | "retrying">(),
     watchDetail: text("watch_detail"),
     comparedSha: text("compared_sha"),
     revertNumber: integer("revert_number"),

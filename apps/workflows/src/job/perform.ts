@@ -1,4 +1,4 @@
-import { causeKey, classifyChecks, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type MainObservation, type RunMemory } from "@factory/core";
+import { causeKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type MainObservation, mainObservationOf, type RunMemory } from "@factory/core";
 import type { PrReader } from "@factory/github";
 import { dispatchFirstPr, finishEffect, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import { ZodError } from "zod";
@@ -178,11 +178,7 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
   }
 }
 
-async function checksAt(reader: PrReader, p: JobProgress, sha: string, now: Date): Promise<MainObservation> {
-  const read = await reader.checks(p.job.repo, sha);
-  const checks: MainObservation["checks"] = read.kind === "read" ? { kind: "read", value: classifyChecks({ ...read.value, required: null }, p.merge?.at ?? now, now) } : read;
-  return { sha, checks, at: now };
-}
+const checksAt = async (reader: PrReader, p: JobProgress, sha: string, now: Date): Promise<MainObservation> => mainObservationOf(sha, await reader.checks(p.job.repo, sha), p.merge?.at ?? now, now);
 
 /** Main's checks at the merge commit, and on a failure the checks at the commit the watch compares (contract §7). */
 async function observeMain(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { kind: "observe_main" }>, reads: RunMemory): Promise<RunMemory> {

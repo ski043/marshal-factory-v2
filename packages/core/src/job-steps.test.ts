@@ -746,7 +746,7 @@ describe("the watch after a factory merge", () => {
     const wanted = wantedComment(p);
     return wanted ? { ...p, effects: new Map([...p.effects, [wanted.id, { effect: wanted, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) } : p;
   };
-  const main = (checks: ChecksAtHead, at: Date) => ({ sha: MERGE, checks: { kind: "read" as const, value: checks }, at });
+  const main = (checks: ChecksAtHead, at: Date) => ({ sha: MERGE, checks: { kind: "read" as const, value: checks }, pending: [], at });
   const now = after(5 * 60_000);
 
   test("only the factory's own merge is watched, within the run's read budget, and a hint makes main's read stale", () => {
@@ -765,10 +765,10 @@ describe("the watch after a factory merge", () => {
     const p = commented(merged());
     const red = { ...fresh, main: { mergeId: "dashboard:j1#1", main: main({ kind: "failure", failed: [{ name: "main-only", runId: 1 }] }, now), compared: { ...main({ kind: "success", names: ["test"] }, now), sha: "c".repeat(40) } } };
     const step = nextJobStep(p, red, now);
-    expect(step).toMatchObject({ kind: "perform_effect", effect: { op: "revert_pr", id: "revert:dashboard:j1#1", number: 1, redSha: MERGE, failed: ["main-only"] } });
+    expect(step).toMatchObject({ kind: "perform_effect", effect: { op: "revert_pr", id: "revert:dashboard:j1#1", number: 1, redSha: MERGE, comparedSha: "c".repeat(40), failed: ["main-only"] } });
     if (step.kind !== "perform_effect") throw new Error("no revert");
-    const opened = { ...p, effects: new Map([...p.effects, [step.effect.id, { effect: step.effect, state: { state: "done" as const, attempt: 1, result: { kind: "revert_opened" as const, number: 9, found: false } } }]]) };
-    expect(nextJobStep(opened, fresh, now), "the run follows the revert whatever main reads now").toMatchObject({ kind: "perform_effect", effect: { op: "merge_revert", id: "revert-merge:dashboard:j1#1", revertNumber: 9, method: "squash" } });
+    const opened = { ...p, effects: new Map([...p.effects, [step.effect.id, { effect: step.effect, state: { state: "done" as const, attempt: 1, result: { kind: "revert_opened" as const, number: 9, headSha: "9".repeat(40), found: false } } }]]) };
+    expect(nextJobStep(opened, fresh, now), "the run follows the revert whatever main reads now").toMatchObject({ kind: "perform_effect", effect: { op: "merge_revert", id: "revert-merge:dashboard:j1#1", revertNumber: 9, revertHead: "9".repeat(40), comparedSha: "c".repeat(40), method: "squash" } });
     expect(nextJobStep(opened, { ...fresh, githubGets: GITHUB_READS.perRun - EFFECT_GETS.merge_revert + 1 }, now)).toMatchObject({ kind: "wait", on: "watch" });
 
     const failed = merged({ ended: [{ state: "revert_failed", retry: false, compared: null, detail: "FORBIDDEN", revertNumber: null }] }, { effects: new Map([[step.effect.id, { effect: step.effect, state: { state: "done", attempt: 1, result: { kind: "refused", reasons: ["FORBIDDEN"] } } }]]) });

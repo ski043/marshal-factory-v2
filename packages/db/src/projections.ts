@@ -124,6 +124,10 @@ const jobsProjection: Projection = {
       case effectStarted.type: {
         const { effect_id, args } = effectStarted.payload.parse(event.payload);
         if (args.op === "merge_pr") await tx.update(jobs).set({ merging: effect_id }).where(eq(jobs.id, JobId.parse(event.job)));
+        if (args.op === "revert_pr" && !args.retry) {
+          const attempt = Number(args.mergeId.slice(args.mergeId.lastIndexOf("#") + 1));
+          await tx.update(merges).set({ watchState: "reverting" }).where(and(eq(merges.job, JobId.parse(event.job)), eq(merges.attempt, attempt), sql`${merges.watchState} is null`));
+        }
         return;
       }
       case effectFinished.type:

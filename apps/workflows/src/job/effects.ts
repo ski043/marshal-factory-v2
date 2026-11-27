@@ -72,13 +72,13 @@ async function revertPr(ctx: EffectContext, e: EffectOf<"revert_pr">): Promise<E
   if (!bot?.endsWith("[bot]")) return { kind: "refused", reasons: ["The factory has not observed its own PR's author, so it cannot tell its revert PR from another."] };
   const marker = revertMarker(e.mergeId, e.retry);
   const found = await reader.findRevert(repo, e.number, marker, { author: bot });
-  if (found) return { kind: "revert_opened", number: found.number, found: true };
+  if (found) return { kind: "revert_opened", number: found.number, headSha: found.headSha, found: true };
   const target = await reader.revertTarget(repo, e.number);
   if (!target.merged) return { kind: "refused", reasons: [`#${e.number} is not merged, so there is nothing to revert.`] };
   const body = [`Main went red at ${short(e.redSha)} after #${e.number} merged: ${e.failed.join(", ")}.`, "Marshal Factory reverts it and merges this PR without waiting for its CI, to restore the code main had before.", "", marker].join("\n");
   const created = await reader.revert(repo, target, { title: prTitle(`Revert "${target.title}" (#${e.number})`), body });
   await deps.crash("after-revert-created");
-  return { kind: "revert_opened", number: created.number, found: false };
+  return { kind: "revert_opened", number: created.number, headSha: created.headSha, found: false };
 }
 
 const sleepTimeout = () => Object.assign(new Error("GitHub had not computed the revert PR's mergeability"), { name: "TimeoutError" });
@@ -97,6 +97,7 @@ async function mergeRevert(ctx: EffectContext, e: EffectOf<"merge_revert">): Pro
     pull = await reader.pull(repo, e.revertNumber);
   }
   if (pull.state !== "open") return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} was closed.`] };
+  if (pull.headSha !== e.revertHead) return { kind: "refused", reasons: [`The revert PR #${e.revertNumber}'s head moved from ${short(e.revertHead)}, so the factory does not merge it.`] };
   if (pull.mergeable === "unknown") throw sleepTimeout();
   if (pull.mergeable === "conflicting") return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} conflicts with main.`] };
   // One page per list keeps the run within its 8 GETs; a list past it cannot be checked, so it is refused, never assumed.
@@ -105,7 +106,7 @@ async function mergeRevert(ctx: EffectContext, e: EffectOf<"merge_revert">): Pro
   const extra = revert.paths.filter((path) => !original.paths.includes(path));
   if (extra.length > 0) return { kind: "refused", reasons: [`The revert PR #${e.revertNumber} touches files #${e.number} did not: ${extra.slice(0, 5).join(", ")}${extra.length > 5 ? ` and ${extra.length - 5} more` : ""}.`] };
   const message = `Reverted by Marshal Factory: main went red at ${short(e.redSha)} (${e.failed.join(", ")}).`;
-  const answer = await reader.merge(repo, e.revertNumber, { sha: pull.headSha, method: e.method, message });
+  const answer = await reader.merge(repo, e.revertNumber, { sha: e.revertHead, method: e.method, message });
   switch (answer.kind) {
     case "merged":
       return { kind: "merged", mergeSha: answer.sha, method: e.method };

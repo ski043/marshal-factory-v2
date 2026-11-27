@@ -8,10 +8,10 @@ import { DeliveryId, deliveryStream } from "./streams";
 import { hintJob } from "./wakes";
 
 /** Open jobs by their PR, and merged jobs whose watch is open by their merge commit or any push to main (contract §7). */
-async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<JobId[]> {
+async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<{ id: JobId; watched: boolean }[]> {
   const list = (values: readonly (string | number)[]) => sql`(select jsonb_array_elements_text(${JSON.stringify(values)}::jsonb))`;
-  const { rows } = await db.execute<{ id: JobId }>(sql`
-    select id from jobs
+  const { rows } = await db.execute<{ id: JobId; watched: boolean }>(sql`
+    select id, stage = 'merged' as watched from jobs
     where repo = ${repo} and ((stage <> 'merged' and (
       pr_head in ${list(t.shas)} or pr_number::text in ${list(t.prNumbers)}
       or (case when attempt > 1 then 'factory/' || key || '-a' || attempt else 'factory/' || key end) in ${list(t.branches)}
@@ -21,20 +21,23 @@ async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<Job
         and (m.watch_state is null and m.at > now() - interval '61 minutes' or m.watch_state = 'retrying')
         and (m.sha in ${list(t.shas)} or ${t.everyPrJob}::boolean))))
     order by id limit ${DELIVERY_JOBS_MAX}`);
-  return rows.map((r) => r.id);
+  return rows.map((r) => ({ id: r.id, watched: r.watched }));
 }
 
-export async function recordDelivery(db: Db, d: Delivery, receivedAt: Date, clock: () => Date = () => new Date()): Promise<{ duplicate: boolean; jobs: JobId[] }> {
+/** `watched` names the hinted jobs that are merged and watching main, which the caller kicks on a coarser bucket. */
+export async function recordDelivery(db: Db, d: Delivery, receivedAt: Date, clock: () => Date = () => new Date()): Promise<{ duplicate: boolean; jobs: JobId[]; watched: JobId[] }> {
   const id = DeliveryId.parse(d.id);
   return db.transaction(async (tx) => {
-    const jobs = d.repo && d.targets ? await jobsFor(tx, d.repo, d.targets) : [];
+    const found = d.repo && d.targets ? await jobsFor(tx, d.repo, d.targets) : [];
+    const jobs = found.map((j) => j.id);
+    const watched = found.filter((j) => j.watched).map((j) => j.id);
     const verdict = !d.targets ? "ignored" : jobs.length === 0 ? "no job" : `hinted ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"}`;
     const payload = { event: d.name, verdict, jobs, ms: Math.max(0, clock().getTime() - receivedAt.getTime()), ...(d.reviewState ? { review_state: d.reviewState } : {}) };
     const key = `delivery:github:${id}`;
     const [recorded] = await append(tx, deliveryStream("github", id), [{ type: deliveryRecorded, source: "github", payload, idempotencyKey: key }]);
-    if (!recorded?.inserted) return { duplicate: true, jobs: [] };
+    if (!recorded?.inserted) return { duplicate: true, jobs: [], watched: [] };
     for (const job of jobs) await hintJob(tx, job);
-    return { duplicate: false, jobs };
+    return { duplicate: false, jobs, watched };
   });
 }
 

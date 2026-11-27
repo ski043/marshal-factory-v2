@@ -111,7 +111,7 @@ export interface MergeView {
   decision: DecisionRow | null;
   merging: string | null;
   /** The watch on the factory's own merge; null for a human merge or before any merge. */
-  watch: Omit<WatchRow, "at"> | null;
+  watch: WatchRow | null;
 }
 
 const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watch: null };
@@ -328,9 +328,12 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       view.merge = { ...view.merge, merging: `approval:${head_sha}:${request_id}` };
       return add({ key, at, kind: "notice", turn: null, level: "info", text: `${by} pressed Merge at ${head_sha.slice(0, 7)}.` });
     }
-    case "effect.started":
-      if (event.payload.args.op === "merge_pr") view.merge = { ...view.merge, merging: event.payload.effect_id };
+    case "effect.started": {
+      const { args, effect_id } = event.payload;
+      if (args.op === "merge_pr") view.merge = { ...view.merge, merging: effect_id };
+      if (args.op === "revert_pr" && view.merge.watch?.state === null) view.merge = { ...view.merge, watch: { ...view.merge.watch, state: "reverting" } };
       return;
+    }
     case "effect.finished": {
       const { effect_id, result } = event.payload;
       if (view.merge.merging === effect_id) view.merge = { ...view.merge, merging: null };
@@ -344,17 +347,17 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     }
     case "merge.recorded": {
       const { number, via, by } = event.payload;
-      view.merge = { ...view.merge, prState: "merged", merging: null, watch: via === "factory" ? { state: null, detail: null, revertNumber: null, retried: false } : null };
+      view.merge = { ...view.merge, prState: "merged", merging: null, watch: via === "factory" ? { at: new Date(at), state: null, detail: null, revertNumber: null, retried: false } : null };
       return add({ key, at, kind: "notice", turn: null, level: "info", text: via === "human" ? `PR #${number} was merged on GitHub${by ? ` by ${by}` : ""}.` : `PR #${number} was merged.` });
     }
     case "watch.ended": {
       const { state, detail, revert_number } = event.payload;
-      const watch = view.merge.watch ?? { state: null, detail: null, revertNumber: null, retried: false };
+      const watch = view.merge.watch ?? { at: new Date(at), state: null, detail: null, revertNumber: null, retried: false };
       view.merge = { ...view.merge, watch: { ...watch, state, detail, revertNumber: revert_number } };
       return add({ key, at, kind: "notice", turn: null, level: WATCH_LEVEL[state], text: watchText(state, detail) });
     }
     case "revert.retry_requested": {
-      const watch = view.merge.watch ?? { state: null, detail: null, revertNumber: null, retried: false };
+      const watch = view.merge.watch ?? { at: new Date(at), state: null, detail: null, revertNumber: null, retried: false };
       view.merge = { ...view.merge, watch: { ...watch, state: "retrying", retried: true } };
       return add({ key, at, kind: "notice", turn: null, level: "info", text: `${event.payload.by} pressed Retry revert.` });
     }

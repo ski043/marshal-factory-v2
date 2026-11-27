@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { JobId } from "./ids";
-import { kickKey, WAKE_REKICK_MS, wakeKick } from "./dispatch";
+import { hintKick, kickKey, WAKE_REKICK_MS, wakeKick, watchHintKick } from "./dispatch";
 
 describe("wakeKick", () => {
   const job = JobId.parse("dashboard:j1");
@@ -14,5 +14,15 @@ describe("wakeKick", () => {
   test("a wake still due 15 min on gets a new key, so a reactor that failed for good is started again", () => {
     expect(key(WAKE_REKICK_MS / 60_000)).toBe(`advanceJob:${job}:wake:${wakeAt.getTime()}+1`);
     expect(key(31)).toBe(`advanceJob:${job}:wake:${wakeAt.getTime()}+2`);
+  });
+});
+
+describe("watchHintKick", () => {
+  test("a watched merge's hints start one run per 30 s, where an open PR's start one per 5 s", () => {
+    const job = JobId.parse("dashboard:j1");
+    const at = (seconds: number) => new Date(Date.UTC(2026, 10, 27, 10, 0, seconds));
+    const keys = (kick: (now: Date) => ReturnType<typeof hintKick>) => new Set(Array.from({ length: 60 }, (_, s) => kickKey(job, kick(at(s))))).size;
+    expect(keys(watchHintKick), "a push to main every second for a minute").toBe(2);
+    expect(keys(hintKick)).toBe(12);
   });
 });

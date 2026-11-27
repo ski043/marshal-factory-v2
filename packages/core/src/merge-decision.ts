@@ -8,7 +8,15 @@ export const AUTONOMY_LEVELS = ["off", "trial", "auto"] as const;
 export const autonomySchema = z.enum(AUTONOMY_LEVELS);
 export type Autonomy = z.infer<typeof autonomySchema>;
 
-export const factoryAutonomy = (env: Record<string, string | undefined>): Autonomy => autonomySchema.catch("auto").parse(env.FACTORY_AUTONOMY);
+/** Unset is the settled default, auto. A value that is set but not a level fails toward trial, never toward merging. */
+export function factoryAutonomy(env: Record<string, string | undefined>, warn: (msg: string, fields: Record<string, unknown>) => void = () => {}): Autonomy {
+  const set = env.FACTORY_AUTONOMY;
+  if (set === undefined || set === "") return "auto";
+  const parsed = autonomySchema.safeParse(set);
+  if (parsed.success) return parsed.data;
+  warn("FACTORY_AUTONOMY is not off, trial or auto, so the factory runs at trial", { length: set.length });
+  return "trial";
+}
 
 export const CHECKS_TIMEOUT_MS = 60 * 60_000;
 /** How long a head with no check run and no status may wait for CI to start before it counts as having none. */
