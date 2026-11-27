@@ -8,6 +8,7 @@ import {
   type SandboxId,
   type SandboxSlot,
   type SnapshotId,
+  type Stage,
   type TurnId,
   type TurnLife,
   type TurnOutcome,
@@ -21,6 +22,7 @@ import {
   prRequested,
   sandboxAttached,
   sandboxReserved,
+  stageReported,
   turnEnded,
   turnRequested,
   turnStarted,
@@ -114,16 +116,18 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
       let finished: TurnProgress["turn"]["finished"] = null;
       let sessionCostUsd: number | null = null;
       let prRequestSeq: number | null = null;
+      let lastReport: Stage | null = null;
       const lines = await tx
         .select(EVENT_COLUMNS)
         .from(events)
-        .where(and(eq(events.stream, turnStream(turn)), inArray(events.type, [driverFinished.type, agentUsage.type, prRequested.type])))
+        .where(and(eq(events.stream, turnStream(turn)), inArray(events.type, [driverFinished.type, agentUsage.type, prRequested.type, stageReported.type])))
         .orderBy(asc(events.streamVersion));
       for (const line of lines) {
         if (line.type === driverFinished.type) {
           const { stop, stopped_by } = driverFinished.payload.parse(line.payload);
           finished = { stop, stoppedBy: stopped_by };
         } else if (line.type === agentUsage.type) sessionCostUsd = agentUsage.payload.parse(line.payload).session_cost_usd;
+        else if (line.type === stageReported.type) lastReport = stageReported.payload.parse(line.payload).stage;
         else prRequestSeq = line.streamVersion;
       }
 
@@ -142,6 +146,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
           sessionCostUsd,
           prRequestSeq,
           prSettled,
+          lastReport,
         },
       };
     },

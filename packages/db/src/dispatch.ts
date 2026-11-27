@@ -1,7 +1,9 @@
-import { decidePrRevive, decideRevive, type LastDispatch, type Revive, type TaskStarter, turnStateOf, type TurnId } from "@factory/core";
-import { prDispatched, prOpened, turnDispatched } from "@factory/events";
+import { decidePrRevive, decideRevive, type LastDispatch, type Revive, type TaskStarter, type TurnId, turnOpensPr, turnStateOf } from "@factory/core";
+import { isRetriablePrFailure, prDispatched, prFailed, prOpened, type StoredPrFailure, turnDispatched } from "@factory/events";
+import { and, desc, eq } from "drizzle-orm";
 import type { Db } from "./pool";
-import { readStream } from "./read";
+import { type LogEvent, readStream } from "./read";
+import { jobs, turns } from "./schema";
 import { append, VersionConflict } from "./store";
 import { attemptStream } from "./streams";
 import { loadTurnProgress, recordTurnFact, turnHome } from "./turns";
@@ -39,18 +41,36 @@ export async function reviveTurn(db: Db, tasks: TaskStarter, turn: TurnId): Prom
   return { dispatched: decision.generation, runId };
 }
 
-export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promise<"done" | "alive" | "not_done" | { dispatched: number; runId: string }> {
-  const progress = await loadTurnProgress(db, turn);
-  if (progress.turn.life.phase !== "ended" || progress.turn.life.outcome !== "done") return "not_done";
+export type PrRevival = "done" | "alive" | "not_done" | "waiting" | { refused: StoredPrFailure } | { dispatched: number; runId: string };
+
+function prFactsOf(facts: readonly LogEvent[], turn: TurnId) {
   let lastDispatch: LastDispatch = null;
   let opened = false;
-  for (const fact of await readStream(db, attemptStream(progress.job.id, progress.attempt), 0, 10_000)) {
+  let failure: StoredPrFailure | null = null;
+  for (const fact of facts) {
     if (fact.type === prOpened.type) opened ||= prOpened.payload.parse(fact.payload).turn_id === turn;
+    if (fact.type === prFailed.type) {
+      const failed = prFailed.payload.parse(fact.payload);
+      if (failed.turn_id === turn) failure = failed.reason;
+    }
     if (fact.type !== prDispatched.type) continue;
     const { turn_id, generation = 1, run_id } = prDispatched.payload.parse(fact.payload);
     if (turn_id === turn && generation > (lastDispatch?.generation ?? 0)) lastDispatch = { generation, runId: run_id };
   }
-  const decision = decidePrRevive({ opened, lastDispatch }, lastDispatch ? await tasks.status(lastDispatch.runId) : null);
+  return { lastDispatch, opened, failure };
+}
+
+export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promise<PrRevival> {
+  const progress = await loadTurnProgress(db, turn);
+  if (progress.turn.life.phase !== "ended" || progress.turn.life.outcome !== "done") return "not_done";
+  if (!turnOpensPr(progress.turn)) return "waiting";
+  const stream = attemptStream(progress.job.id, progress.attempt);
+  const { lastDispatch } = prFactsOf(await readStream(db, stream, 0, 10_000), turn);
+  const run = lastDispatch ? await tasks.status(lastDispatch.runId) : null;
+  const settled = prFactsOf(await readStream(db, stream, 0, 10_000), turn);
+  if ((settled.lastDispatch?.generation ?? 0) > (lastDispatch?.generation ?? 0)) return "alive";
+  if (!settled.opened && settled.failure && !isRetriablePrFailure(settled.failure)) return { refused: settled.failure };
+  const decision = decidePrRevive({ opened: settled.opened, lastDispatch }, run);
   if (decision.kind !== "dispatch") return decision.kind;
   const generation = decision.generation;
   const input = { job: progress.job.id, attempt: progress.attempt, turn_id: turn, request_seq: progress.turn.prRequestSeq };
@@ -62,4 +82,16 @@ export async function revivePr(db: Db, tasks: TaskStarter, turn: TurnId): Promis
     p = await loadTurnProgress(db, turn);
   }
   return { dispatched: generation, runId };
+}
+
+export async function isLatestTurn(db: Db, turn: TurnId): Promise<boolean> {
+  const { job, attempt } = await turnHome(db, turn);
+  const [latest] = await db
+    .select({ id: turns.id })
+    .from(turns)
+    .innerJoin(jobs, and(eq(jobs.id, turns.job), eq(jobs.attempt, turns.attempt)))
+    .where(and(eq(turns.job, job), eq(turns.attempt, attempt)))
+    .orderBy(desc(turns.n))
+    .limit(1);
+  return latest?.id === turn;
 }

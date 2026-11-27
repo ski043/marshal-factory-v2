@@ -4,7 +4,7 @@ import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { EMPTY_VIEW, foldFeed, jobCost, latestTurn, MESSAGE_TEXT_MAX, type OlderRows, withOlder } from "./timeline";
+import { EMPTY_VIEW, foldFeed, jobCost, latestTurn, MESSAGE_TEXT_MAX, type OlderRows, retriablePrTurn, withOlder } from "./timeline";
 
 const TURN = TurnId.parse("turn_a");
 const FIXTURE = fileURLToPath(new URL("../../../../packages/testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
@@ -93,7 +93,7 @@ describe("foldTimeline", () => {
     expect(view.items.at(-1)).toMatchObject({ kind: "turn", mark: { phase: "ended", text: "GitHub App not installed on acme/web" } });
   });
 
-  test("pr.opened adds a PR row and puts the PR in the header; pr.failed is an error row with its reason", () => {
+  test("pr.opened adds a PR row and puts the PR in the header; pr.failed is a PR failure row with its reason and detail", () => {
     const view = foldFeed(EMPTY_VIEW, [
       ...claimed(),
       at({ type: "pr.opened", payload: { turn_id: TURN, number: 12, url: "https://github.com/acme/web/pull/12", head_sha: "a".repeat(40) } }, "attempt"),
@@ -102,15 +102,36 @@ describe("foldTimeline", () => {
     expect(view.items.at(-1)).toMatchObject({ kind: "pr_opened", number: 12, url: "https://github.com/acme/web/pull/12" });
     const failed = foldFeed(EMPTY_VIEW, [...claimed(), at({ type: "pr.failed", payload: { turn_id: TURN, reason: "head_unknown", detail: "refs/heads/factory/d-abc moved" } }, "attempt")]);
     expect(failed.pr).toBeNull();
-    expect(failed.items.at(-1)).toMatchObject({ kind: "notice", level: "error", text: "No PR: the branch has commits the factory did not make. refs/heads/factory/d-abc moved" });
+    expect(failed.items.at(-1)).toMatchObject({ kind: "pr_failed", reason: "head_unknown", detail: "refs/heads/factory/d-abc moved" });
     const workflows = foldFeed(EMPTY_VIEW, [
       ...claimed(),
       at({ type: "pr.failed", payload: { turn_id: TURN, reason: "workflow_files", detail: "Workflow files: .github/workflows/ci.yml" } }, "attempt"),
     ]);
-    expect(workflows.items.at(-1)).toMatchObject({
-      kind: "notice",
-      level: "error",
-      text: "No PR: the change edits GitHub Actions workflows, which the factory's GitHub App may not push. Workflow files: .github/workflows/ci.yml",
+    expect(workflows.items.at(-1)).toMatchObject({ kind: "pr_failed", reason: "workflow_files" });
+  });
+
+  describe("Retry PR", () => {
+    const ended = () => at({ type: "turn.ended", payload: { turn_id: TURN, outcome: "done", last_seq: 0, cost_usd: null } }, "attempt");
+    const dispatched = (generation?: number) => at({ type: "pr.dispatched", payload: { turn_id: TURN, request_seq: null, run_id: `trn-${generation ?? 1}`, ...(generation ? { generation } : {}) } }, "attempt");
+    const failed = (reason: "not_installed" | "github_files" | "no_changes") => at({ type: "pr.failed", payload: { turn_id: TURN, reason, detail: "d" } }, "attempt");
+
+    test("a done turn whose PR failed not_installed keeps Retry PR while generation 2 runs, so a run that dies without a result can be replaced", () => {
+      const view = foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("not_installed")]);
+      expect(retriablePrTurn(view)).toBe(TURN);
+      expect(latestTurn(view)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: false });
+      const retrying = foldFeed(view, [dispatched(2)]);
+      expect(retriablePrTurn(retrying)).toBe(TURN);
+      expect(latestTurn(retrying)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: true });
+      expect(retrying.items.at(-1)).toMatchObject({ kind: "notice", level: "info", text: "Retrying the PR." });
+      expect(latestTurn(foldFeed(retrying, [failed("not_installed")]))?.pr?.retrying).toBe(false);
+    });
+
+    test("a PR that opened, a reason a retry cannot fix, and a turn that is not done offer no Retry PR", () => {
+      const opened = () => at({ type: "pr.opened", payload: { turn_id: TURN, number: 3, url: "https://github.com/acme/web/pull/3", head_sha: "b".repeat(40) } }, "attempt");
+      expect(retriablePrTurn(foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("not_installed"), dispatched(2), opened()]))).toBeNull();
+      expect(retriablePrTurn(foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("github_files")]))).toBeNull();
+      expect(retriablePrTurn(foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("no_changes")]))).toBeNull();
+      expect(retriablePrTurn(foldFeed(EMPTY_VIEW, [...claimed(), failed("not_installed")]))).toBeNull();
     });
   });
 

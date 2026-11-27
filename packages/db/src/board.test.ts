@@ -1,4 +1,5 @@
-import { RepoFullName, TurnId } from "@factory/core";
+import { AttemptNumber, RepoFullName, TurnId } from "@factory/core";
+import { prDispatched, prFailed } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -8,6 +9,9 @@ import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { turns } from "./schema";
+import { streamHead } from "./read";
+import { insertEvents, type NewEvent } from "./store";
+import { attemptStream } from "./streams";
 
 describeDb("the board read", () => {
   let database: TestDatabase;
@@ -37,5 +41,22 @@ describeDb("the board read", () => {
     expect(rowA.costUsd).toBeCloseTo(0.4, 10);
     expect(rowA.turn, "the latest turn of the current attempt").toMatchObject({ kind: "steer", state: "running", outcome: null });
     expect(board.find((row) => row.id === b.job), "a turn with no cost yet sums to null").toMatchObject({ costUsd: null, stage: "queued", pr: null, turn: { kind: "start", state: "pending" } });
+  });
+
+  test("listBoard carries the latest turn's PR failure until a later openPr run of that turn is dispatched", async () => {
+    const a = await claim("Install first");
+    const stream = attemptStream(a.job, AttemptNumber.parse(1));
+    const record = (facts: NewEvent[]) => pg.db.transaction(async (tx) => insertEvents(tx, stream, facts, { expectedVersion: await streamHead(tx, stream) }));
+    const prFailureOf = async () => (await listBoard(pg.db)).find((row) => row.id === a.job)?.prFailure;
+    expect(await prFailureOf()).toBeNull();
+    await record([{ type: prFailed, source: "workflows", payload: { turn_id: a.turn, reason: "not_installed", detail: "install the App" }, idempotencyKey: `f1:${a.turn}` }]);
+    expect(await prFailureOf()).toBe("not_installed");
+    await record([{ type: prDispatched, source: "factory", payload: { turn_id: a.turn, request_seq: null, run_id: "trn-2", generation: 2 }, idempotencyKey: `d2:${a.turn}` }]);
+    expect(await prFailureOf()).toBeNull();
+    await record([{ type: prFailed, source: "workflows", payload: { turn_id: a.turn, reason: "not_installed", detail: "install the App" }, idempotencyKey: `f2:${a.turn}` }]);
+    expect(await prFailureOf()).toBe("not_installed");
+    const second = TurnId.parse(`turn_${"d".repeat(24)}`);
+    await pg.db.insert(turns).values({ id: second, job: a.job, attempt: 1, n: 2, kind: "answer", prompt: "go on", state: "pending", requestedAt: new Date() });
+    expect(await prFailureOf(), "an earlier turn's failure").toBeNull();
   });
 });

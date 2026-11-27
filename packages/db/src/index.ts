@@ -1,5 +1,5 @@
 export * from "./base-snapshots";
-export { dispatchTurn, revivalDecision, revivePr, reviveTurn } from "./dispatch";
+export { dispatchTurn, isLatestTurn, type PrRevival, revivalDecision, revivePr, reviveTurn } from "./dispatch";
 export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
 export { BOARD_LIMIT, listBoard } from "./board";
 export { claimJob, type Claimed, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";

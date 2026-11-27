@@ -264,12 +264,13 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
-    "a done turn that changed nothing opens nothing and moves the job to waiting",
+    "a done turn that changed nothing opens nothing, records pr.failed no_changes and moves the job to waiting",
     async () => {
       const { claimed, input, github, prDeps } = await openPrInputAfterTurn("true");
       expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "empty" });
       expect(github.calls).toEqual([]);
       expect(await facts(claimed.job, "pr.opened")).toEqual([]);
+      expect((await facts(claimed.job, "pr.failed")).map((e) => (e.payload as { reason: string }).reason)).toEqual(["no_changes"]);
       expect(await jobRow(claimed.job)).toMatchObject({ stage: "waiting", stageEventId: `pr_result:waiting:${claimed.turn}` });
     },
     TIMEOUT,
@@ -455,6 +456,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       expect(await openPr(prDeps(), OpenPrInput.parse(starts.at(-1)?.[0]), attempt)).toMatchObject({ kind: "opened", number: 1 });
       expect((await jobRow(claimed.job))?.stage).toBe("pr");
       expect(await revivePr(pg.db, revival, claimed.turn), "an open PR is done").toBe("done");
+      expect((await auditTurn(prDeps(), claimed.turn)).failures, "a retried PR still passes the audit").toEqual([]);
     },
     TIMEOUT,
   );
@@ -483,7 +485,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       expect(revived).toMatchObject({ dispatched: 2 });
       const dispatched = (await facts(claimed.job, "pr.dispatched")).map((e) => e.payload as { generation?: number; run_id: string });
       expect(dispatched.map((d) => d.generation ?? 1)).toEqual([1, 2]);
-      expect(dispatched.at(-1)?.run_id).toBe(typeof revived === "object" ? revived.runId : "");
+      expect(dispatched.at(-1)?.run_id).toBe(typeof revived === "object" && "runId" in revived ? revived.runId : "");
     },
     TIMEOUT,
   );

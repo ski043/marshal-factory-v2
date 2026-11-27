@@ -13,6 +13,7 @@ import { formatUsd, outcomeText, STATE_TEXT } from "../../../../live/format";
 import { jobCost, type JobView, latestTurn, type TurnSummary } from "../../../../live/timeline";
 import type { FeedStatus } from "../../../../live/use-event-source";
 import { useJobFeed } from "../../../../live/use-job-feed";
+import { PrControls } from "./controls";
 import { TimelineRow } from "./timeline-row";
 
 const RESUME_CHECK_MS = 15_000;
@@ -87,6 +88,7 @@ function Header({ view, status, resume }: { view: JobView; status: FeedStatus; r
         </span>
       </div>
       {view.prompt && view.prompt !== view.title ? <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm whitespace-pre-wrap text-muted-foreground">{view.prompt}</p> : null}
+      <PrControls view={view} />
     </header>
   );
 }

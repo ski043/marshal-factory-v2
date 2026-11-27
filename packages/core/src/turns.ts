@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
-import type { FactoryCause } from "./stages";
+import type { FactoryCause, Stage } from "./stages";
 
 export const TURN_KINDS = ["start", "answer", "steer", "ci_fix", "conflict", "changes", "nudge", "handback"] as const;
 export const TurnKind = z.enum(TURN_KINDS);
@@ -98,6 +98,7 @@ export interface TurnProgress {
     sessionCostUsd: number | null;
     prRequestSeq: number | null;
     prSettled: boolean;
+    lastReport: Stage | null;
   };
 }
 
@@ -111,11 +112,14 @@ export type TurnStep =
   | { kind: "dispatch_pr"; requestSeq: number | null }
   | { kind: "finished"; outcome: TurnOutcome };
 
+export const turnOpensPr = (turn: Pick<TurnProgress["turn"], "lastReport">) => turn.lastReport !== "waiting";
+
 export function nextTurnStep(p: TurnProgress): TurnStep {
   const { turn, sandbox } = p;
   if (turn.life.phase === "ended") {
     const { outcome } = turn.life;
-    return outcome === "done" && !turn.prSettled ? { kind: "dispatch_pr", requestSeq: turn.prRequestSeq } : { kind: "finished", outcome };
+    const wantsPr = outcome === "done" && !turn.prSettled && turnOpensPr(turn);
+    return wantsPr ? { kind: "dispatch_pr", requestSeq: turn.prRequestSeq } : { kind: "finished", outcome };
   }
   if (turn.finished) return { kind: "end_turn", outcome: outcomeOf(turn.finished) };
   if (sandbox.state === "none") return { kind: "reserve_sandbox", name: sandbox.name };

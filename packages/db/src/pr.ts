@@ -113,20 +113,24 @@ export async function recordPrHead(db: Db, h: PrHandoff, headSha: string): Promi
   }
 }
 
-export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult): Promise<void> {
+export async function recordPrResult(db: Db, h: PrHandoff, result: PrResult, settlingRun: string | null): Promise<void> {
   const stream = attemptStream(h.job, h.attempt);
   const turn_id = h.turn;
-  const fact: NewEvent | null =
-    result.kind === "opened"
-      ? { type: prOpened, source: "workflows", payload: { turn_id, number: result.number, url: result.url, head_sha: result.headSha }, idempotencyKey: `pr-opened:${turn_id}` }
-      : result.kind === "failed"
-        ? { type: prFailed, source: "workflows", payload: { turn_id, reason: result.reason, detail: clip(result.detail, TITLE_MAX) }, idempotencyKey: `pr-failed:${turn_id}:${result.reason}` }
-        : null;
+  const settled = result.kind === "empty" ? { kind: "failed" as const, reason: "no_changes" as const, detail: `the turn changed no files against ${h.base.sha.slice(0, 12)}` } : result;
+  const fact: NewEvent =
+    settled.kind === "opened"
+      ? { type: prOpened, source: "workflows", payload: { turn_id, number: settled.number, url: settled.url, head_sha: settled.headSha }, idempotencyKey: `pr-opened:${turn_id}` }
+      : {
+          type: prFailed,
+          source: "workflows",
+          payload: { turn_id, reason: settled.reason, detail: clip(settled.detail, TITLE_MAX) },
+          idempotencyKey: settlingRun === null ? `pr-failed:${turn_id}:${settled.reason}` : `pr-failed:${turn_id}:${settlingRun}:${settled.reason}`,
+        };
   const stage: Stage = result.kind === "opened" ? "pr" : "waiting";
   for (let tries = 1; ; tries++) {
     try {
       return await db.transaction(async (tx) => {
-        const [row] = fact ? await insertEvents(tx, stream, [fact], { expectedVersion: await streamHead(tx, stream) }) : [];
+        const [row] = await insertEvents(tx, stream, [fact], { expectedVersion: await streamHead(tx, stream) });
         const [job] = await tx.select({ stage: jobs.stage, now: sql<Date>`now()` }).from(jobs).where(eq(jobs.id, h.job));
         if (!job) throw new Error(`job ${h.job} has no row`);
         if (job.stage === stage) return;
