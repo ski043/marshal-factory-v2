@@ -11,12 +11,13 @@ import { FollowUpInput, smokeFollowUp } from "./ops/follow-up";
 import { ObservePrInput, observePrOps } from "./ops/observe-pr";
 import { AnswerInput, ControlOpsInput, JobStateInput, jobState, smokeAnswer, smokeControl } from "./ops/question";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
+import { SpikeLensInput, spikeLens } from "./ops/spike-lens";
 import { SpikeRevertInput, spikeRevert } from "./ops/spike-revert";
 import { AdvanceInput, advanceJob } from "./job/advance-job";
 import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { ReconcileInput, reconcile } from "./reconcile/reconcile";
-import { withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withReconcileDeps, withTurnDeps } from "./services";
+import { withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withReconcileDeps, withSpikeLensDeps, withTurnDeps } from "./services";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -68,6 +69,8 @@ task({ name: "smokeControl", plan: "starter" }, (_ctx, input: unknown) => withTu
 task({ name: "observePr", plan: "starter" }, (_ctx, input: unknown) => withGitHubApp((app) => observePrOps(app, ObservePrInput.parse(input))));
 
 task({ name: "spikeRevert", plan: "starter", timeoutSeconds: 300 }, (_ctx, input: unknown) => withGitHubApp((app) => spikeRevert(app, SpikeRevertInput.parse(input))));
+
+task({ name: "spikeLens", plan: "starter", timeoutSeconds: 2_700 }, (_ctx, input: unknown) => withSpikeLensDeps((deps) => spikeLens(deps, SpikeLensInput.parse(input))));
 
 task({ name: "configureWebhook", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.configureWebhook, retry: RETRY.configureWebhook }, () =>
   withConfigureWebhookDeps((deps) => configureWebhook(deps)),

@@ -1,0 +1,143 @@
+import { JobId } from "@factory/core";
+import { type Db, lensSlotOf } from "@factory/db";
+import { createLens, type InspectorTimings, LENS_LIMITS, loadLensScript, type LensSlot, shellQuote as q, WorkspacePath } from "@factory/driver/lens";
+import type { SandboxApi, SandboxClient } from "@factory/sandbox";
+import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
+import { z } from "zod";
+
+export const SpikeLensInput = z.strictObject({
+  job: JobId,
+  phase: z.enum(["live", "resume"]),
+  /** resume: how long to wait for Render to suspend the sandbox before reading. */
+  waitMinutes: z.number().int().min(0).max(35).default(25),
+  reads: z.number().int().min(1).max(20).default(10),
+});
+
+const PROBE_KIB = [8, 64, 256, 1_024, 4_096];
+
+export interface SpikeLensDeps {
+  db: Db;
+  api: SandboxApi;
+  sandboxes: SandboxClient;
+  clock: () => Date;
+}
+
+type Read = { verb: string; ms: number; ok: boolean; refusal?: string; timings?: InspectorTimings; files?: number };
+
+async function timed<T>(run: () => Promise<T>): Promise<{ ms: number; value: T }> {
+  const t = performance.now();
+  const value = await run();
+  return { ms: Math.round(performance.now() - t), value };
+}
+
+/** The agent's `.git` as a fingerprint of every path's size, mode and mtime, and the paths newer than the marker. */
+async function gitState(sandboxes: SandboxClient, slot: LensSlot, marker: string) {
+  const ws = q(slot.workspace);
+  const out = await sandboxes.exec(slot.sandboxId, `cd ${ws} && find .git -printf '%p %s %m %T@\\n' | sort | sha256sum | cut -c1-16 && echo --- && find .git -newer ${q(marker)} | head -50`);
+  const [fingerprint = "", newer = ""] = out.stdout.split("---\n");
+  return { fingerprint: fingerprint.trim(), newer: newer.split("\n").filter(Boolean) };
+}
+
+async function sizeProbe(sandboxes: SandboxClient, slot: LensSlot) {
+  const probes: { kib: number; ok: boolean; ms: number; detail?: string }[] = [];
+  for (const kib of PROBE_KIB) {
+    const body = Array.from({ length: kib * 16 }, () => `// ${"x".repeat(60)}`).join("\n");
+    const command = `wc -c <<'PROBE_EOF'\n${body}\nPROBE_EOF\n`;
+    try {
+      const { ms, value } = await timed(() => sandboxes.exec(slot.sandboxId, command, { timeoutMs: 120_000 }));
+      probes.push({ kib, ok: value.exitCode === 0 && Number(value.stdout.trim()) >= body.length, ms, detail: value.stdout.trim() || value.stderr.trim().slice(-300) });
+    } catch (error) {
+      probes.push({ kib, ok: false, ms: 0, detail: error instanceof Error ? error.message.slice(0, 300) : String(error) });
+      break;
+    }
+  }
+  return probes;
+}
+
+/** The recipe the contract assumed (`git add -A` into a throwaway object directory with the agent's as an alternate), on a copy of the workspace. */
+async function addAllOnCopy(sandboxes: SandboxClient, slot: LensSlot) {
+  const copy = `/tmp/lens-spike-copy-${randomBytes(4).toString("hex")}`;
+  const script = [
+    "set -e",
+    `cp -a ${q(slot.workspace)} ${copy}`,
+    `D=$(mktemp -d) && mkdir $D/objects $D/refs && printf 'ref: refs/heads/x\\n' > $D/HEAD && printf '[core]\\n\\trepositoryformatversion = 0\\n' > $D/config`,
+    `touch ${copy}.marker && sleep 1`,
+    `export GIT_DIR=$D GIT_WORK_TREE=${copy} GIT_INDEX_FILE=$D/index GIT_OBJECT_DIRECTORY=$D/objects GIT_ALTERNATE_OBJECT_DIRECTORIES=${copy}/.git/objects GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null`,
+    `cd ${copy} && git read-tree ${q(slot.base)}`,
+    "t0=$(date +%s%N); git -c core.hooksPath=/dev/null -c safe.directory=* add -A; t1=$(date +%s%N)",
+    `echo "add_ms=$(( (t1 - t0) / 1000000 ))"`,
+    `echo "freshened=$(find ${copy}/.git -newer ${copy}.marker -type f | wc -l)"`,
+    `echo "files=$(git ls-files | wc -l) bytes=$(du -sb --exclude=.git ${copy} | cut -f1)"`,
+    `rm -rf ${copy} ${copy}.marker $D`,
+  ].join("\n");
+  const out = await sandboxes.exec(slot.sandboxId, script, { timeoutMs: 300_000 });
+  return { exitCode: out.exitCode, report: out.stdout.trim(), stderr: out.stderr.trim().slice(-500) };
+}
+
+async function waitSuspended(sandboxes: SandboxClient, slot: LensSlot, minutes: number) {
+  const started = Date.now();
+  const seen: { at: number; status: string }[] = [];
+  while (Date.now() - started < minutes * 60_000) {
+    const { status } = await sandboxes.get(slot.sandboxId);
+    if (seen.at(-1)?.status !== status) seen.push({ at: Math.round((Date.now() - started) / 1000), status });
+    if (status === "suspended") return { suspended: true, waitedS: Math.round((Date.now() - started) / 1000), seen };
+    await sleep(15_000);
+  }
+  return { suspended: false, waitedS: Math.round((Date.now() - started) / 1000), seen };
+}
+
+export async function spikeLens(deps: SpikeLensDeps, input: z.output<typeof SpikeLensInput>) {
+  const slot = await lensSlotOf(deps.db, input.job);
+  if (!slot) return { outcome: "no_sandbox" as const };
+  const script = loadLensScript();
+  let last: InspectorTimings | undefined;
+  const lens = createLens(deps.api, { clock: deps.clock, script, limits: { wallMs: 120_000 }, onTimings: (t) => (last = t) });
+  const reads: Read[] = [];
+  const read = async (verb: string, run: () => Promise<{ ok: boolean; refusal?: string; value?: unknown }>) => {
+    last = undefined;
+    const { ms, value } = await timed(run);
+    const files = value.ok && value.value && typeof value.value === "object" && "files" in value.value ? (value.value.files as unknown[]).length : undefined;
+    reads.push({ verb, ms, ok: value.ok, ...(value.ok ? {} : { refusal: value.refusal }), ...(last ? { timings: last } : {}), ...(files === undefined ? {} : { files }) });
+    return value;
+  };
+
+  const before = await deps.sandboxes.get(slot.sandboxId);
+  const suspend = input.phase === "resume" ? await waitSuspended(deps.sandboxes, slot, input.waitMinutes) : null;
+  const statusBeforeRead = input.phase === "resume" ? (await deps.sandboxes.get(slot.sandboxId)).status : before.status;
+  const first = await read("diff (first exec)", () => lens.diff(slot));
+
+  const marker = `/tmp/lens-spike-marker-${randomBytes(4).toString("hex")}`;
+  const whoami = await deps.sandboxes.exec(slot.sandboxId, `id -u; node --version; git --version; touch ${q(marker)}; sleep 1.1`);
+  const gitBefore = await gitState(deps.sandboxes, slot, marker);
+  const tree = await read("tree work", () => lens.tree(slot, "work"));
+  const firstPath = tree.ok && "value" in tree ? (tree.value as { entries: { path: string; changed: string | null }[] }).entries.find((entry) => entry.changed !== "deleted")?.path : undefined;
+  for (let i = 0; reads.length < input.reads + 1; i++) {
+    const kind = i % 4;
+    if (kind === 0) await read("diff", () => lens.diff(slot));
+    else if (kind === 1) await read("tree base", () => lens.tree(slot, "base"));
+    else if (kind === 2 && firstPath) await read("file work", () => lens.file(slot, WorkspacePath.parse(firstPath), "work"));
+    else await read("tree work", () => lens.tree(slot, "work"));
+  }
+  const gitAfter = await gitState(deps.sandboxes, slot, marker);
+
+  const probes = input.phase === "live" ? await sizeProbe(deps.sandboxes, slot) : [];
+  const addAll = input.phase === "live" ? await addAllOnCopy(deps.sandboxes, slot) : null;
+  await deps.sandboxes.exec(slot.sandboxId, `rm -f ${q(marker)}`);
+
+  return {
+    outcome: "measured" as const,
+    phase: input.phase,
+    slot,
+    script: { sha12: script.sha12, bytes: script.code.length },
+    limits: LENS_LIMITS,
+    sandbox: { statusAtStart: before.status, statusBeforeRead, suspend },
+    exec: { uid: whoami.stdout.split("\n")[0], versions: whoami.stdout.split("\n").slice(1, 3) },
+    resumeMs: input.phase === "resume" ? (reads[0]?.ms ?? null) : null,
+    firstRead: first.ok ? "ok" : first.refusal,
+    reads,
+    git: { before: gitBefore.fingerprint, after: gitAfter.fingerprint, unchanged: gitBefore.fingerprint === gitAfter.fingerprint && gitAfter.newer.length === 0, newer: gitAfter.newer },
+    probes,
+    addAllOnCopy: addAll,
+  };
+}

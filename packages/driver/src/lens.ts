@@ -7,6 +7,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { shellQuote as q } from "./protocol";
 
+export { shellQuote } from "./protocol";
+
 const isConfinedRelative = (path: string) => !path.startsWith("/") && !path.includes("\0") && !path.split("/").some((part) => part === ".." || part === "");
 export const WorkspacePath = z.string().min(1).max(1_024).refine(isConfinedRelative, "a relative path inside the workspace, no .. and no NUL").brand<"WorkspacePath">();
 export type WorkspacePath = z.infer<typeof WorkspacePath>;
