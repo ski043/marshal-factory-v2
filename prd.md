@@ -104,7 +104,7 @@ Metrics are a filter: a feature request that moves none of these waits.
 - Live agent timeline: plans, tool calls, file edits, test results.
 - **Steer:** send a message. The agent stops its current turn and continues with the message, in the same session.
 - **Interrupt.**
-- **Take over / Hand back:** while taken over, the factory stops moving the job forward on its own (no auto-merge, no watchdog nudges). One person drives at a time, and everyone else watches.
+- **Take over / Hand back:** while taken over, the factory stops moving the job forward on its own (no auto-merge, and no automatic CI-fix, conflict or review turns). One person drives at a time, and everyone else watches.
 - **Diff** tab (live `git diff` against the base), **Files** tab (tree and viewer), and a **Command** box (run one command, see its output stream).
 
 **Team and auth**
@@ -170,12 +170,12 @@ Metrics are a filter: a feature request that moves none of these waits.
 
 1. A member opens a running job. The timeline and the Diff tab are live.
 2. **Steer:** they type "use the existing `formatPrice` helper instead". The agent's current turn is cancelled, and the message is delivered in the same session.
-3. **Take over:** the job is marked taken over by that member. Auto-merge and watchdog nudges pause for it. The member steers turn by turn, browses the Diff and Files tabs, and runs `bun test` in the Command box.
+3. **Take over:** the job is marked taken over by that member. Auto-merge and the automatic CI-fix, conflict and review turns pause for it. The member steers turn by turn, browses the Diff and Files tabs, and runs `bun test` in the Command box.
 4. **Hand back:** the factory continues the pipeline from the current stage.
 
 ### 5.5 Failure and retry
 
-1. A job fails when the agent gives up, stays stuck after one nudge, or a hard error repeats past its retry budget.
+1. A job fails when the agent gives up, a turn runs past its 3 h deadline, a lost turn cannot be revived, or a hard error repeats past its retry budget.
 2. The reason is posted on the source and in the Inbox, and the source item goes back to its unstarted state with `factory-failed`.
 3. **Retry** (optionally with a note) starts a new attempt on a new branch. The failed attempt's sandbox is kept for three days so people can inspect it.
 
@@ -189,7 +189,7 @@ Priority: **P0** is required for V2, **P1** should ship with V2, and **P2** is n
 - **P0** Every state change can safely run twice. Each one has an event id, and a duplicate or stale event is skipped and recorded, never applied twice.
 - **P0** One sandbox per job attempt. Its id is stored on the job before it is created, so it can always be cleaned up.
 - **P0** One agent turn is a unit of work that can be retried. A crash in the Workflow task never loses or repeats the agent's work: the retry reattaches to the turn that is still running, or reads its result.
-- **P0** Watchdog: a quiet job gets one nudge after N minutes and fails after M more. Both are configurable, defaulting to 30 and 30.
+- **P0** Turn health: a turn whose run died is revived, up to 4 times, and a turn that outlives its 3 h deadline fails. A quiet turn that is still alive is neither nudged nor failed (Phase 2 contract §9.4).
 - **P0** Stop: removing the source label, cancelling the issue, or **Stop** in the dashboard stops the agent, confirms the stop, and frees the slot (V1's stop protocol).
 - **P1** Concurrency limits: workspace-wide `maxInFlight`, per repo, and per subscription login.
 

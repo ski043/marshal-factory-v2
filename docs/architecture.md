@@ -158,12 +158,7 @@ Every external side effect is a row in `outbox` with an id derived from its caus
 
 ### 5.5 Takeover
 
-- **Take over** sets `jobs.takeover_by` and takes a KV lease (`takeover:<job>`, refreshed by the driver's browser session). While it is set:
-  - `prLoop` only hands to a human, never merges on its own.
-  - The watchdog skips the job.
-  - New turns are started only by the driver's actions (steer, command).
-- **Hand back** clears both and enqueues `runTurn(handback)` with a short system message: "A human steered this run; continue from the current state."
-- If the lease expires (for example, the browser closed), the job is handed back automatically after a grace period.
+The design first sketched here (`jobs.takeover_by`, a Key Value lease, `runTurn(handback)`) was never built. [The Phase 3 contract](phase-3-contract.md) §3 specifies takeover: one `driver.changed` fact per change, no lease, and a filter in `nextJobStep` that holds back the steps the factory takes for itself.
 
 ## 6. The sandbox driver
 

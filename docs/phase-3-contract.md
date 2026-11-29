@@ -1,0 +1,1116 @@
+# The Phase 3 contract: from a held job back to the pipeline (synthesis)
+
+One line: **a human action is a fact with a job attempt and an actor, and takeover is a filter on whom a step is for.** Phase 3 adds no second loop and no second store. Retry, take over, hand back, dismiss and a command are intents that `recordIntent` writes and `nextJobStep` reads. `loadJobProgress` folds only the current attempt's facts. While a driver holds a job, `nextJobStep` returns no step the factory takes for itself. The inbox and the activity log are pure functions of facts that already exist. The browser reads a sandbox through a three-verb `Lens` that uploads nothing.
+
+Grounded in `main` at `5c44d3e` (after P2-17), read in the code and not from the Phase 2 text:
+
+- `packages/core/src/{stages,controls,job-steps,board,effects,sweep,prompts,turns,dispatch,llm,branch}.ts`
+- `packages/db/src/{jobs,intents,job-progress,projections,requests,store,sweep,board,deliveries,effects,dispatch,pr,streams,schema}.ts`, `packages/events/src/{factory,define}.ts`
+- `packages/driver/src/host.ts`, `packages/driver/src/bin/{main,changes,secrets}.ts`, `packages/sandbox/src/{api,client,render}.ts`, `packages/github/src/{app,comments}.ts`
+- `apps/workflows/src/job/{perform,effects}.ts`, `apps/workflows/src/turn/{run-turn,ensure-sandbox}.ts`, `apps/workflows/src/pr/open-pr.ts`, `apps/workflows/src/services.ts`
+- `apps/web/src/{owner,services,auth}.ts`, `apps/web/src/live/{timeline,use-board-feed}.ts`, `tests/lint-boundary.test.ts`, `render.yaml`
+- `prd.md` (repo root) §4.1, §5.4, §5.5, §6.1, §6.6, §6.7, §9.5, `docs/architecture.md` §5.5 and §6.2, `docs/phase-2-contract.md`
+- the Phase 3 grounding (`attempts-retry.md`, `controls-reactor-auth.md`, `sandbox-surface.md`, `v1-phase3.md`, gathered 2026-11-29), and the architect arena: three runners, one cross-judge, and the synthesis brief.
+
+Every claim about the code or an outside system is marked **PROVEN** (read in the code at `5c44d3e`, or quoted from docs) or **ASSUMED** (inferred or remembered). The facts and the PR that settles each assumption are tabled in Proven versus assumed.
+
+---
+
+## Problem
+
+Phase 2 carries a job from a PR to a merge or a stop. Phase 3 lets a human hold a job and give it back. The owner must be able to take over and hand back, find the jobs that need a human, retry a failed job, look inside a sandbox, run one command in it, and see who did what. The guarantee does not change: any task can die at any instant, and its successor converges.
+
+These constraints make the shape non-obvious:
+
+- **The human layer is job-shaped, and the data model is attempt-shaped.** Streams, turn ids, sandbox names, branch names and merge ids all carry the attempt. The stop key does not. It is `control-stop:<job>`, "one stop per job, ever" (`packages/db/src/intents.ts:79`). `loadJobProgress` reads the stop and every steer from the whole job stream (`packages/db/src/job-progress.ts:112`, `:254`). The `attempt.started` projection resets only `attempt`, `rounds`, `decision` and `merging` (`packages/db/src/projections.ts:81`). A retry of a stopped job would therefore be settled `failed` by `decideStop` before its first turn, and Stop on attempt 2 would answer ok and write nothing (`intents.ts:87-88`).
+- **Nothing can start attempt 2.** `claimJob` hard-codes attempt 1 (`packages/db/src/jobs.ts:47`), and `failed` has one exit, to `merged` (`packages/core/src/stages.ts:51`). `attempt.started` has an empty strict payload (`packages/events/src/factory.ts:36`) and no entry in `OWNERS` (`packages/db/src/store.ts:79-87`), so any code may append it. `merge.approved` has no entry either.
+- **The sweeper deletes what the PRD promises.** `sandboxOwners` labels every earlier attempt's sandbox `current: false` (`packages/db/src/sweep.ts:18`), and `sweepDecision` sweeps it after 10 minutes (`packages/core/src/sweep.ts:27`). `decideRelease` keeps only a `turn_failed` job's sandbox and releases a stopped or closed job's sandbox at once (`packages/core/src/job-steps.ts:255`). "The failed attempt's sandbox is kept for three days" is false in both places.
+- **A late fact from attempt 1 can overwrite attempt 2.** The `pr.opened` projection writes `jobs.pr_*` by job id, whatever attempt stream the event came from (`projections.ts:94`). An `openPr` run that settles after a retry puts attempt 1's PR on the job row.
+- **Takeover must stop some deciders and not others.** The factory moves a job on its own from the loop turns, the first turn, the automatic merge and the status comments. It must keep doing the rest: liveness revival, PR settlement, the stop ladder, release, and every step a human asked for. A check of the driver inside each decider is a convention that the author of the next automatic step forgets.
+- **A done turn opens its PR without the reactor.** `runTurn` dispatches `openPr` itself when a turn ends `done` (`apps/workflows/src/turn/run-turn.ts:21-23`). The reactor's `dispatch_pr` step is only the backstop (`packages/db/src/dispatch.ts:44`). A takeover rule that says "no PR opens while held" would need a gate in `runTurn` too. This contract does not add one.
+- **Every push to GitHub is bound to a turn.** `openPr` takes a `turn_id`, and a turn's PR settles once (`apps/workflows/src/pr/open-pr.ts:9-14`, `:35-36`, key `pr-opened:<turn_id>` at `packages/db/src/pr.ts:196`). Edits that a human's command leaves in the working tree reach the PR only through the next turn.
+- **There is one human, and `by` is a free string.** `enforceOwner` deletes every other session (`apps/web/src/auth.ts:54`). Every intent's `by` is the GitHub login (`intents.ts:107`). Members are Phase 7. The driver and every `by` must be an id that a member drops into without a change of meaning.
+- **Web can reach every sandbox and has never touched one.** `RENDER_API_KEY` is on `factory-web` (`render.yaml:39`) and `@factory/sandbox` is a web dependency (`apps/web/package.json:15`). Nothing prevents a raw `SandboxClient` in a route. Everything a sandbox returns is attacker-controlled bytes: ANSI sequences, bidi overrides, and secrets the agent wrote into a file.
+- **The existing read recipe writes into the agent's repository.** `collectChanges` points `GIT_OBJECT_DIRECTORY` at the workspace's `.git/objects` and runs `git add -A` (`packages/driver/src/bin/changes.ts:70`, `:124`). Each read would add loose objects to the agent's object store.
+- **Phase 2's rules stay.** No table holds derived facts (Phase 2 rejected `inbox_items`, `outbox` and `webhook_deliveries`). `db:rebuild` recreates every projection from the log. `moveStage`, `recordTurnFact`, `recordJobFact`, `recordIntent`, `requestTurn` and `appendTurnLines` stay single writers. Every task is idempotent under kill, retry and deploy.
+
+---
+
+## Usage (caller's view)
+
+### README for the next contributor
+
+> A **human action** is a fact that `recordIntent` writes through `submitIntent`. The fact carries the job attempt it concerns and an `ActorId` (`user:<users.id>`). A stored fact with no attempt is an attempt-1 fact, because nothing could start attempt 2 before Phase 3. `loadJobProgress` folds only the current attempt's facts, and every projection of an attempt-shaped `jobs` column writes only when the event's attempt is the job's current one.
+>
+> **Takeover is a filter.** `nextJobStep` asks `originOf(step)` about every step a decider returns. The answer is `factory` (the pipeline decided the step for itself), `human` (a recorded human request is carried out) or `world` (observing, liveness, finishing work that exists, settling, release). While a driver holds the job, a `factory` step becomes `wait(on: "driver")`. `originOf` is exhaustive over step kinds, turn causes and effect ops, so a new one does not compile until it answers. No decider reads the driver.
+>
+> **One function says what a person may do.** `jobActions(state, me)` returns, for every action, either the offer or the reason it is refused. The page renders it, and `recordIntent` checks it again under the `jobs` row lock. A disabled control and a refused intent show the same reason.
+>
+> **The inbox and the activity log are not stored.** `inboxItemOf(card, now)` is a pure function of a board card. `activityOf(events)` folds the facts that have an `ACTIVITY` row.
+>
+> **Web reads a sandbox through `Lens` and uploads nothing.** `Lens` has three typed reads: `diff`, `tree` and `file`. A command is an intent. The `runCommand` Workflow task runs it at most once.
+>
+> To add a human action, add an `Intent` variant, its `recordIntent` branch (row lock, `jobActions` check, keyed insert, `wakeJob`), its `ACTIVITY` row and its `ATTEMPT_SCOPE` row. If the reactor must act, add a decider row. The compiler asks `originOf` about the step.
+
+### Call site 1: Retry job from an inbox row (`apps/web/src/jobs/actions.ts`)
+
+```ts
+"use server";
+export async function retryJob(_previous: IntentState, form: FormData): Promise<IntentState> {
+  const me = await requirePrincipal();                                   // Principal { id, actor, login, role }
+  const input = RetryForm.parse(Object.fromEntries(form));               // { job, from: number, note: string, requestId: uuid }
+  return submitIntent(db().db, await tasks(), me, input.job, {
+    kind: "retry_job", from: AttemptNumber.parse(input.from), note: input.note.trim() || null, requestId: input.requestId,
+  });
+}
+// `from` is the failed attempt the person saw. A stale tab gets `stale_attempt`. A double click or a second person gets `retry_open` and the first note.
+```
+
+The reactor does the rest from facts. It closes the failed attempt's PR with a "superseded" comment. It then records `attempt.started { retry }` and the move `failed → queued` in one transaction. `decideStart` requests the new attempt's first turn with a prompt composed from the failure and the note.
+
+### Call site 2: take over and hand back (`apps/web/src/components/job/driver-bar.tsx`)
+
+```tsx
+export function DriverBar({ card, me }: { card: BoardCard; me: Principal }) {
+  const can = jobActions(card.acts, me);                                 // the function recordIntent checks again
+  if (card.driver === null) return <TakeOver job={card.id} offer={can.takeOver} />;   // disabled with can.takeOver.no as its reason
+  return (
+    <Banner tone={card.driver.by === me.actor ? "yours" : "theirs"}>
+      Taken over by <Who actor={card.driver.by} />. The factory starts nothing on its own.
+      <HandBack job={card.id} offer={can.handBack} commandsToPush={card.acts.commandsSinceTurn} />
+    </Banner>
+  );
+}
+```
+
+`takeOver`, `handBack` and `controlJob` (steer, interrupt, stop) are each one `submitIntent` call with another `kind`. Taking over writes one fact, `driver.changed`. It touches no turn, no stage and no sandbox.
+
+### Call site 3: the inbox (`apps/web/src/components/inbox/inbox-list.tsx`)
+
+```tsx
+"use client";
+export function InboxList({ me }: { me: Principal }) {
+  const { cards } = useBoard();                                          // the one board stream, from a provider in the dashboard layout
+  const now = useNow(30_000);
+  return inboxOf(cards, now).map((item) => <InboxRow key={item.key} item={item} can={jobActions(item.acts, me)} />);
+}
+// The nav badge is inboxOf(cards, now).length from the same provider. Dismiss writes attention.dismissed { item_key }.
+```
+
+### Call site 4: Diff and Files (`apps/web/src/app/api/jobs/[id]/lens/[kind]/route.ts`)
+
+```ts
+export async function GET(request: Request, { params }: Ctx): Promise<Response> {
+  const me = await requirePrincipal();
+  const { job, kind } = LensParams.parse(await params);
+  const query = LensQuery.parse(Object.fromEntries(new URL(request.url).searchParams));   // { attempt?, rev?, path? }
+  const slot = await lensSlotOf(db().db, job, query.attempt);                              // an attempts row, or null when it has no sandbox
+  if (!can(me.role, "read_sandbox")) return json({ ok: false, refusal: "role" }, 403);
+  if (!slot) return json({ ok: false, refusal: "no_sandbox" }, 404);
+  return json(await readLens(lens(), kind, slot, query), 200, { "Cache-Control": "no-store" });   // LensResult: domain types, scrubbed and sanitized
+}
+```
+
+### Call site 5: the Command box (`apps/web/src/components/job/command-box.tsx`)
+
+```tsx
+const [state, run] = useActionState(runCommand, idle);                    // submitIntent { kind: "run_command", text, requestId }
+const command = commandOf(view);                                         // folded from the job feed: command.requested, started, output, ended
+return <><form action={run}><Input name="text" disabled={can.runCommand !== true} /></form><Output lines={command.lines} state={command.state} /></>;
+// Output is <pre> text children only. sanitizeDisplay and scrubText ran in the task, before the database saw a byte.
+```
+
+### Call site 6: the activity log (`apps/web/src/app/(dashboard)/activity/page.tsx`)
+
+```ts
+export default async function Page({ searchParams }: Props) {
+  await requirePrincipal();
+  const page = await listActivity(db().db, { before: cursorOf(await searchParams), limit: 50 });
+  return <ActivityFeed entries={page.entries} actors={await resolveActors(db().db, page.actors)} next={page.next} />;
+}
+// The job page shows the same fold over readJobFeed(job). One definition, two filters.
+```
+
+---
+
+## Shape
+
+### Module map
+
+```
+packages/core/src/
+  actors.ts        NEW  ActorId, parseActor, Role, Action, CAN, can, Principal
+  controls.ts           stopKey(job, attempt)
+  stages.ts             cause "retry"; failed → queued; retryMoveId
+  retry.ts         NEW  RetryRecord, RetryBrief, retryRecordOf, briefOf, MAX_ATTEMPTS, NOTE_MAX
+  takeover.ts      NEW  Driver, driverOf, Origin, originOf, CAUSE_ORIGIN, EFFECT_ORIGIN, FACT_ORIGIN, DRIVER_IDLE_MS
+  inbox.ts         NEW  InboxKind, ItemKey, InboxItem, inboxItemOf, inboxOf, INBOX_ACTIONS
+  commands.ts      NEW  CommandId, CommandView, COMMAND_LIMITS, commandIdOf
+  sanitize.ts      NEW  sanitizeDisplay, scrubText, WorkspacePath; TOKEN_FRAGMENT and SECRET_NAME move here
+  board.ts              Attention + taken_over; ActionState, jobActions(state, me); BoardCard gains acts, driver
+  job-steps.ts          JobProgress gains retry, driver, command, spend.jobUsd; DECIDERS table with held variants;
+                        decideRetry, decideCommand, decideVerdict, decideHumanEffects; decideRelease keeps every failed attempt
+  prompts.ts            AttemptBrief, composeStartPrompt; the retry block in every origin block; nudge and handback openers deleted
+  effects.ts            Effect + close_pr; closeEffectId
+  sweep.ts              an earlier attempt is kept until keepUntil
+  turns.ts              TURN_KINDS loses nudge and handback
+  dispatch.ts           TaskName + runCommand; RETRY.runCommand has no retry
+packages/events/src/
+  factory.ts            attempt.started.retry?, control.requested.attempt?, effect.started.job_attempt?;
+                        NEW attempt.retry_requested, attempt.retry_refused, driver.changed, attention.dismissed,
+                        command.requested, command.started, command.ended, command.output
+  define.ts             StreamKind + "command"
+  activity.ts      NEW  ACTIVITY, HUMAN_TYPES, activityOf
+  registry.ts           the new specs; ATTEMPT_SCOPE
+packages/db/src/
+  attempts.ts      NEW  openAttempt: the only writer of attempt.started
+  intents.ts            retry_job, take_over, hand_back, dismiss, run_command; Principal in, ActorId out; per-attempt stop key
+  job-progress.ts       attempt filters; retry, driver and command folds; spend per attempt; facts attempt_opened, retry_refused, command_ended
+  projections.ts        ATTEMPT_RESET, ofCurrentAttempt; jobs.driver*, jobs.dismissed_item, jobs.retry; attempts.keep_until;
+                        jobs.driver_active_at from the driver's own steer, interrupt, answer and command facts;
+                        base.refreshed updates attempts.base_sha
+  commands.ts      NEW  recordCommandFact, appendCommandOutput
+  activity.ts      NEW  listActivity, resolveActors
+  requests.ts           requestTurn is busy while a command is open; a factory request is refused while held
+  board.ts              the new columns; loadBoardRow(tx, job) for intent gates
+  sweep.ts              owners carry keepUntil
+  streams.ts            the command stream
+  store.ts              OWNERS: attempt.started, merge.approved and every new fact
+packages/github/src/
+  close.ts         NEW  closePull: the only caller of PATCH /pulls/{n}
+packages/driver/src/
+  lens.ts          NEW  createLens(api, opts): Lens. Host side: sends the inspector inline, parses to domain types
+  bin/lens.ts      NEW  the inspector: diff, tree, file (built as lens.mjs, no dependency but Node)
+  bin/exec-command.ts NEW run one command as the agent uid, with a timeout
+apps/workflows/src/
+  job/perform.ts        attempt_opened, retry_refused, dispatch_command, end_lost_command
+  job/effects.ts        EFFECTS.close_pr
+  command/run-command.ts NEW the runCommand task
+  ops/{spike-close,smoke-retry,smoke-takeover}.ts NEW
+apps/web/src/
+  principal.ts     NEW  requirePrincipal (wraps requireOwner today)
+  services.ts           lens(): Lens
+  lens/reads.ts    NEW  single flight, 2 s cache, 4 reads at a time
+  jobs/actions.ts       retryJob, takeOver, handBack, dismissItem, runCommand
+  app/(dashboard)/{inbox,activity}/page.tsx, components/{inbox,activity}/*
+  components/job/{driver-bar,attempts,tabs,diff,files,command-box}.tsx
+  app/api/jobs/[id]/lens/[kind]/route.ts
+  live/timeline.ts      one view per attempt; command and driver folds
+```
+
+Each common question has one file that answers it:
+
+- "Why did the factory not move this job?" `core/takeover.ts`, and the `driver.changed` fact on the timeline.
+- "Why is this control disabled?" `jobActions` in `core/board.ts`.
+- "What does a retry carry into attempt 2?" `core/retry.ts`, and `attempt.started` on the attempt stream.
+- "Why is this in my inbox?" `core/inbox.ts`. "Who did this?" `events/activity.ts`.
+- "What can the browser read from a sandbox?" `driver/src/lens.ts`.
+- "Which attempt does this fact belong to?" `ATTEMPT_SCOPE` in `events/registry.ts`.
+
+### 0. The attempt rule
+
+**A fact about "the job right now" belongs to one attempt. A missing attempt is 1. A fold or a projection ignores every attempt but the current one.** Before Phase 3 nothing could start attempt 2, so a stored fact without an attempt is an attempt-1 fact. The default states history. No backfill runs, and `db:rebuild` gives the same rows.
+
+```ts
+// packages/events/src/factory.ts   (additive only: every stored row still parses)
+export const controlRequested = defineEvent("job", "control.requested", 1, z.strictObject({ /* Phase 2 fields */ attempt: AttemptNumber.optional() }));
+/** `attempt` on effect.started already means the effect's try number (factory.ts:309), so the job attempt gets its own name. */
+export const effectStarted    = defineEvent("job", "effect.started",    1, z.strictObject({ /* Phase 2 fields */ job_attempt: AttemptNumber.optional() }));
+export const attemptStarted   = defineEvent("attempt", "attempt.started", 1, z.strictObject({ retry: RetryRecord.optional() }));   // a stored {} still parses
+export const attemptOf = (stamped: AttemptNumber | undefined): AttemptNumber => stamped ?? (1 as AttemptNumber);
+
+// packages/core/src/controls.ts
+/** Attempt 1 keeps Phase 2's key, so every stored stop still dedupes. Later attempts get a prefix, never a suffix:
+ *  a job id may contain `#` (`github:acme/web#42`), so `control-stop:<job>#2` could name two jobs. */
+export const stopKey = (job: JobId, attempt: AttemptNumber): string => (attempt === 1 ? `control-stop:${job}` : `control-stop-a${attempt}:${job}`);
+
+// packages/events/src/registry.ts
+/** How each job-stream fact names its attempt. A job-stream spec with no row fails registry.test.ts. */
+export const ATTEMPT_SCOPE: Readonly<Record<JobStreamType, "payload" | "by_id" | "job">> = { /* one row per job-stream event type */ };
+//   payload: the fact carries the attempt (control.requested, effect.started, pr.observed, merge.*, sandbox.released, driver.changed, ...)
+//   by_id:   its id names a turn, a control, an effect or a merge of one attempt (answer.recorded, pr_retry.requested, control.delivered,
+//            control.settled, effect.finished, effect.failed, watch.ended, revert.retry_requested)
+//   job:     true for the whole job (job.claimed, job.stage_changed, job.stage_refused)
+```
+
+**The projections reset once and guard once.**
+
+```ts
+// packages/db/src/projections.ts
+/** Every jobs column that describes the current attempt. The attempt.started case applies it. A test asserts that every
+ *  jobs column is in ATTEMPT_RESET or in JOB_WIDE, so a new column fails until it picks one. */
+export const ATTEMPT_RESET = {
+  prNumber: null, prUrl: null, prHead: null, prState: null, checks: null, prHeadOwned: null, prMergeable: null, question: null,
+  stopRequestedAt: null, rounds: NO_ROUNDS, decision: null, merging: null, driver: null, driverSince: null, driverActiveAt: null,
+  dismissedItem: null, retry: null,
+} as const satisfies Partial<typeof jobs.$inferInsert>;
+
+/** The where clause of every write to an attempt-shaped jobs column. A late event from an earlier attempt matches no row,
+ *  so these writes do not go through `updated()`, which treats zero rows as a job that was never claimed. */
+export const ofCurrentAttempt = (job: JobId, attempt: AttemptNumber) => and(eq(jobs.id, job), eq(jobs.attempt, attempt));
+```
+
+**One writer opens an attempt.**
+
+```ts
+// packages/db/src/attempts.ts
+/** The only writer of attempt.started (OWNERS). claimJob calls it for attempt 1 with retry null. recordJobFact(attempt_opened)
+ *  calls it for attempt n + 1, fenced on the job stream version, in one transaction:
+ *    attempt.started { retry } on attempt:<job>#<n+1>     key attempt-started:<job>#<n+1>
+ *    moveStage(failed → queued, retry:<job>#<n+1>, branch of n + 1)
+ *    wakeJob
+ *  Returns the new attempt stream version, which is requestTurn's fence. */
+export async function openAttempt(tx: Tx, job: JobId, attempt: AttemptNumber, retry: RetryRecord | null, source: string): Promise<{ version: number } | "already"> {
+  throw new Error("not implemented");
+}
+```
+
+Projections run inside the append's transaction (`store.ts:131`). The stage move therefore sees `jobs.attempt = n + 1`, and `decideStage`'s branch fence accepts the new attempt's branch (`stages.ts:86`).
+
+**Where the rule applies.** Every row is a defect found by reading the line.
+
+| Place | Today | Phase 3 |
+|---|---|---|
+| The stop key (`intents.ts:79`), and `recordControl` answering ok without a write (`:87-88`) | one stop per job, ever | `stopKey(job, attempt)`. One stop per attempt |
+| `intents.stop` and `intents.controls` in the fold (`job-progress.ts:122-124`, `:254`) | the whole job stream | kept only when `attemptOf(payload.attempt)` is the current attempt |
+| The effects map in the fold (`job-progress.ts:153-155`) | every attempt's effects. An open merge effect of attempt 1 blocks attempt 2's merge | kept only when `attemptOf(payload.job_attempt)` is the current attempt |
+| `prRetries` and `answers` in the fold (`job-progress.ts:116-121`) | not filtered. Their ids hash the attempt, so they are inert | dropped unless their turn is one of the current attempt's turns. The rule is then explicit |
+| `jobs.stop_requested_at`, `pr_*`, `pr_state`, `checks`, `pr_head_owned`, `pr_mergeable`, `question` | survive `attempt.started` (`projections.ts:81`) | `ATTEMPT_RESET` |
+| The `pr.opened`, `pr.failed`, `turn.requested`, `pr.observed`, `merge.recorded`, `control.requested` and `effect.started` projections | write `jobs` by job id | `ofCurrentAttempt`. The attempt comes from the stream key or from the payload |
+| Spend (`job-progress.ts:246`) | summed over every turn of the job against the $60 loop cap | `spend.usd` sums the current attempt. `spend.jobUsd` is the job total, shown and never checked |
+| The branch formula | TypeScript in `branch.ts:2`, SQL in `deliveries.ts:16` | a test asserts they agree for attempts 1 to 5 |
+| The webhook matcher (`deliveries.ts:15`) | the current attempt's `pr_*` | unchanged. `ATTEMPT_RESET` nulls them, so the closed old PR hints no job |
+| `requestTurn`'s key `turn-requested:<job>#<attempt>:<cause>` | already per attempt | unchanged. Cause `start` is once per attempt |
+| The timeline fold (`timeline.ts:270` and the `view.pr`, `view.controls`, `view.question` fields) | one view per job | `attempt.started` starts a new `AttemptView`. The page shows one divider per attempt |
+
+Ids that hash the attempt (`turnIdOf`, `sandboxNameOf`) and `merges`, keyed `(job, attempt)`, are already right.
+
+**Readers first.** P3-1 ships the changed strict schemas and every new event spec with no writer. A web or Workflow instance on the previous build then parses the new rows during a later deploy and does not show `feed.unreadable`.
+
+### 1. Identity: `ActorId`, `Principal`, `Role`
+
+`by` today is a GitHub login in a free string. A member needs a stable id, and a stored login must keep its meaning.
+
+```ts
+// packages/core/src/actors.ts
+/** What new facts write in `by` and in `driver`. Stored Phase 2 facts hold a bare login, which parseActor reads as legacy.
+ *  No stored fact changes meaning. `name` in the event catalog allows 100 characters, so the id fits. */
+export const ActorId = z.string().regex(/^(user:[A-Za-z0-9_-]{1,64}|factory)$/).brand<"ActorId">();
+export type ActorId = z.infer<typeof ActorId>;
+export type ActorRef = { kind: "user"; id: string } | { kind: "factory" } | { kind: "legacy"; login: string };
+export function parseActor(by: string): ActorRef { throw new Error("not implemented"); }
+
+export const ROLES = ["owner", "member"] as const;      // a member cannot sign in until Phase 7. The type and the table are ready
+export type Role = (typeof ROLES)[number];
+export const ACTIONS = ["file", "answer", "steer", "interrupt", "stop", "take_over", "hand_back", "force_hand_back", "approve_merge",
+  "retry_job", "retry_pr", "retry_revert", "dismiss", "run_command", "read_sandbox", "change_settings", "manage_members"] as const;
+export type Action = (typeof ACTIONS)[number];
+export const CAN: Readonly<Record<Role, ReadonlySet<Action>>> = {
+  owner: new Set(ACTIONS),
+  member: new Set(ACTIONS.filter((a) => a !== "change_settings" && a !== "manage_members" && a !== "force_hand_back")),   // PRD §6.7
+};
+export const can = (role: Role, action: Action): boolean => CAN[role].has(action);
+export interface Principal { id: UserId; actor: ActorId; login: string; role: Role }
+```
+
+`requireOwner()` stays. The edge gate and the SSE re-check use it. `requirePrincipal()` wraps it and returns `{ id, actor: "user:" + id, login, role: "owner" }`. Phase 7 replaces its body, and no caller changes. The ESLint rule `factory/actions-require-owner` requires every server action to start with `await requireOwner()` (`tests/lint-boundary.test.ts`, "server actions check the owner first"). P3-4 extends the rule to accept `await requirePrincipal()`.
+
+`submitIntent(db, tasks, me, job, intent)` takes the `Principal`, and intents lose their `by` field. The reactor's own stop for a closed PR passes the `factory` actor. Tests build a world with an owner and a member against `jobActions` and `recordIntent`. Nothing signs a member in.
+
+### 2. Retry job: a new attempt on a fresh branch
+
+**An intent, a reactor decision, one transaction.** Web records `attempt.retry_requested`. The reactor knows the PR, the sandbox and the effects, so it decides when the attempt may start. Web never starts an attempt, so no attempt starts beside a live effect.
+
+```ts
+// packages/events/src/factory.ts, job stream
+/** Key retry-job:<job>#<from>:<request_id>. recordIntent admits one open request per failed attempt. */
+export const attemptRetryRequested = defineEvent("job", "attempt.retry_requested", 1, z.strictObject({
+  from: AttemptNumber, note: z.string().max(NOTE_MAX).nullable(), by: name, request_id: z.uuid(),
+}));
+/** The reactor could not make room for attempt n + 1. The request is spent, and the person may press Retry again.
+ *  Key retry-refused:<job>#<from>:<request_id>. Written by recordJobFact. */
+export const attemptRetryRefused = defineEvent("job", "attempt.retry_refused", 1, z.strictObject({
+  from: AttemptNumber, request_id: z.uuid(), reason: z.enum(["pr_not_owned", "close_refused", "close_failed"]), detail: z.string().max(TITLE_MAX),
+}));
+
+// packages/core/src/retry.ts
+export const NOTE_MAX = 4_000;
+export const MAX_ATTEMPTS = 5;                         // operator decision 12: a guard against a runaway, not a budget
+
+/** Everything attempt n + 1 needs to know about attempt n, written once into attempt.started, so no reader scans an old stream.
+ *  Enums, numbers and the person's note only. Nothing in it came from the agent or from GitHub text. */
+export const RetryRecord = z.strictObject({
+  of: AttemptNumber, by: name, request_id: z.uuid(), note: z.string().max(NOTE_MAX).nullable(),
+  failure: z.strictObject({ cause: z.enum(["turn_failed", "stop", "closed"]), outcome: TurnOutcome.nullable(), at: z.iso.datetime() }),
+  pr: z.strictObject({ number: z.number().int().positive(), url: z.string().max(300), closedBy: z.enum(["factory", "human"]) }).nullable(),
+  spendUsd: z.number().nonnegative(),
+  keepSandboxUntil: z.iso.datetime(),                  // failure.at + keptSandboxMs. The sweeper's only input about an earlier attempt
+});
+export type RetryRecord = z.infer<typeof RetryRecord>;
+
+export interface RetryBrief { n: AttemptNumber; of: AttemptNumber; note: string | null; failure: string; previousPr: { number: number; url: string } | null; previousBranch: string }
+export function retryRecordOf(p: JobProgress, closedBy: "factory" | "human" | null, now: Date): RetryRecord { throw new Error("not implemented"); }
+export function briefOf(record: RetryRecord, n: AttemptNumber, key: string): RetryBrief { throw new Error("not implemented"); }
+```
+
+**The intent.** `recordIntent` with `kind: "retry_job"` locks the `jobs` row and asks `jobActions`. It refuses a stage that is not `failed` (`not_failed`), a `from` that is not `jobs.attempt` (`stale_attempt`), attempt 5 (`too_many_attempts`), and a second request while one is open (`retry_open`, with the first note). The projection keeps the open request in `jobs.retry`. `attempt.retry_refused` and `ATTEMPT_RESET` clear it.
+
+**The decider.** `decideRetry` runs after `decideSettle`, so a PR that a human merged meanwhile moves the job to `merged` first.
+
+| # | State | Step |
+|---|---|---|
+| 1 | no open request, or the stage is not `failed` | `null`. A merged job's request is void |
+| 2 | a turn has started, an `openPr` run is still alive (the check `waitForPrBeforeStop` makes today, `job-steps.ts:359-370`), an effect is in flight, or a command is open | `wait(on: "turn" \| "effect" \| "command")` |
+| 3 | the attempt has a PR and this run has no current read of it | `null`. `decideSettle` reads it first. An unreadable PR waits its retry time |
+| 4 | the read says `merged` | `null`. `decideSettle` records the human merge |
+| 5 | the PR is `open` and its head is not in `ownedHeads` | `record { kind: "retry_refused", reason: "pr_not_owned" }` |
+| 6 | the PR is `open`, the head is owned, and this request has no `close_pr` effect | `perform_effect close_pr { number, headSha, reason: "superseded" }` |
+| 7 | the `close_pr` effect ended `refused`, `blocked` or `gave_up` | `record { kind: "retry_refused", reason: "close_refused" \| "close_failed", detail }` with GitHub's message |
+| 8 | no PR, the read says `closed`, or the `close_pr` effect ended `closed` or `already_closed` | `record { kind: "attempt_opened", record }` |
+
+Row 8 is `recordJobFact` calling `openAttempt`. The attempt, the move to `queued` and the wake commit together. The move cannot go through `requestTurn`'s optional move, which `no_slot` skips. A job left `failed` with attempt 2 and no turn is not counted by `waitingForSlot`, which looks only at `queued` jobs (`requests.ts:45-49`). After the commit, `decideStart` sees stage `queued`, attempt n + 1 and no turn, and requests turn 1 with cause `start`.
+
+**The old attempt's PR is closed first, and attempt n + 1 never starts beside an open PR of attempt n.** `decideSettle` reads only the current attempt's PR. An old PR left open could be merged by a human under attempt 2, and no code would record it.
+
+```ts
+// packages/core/src/effects.ts
+z.strictObject({ op: z.literal("close_pr"), id: EffectId, number: z.number().int().positive(), headSha: sha, reason: z.literal("superseded"), byAttempt: AttemptNumber }),
+export const closeEffectId = (job: string, number: number, requestId: string) => `close-pr:${job}:${number}:${requestId}` as EffectId;
+// result kinds: closed | already_closed | merged | refused | blocked
+
+// packages/github/src/close.ts
+/** The only caller of PATCH /pulls/{n}. Read first: a closed PR is already_closed, a merged PR is merged, and a head that is not
+ *  the effect's headSha is refused. Then upsert the "superseded by attempt n + 1" comment by its marker (upsertComment), then PATCH
+ *  state=closed. Uses the `comment` grant (pull_requests: write). */
+export async function closePull(call: GrantCall, repo: RepoFullName, effect: EffectOf<"close_pr">, botLogin: string): Promise<EffectResultOf<"close_pr">> {
+  throw new Error("not implemented");
+}
+```
+
+The close is not pinned to a head the way the merge PUT is. `PATCH /pulls/{n}` takes no `sha` (ASSUMED from GitHub's REST reference). A push between the read and the PATCH closes a PR with one commit the factory did not see. Nothing is lost: a closed PR keeps its branch, and a human can reopen it.
+
+**A refused close ends the request, not the job.** The job stays `failed`. The inbox item and the job page show GitHub's message and "Close PR #12 on GitHub, then press Retry again." The next press is a new request with a new effect id.
+
+**The prompt.** `decideStart` passes `p.job.task` today (`job-steps.ts:295`), and every later prompt quotes the task through a module-private helper named `originOf` (`job-steps.ts:693`). P3-5 renames that helper to `turnOrigin`, because `originOf` becomes the takeover filter (§3.2).
+
+```ts
+// packages/core/src/prompts.ts
+export interface AttemptBrief { n: AttemptNumber; branch: string; retry: RetryBrief | null }
+/** Attempt 1: exactly the task, as claimJob writes it today. A test pins it byte for byte. Attempt n > 1: the task, then a framed block. */
+export function composeStartPrompt(job: { task: string }, brief: AttemptBrief): string { throw new Error("not implemented"); }
+// The block. The note goes through quote(), and the failure text is derived from enums:
+//   This is attempt 2. Attempt 1 ended because <failure>. Its PR was #12 <url> (closed). Start fresh from main on branch
+//   factory/<key>-a2. Do not reuse attempt 1's branch. Note from <who>, quoted.
+// TurnOrigin gains `attempt: AttemptBrief`, so the answer, steer, CI-fix, conflict and review prompts carry it when a session could not load.
+```
+
+**Sandbox.** Each attempt has its own sandbox by name. `decideRelease` keeps every failed attempt's sandbox until `stageAt + keptSandboxMs` (3 days), whatever the cause, stops included. When attempt n + 1 starts, the projection writes `attempts.keep_until` on attempt n from `retry.keepSandboxUntil`. `sandboxOwners` returns it, and `sweepDecision` keeps an earlier attempt's sandbox until then and sweeps it after. The reactor loads one attempt, so it never releases another's.
+
+**Spend and rounds.** Round caps (3, 3, 5) and the 15-turn limit already reset, because `loadJobProgress` loads one attempt's turns. The $60 loop cap becomes per attempt. The card and the job page show the job total beside it. Nothing checks the total: the PRD says spend is shown and never enforced, and the loop cap is a handover, not a stop.
+
+**Idempotence.** A retry has two commits: the keyed, read-first `close_pr` effect and the `openAttempt` transaction. A kill between them finds the PR closed on the next run and goes to row 8. A kill inside row 8 commits nothing.
+
+### 3. Takeover: one driver, a filter on whom a step is for
+
+#### 3.1 The fact
+
+```ts
+// packages/events/src/factory.ts, job stream; key driver:<job>#<attempt>:<request_id>
+export const driverChanged = defineEvent("job", "driver.changed", 1, z.strictObject({
+  attempt: AttemptNumber, how: z.enum(["take_over", "hand_back", "force"]),
+  driver: name.nullable(),                   // an ActorId, or null after a hand back
+  previous: name.nullable(), note: z.string().max(MESSAGE_TEXT_MAX).nullable(), by: name, request_id: z.uuid(),
+}));
+
+// packages/core/src/takeover.ts
+export interface Driver { by: ActorId; since: Date; lastActiveAt: Date }
+export const DRIVER_IDLE_MS = 4 * 3_600_000;     // an inbox reminder, never an automatic hand back
+/** The last driver.changed of this attempt. Null after a hand back, and null once the job is failed or merged: a driver never
+ *  outlives the attempt's working stages. lastActiveAt is the latest of the driver's own steer, interrupt, answer or command, or `since`. */
+export function driverOf(p: Pick<JobProgress, "job" | "driver">): Driver | null { throw new Error("not implemented"); }
+```
+
+`jobs.driver_active_at` is projected, not only set by `driver.changed`. `driver.changed` sets it to the fact's time (null after a hand back). A `control.requested` (steer or interrupt), `answer.recorded` or `command.requested` of the current attempt whose `by` equals `jobs.driver` moves it to that fact's time. So the live projection and `db:rebuild` agree with `driverOf(p).lastActiveAt`, and `held_idle` measures the driver's last action, not the take over.
+
+`recordIntent` writes `driver.changed` under the `jobs` row lock. "One driver per job, visible to everyone" is a row-lock serialization and a projected column (`jobs.driver`), not a lease. A take over is refused in these states:
+
+| State under the row lock | Answer |
+|---|---|
+| held by the same person | ok, with the standing hold |
+| held by another person | `held_by`, unless an owner forces it. A forced change writes `how: "force"` |
+| the stage is `merged` or `failed` | `terminal`. The watch and the revert protect main and need no driver. A failed job is retried, or inspected through its kept sandbox (§6.5) |
+| the attempt has no turn | `not_started`. `decideControl` makes no turn for a steer when the attempt has none (`job-steps.ts:397-398`), so a driver could not move the job |
+| `jobs.merging` is set | `merging`. A merge approval or a merge effect is open for the head |
+| a stop is pending | `stopping` |
+
+**A hold never coexists with an automatic merge that can land.** `merge.approved` sets `jobs.merging` (`projections.ts:121`). So does `effect.started` for a `merge_pr` (`:126`). The column clears when the effect finishes or gives up (`:136`), or when a decision is recorded at another head (`:114`). `effect.started` is fenced on the job stream version (`packages/db/src/effects.ts:19`), and `driver.changed` is appended to the same stream under the row lock. One of the two commits first. If the take over is first, the reactor's `effect.started` conflicts, reloads and finds the driver. If the effect is first, the take over reads `merging` and is refused. The one merge effect that can stay open beside a hold is for a head that has moved. The held variant of `decideEffects` does not perform it (§3.2), and its PUT is pinned to the old head, so it can only answer `head_moved`.
+
+A merge effect's retries back off for about 16 minutes in total (`EFFECT_RETRY`, `packages/core/src/effects.ts:90`). The page says "A merge is in progress. Press Stop to cancel it, or take over when it has its result." No merge is cancelled for a hold. A cancelled merge would count as refused at its head (`refusedAt`, `job-steps.ts:473-482`), and the factory would hand that head over after the hand back.
+
+No lease and no heartbeat exist. A lease that a browser refreshes, as architecture §5.5 first sketched, hands a job back when a laptop sleeps, which the person who took the job over did not ask for. The cost is a forgotten hold. The inbox shows it as `held_idle` after 4 hours (§4), and the factory never takes a job back on its own.
+
+#### 3.2 The filter
+
+```ts
+// packages/core/src/takeover.ts
+export type Origin = "factory" | "human" | "world";
+
+type CauseClass = Exclude<TurnCause["kind"], "changes"> | `changes:${Extract<TurnCause, { kind: "changes" }>["from"]}`;
+export const CAUSE_ORIGIN = {
+  start: "factory", follow_up: "factory", ci_fix: "factory", conflict: "factory", "changes:review": "factory",
+  answer: "human", steer: "human", "changes:owner": "human",
+} as const satisfies Record<CauseClass, Origin>;
+
+type EffectClass = Exclude<Effect["op"], "merge_pr"> | `merge_pr:${MergeTrigger}`;
+export const EFFECT_ORIGIN = {
+  "merge_pr:auto": "factory", pr_comment: "factory", revert_pr: "factory", merge_revert: "factory",
+  "merge_pr:owner": "human", close_pr: "human",
+} as const satisfies Record<EffectClass, Origin>;
+
+export const FACT_ORIGIN = {
+  attempt_opened: "human", retry_refused: "human", command_ended: "human",
+  control_settled: "world", job_settled: "world", pr_observed: "world", human_merge: "world", merge_decided: "world", watch_ended: "world",
+} as const satisfies Record<ReactorFact["kind"], Origin>;
+
+/** Whom a step is for. A new JobStep kind, turn cause, effect op or reactor fact does not compile until it answers. */
+export function originOf(step: JobStep): Origin {
+  switch (step.kind) {
+    case "request_turn":   return CAUSE_ORIGIN[causeClass(step.cause)];
+    case "perform_effect": return EFFECT_ORIGIN[effectClass(step.effect)];
+    case "record":         return FACT_ORIGIN[step.fact.kind];
+    case "collect_evidence":                    // evidence is read only for a loop turn
+      return "factory";
+    case "deliver_control": case "dispatch_command": case "end_lost_command":
+      return "human";
+    // world: observing, liveness, finishing work that exists, settling, release. Holding these would strand a crashed turn,
+    // leave a finished turn without its PR, or hide a merge a human made on GitHub.
+    case "dispatch_turn": case "check_run": case "revive_turn": case "end_lost_turn": case "follow_turn": case "end_pending_turn":
+    case "abandon_turn": case "cancel_run": case "dispatch_pr": case "revive_pr": case "observe_pr": case "observe_main":
+    case "request_stop": case "cancel_effect": case "release": case "wait":
+      return "world";
+  }
+}
+
+// packages/core/src/job-steps.ts
+export interface Decider { name: string; decide: Decide; /** Runs in place of `decide` while a driver holds the job. */ held?: Decide }
+
+// nextJobStep: the only place the driver is read
+const held = driverOf(p) !== null;
+for (const d of DECIDERS) {
+  const step = (held && d.held ? d.held : d.decide)(p, reads, now);
+  if (!step) continue;
+  if (step.kind === "wait") { waits.push(step); continue; }
+  if (held && originOf(step) === "factory") { waits.push(wait(null, "driver")); continue; }
+  if (step.kind === "request_turn" && commandOpen(p)) { waits.push(wait(soon(now), "command")); continue; }   // requestTurn would answer busy
+  return step;
+}
+```
+
+**`dispatch_pr` and `revive_pr` are `world`.** Opening the PR of a finished turn finishes work the driver asked for or let run. `runTurn` opens it without the reactor in any case (`run-turn.ts:21-23`).
+
+**Two deciders mix origins, and each has a held variant.** A decider's first applicable row hides its later rows. `decidePr` returns a loop turn ahead of the decision record (`job-steps.ts:444-451`). `decideEffects` can return an open comment effect ahead of an owner's approved merge (`:501-529`). A silenced first row would hide the decision and the merge from the driver.
+
+- `decidePr` is the composition `decideLoops(p, reads, now) ?? decideVerdict(p, reads, now)` behind its one guard. Its held variant is `decideVerdict`: the part after the loop line, which records the decision and returns the waits. The driver therefore sees a current decision and is offered Merge.
+- The held variant of `decideEffects` is `decideHumanEffects`: an open or wanted `merge_pr` with `via: "owner"`, an open `close_pr`, and the stop's `cancel_effect`. It starts no automatic merge and no comment.
+
+A job that is not held calls the Phase 2 functions unchanged. The filter stays as the guard for every other decider and for every step added later.
+
+**The write is exact, as capacity is.** The filter decides from a load that a take over can follow. `effect.started` is fenced on the job stream, which `driver.changed` moves. A turn request is fenced on the attempt stream, which a take over does not move. So `requestTurn` gains one check: for a request whose origin is `factory`, it selects `jobs.driver` with `for update` and answers `conflict` when a driver is set. The take over locks the same row. A factory turn is therefore requested before the hold or not at all.
+
+#### 3.3 What a hold does, by state
+
+| State | What happens while held |
+|---|---|
+| A turn is pending or running at take over | It continues. The driver may steer or interrupt it. When it ends `done`, `runTurn` opens or updates the PR. Nothing follows on its own |
+| A done turn whose PR dispatch was lost | The reactor's `dispatch_pr` backstop still runs |
+| An `openPr` run is in flight | It finishes |
+| The PR is open and CI is red, the PR conflicts, or a GitHub review asks for changes | `observe_pr` still runs. No loop turn starts. The round stays unspent (`hadRoundAt`), so hand back gives the head its round |
+| The decision says `merge` and no effect has started | Nothing starts. The decision is recorded, and Merge is offered to the driver |
+| The driver sends a message | With a live turn, it steers that turn. With none, `decideControl` requests a `steer` turn, or at `pr` a `changes { from: "owner" }` turn |
+| The driver presses Merge | `approve_merge` is driver-only while held. Its `merge_pr` with `via: "owner"` runs |
+| The job is `waiting` on a question | The driver answers it |
+| Stop is pressed, by anyone | `decideStop` is first and `world`. The stop ends a live turn and fails the job. The hold ends with the job, and the sandbox is kept 3 days |
+| The PR is closed or merged on GitHub | `decideSettle` is `world` and settles the job |
+| A run dies | `decideTurnHealth` is `world`. The turn is revived, or ended as lost |
+
+**Who may act while a job is held.** Steer, interrupt, answer, Retry PR, Merge and Run command are for the driver only. Another person gets `held_by` with the driver's name. Stop and Dismiss stay open to everyone with the role. Reading (the timeline, Diff, Files) is never limited.
+
+#### 3.4 Hand back
+
+`hand_back { note }` is for the driver. An owner may hand back another person's hold, which writes `how: "force"`. A hand back is refused while a command is open (`command_open`). The command ends within 120 s.
+
+`driver.changed { driver: null }` wakes the job, and the filter lifts on the next load. No stage moves and no fact is rewritten. `decidePr` gives a head that went red while held its fix round, `decideStart` and the loops pick the job up from its current stage, and the automatic merge runs if the decision allows it.
+
+**A note becomes a steer.** When the note is not empty, the same transaction also writes `control.requested { kind: "steer", text: note }` with key `control:<job>:<request_id>`. `decideControl` then does what it does for any steer. No `handback` turn kind exists. At stage `waiting` a note is refused `no_control`, as a steer is today. The dialog hides the note box and says the open question still needs an answer.
+
+**Command edits are pushed by a turn, and an automatic merge waits for it.** A command can change the working tree, and `openPr` runs only for a turn (Problem). `ActionState.commandsSinceTurn` counts the commands that ended in this attempt after its latest turn was requested; it decides whether a hand back writes the steer. `ActionState.commandsUnpushed` counts the commands that ended in this attempt with no later turn whose PR has settled since: a turn requested after the command ended, whose `openPr` recorded `pr.opened`, `pr.updated` or `pr.failed`. Requesting a turn does not clear it. Only the push, or a settled empty diff, does. When the count is not zero and the stage is not `waiting`, a hand back always writes the steer. With an empty note its text is fixed: "The owner ran these commands in this checkout. Read `git status` and `git diff`, keep those changes, finish the task and call request_pr." The scrubbed command lines and their exit codes follow it. The dialog says "You ran 2 commands. Handing back starts a turn that pushes your changes." The steer turn ends `done`, and its `openPr` pushes the tree.
+
+**At `waiting` the answer carries the edits.** A steer is refused `no_control` at `waiting`, so a hand back there writes no steer and never fails on one. The open question still needs an answer, and the answer turn is the next turn: `decideAnswer` appends the same fixed text and the scrubbed command lines to the answer prompt when `commandsSinceTurn` is not zero, and that turn's `openPr` pushes the tree. The dialog says "You ran 2 commands. The answer to the open question starts the turn that pushes them."
+
+**No automatic merge while command edits are unpushed.** `wantedMerge` starts no automatic merge while `commandsUnpushed` is not zero or an owner steer of the attempt has no turn yet. The old head cannot merge while the edits wait for a turn, a slot, or the turn's own `openPr`, at any stage. This covers the `waiting` path, whose answer turn can report `pr` while the previous head is still open. The owner's own Merge is not affected.
+
+#### 3.5 The gate is one pure function
+
+```ts
+// packages/core/src/board.ts
+/** What jobActions needs. MergeOffer (board.ts:98) grows into it. listBoard, loadBoardRow and the job page's view each build one. */
+export interface ActionState {
+  stage: Stage; attempt: AttemptNumber; turns: number; live: boolean; stopRequested: boolean; question: boolean; retriablePr: boolean;
+  prState: "open" | "closed" | "merged" | null; decision: Pick<DecisionRow, "headSha" | "blockers"> | null; merging: string | null;
+  watch: Pick<WatchRow, "state" | "retried"> | null; driver: ActorId | null; retryOpen: boolean; item: ItemKey | null;
+  commandOpen: boolean; commandsSinceTurn: number; commandsUnpushed: number; sandbox: "attached" | "kept" | "none";
+}
+export type ActionRefusal = "role" | "terminal" | "not_started" | "merging" | "stopping" | "held_by" | "not_driver" | "not_held" | "turn_live"
+  | "command_open" | "no_sandbox" | "not_failed" | "stale_attempt" | "too_many_attempts" | "retry_open" | "not_offered" | "no_control" | "item_changed";
+/** The reason a control is disabled and the refusal recordIntent returns. `by` names the driver for held_by. */
+export interface No { no: ActionRefusal; by?: ActorId }
+export interface JobActions {
+  takeOver: true | "force" | No; handBack: true | "force" | No; steer: true | No; interrupt: true | No; stop: true | No; answer: true | No;
+  merge: { headSha: string } | No; retryRevert: true | No; retryPr: true | No; retryJob: true | No; dismiss: ItemKey | No; runCommand: true | No;
+}
+/** The UI shows what this returns, and recordIntent refuses what it does not offer. */
+export function jobActions(s: ActionState, me: Pick<Principal, "actor" | "role">): JobActions { throw new Error("not implemented"); }
+```
+
+`jobActions` takes a `MergeOffer` today and returns `merge` and `retryRevert` (`board.ts:98-110`). Its two callers are `recordApproval` (`intents.ts:132`) and the job page (`timeline.ts:121`). `BoardCard` omits `decision`, `merging`, `stopRequested` and `watch` (`board.ts:77`), so a card cannot feed the function as it is. The card gains `acts: ActionState`. `recordIntent` builds the same state from `loadBoardRow(tx, job)` under its row lock.
+
+`runCommand` is offered in two cases: the person is the driver of a held job with no live turn, or the job is `failed` and its current attempt's sandbox is still kept. The second case needs no hold, because a failed job does not move.
+
+#### 3.6 Board and attention
+
+`Attention` gains `{ kind: "taken_over"; by: ActorId; idleSince: Date | null }`. It ranks after `stopping`, `closed` and `failed`, and before `question`, `handover` and `would_merge`, so a held job's card says who holds it. `BoardRow` gains `driver`, `driverActiveAt`, `dismissedItem`, `questionId`, `turnId` and the inputs of `ActionState`. The board stream's hash diff pushes them with no new stream.
+
+#### 3.7 Deleted
+
+`TURN_KINDS` loses `nudge` and `handback`, with their `OPENERS` (`turns.ts:7`, `prompts.ts:20-21`). Nothing ever produced either, so no stored row holds them and the strict enum narrows safely. `TASK_MAX` does not move. It follows the longest opener, which is `conflict`'s (`factory.ts:60`).
+
+### 4. Inbox: a function of the card
+
+```ts
+// packages/core/src/inbox.ts
+export const INBOX_KINDS = ["question", "review", "failed", "revert_failed", "idle", "held_idle"] as const;
+export type InboxKind = (typeof INBOX_KINDS)[number];
+export const INBOX_RANK: Readonly<Record<InboxKind, number>> = { question: 0, revert_failed: 0, review: 1, idle: 1, held_idle: 1, failed: 2 };
+
+/** `<kind>:<job>#<attempt>:<instance>`. The instance is the fact that made the item: a question id, a decision's head sha, the failing
+ *  stage move id, a merge id, the latest turn id, the driver's `since`. A new instance is a new key, so a dismissed item that comes back is new. */
+export const ItemKey = z.string().min(1).max(400).brand<"ItemKey">();
+
+export type InboxAction = "answer" | "approve_merge" | "request_changes" | "retry_job" | "retry_revert" | "steer" | "stop" | "hand_back" | "dismiss";
+export const INBOX_ACTIONS: Readonly<Record<InboxKind, readonly InboxAction[]>> = {
+  question: ["answer"],                                          // never dismissible
+  review: ["approve_merge", "request_changes", "dismiss"],       // request_changes is a steer at stage pr: the `changes { from: "owner" }` turn
+  failed: ["retry_job", "dismiss"],
+  revert_failed: ["retry_revert", "dismiss"],
+  idle: ["steer", "stop", "dismiss"],                            // an interrupted job that nobody moved on
+  held_idle: ["hand_back", "dismiss"],
+};
+export interface InboxItem { key: ItemKey; kind: InboxKind; job: JobId; attempt: AttemptNumber; since: Date; title: string; detail: string; acts: ActionState }
+
+/** Pure. At most one item per card. Exhaustive over Attention["kind"], so a new attention kind does not compile until it decides. */
+export function inboxItemOf(card: BoardCard, now: Date): InboxItem | null {
+  //   stage failed, any cause            → "failed"   (detail: the failure, "stopped", "closed on GitHub", or the last retry refusal)
+  //   question, pr_failed                → "question" (pr_failed is the factory's own question)
+  //   handover, would_merge              → "review"
+  //   revert_failed                      → "revert_failed"
+  //   interrupted                        → "idle"
+  //   taken_over                         → "held_idle" once now - driverActiveAt ≥ DRIVER_IDLE_MS, else null: a held job has a human on it
+  //                                        (driverActiveAt is the projected jobs.driver_active_at, §3.1)
+  //   stopping, slot, merging, watching, reverting, reverted, red_preexisting → null
+  // Then: a key equal to the card's dismissedItem → null.
+  throw new Error("not implemented");
+}
+export const inboxOf = (cards: readonly BoardCard[], now: Date): InboxItem[] => { throw new Error("not implemented"); };
+```
+
+The `failed` item keys on the stage and not on the attention. `attentionOf` returns null for a job that was stopped after a `done` turn (`board.ts:136-149`), and that job must still offer Retry.
+
+**Items appear and resolve from facts.** No inbox row exists to create, expire or drift. The card is the fold of the log, and the item is the card plus one dismissal comparison. An answer moves the stage, so the question item is gone because the attention is. A retry moves the card to `queued`. A merge, a hand back and a new head each change the card.
+
+**Dismiss** is one fact, `attention.dismissed { attempt, item_key, by, request_id }`, with key `dismiss:<job>:<item_key>`. `recordIntent` refuses it with `item_changed` when `item_key` is not the card's current item. The projection keeps the last key in `jobs.dismissed_item`. A job has one item at a time, and a key carries its instance, so an old key cannot hide a new item. No clock is compared, and a rebuild gives the same answer.
+
+**The badge** is `inboxOf(cards, now).length` over the board feed. The dashboard layout mounts one provider, so one `EventSource` serves the badge and the list. A held job is not counted until it is `held_idle`.
+
+### 5. Activity log: a fold over facts that carry `by`
+
+```ts
+// packages/events/src/activity.ts
+export const ACTIVITY_ACTIONS = ["filed", "answered", "steered", "interrupted", "stopped", "took_over", "handed_back", "forced_hand_back",
+  "approved_merge", "retried_job", "retried_pr", "retried_revert", "dismissed", "ran_command"] as const;
+export interface Activity { key: string; at: Date; actor: string /* an ActorId or a legacy login */; action: ActivityAction; job: JobId; attempt: AttemptNumber; detail: string }
+
+/** One row per event type a human can cause. `by` comes from the payload, or from the event's `source` column for job.claimed. */
+export const ACTIVITY: Readonly<Record<string, (e: StoredEvent) => { actor: string; action: ActivityAction; detail: string } | null>> = { /* one row per type */ };
+export const HUMAN_TYPES: readonly string[] = Object.keys(ACTIVITY);
+export function activityOf(events: readonly StoredEvent[]): Activity[] { throw new Error("not implemented"); }
+```
+
+| Human action | Fact |
+|---|---|
+| filed | `job.claimed`. The actor is the event's `source` column, which `claimJob` sets to the person (`jobs.ts:50`) |
+| answered | `answer.recorded` |
+| steered, interrupted, stopped | `control.requested`. A `pr_closed` stop has `by: factory`, and its `ACTIVITY` row returns null |
+| took over, handed back | `driver.changed` (new) |
+| merged | `merge.approved`, the person's press. The factory's own merge is not a human action |
+| retried | `attempt.retry_requested` (new), `pr_retry.requested`, `revert.retry_requested` |
+| dismissed | `attention.dismissed` (new) |
+| ran a command | `command.requested` (new). The text is the scrubbed text |
+| changed settings | No fact exists. Autonomy is the `FACTORY_AUTONOMY` environment variable, and no setting is editable in the app before Phase 7. The row arrives with the first setting. This is the one named omission |
+
+`registry.test.ts` asserts that every event type whose `OWNERS` entry is `recordIntent` has an `ACTIVITY` row, or a `NOT_ACTIVITY` entry with a reason. A new human fact without one fails the build.
+
+`listActivity(db, { before, limit })` selects from `events` where `type = any(HUMAN_TYPES)`, newest first, through a partial index on `seq` for those types. `resolveActors` maps `user:<id>` to a name from `users` and leaves a legacy login as written. It is the only reader that compares actors.
+
+### 6. Diff, Files and Command
+
+#### 6.1 Which process touches the sandbox
+
+| Operation | Process | Why |
+|---|---|---|
+| Diff, tree, file read | web, through `Lens` | one API round trip, not a billed task start and a poll. The architecture names web as the reader (§2) |
+| Command | the `runCommand` Workflow task | Phase 2 invariant 10: Workflow tasks are the only outside writer, and a command can write the agent's tree |
+| Control files | the reactor, unchanged | |
+
+Invariant 10 gains one clause: **web may call three typed reads, and it uploads nothing.** `createLens` returns a `Lens` that has no method taking a command string. `tests/lint-boundary.test.ts` fails when a file under `apps/web` imports `SandboxClient` or `driverHost`.
+
+#### 6.2 The `Lens`
+
+```ts
+// packages/driver/src/lens.ts   (host side)
+export const WorkspacePath = z.string().min(1).max(1_024).refine(isConfinedRelative, "a relative path inside the workspace, no .. and no NUL").brand<"WorkspacePath">();
+export interface LensSlot { sandboxId: SandboxId; workspace: string; base: Sha }               // an attempts row: sandbox_id, workspace_path, base_sha
+export type LensRefusal = "no_sandbox" | "expired" | "unreachable" | "timeout" | "not_found" | "not_a_file" | "binary" | "outside_workspace";
+export type LensResult<T> = { ok: true; value: T; takenAt: Date } | { ok: false; refusal: LensRefusal; detail: string };
+
+export interface DiffView { base: Sha; files: readonly DiffFile[]; omitted: number; truncated: boolean }
+export interface DiffFile { path: string; status: "added" | "modified" | "deleted"; binary: boolean; additions: number; deletions: number; hunks: readonly DiffHunk[] }
+export interface DiffHunk { header: string; lines: readonly { kind: "add" | "del" | "ctx"; text: string }[] }
+export interface TreeView { rev: "work" | "base"; entries: readonly TreeEntry[]; truncated: boolean }
+export interface TreeEntry { path: string; kind: "file" | "link"; size: number | null; changed: "added" | "modified" | "deleted" | null }
+export interface FileView { path: string; rev: "work" | "base"; size: number; text: string; truncated: boolean }
+
+export const LENS_LIMITS = { files: 200, diffBytes: 512 * 1_024, fileDiffBytes: 64 * 1_024, fileBytes: 256 * 1_024, treeEntries: 5_000,
+  lineChars: 2_000, wallMs: 30_000, cacheMs: 2_000, concurrent: 4 } as const;
+
+export interface Lens {
+  diff(slot: LensSlot): Promise<LensResult<DiffView>>;
+  tree(slot: LensSlot, rev: "work" | "base"): Promise<LensResult<TreeView>>;
+  file(slot: LensSlot, path: WorkspacePath, rev: "work" | "base"): Promise<LensResult<FileView>>;
+}
+/** Takes the raw SandboxApi (renderSandboxApi), so web never holds a SandboxClient. */
+export function createLens(api: SandboxApi, opts: { clock: () => Date; limits?: Partial<typeof LENS_LIMITS> }): Lens { throw new Error("not implemented"); }
+```
+
+The inspector's JSON never leaves `lens.ts`. It parses the reply with zod into the types above, then runs `sanitizeDisplay` and `scrubText` on every string.
+
+#### 6.3 How a read runs, and how it coexists with a turn
+
+**The inspector goes inline.** `lens.mjs` is a third bundle from `build:driver`, with no dependency but Node. `createLens` sends it in one exec as a here-document: `node - diff <workspace> <base> <<'LENS_<sha12>'`, then the script and the closing marker. Nothing is uploaded and nothing is installed. `DriverHost.install()` uploads the driver bundle into a sandbox (`host.ts:127-135`), and web never calls it. A sandbox created before a deploy is read the same way, because the script is the web build's own. The path of a `file` read is a validated `WorkspacePath` passed as one quoted argument.
+
+**A read writes nothing in the workspace.** The inspector reuses `changes.ts`'s recipe: a root-owned throwaway `GIT_DIR` that the agent cannot plant a config or a hook in (`rootOwnedRepo`, `changes.ts:62-72`), a throwaway index, `GIT_OPTIONAL_LOCKS=0`, `GIT_NO_REPLACE_OBJECTS`, no system or global config, and git run as the agent uid. It changes one thing. `changes.ts` sets `GIT_OBJECT_DIRECTORY` to the workspace's `.git/objects` (`:70`), so its `git add -A` (`:124`) writes loose objects into the agent's repository. The inspector sets `GIT_OBJECT_DIRECTORY` to a throwaway directory and `GIT_ALTERNATE_OBJECT_DIRECTORIES` to the workspace's, so git reads the agent's objects and writes its own elsewhere (ASSUMED, settled by P3-2). A read's only footprint is a temporary directory outside the workspace, which the inspector removes. It takes no lock the agent's git wants, so it runs beside a turn.
+
+- **Diff** is the working tree against the attempt's latest base: `read-tree <base>`, `add -A`, then `diff-index -p --cached --no-color --no-ext-diff --no-textconv --no-renames <base>`. Untracked files count. `attempts.base_sha` is written only by `workspace.prepared` today (`projections.ts:200-202`), so it lags after a conflict turn's `base.refreshed`. The attempts projection gains that case.
+- **Files.** `tree work` is `git ls-files` plus `--others --exclude-standard`. `tree base` is `git ls-tree -r`. `file` reads the working tree as the agent uid after a `realpath` check, up to `fileBytes`. A NUL in the first 8 000 bytes is `binary`. The confinement is defence in depth and not a privilege boundary: the uid is the agent's, so a symlink reads only what the agent could read.
+- **Who and when.** Every principal with `read_sandbox` may read at any time the sandbox exists: a running turn, a waiting job, a failed attempt in its 3-day window, an earlier attempt until its `keep_until`. No hold is needed. The `attempt` query parameter selects the attempt. After the window, or on a 404 or 410 from Render, the answer is `expired`. A merged job has no sandbox, and its PR link is the diff.
+- **Refresh is on demand only.** A tab reads when it opens and when the person presses Refresh. It never reads on a timer and never on a feed event. Any exec resets a sandbox's 15-minute idle clock, so a polling tab would keep a suspended sandbox awake. **The budget:** an open tab costs zero reads after its first. `apps/web/src/lens/reads.ts` allows one read in flight per (job, attempt, kind, path), serves a result again for 2 s, and runs at most 4 reads at a time in the web process. A fifth waits.
+- **Resume on demand.** The first exec resumes a suspended sandbox. A read that passes `wallMs` (30 s until P3-2 measures the real latency) answers `timeout`, and the page says "The sandbox is waking. Press Refresh."
+
+#### 6.4 What may reach the browser
+
+Everything a sandbox returns is attacker-controlled. Two pure functions run at the only two exits, the `Lens` parse and the command task's ingest. No raw byte reaches the database or the browser.
+
+```ts
+// packages/core/src/sanitize.ts
+/** Removes ANSI, CSI and OSC sequences and every C0 and C1 control but \n and \t. Replaces bidi controls (U+202A to U+202E, U+2066 to U+2069)
+ *  and zero-width characters (U+200B to U+200F, U+2060, U+FEFF) with a visible marker such as ⟦U+202E⟧. Cuts lines at 2 000 characters. */
+export function sanitizeDisplay(text: string): string { throw new Error("not implemented"); }
+/** Replaces with [redacted]: LLM_TOKEN_PATTERN and TOKEN_FRAGMENT matches, GitHub token shapes, sk-ant- keys, PEM blocks, and
+ *  NAME=value where the name matches SECRET_NAME. */
+export function scrubText(text: string): string { throw new Error("not implemented"); }
+```
+
+`TOKEN_FRAGMENT` is private to `prompts.ts` today (`:104`), and `SECRET_NAME` lives in the driver's `bin/secrets.ts` (`:4`). Both move to `sanitize.ts`, and their current files import them. `LLM_TOKEN_PATTERN` stays in `llm.ts` (`:144`).
+
+The page renders `<pre>` with React text children only. It never uses `dangerouslySetInnerHTML`, never builds an `<img>` from sandbox bytes, and never renders Markdown or SVG from them, so the strict CSP stays as it is. Sandbox output sits under a "Sandbox output, untrusted" label. The per-turn model token lives in `turns/<turn>/input.json`, outside the workspace and so outside Files. A token the agent wrote into a file is caught by `scrubText`. The sandbox environment is empty today (`apps/workflows/src/services.ts:95`). When repo secrets arrive in Phase 7, their exact values join `scrubText`'s list from the Workflow side.
+
+#### 6.5 The Command box
+
+A command is a human intent that a task runs **at most once**. It is recorded, and it never runs beside a turn.
+
+```ts
+// packages/events/src/factory.ts: lifecycle on the attempt stream, output on a command stream
+export const commandRequested = defineEvent("attempt", "command.requested", 1, z.strictObject({ id: CommandId, text: z.string().max(COMMAND_LIMITS.textMax), by: name, request_id: z.uuid() }));
+export const commandStarted   = defineEvent("attempt", "command.started",   1, z.strictObject({ id: CommandId, run_id: z.string() }));
+export const commandEnded     = defineEvent("attempt", "command.ended",     1, z.strictObject({ id: CommandId, outcome: z.enum(["ok", "exit_nonzero", "timeout", "lost", "refused"]), exit_code: z.number().int().nullable(), bytes: z.number().int(), truncated: z.boolean() }));
+export const commandOutput    = defineEvent("command", "command.output",    1, z.strictObject({ id: CommandId, seq: z.number().int().nonnegative(), stream: z.enum(["out", "err"]), text: z.string().max(COMMAND_LIMITS.chunkBytes) }));
+
+// packages/core/src/commands.ts
+export const COMMAND_LIMITS = { textMax: 2_000, wallMs: 120_000, outputBytes: 256 * 1_024, chunkBytes: 4_096 } as const;
+export const commandIdOf = (job: JobId, attempt: AttemptNumber, requestId: string): CommandId => { throw new Error("not implemented"); };   // cmd_ + 24 base32 of sha256
+export interface CommandView { id: CommandId; text: string; by: ActorId; state: "requested" | "running" | "ended"; runId: string | null; outcome: CommandOutcome | null; requestedAt: Date }
+
+// packages/db/src/commands.ts
+/** The only writer of command.started and command.ended, fenced on the attempt stream. */
+export async function recordCommandFact(db: Db, p: JobProgress, fact: CommandFact): Promise<"recorded" | "already" | "conflict"> { throw new Error("not implemented"); }
+/** The only writer of command streams (`command:<job>#<attempt>:<id>`). `seq` is the stream version, so a line is never doubled or reordered. */
+export async function appendCommandOutput(db: Db, command: CommandRef, chunks: readonly CommandChunk[]): Promise<void> { throw new Error("not implemented"); }
+```
+
+- **Who and when.** `recordIntent` with `run_command` asks `jobActions.runCommand` (§3.5). It needs no live turn (`turn_live`: interrupt first), no open command (`command_open`) and a sandbox that exists (`no_sandbox`). It stores the text after `scrubText`. Commands run on the current attempt only. An earlier attempt's kept sandbox is read-only.
+- **One fence keeps a command and a turn apart.** Command lifecycle facts are on the attempt stream, which `requestTurn` already reads and fences on. `requestTurn` answers `busy` while a command is `requested` or `running`. `recordIntent` appends `command.requested` against the attempt stream version it read. A steer and a command that race for one attempt both append at one version. One loses and reloads. No lock is added.
+- **`decideCommand` rows.** (1) `requested` with a live turn: `wait(on: "turn")`. (2) `requested` and no attached sandbox: `record command_ended { refused }`. (3) `requested`: `dispatch_command`, which starts the `runCommand` task with key `runCommand:<id>:1` and records `command.started`. (4) `running`, the run is over and no `command.ended` exists: `end_lost_command`, outcome `lost`. (5) `running`: `wait(on: "command")`. `decideRelease` returns null while a command is open.
+- **The task** (`apps/workflows/src/command/run-command.ts`) resumes the sandbox, uploads the text to `/tmp/cmd-<id>.sh` so no user text is shell-quoted, and holds one `execStream` of `driver exec-command <id> <workspace>`. On the sandbox side that runs `runuser -u runner -- timeout -k 5 120 bash /tmp/cmd-<id>.sh </dev/null` in the workspace, with `PATH` and `HOME` and nothing else in the environment. It never runs as root, which can read `/opt/factory/git` and every turn's `input.json`. Each chunk goes through `sanitizeDisplay` and `scrubText`, then `appendCommandOutput` (4 KiB chunks, 256 KiB in total, then `truncated`). One `command.ended` follows.
+- **A killed task is not retried.** `RETRY.runCommand` has no retry, because a command such as `git commit` or a migration is not idempotent. Row 4 records `lost`, the stored chunks stay on the page, and the person runs it again. An `AbortSignal` does not kill a remote process (spike 02 S1), so `timeout -k` is the only limit that holds.
+- **Live to the browser.** `appendCommandOutput` sets the job column, so `pg_notify('events', job)` fires and `readJobFeed` returns the lines. No new SSE route exists.
+
+### 7. The watchdog stays retired
+
+Phase 2 §9.4 replaced the PRD's "a quiet job gets one nudge after N minutes and fails after M more" with liveness revival and the 3 h turn deadline. This contract keeps it retired. V1's nudge cancels the running tool call to inject a message, which kills a legitimate 40-minute build, and a quiet turn is not a stuck turn. Takeover needs nothing from a watchdog: `decideTurnHealth` is `world` and is never held. P3-0 edits the four PRD lines that mention the nudge (§4.1, §5.4, §5.5, §6.1) and points `docs/architecture.md` §5.5 at this document.
+
+### 8. The page
+
+The job page gains tabs: **Timeline** (today's page), **Diff**, **Files**, **Command** and **Activity**, with the driver bar above them. `shadcn add tabs` supplies the component, since no `ui/tabs.tsx` exists. An **Attempts** list shows each attempt's cause, PR link, cost, and sandbox state ("kept until" or "expired"). The board card shows "Attempt 2" when the attempt is above 1. Every control keeps Phase 2's rule: visible state comes from the feed fold, never from an action's return value. A disabled control shows the `No` reason from `jobActions`.
+
+### 9. The rows Phase 3 adds to `nextJobStep`
+
+The order after Phase 3, with new and changed rows in bold. The first step that is not a wait and survives the filter wins. Otherwise the earliest wait is returned.
+
+1. `decideStop` 2. `decideRelease` (**keeps every failed attempt 3 days, and waits for an open command**) 3. `decideControl` 4. `decideTurnHealth` 5. `decidePrDispatch` 6. `decidePrRetry` 7. `decideSettle` 8. **`decideRetry`** 9. `decideQuestion` 10. `decideStart` (**prompt from `composeStartPrompt`**) 11. **`decideCommand`** 12. `decidePr` (**held: `decideVerdict`**) 13. `decideEffects` (**held: `decideHumanEffects`**) 14. `decideWatchStep`.
+
+| Addition | Value |
+|---|---|
+| `JobStep` kinds | `dispatch_command`, `end_lost_command` |
+| `ReactorFact` kinds | `attempt_opened`, `retry_refused`, `command_ended` |
+| `Effect` op | `close_pr`. `EFFECT_GETS` and `EFFECTS` are records over the op, so the compiler asks for both entries |
+| `WaitReason`s | `driver` (a factory step was silenced), `command` |
+| `originOf` rows | `factory`: `request_turn` for `start`, `follow_up`, `ci_fix`, `conflict` and `changes:review`, `collect_evidence`, and `perform_effect` for an automatic `merge_pr`, `pr_comment`, `revert_pr` and `merge_revert`. `human`: `request_turn` for `answer`, `steer` and `changes:owner`, `perform_effect` for an owner's `merge_pr` and `close_pr`, `deliver_control`, `dispatch_command`, `end_lost_command`, and the facts `attempt_opened`, `retry_refused` and `command_ended`. `world`: every other step |
+| `wantedMerge` | starts no automatic merge while an owner steer of the attempt has no turn yet |
+
+---
+
+## Invariants
+
+Phase 2's fifteen stay true. These Phase 2 lines change:
+
+- **Invariant 6**, the list of intents `recordIntent` writes, grows by `attempt.retry_requested`, `driver.changed`, `attention.dismissed` and `command.requested`. `merge.approved` gets the `OWNERS` entry it lacks today.
+- **Invariant 10**, "Workflow tasks are the only outside writer", is unchanged for writes. Web gains three typed sandbox reads through `Lens` (§6.1).
+- **§3.4**, "A stop is one intent per job, key `control-stop:<job>`", becomes one stop per attempt. Attempt 1 keeps the key (`stopKey`).
+- **§3.4's last row**, "a stopped job's sandbox is not kept", becomes "every failed attempt's sandbox is kept 3 days".
+- **Operator decision 8** and `JOB_LIMITS.jobSpendUsd`, "$60 of loop spend per job", become per attempt.
+- **§1**, "`reclaim` retires. A new attempt (Retry job) is out of scope". `reclaim` stays retired. A new cause `retry` moves `failed → queued`.
+- **§6.4**, the automatic merge, gains one condition. It waits while an owner steer of the attempt has no turn yet (§3.4).
+- **`TURN_KINDS`** loses `nudge` and `handback`.
+- **`by`** on new facts is an `ActorId` (§1). Stored facts are untouched.
+
+New:
+
+16. **A fact about the job right now belongs to one attempt, and a missing attempt is 1.** Every fold in `loadJobProgress` and every projection of an attempt-shaped `jobs` column reads only the current attempt. A late fact from an earlier attempt changes no current state. Every job-stream event type has an `ATTEMPT_SCOPE` row, and every `jobs` column is in `ATTEMPT_RESET` or in `JOB_WIDE`.
+17. **`openAttempt` is the only writer of `attempt.started`.** Attempt n + 1 starts only from `recordJobFact(attempt_opened)`, which needs an open retry request for n and stage `failed`. The attempt, the move `failed → queued` and the wake commit in one transaction.
+18. **Attempt n + 1 never starts beside an open PR of attempt n.** The reactor closes the PR first, and a close it cannot make ends the request, not the job.
+19. **`recordIntent` is the only writer of `attempt.retry_requested`, `driver.changed`, `attention.dismissed` and `command.requested`.** `recordJobFact` is the only writer of `attempt.retry_refused`. `recordCommandFact` is the only writer of `command.started` and `command.ended`, and `appendCommandOutput` of command streams. `OWNERS` enforces each.
+20. **One driver per attempt.** `driver.changed` is written under the `jobs` row lock. A driver never outlives the attempt's working stages.
+21. **Takeover is a filter, not a state change.** No stage moves, no turn is cancelled and no fact is rewritten on a take over or a hand back. While a job is held, `nextJobStep` returns no step whose `originOf` is `factory`, and `requestTurn` writes no factory turn. `originOf` is exhaustive over step kinds, turn causes, effect ops and reactor facts.
+22. **Stop wins over a hold, and the world is never held.** Stop, release, PR settlement, liveness, observation and a finished turn's PR run while a job is held. A hold never coexists with an automatic merge that can land.
+23. **`jobActions` is the one permission function.** The page renders its answer, and `recordIntent` checks it again under the row lock.
+24. **The inbox and the activity log are pure.** `inboxItemOf` is a function of a card and `now`. `activityOf` is a fold of facts. Neither has a table, a counter or a state machine.
+25. **Web holds `Lens`, never `SandboxClient`.** Web reads a sandbox through three typed verbs. It uploads nothing and changes nothing under a workspace. Every sandbox write is a Workflow task.
+26. **A turn and a command never share an attempt's sandbox at once, and a command runs at most once.** Both append against the attempt stream's version, and the `runCommand` task is never retried.
+27. **Nothing from a sandbox reaches the database or the browser unsanitized.** `sanitizeDisplay` and `scrubText` run at the `Lens` parse and at command ingest, the only two exits. The browser renders React text children only.
+28. **An earlier attempt's sandbox is kept until its `keep_until`, and only the sweeper releases it.** The reactor loads one attempt.
+
+## Kill matrix
+
+**New reactor steps.** "Fenced" is as in Phase 2: the append carries the version of the stream the reactor loaded.
+
+| Step | Fact before | Side effect | Fact after | A crash between, then the next run |
+|---|---|---|---|---|
+| `perform_effect close_pr` | `effect.started` (fenced) | read the PR, upsert the marker comment, `PATCH state=closed` | `effect.finished` | reads again: the PR is closed, so `already_closed`. After a crash between the comment and the PATCH (`after-close-comment`), the comment is found by its marker and edited, not repeated |
+| `record attempt_opened` | `attempt.retry_requested` | none | `attempt.started` + `job.stage_changed` (cause `retry`) + wake, one transaction (fenced) | nothing committed: decides again. Committed: the stage is `queued`, and row 1 of `decideRetry` is null |
+| `record retry_refused` | `attempt.retry_requested` | none | `attempt.retry_refused` (keyed per request) | the key returns the first |
+| `request_turn` (attempt n + 1, cause `start`) | | compose from the brief | `turn.requested` | Phase 2's key `turn-requested:<job>#<n+1>:start` |
+| `dispatch_command` | `command.requested` | `startTask runCommand`, key `runCommand:<id>:1` | `command.started` (keyed per command) | the same key returns the same run |
+| `end_lost_command` | `command.started` | `check_run` | `command.ended { lost }` | the key `command-ended:<id>` returns the first end |
+| a driver change | | | `driver.changed`, and for a hand back with a note or after commands a `control.requested` steer, one transaction under the row lock | a double click returns the first by its key |
+
+**`runCommand` crash points** live in `apps/workflows/src/command/crash.ts`, and `smokeTakeover` passes them.
+
+| Crash point | State left | Next run | Invariant |
+|---|---|---|---|
+| `after-upload` | the script is on the sandbox, no output | no retry. The reactor sees the run over with no `command.ended` and records `lost` | a command runs at most once |
+| `after-output-commit@seq3` | three chunks stored | the same: `lost`. The chunks stay, and the page shows them | no line is doubled or reordered |
+| `after-exit` | the exit is known, `command.ended` is not written | `lost`. The exit code is on the sandbox and is not trusted | the person runs it again |
+
+**Concurrency and outside events.**
+
+| Situation | What happens |
+|---|---|
+| Retry is pressed twice, or by two people | the `jobs` row lock serializes them. The second gets `retry_open` and the first note |
+| Retry is pressed on a stale tab after attempt 2 started | `jobs.attempt` is not `from`, so `stale_attempt` |
+| An `openPr` run of attempt 1 is alive when Retry is pressed | `decideRetry` waits for the run, so no push follows the close |
+| A human merges attempt 1's PR in the seconds before the close | `close_pr` reads `merged`. `decideSettle` moves the job `failed → merged`, and the request is void |
+| A human pushed to attempt 1's branch | the head is not owned, so `retry_refused { pr_not_owned }`. The job stays `failed`. The owner closes the PR and presses Retry again |
+| GitHub refuses the close | `retry_refused { close_refused }` with GitHub's message. Attempt 2 does not start |
+| A human reopens the superseded PR later and merges it | not seen. Accepted (Tradeoffs) |
+| A late `pr.opened`, `pr.failed` or `turn.requested` from attempt 1 after attempt 2 started | `ofCurrentAttempt` matches no row, and the reactor loads attempt 2 only |
+| Stop is pressed on attempt 2 after attempt 1 was stopped | the key is `control-stop-a2:<job>`, a real stop |
+| A steer was applied in attempt 1 | the fold keeps only the current attempt's controls, so attempt 2 never sends it again |
+| A take over lands while the reactor is about to start an automatic merge | `effect.started` and `driver.changed` race on the job stream. If the effect commits first the take over is refused `merging`. If the take over commits first the effect conflicts and the reload is held |
+| A take over lands while the reactor is about to request a loop turn | `requestTurn` reads `jobs.driver` under the row lock and answers `conflict`. A turn requested before the hold runs, and the driver may interrupt it |
+| Two people take over at once | the row lock gives one `driver.changed` and one `held_by` |
+| A merge effect for an older head is open when a job is taken over | the held variant of `decideEffects` does not perform it. After the hand back its pinned PUT answers `head_moved` |
+| A hand back while a command runs | `command_open`. The command ends within 120 s |
+| A hand back after commands, with no free slot | the steer waits for a slot. `wantedMerge` starts no automatic merge until the steer has its turn |
+| A steer and a command race for one attempt | both append at one attempt-stream version. One loses, reloads, and sees `busy` or `turn_live` |
+| The driver closes the tab | nothing happens. After 4 hours the inbox shows `held_idle` |
+| The job is stopped, or its PR is closed or merged, while held | `world` steps run and the job ends. A terminal job has no driver |
+| A command is open on a failed job when Retry is pressed, or when its 3 days end | `decideRetry` and `decideRelease` wait for the command |
+| A `Lens` read while the agent runs `git commit` | the read takes no lock. It may see half of a write, which the next read corrects |
+| Two tabs press Refresh at once | one read runs, and both get its result |
+| A deploy in the middle of `runCommand` | the old run finishes on old code. Nothing retries it |
+
+---
+
+## Synthesis decision
+
+Three runners designed Phase 3 from the same brief: runner 1 (opus), runner 2 (fable @high) and runner 3 (sonnet). A read-only cross-judge read all three end to end and checked their claims against `main` at `5c44d3e`.
+
+| Criterion | A, runner 1 (opus): "every decider declares whom it moves the job for" | B, runner 2 (fable @high): "attempt epochs, a hold, a command as a turn" | C, runner 3 (sonnet): "human facts per attempt, takeover as a filter" |
+|---|---|---|---|
+| Correct under failure | 4 | 4 | 3 |
+| Interface depth, one way | 3 | 5 | 4 |
+| Safety | 4 | 3 | 4 |
+| Fit to facts and code | 4 | 4 | 5 |
+| Sequencing | 4 | 3 | 4 |
+| Operator experience | 4 | 4 | 5 |
+| **Total** | **23** | **23** | **25** |
+
+**Base: runner 3.** It isolates the attempt rule as the first PR, with readers before writers. `jobActions` is one permission function that the page renders and `recordIntent` checks again. `originOf` is exhaustive. Its commands run at most once. It has the most accurate grounding, and it is the only candidate that saw `changes.ts` write into the agent's object store. The judge and the root picked the same base independently.
+
+**Grafts.**
+
+- From runners 1 and 2: a take over is refused while `jobs.merging` is set, while a stop is pending, and while the attempt has no turn (§3.1). This removes runner 3's cancel of a held automatic merge, its change to `halted`, and its hold epoch in `mergeEffectId`.
+- From runner 2: the inspector goes inline with each read, with a single flight, a 2 s cache and 4 reads at a time (§6.3). It is combined with runner 3's alternate object directory, so a read neither uploads nor writes into the agent's `.git`.
+- From runner 2: `ATTEMPT_RESET` as one object, the earlier-attempt guard on every attempt-shaped projection, one `openAttempt` writer, and the two `OWNERS` gaps (§0).
+- From runner 2, adapted: a hand back carries a note, the note becomes a steer, and command edits are pushed by that steer's turn (§3.4).
+- From runner 2, added in synthesis and not in the root's list: `requestTurn` refuses a factory request while a job is held (§3.2). It closes for turns the race that the `merging` refusal closes for merges.
+- From runner 1: the compile-forced origin tables and the decider-class test (§3.2, P3-8), the split of `decidePr` into loops and verdict, used here as its held variant, and a command on a failed job's kept sandbox (§3.5).
+- From the root and the judge, fixes no runner supplied: both spikes as the first box of the first PR that depends on them (P3-2, P3-5). `dispatch_pr` and `revive_pr` are `world`. A refused close ends the request and attempt 2 does not start. `held_idle` after 4 hours. Diff and Files refresh on demand only, with a stated budget. The loop cap is per attempt with no gate on the job total.
+
+**Corrections found while checking the base against the code.**
+
+- `effect.started` already has an `attempt` field, the effect's try number (`factory.ts:309`). The job attempt is `job_attempt`.
+- `runTurn` opens a done turn's PR itself (`run-turn.ts:21-23`), so classing `dispatch_pr` as `factory` never kept a held job's PR closed.
+- `decideControl` makes no turn for a steer when the attempt has none (`job-steps.ts:397-398`). A take over of such a job is refused, not steered.
+- `decidePr` mixes origins as `decideEffects` does (`job-steps.ts:444-451`). Both get a held variant.
+- `jobActions` takes a `MergeOffer`, and `BoardCard` omits its inputs (`board.ts:77`, `:98-110`). The card gains `acts`.
+- `attentionOf` returns null for a job stopped after a `done` turn (`board.ts:136-149`). The `failed` inbox item keys on the stage.
+- `PATCH /pulls/{n}` has no `sha` pin. The close is read-first, not pinned.
+- `attempts.base_sha` lags after `base.refreshed`. This is proven, not assumed. The attempts projection has no such case (`projections.ts:188-210`).
+- `changes.ts` sets the object directory at line 70 and runs `add -A` at line 124. `job-steps.ts` has a private helper named `originOf` (`:693`), which is renamed. A lint rule requires `await requireOwner()` first in every server action, and it is extended.
+
+**Rejected.**
+
+- Runner 2's epoch offset. A zombie attempt-1 fact appended after the retry still lands in the new epoch, and the boundary sits on a read offset that no type sees. The guards and the per-fact attempt give the same isolation explicitly, with no column to backfill.
+- Runner 2's command as a turn. A revival could run a command twice, and a command is not idempotent. It also brings capacity, model tokens and the 8 000-character output cap into a shell command.
+- Runner 1's command pipeline where it differs from runner 3's: generations and revival for commands, and an `activity` projection table.
+- Runner 3's hold epoch and its cancel of a held automatic merge, replaced by the `merging` refusal.
+- Runner 3's upload of the driver bundle from web (`DriverHost.install()`), replaced by the inline inspector.
+- Runner 2's Diff refresh after feed events. Refresh is on demand only.
+- A `handback` turn kind (runners 1 and 2). A steer carries the note, and the kind is deleted with `nudge`.
+
+## Tradeoffs accepted
+
+- We accept no lease and no automatic hand back, in exchange for a sleeping laptop never returning a job to the factory. A forgotten hold shows as `held_idle` after 4 hours, and an owner can force a hand back.
+- We accept one function, `originOf`, that every new step kind, turn cause and effect op must answer, in exchange for takeover not being a convention inside each decider.
+- We accept that a take over is refused while a merge is open or retrying, for up to about 16 minutes, in exchange for no cancelled merge and no race with a PUT.
+- We accept that a turn running at take over keeps running and may push, in exchange for takeover never destroying work. Interrupt is one click away.
+- We accept that command edits reach the PR through an agent turn, in exchange for one push path through `openPr` and its checks. The hand back costs one model turn when commands ran.
+- We accept closing the old attempt's PR, a new GitHub write that can be refused, in exchange for no merge of attempt 1 under attempt 2. A refused close leaves the job `failed` until the owner closes the PR.
+- We accept that a human who reopens and merges a superseded PR is not seen, in exchange for not polling every old PR of every job.
+- We accept that a retry can spend $60 again, in exchange for a retry that can loop and merge. The job total is shown, and the PRD never enforces spend.
+- We accept keeping every failed attempt's sandbox for 3 days, stops included, in exchange for inspecting the attempt a person chose to retry.
+- We accept that web can exec in a sandbox in principle, since it already holds the account-wide Render key, in exchange for a read in one round trip. `Lens`, the lint test and the inline constant script keep the code to three reads.
+- We accept a temporary directory per read inside the sandbox, in exchange for a diff that includes untracked files and never touches the agent's index or object store.
+- We accept commands that run at most once and can end `lost`, in exchange for never repeating a `git commit` after a kill.
+- We accept Diff and Files that go stale until Refresh, in exchange for an open tab that never keeps a sandbox awake.
+- We accept takeover for one user now. The owner holding a job against the factory is useful by itself, and members are Phase 7.
+- Things that look like oversights but are not:
+  - The merge decision ignores the hold. `decideVerdict` still records `merge`, and the filter withholds the effect.
+  - A held job is not in the inbox. A human is on it.
+  - An owner-stopped job is a `failed` inbox item. Retry is its natural next step, and Dismiss removes it.
+  - A hand back writes no turn of its own kind. The note is a steer.
+  - Commands run on the current attempt only. An earlier attempt's kept sandbox is read-only.
+
+## Alternatives considered
+
+- **A check of the driver in each decider, plus `heldBy` in the merge input.** Three or four edits today. The next automatic step is correct only if its author remembers the check. It lost on "a change that looks right from one file is right for the whole repo".
+- **Takeover as a stage, or `jobs.takeover_by` with a Key Value lease** (the first sketch in architecture §5.5). A stage for a human's presence needs a return stage and a rule for every report that arrives meanwhile. A lease is a second store that can disagree with the log, and it changes a job's holder when a laptop sleeps.
+- **Attempt epochs on the job stream** (runner 2). One read offset hides the scoping rule from every author. It needs a column, a backfill that must equal `db:rebuild`, and a boundary no type sees.
+- **An `inbox_items` table and an `activity_log` table** (architecture §4). Each is a second copy of facts the log has, able to drift. Phase 2 refused both.
+- **Retry as a web-side start, with the old PR left open.** Instant, and it starts an attempt beside a live effect, leaves two PRs with one title, and needs a watch per old PR.
+- **Diff and Files through a Workflow task, or a raw `SandboxClient` in web.** The first adds a billed task start and a poll to every click. The second gives every future route a general `exec`.
+- **The Command box as a turn kind** (runner 2). It reuses ingest and revival. A revived command could run twice, and a turn brings capacity and model tokens that a shell command does not need.
+- **Bringing the watchdog back.** One nudge after a quiet period cancels the running tool call. Liveness revival and the 3 h deadline already bound a turn.
+
+---
+
+## Units and PRs
+
+One linear stack: each PR depends on the one before it. Each PR ends in unit tests that fail without the change, and in a live check on Render that the root agent runs: the deployed web service in a browser, tasks through `POST /v1/task-runs` with `RENDER_API_KEY`, and `gh` reads (and, where stated, `gh` writes to the demo repo). A **review-gated** PR lands only after the operator sees its screenshots. A spike is the first box of the first PR that depends on its answer, as P2-17 ran its revert spike. A deviation goes into Implementation reconciliation before its PR closes. The next migration is 0024.
+
+**P3-0: this document.**
+- Files: `docs/phase-3-contract.md`, `prd.md` (§4.1 and §5.4 "watchdog nudges", §5.5 "stays stuck after one nudge", §6.1 "Watchdog"), `docs/architecture.md` §5.5 (a pointer to this document).
+- No code. No live check.
+
+**P3-1: the attempt rule, readers first.**
+- Files: `packages/events/src/{factory,define,registry}.ts` (`attempt.started.retry?`, `control.requested.attempt?`, `effect.started.job_attempt?`, cause `retry`, `ATTEMPT_SCOPE`, every new spec registered with no writer, the `command` stream kind), `packages/core/src/{stages,controls,sweep}.ts`, `packages/db/src/{attempts,intents,job-progress,projections,jobs,store,sweep,streams,effects}.ts`, `packages/db/drizzle/0024_attempt_scope.sql` (`attempts.keep_until`).
+- Contract: §0. Each later PR that adds a `jobs` column adds it to `ATTEMPT_RESET`, and the column test forces it.
+- Unit tests: `intents.test.ts` "attempt 1's stop key is still control-stop:<job>, and attempt 2's is control-stop-a2:<job> and writes" (fails today: the second stop answers ok and writes nothing). `job-progress.test.ts` "a stop, a steer and an interrupt of attempt 1 are absent from attempt 2's progress" and "a merge effect of attempt 1 does not block attempt 2's merge" (both fail today). `projections.test.ts` "attempt.started applies ATTEMPT_RESET", "a late pr.opened from attempt 1 after attempt 2 started changes no row" (both fail today), "every jobs column is in ATTEMPT_RESET or JOB_WIDE", and "db:rebuild equals the live projection with an attempt 2 in the log". `stages.test.ts` "failed → queued is accepted only for cause retry". `registry.test.ts` "a stored attempt.started {}, a control.requested with no attempt and an effect.started with no job_attempt still parse" and "every job-stream type has an ATTEMPT_SCOPE row". `store.test.ts` "append refuses attempt.started and merge.approved" (fails today). `deliveries.test.ts` "the SQL and the TypeScript branch formulas agree for attempts 1 to 5". `sweep.test.ts` "an earlier attempt is kept until keepUntil and swept after". `intents.test.ts` (real Postgres) "an intent that holds the jobs row lock and a reactor fact that projects to jobs both finish" (see Risks, the deadlock).
+- Live check: deploy alone. Run `db:rebuild` against a copy of the production database and compare every `jobs` and `attempts` row with the live ones (the script is in the PR): identical. Stop a smoke job from the page: its key in `events` is `control-stop:<job>`. `auditTurn` passes on a fresh `smokeTurn`. Nothing in the UI changes.
+
+**P3-2: the `Lens`, with its spike.** **The spike runs first:** the ops task `spikeLens { job }` sends the inline inspector through `SandboxApi.exec` to a job sandbox on the demo repo, once while a turn runs and once after the sandbox has been suspended for 16 minutes. It records whether the exec accepts the script's size, the resume latency, the time of `git add -A` into the alternate object directory, and whether `find .git -newer <marker>` is empty afterwards. If the exec refuses the script or the agent's `.git` changed, record the result and stop the unit for the operator.
+- Files: `apps/workflows/src/ops/spike-lens.ts`, `packages/driver/src/lens.ts`, `packages/driver/src/bin/lens.ts`, `packages/driver/scripts/build.ts` (the third bundle), `packages/core/src/sanitize.ts` (with `TOKEN_FRAGMENT` and `SECRET_NAME` moved in), `packages/db/src/projections.ts` (`base.refreshed` writes `attempts.base_sha`), `apps/web/src/{services,lens/reads}.ts`, `apps/web/src/app/api/jobs/[id]/lens/[kind]/route.ts` (behind `requireOwner` until P3-4), `tests/lint-boundary.test.ts`.
+- Contract: §6.1 to §6.4. No UI.
+- Unit tests (real git through `tests/hermetic-git.ts`): `driver/bin/lens.test.ts` "diff includes untracked files and equals git diff of a throwaway clone", "the agent's .git is byte-identical after diff, tree and file" (fails with `changes.ts`'s object directory), "a symlink out of the workspace is outside_workspace", "a file over 256 KiB is truncated and a NUL file is binary", "a hostile repo config and hook are not run". `core/sanitize.test.ts` "ANSI, OSC, bidi and zero-width are removed or marked", "an sft1. token and a ghp_ token are redacted", "a 1 MB line is cut". `driver/lens.test.ts` "the reply parses into domain types, and a malformed reply is unreachable". `web/lens/reads.test.ts` "two identical reads share one exec, a third within 2 s gets the cached result, and a fifth concurrent read waits". `projections.test.ts` "base.refreshed moves attempts.base_sha" (fails today). `lint-boundary.test.ts` "apps/web may not import SandboxClient or driverHost" (fails with such an import).
+- Live check: with the owner's session, call the route for a job whose turn is running. The diff equals `git diff` taken by hand through a sandbox exec within one write, and `auditTurn` passes for the turn. Plant a file with ANSI, U+202E, `<script>` and a fake `sft1.` token: the JSON shows it marked and redacted. Call it for a sandbox suspended 16 minutes: record the latency and set `LENS_LIMITS.wallMs` from it. Ten reads leave `find .git -newer` empty.
+
+**P3-3: the Diff and Files tabs.** Review-gated.
+- Files: `apps/web/src/components/job/{tabs,diff,files}.tsx`, `apps/web/src/components/ui/tabs.tsx` (shadcn), `apps/web/src/app/(dashboard)/jobs/[id]/page.tsx`.
+- Contract: §6.3 (refresh), §8.
+- Unit tests: `web/components/job/diff.test.tsx` "the tab reads once on open and once per Refresh press, and never on a feed event or a timer" (fake timers and a counted fetch). "a timeout shows the waking message with Refresh, and expired shows the PR link". "sandbox text is rendered as text children under the untrusted label".
+- Live check: open a running job's Diff tab, watch the agent edit a file, press Refresh: the change appears. Leave the tab open 20 minutes on an idle job: the sandbox is `suspended` (`GET /sandboxes/{id}`), which proves the tab does not keep it awake. Open Files, read a file and a base-revision file. Screenshots of both tabs.
+
+**P3-4: actors, roles and the activity log.** Review-gated.
+- Files: `packages/core/src/actors.ts`, `apps/web/src/principal.ts`, `apps/web/src/jobs/{actions,start-job}.ts` and the `Lens` route (every action takes a `Principal`), the `factory/actions-require-owner` rule, `packages/db/src/{intents,activity}.ts`, `packages/db/drizzle/0025_activity_index.sql`, `packages/events/src/activity.ts`, `apps/web/src/app/(dashboard)/activity/page.tsx`, `components/activity/*`, the job page's Activity tab.
+- Contract: §1, §5.
+- Unit tests: `core/actors.test.ts` "a bare login parses as legacy, user:<id> as user, and can(member, change_settings) is false". `events/activity.test.ts` "every event type owned by recordIntent has an ACTIVITY row" (fails for an intent type added without one), "a pr_closed stop by factory is not activity", "job.claimed's actor is the event's source". `db/activity.test.ts` "listActivity pages newest first across jobs, and the plan uses the partial index", "resolveActors leaves a legacy login as written". `db/intents.test.ts` "in a two-principal world a member's intent writes user:<member id>". `lint-boundary.test.ts` "an action that starts with await requirePrincipal() passes, and one with neither gate fails".
+- Live check: from the dashboard, file a job, answer a question, steer, interrupt and stop. `/activity` lists each with its actor within 2 s of the click, newest first, and the job's Activity tab shows the same rows. Phase 2 facts show their login. Screenshot both.
+
+**P3-5: Retry job, the backend.** **The spike runs first:** the ops task `spikeClose { number }` calls `closePull` with the `comment` grant on a throwaway open PR in the demo repo and records GitHub's answer. If the token is refused, record the message and stop the unit for the operator. The fallback is to comment and leave the PR open, which drops invariant 18.
+- Files: `apps/workflows/src/ops/{spike-close,smoke-retry}.ts`, `packages/github/src/close.ts`, `packages/core/src/{retry,job-steps,prompts,effects,stages}.ts` (`decideRetry`, `composeStartPrompt`, `close_pr`, `decideRelease` keeps every failed attempt, spend per attempt, `turnOrigin`), `packages/db/src/{intents,job-progress,projections,attempts,board}.ts` (`retry_job`, `attempt_opened`, `retry_refused`, `jobs.retry`, the `keep_until` projection), `packages/db/drizzle/0026_jobs_retry.sql`, `apps/workflows/src/job/{perform,effects}.ts`, `apps/workflows/src/services.ts` (an env override of `keptSandboxMs`, read beside `jobSpendCapUsd`), `packages/testing/src/github.ts` (PATCH pull).
+- Contract: §2, §9.
+- Unit tests: `job-steps.test.ts` "every row of decideRetry", "decideStart's prompt for attempt 2 holds the note, the failure and the new branch, and for attempt 1 equals the task byte for byte" (fails today), "a failed job of any cause keeps its sandbox until stageAt + 3 days" (fails today for stop and closed), "the loop cap counts the current attempt's spend only". `prompts.test.ts` "the note is quoted as data, a planted <<< is defused, and a later turn's origin block still carries the retry". `db/intents.test.ts` "retry_job refuses a job that is not failed, a stale attempt and attempt 5", "a second retry while one is open returns retry_open with the first note", "after retry_refused a new request is admitted". `db/job-progress.test.ts` "recordJobFact(attempt_opened) commits the attempt, the move and the wake in one transaction, and a crash before the commit leaves the request open". `workflows/job/effects.test.ts` "close_pr on an owned open PR comments once and closes", "close_pr on a PR merged meanwhile returns merged and sends no PATCH", "a moved head is refused and the PR stays open", "a crash after the comment edits it and does not repeat it". `db/requests.test.ts` "a retried job with no free slot stays queued and is kicked". `sweep.test.ts` with a recorded `keep_until`.
+- Live check (no UI yet, so `smokeRetry { job }` records the intent): run `smokeTurn` to a PR, stop it, run `smokeRetry`. The old PR gets the "superseded" comment and closes (`gh pr view`). Attempt 2 starts on `factory/<key>-a2` with a new sandbox, its first prompt in `input.json` carries the note and the failure, a PR opens, and `auditTurn` passes for both attempts. With the kept window set to 10 minutes, attempt 1's sandbox is alive 5 minutes after the retry and terminated by the next sweep after 10. For a second job, push a commit to attempt 1's branch with `gh` first: the retry is refused `pr_not_owned`, the job stays failed, and after `gh pr close` a second `smokeRetry` starts attempt 2. The P3-2 route reads attempt 1's Diff inside its window and answers `expired` after it.
+
+**P3-6: Retry job, the page.** Review-gated.
+- Files: `apps/web/src/jobs/actions.ts` (`retryJob`), `apps/web/src/live/{timeline,job-view}.ts` (one view per attempt, dividers), `components/job/{attempts,retry-form}.tsx`, `components/board/*` (the attempt label, the job total), `packages/core/src/board.ts` (`ActionState`, `jobActions(state, me)` with `retryJob`, `BoardCard.acts`), `packages/db/src/board.ts` (`loadBoardRow`).
+- Contract: §2, §3.5, §8.
+- Unit tests: `live/timeline.test.ts` "attempt.started starts a new attempt view: the note shows, the old stop does not read as stopping, Turn 1 appears once per attempt, and view.pr is the new attempt's" (fails today). `core/board.test.ts` "jobActions keeps Phase 2's merge and retryRevert answers for every Phase 2 fixture", "retryJob is offered only on a failed job with no open request, and each refusal names its reason", "the card of a retried job shows attempt 2 and the job total". `jobs/actions.test.ts` "retryJob maps each refusal to a message".
+- Live check: a stopped job's page offers Retry with a note box. Press it. The page shows a divider "Attempt 2", the note, the closed PR as superseded and attempt 1's sandbox "kept until <date>". The card says attempt 2, queued and then running. The Attempts list shows attempt 1's cause and cost. A refused retry shows GitHub's message and the next step. Screenshots before, during and after.
+
+**P3-7: the inbox.** Review-gated.
+- Files: `packages/core/src/{inbox,board}.ts`, `packages/db/drizzle/0027_jobs_dismissed_item.sql`, `packages/db/src/{intents,projections,board}.ts` (`dismiss`, `questionId`, `turnId`), `apps/web/src/{jobs/actions,live/use-board-feed}.ts` (`dismissItem`, the provider), `app/(dashboard)/{layout,inbox/page}.tsx`, `components/inbox/*`, the nav badge, `apps/workflows/src/ops/smoke-inbox.ts` (dev only: fixture jobs for kinds that cannot be produced on demand).
+- Contract: §4.
+- Unit tests: `core/inbox.test.ts` "one row per Attention kind" (a new kind fails to compile), "a job stopped after a done turn is a failed item" (fails if the item keys on the attention), "a question item's key holds the question id and its only action is answer", "a dismissed key hides the item and a new head gives a new key", "inboxOf sorts by rank and then by age". `db/intents.test.ts` "dismiss with a stale item key returns item_changed", "a question cannot be dismissed". `db/projections.test.ts` "db:rebuild reproduces jobs.dismissed_item". `web/live/use-board-feed.test.ts` "the badge count equals inboxOf over the same feed and drops when a card leaves".
+- Live check: four items on the live page without touching the database: an agent question, a review (the demo repo hands a PR over), a failed job (stop one), and `smokeInbox` for `revert_failed` (a labelled fixture). Answer: the question item goes and the badge falls. Press Merge in the review item: it merges and the item goes. Dismiss the failed item and reload: still gone. Retry another failed job from its item: gone, and attempt 2 starts. The badge matches the list at every step. Screenshot the page and the badge.
+
+**P3-8: takeover.** Review-gated.
+- Files: `packages/core/src/{takeover,job-steps,board,turns,prompts}.ts` (`originOf` and its tables, `DECIDERS` with the two held variants, `wantedMerge`'s steer condition, `TURN_KINDS` and `OPENERS` lose `nudge` and `handback`), `packages/db/drizzle/0028_jobs_driver.sql` (`driver`, `driver_since`, `driver_active_at`), `packages/db/src/{intents,job-progress,projections,board,requests}.ts` (`take_over`, `hand_back`, the driver fold, the factory check in `requestTurn`), `apps/web/src/jobs/actions.ts`, `components/job/driver-bar.tsx`, the card chip, the `held_idle` item, `apps/workflows/src/ops/smoke-takeover.ts`.
+- Contract: §3.
+- Unit tests: `db/projections.test.ts` "jobs.driver_active_at moves on the driver's own steer, interrupt, answer and command, not on another person's, and db:rebuild reproduces it". `core/takeover.test.ts` "a hand back at waiting after commands writes no steer and commits; the answer prompt carries the command lines" and "wantedMerge starts no automatic merge from a hand back at waiting until the answer turn's openPr settles, though the turn was requested and reported pr". `core/takeover.test.ts` "originOf answers for a fixture of every JobStep kind, every turn cause, every effect op and every reactor fact" and "DECIDERS names every exported decide function exactly once" (the decider-class test). "under every held fixture nextJobStep returns no factory step, the decision is still recorded at a red head, and an owner's approved merge is returned behind an open comment effect". "world steps run while held: a dead run is revived, a merged PR settles, a stop ends the job, a done turn's PR is dispatched". `core/job-steps.test.ts` "a job that is not held gives the same step as Phase 2 for every Phase 2 fixture", "after a hand back a red head gets its fix round and an already fixed head gets none", "no automatic merge starts while an owner steer has no turn". `db/intents.test.ts` "two take overs race on the row lock: one driver and one held_by", "take over is refused while jobs.merging is set, while a stop is pending, on a terminal job and on an attempt with no turn", "a hand back with a note writes driver.changed and one steer in one transaction", "a hand back after a command writes the fixed steer", "a hand back by another member is refused and by an owner is how: force", "attempt 2 has no driver". `db/requests.test.ts` "a factory turn request while a driver is set returns conflict, and an owner's steer does not". `core/board.test.ts` "jobActions for a member, for the driver and for an owner". `core/turns.test.ts` "TURN_KINDS has no nudge or handback, and TASK_MAX is unchanged".
+- Live check: run `smokeTurn` to an open PR on the demo repo with CI. Take over from the dashboard. The card says "Taken over by you", and `observe_pr` still runs. Push a conflicting commit with `gh`: no conflict turn starts. Hand back: the conflict turn starts and the job goes on. Second job: take over while a turn runs. The turn ends `done` and its PR opens. Steer it, interrupt it, then hand back with a note: a steer turn starts with the note. Third: with autonomy `auto` and a green confident PR, press Take over while the merge effect is open (`crashAt` before the PUT holds it open): refused `merging`. Fourth: take over, then Stop: the job fails and its sandbox is kept. Fifth: take over, then `gh pr merge` by hand: the card moves to Merged. Screenshot each state and each disabled control's reason.
+
+**P3-9: the Command box.** Review-gated.
+- Files: `packages/events/src/factory.ts` (the writers go live), `packages/core/src/{commands,job-steps,dispatch}.ts` (`decideCommand`, `TaskName` and `RETRY` gain `runCommand`), `packages/db/src/{intents,commands,requests,job-progress}.ts`, `packages/driver/src/bin/{exec-command,main}.ts`, `apps/workflows/src/{command/run-command,command/crash,index}.ts`, `apps/web/src/jobs/actions.ts`, `components/job/command-box.tsx`, `apps/web/src/live/timeline.ts` (the command fold), the hand back dialog's command count.
+- Contract: §6.5, §3.4.
+- Unit tests: `core/job-steps.test.ts` "every row of decideCommand", "a request_turn step becomes a wait while a command is open", "decideRelease and decideRetry wait for an open command". `db/requests.test.ts` (real Postgres) "requestTurn is busy while a command is open, and a steer and a command that race get one winner". `db/intents.test.ts` "run_command is refused for a non-driver, with a live turn and with a second open command, is offered on a failed job's kept sandbox without a hold, and stores the scrubbed text". `workflows/command/run-command.test.ts` "output is sanitized and scrubbed before the database and capped at 256 KiB with truncated", "a killed run is not retried and ends lost". `driver/bin/exec-command.test.ts` "runs as the agent uid and never root, the environment holds PATH and HOME only, and a 125 s command is killed at 120 s".
+- Live check: take over, interrupt, run `bun test` in the workspace. Output reaches the page within 2 s of the first line, the activity log records it with the actor, and `command.ended` is `ok`. `id` shows the agent's uid, `printenv` shows no secret, and `cat /opt/factory/git/*` is refused. A command that prints a planted token and ANSI shows redacted and cleaned. `sleep 200` ends `timeout` at 120 s. `DELETE` the run in the middle of a command: `lost` within one reactor wake, and no retry. Start a command and press Steer at once: one wins. Hand back while it runs: `command_open`. Edit a file with a command and hand back with no note: the fixed steer starts, and the PR gets a new head with the edit before any merge. On a failed job, run `git status` without taking over.
+
+**P3-10: acceptance, the crash suite and the docs.** Review-gated.
+- Files: `apps/workflows/src/ops/smoke-takeover.ts` (steer, take over, run a command, hand back and merge as one run), `apps/workflows/src/job/crash.ts` (the Phase 3 crash points), `docs/architecture.md` (§6.2 and the table rows for `jobs.takeover_by`, `inbox_items` and `activity_log`), `docs/phase-2-contract.md` (a pointer under each changed line).
+- Unit tests: `tests/docs-links.test.ts` "every Phase 2 line named in Invariants carries a pointer to this document".
+- Live check: PRD acceptance 5 on the demo repo: steer a job, take over, run a command, hand back, and the job merges. Then each crash point of this document in turn (`after-close-comment`, `after-upload`, `after-output-commit@seq3`, a deploy in the middle of `runCommand`). Record each result in Implementation reconciliation.
+
+---
+
+## Proven versus assumed
+
+PROVEN means read in the code at `5c44d3e`, or quoted from the repo's docs and spikes. ASSUMED means inferred or remembered. "Not relied on" means the design is correct either way.
+
+| Fact | Source | Status | Settled by |
+|---|---|---|---|
+| `attempt.started`'s payload is the empty strict object | `events/factory.ts:36` | PROVEN | |
+| `OWNERS` has no entry for `attempt.started` or `merge.approved` | `db/store.ts:79-87` | PROVEN | |
+| `effect.started.attempt` is the effect's try number | `events/factory.ts:309`, `db/job-progress.ts:154` | PROVEN | |
+| The stop key is `control-stop:<job>`, and a second stop answers ok without a write | `db/intents.ts:79`, `:87-88` | PROVEN | |
+| The fold reads the job stream from 0 and takes the stop and the controls unfiltered | `db/job-progress.ts:112`, `:254` | PROVEN | |
+| Spend is summed over every turn of the job | `db/job-progress.ts:246` | PROVEN | |
+| `attempt.started`'s projection resets only `attempt`, `rounds`, `decision`, `merging` | `db/projections.ts:81` | PROVEN | |
+| A late `pr.opened` writes `jobs` by job id | `db/projections.ts:94` | PROVEN | |
+| `jobs.merging` is set by `merge.approved` and by `effect.started` for `merge_pr`, and cleared at the effect's end or by a decision at another head | `db/projections.ts:114`, `:121`, `:126`, `:136` | PROVEN | |
+| `effect.started` is fenced on the job stream version | `db/effects.ts:19` | PROVEN | |
+| A refused merge at a head hands that head over | `core/job-steps.ts:473-482` | PROVEN | |
+| `sweepDecision` sweeps an earlier attempt's sandbox after 10 minutes | `core/sweep.ts:27`, `db/sweep.ts:18` | PROVEN | |
+| `decideRelease` keeps only `turn_failed` sandboxes | `core/job-steps.ts:250-258` | PROVEN | |
+| `failed` has one exit, to `merged`, and `decideStage` skips a move whose branch is an earlier attempt's | `core/stages.ts:51`, `:86` | PROVEN | |
+| Projections run inside the append's transaction | `db/store.ts:131` | PROVEN | |
+| `runTurn` dispatches `openPr` for a done turn without the reactor | `workflows/turn/run-turn.ts:21-23`, `db/dispatch.ts:44` | PROVEN | |
+| `openPr` needs a turn id, and a turn's PR settles once | `workflows/pr/open-pr.ts:9-14`, `:35-36`, `db/pr.ts:196`, `db/dispatch.ts:90` | PROVEN | |
+| `decideControl` makes no turn for a steer when the attempt has none | `core/job-steps.ts:397-398` | PROVEN | |
+| `decidePr` and `decideEffects` each return a `factory` step ahead of a `world` or `human` one | `core/job-steps.ts:444-451`, `:501-529` | PROVEN | |
+| `jobActions` takes a `MergeOffer`, and `BoardCard` omits its inputs | `core/board.ts:77`, `:98-110` | PROVEN | |
+| `attentionOf` returns null for a job stopped after a done turn | `core/board.ts:136-149` | PROVEN | |
+| `nudge` and `handback` have no producer, and `TASK_MAX` follows the `conflict` opener | `core/turns.ts:7`, `core/prompts.ts:13-22`, `events/factory.ts:60`, repo grep | PROVEN | |
+| `collectChanges` sets `GIT_OBJECT_DIRECTORY` to the agent's `.git/objects` and runs `git add -A` | `driver/src/bin/changes.ts:70`, `:124` | PROVEN | |
+| `DriverHost.install()` uploads the driver bundle | `driver/src/host.ts:127-135` | PROVEN | |
+| `attempts.base_sha` is written only by `workspace.prepared`, so it lags after `base.refreshed` | `db/projections.ts:188-210` | PROVEN | |
+| `RENDER_API_KEY` is on `factory-web`, and `@factory/sandbox` is a web dependency | `render.yaml:39`, `apps/web/package.json:15` | PROVEN | |
+| Every server action must start with `await requireOwner()` | `tests/lint-boundary.test.ts` | PROVEN | |
+| The `comment` grant is `pull_requests: write` and works on the demo installation | `github/src/app.ts:24`, P2-16's live check | PROVEN | |
+| An `AbortSignal` does not kill a remote exec, and the first exec after a suspend succeeds | spike 02 S1 and its suspend runs, as the grounding quotes them | PROVEN | |
+| A throwaway `GIT_OBJECT_DIRECTORY` with `GIT_ALTERNATE_OBJECT_DIRECTORIES` lets `git add -A` read the agent's objects and write none there | git documentation, from memory | ASSUMED | P3-2 spike and `lens.test.ts` |
+| The exec API accepts the inline inspector's size in one command | not documented in the repo | ASSUMED | P3-2 spike |
+| An exec on a suspended sandbox answers within 30 s | latency never measured | ASSUMED | P3-2 records the number |
+| The cost of `git add -A` on a fresh index is acceptable on the demo repo | not measured | ASSUMED | P3-2 spike |
+| `pull_requests: write` allows `PATCH state=closed` with the installation token | not tested | ASSUMED | P3-5 spike |
+| `PATCH /pulls/{n}` takes no `sha` pin | GitHub REST reference, from memory | ASSUMED | P3-5 spike reads the reference. Not relied on, because the close is read-first either way |
+| A read of a sandbox past its window answers 404 or 410 | `host.ts:102` `isGone`, the sandbox API | ASSUMED | P3-5 live check |
+| A sandbox exec runs as root, so the inspector can create a root-owned `GIT_DIR` | `ensure-sandbox.ts:116` wraps agent commands in `runuser` | ASSUMED | P3-2 spike |
+| An intent that holds the `jobs` row lock can deadlock with a reactor fact that projects to `jobs` | inferred from `intents.ts:85` and `store.ts:117-131`, not reproduced | ASSUMED | P3-1 test |
+| Web is one always-on Node process, so an in-process single flight is enough | `render.yaml`, architecture §2 | PROVEN for today | revisit if web scales out |
+
+## Operator decisions
+
+Each has the default this contract builds and the alternative the operator can choose instead.
+
+1. **Takeover before members.** Default: ship takeover for the one owner now, with `Principal`, `Role`, `can`, the driver and `by` as ids, and a two-principal test world. Members, invites and passkeys stay Phase 7. Alternative: pull a member role, an invite table and `enforceMember` into this stack, which adds about two PRs.
+2. **A take over never cancels a running turn.** Default: the turn finishes, opens its PR, and the driver may interrupt it. Alternative: a take over interrupts at once.
+3. **A take over waits for an open merge.** Default: refused `merging` until the merge has its result, with Stop offered. Alternative: none that keeps a merge and a hold apart without a cancel.
+4. **The old attempt's PR on retry.** Default: close it with a "superseded" comment. If the close is refused, the retry is refused and the owner closes the PR. Alternative: leave it open with a comment and start attempt 2 anyway, which drops invariant 18.
+5. **Spend.** Default: the $60 loop cap is per attempt, the job total is shown, and nothing checks the total. Alternative: keep the cap per job, so a costly attempt 1 makes attempt 2's PR always hand over.
+6. **Failed sandboxes.** Default: every failed attempt's sandbox is kept 3 days, stops and closed PRs included. Alternative: only `turn_failed`, as today. A retried stopped job then has nothing to inspect.
+7. **The watchdog.** Default: it stays retired, and the PRD is edited in P3-0. Alternative: bring back one nudge after a quiet period. It cancels a running tool call.
+8. **A forgotten hold.** Default: no lease and no automatic hand back. The inbox shows `held_idle` after 4 hours. Alternative: a heartbeat lease that hands back when it expires.
+9. **Command.** Default: the driver only, or anyone with the role on a failed job's kept sandbox. Never beside a live turn, 120 s, 256 KiB, at most once, as the agent uid. Alternative: allow it beside a turn, where the agent's tree races the command.
+10. **Command edits at hand back.** Default: a hand back after commands starts a steer turn that pushes them, and the automatic merge waits for it. Alternative: hand back without a turn, and the edits wait in the tree for the next turn.
+11. **Who reads Diff and Files.** Default: every principal, any time the sandbox exists, with no hold. Refresh is on demand only. Alternative: the driver only.
+12. **The attempt cap.** Default: 5. Alternative: none.
+13. **Stopped jobs in the inbox.** Default: a stopped job is a `failed` item until it is dismissed or retried. Alternative: only jobs that failed on their own.
+14. **Held jobs in the inbox.** Default: left out, except `held_idle`. Alternative: shown with a "driven by" chip.
+15. **Dismiss.** Default: bound to the item's instance, so a new head or a new failure is a new item. Alternative: V1's timestamp rule.
+16. **Settings in the activity log.** Default: deferred to the first editable setting in Phase 7.
+17. **Retry from a live or waiting job.** Default: not offered. Stop first. Alternative: a Retry that stops and starts in one press.
+
+## Risks
+
+- **Synthesizer objection: the push of command edits needs a turn.** The synthesis brief says that when the driver's commands left working-tree changes, "the reactor's existing PR path pushes them (dispatch through `openPr`) before the pipeline resumes", with no turn implied. The code has no such path. `OpenPrInput` requires a `turn_id` (`apps/workflows/src/pr/open-pr.ts:9-14`). A turn's PR settles once: `loadPrHandoff` returns `settled` and `openPr` answers `already` (`open-pr.ts:35-36`, key `pr-opened:<turn_id>` at `packages/db/src/pr.ts:196`), and `revivePr` is blocked once the PR is opened (`retryBlock` answers `done`, `packages/db/src/dispatch.ts:90`). This contract keeps the decision's intent: no `handback` kind, a note is a steer, and command edits are pushed before the pipeline merges. It does so by making a hand back after commands always write a steer, whose turn's `openPr` pushes the tree (§3.4). The cost the brief did not state is one model turn per such hand back, and an agent that may alter the driver's edits. A push with no turn would need a second producer of `openPr`.
+- **A Phase 2 deadlock, found while reading (inferred, not reproduced).** `recordControl`, `recordApproval` and `recordAnswer` lock the `jobs` row and then insert into the job stream (`intents.ts:85`). A reactor fact inserts first and then projects to `jobs` (`store.ts:117-131`). The two can wait on each other. Postgres aborts one with `40P01`, and `withRetries` retries only `VersionConflict` (`intents.ts:208-216`). Phase 3 adds five intents on this path. Tracked in #37. P3-1 reproduces it in a test and treats `40P01` as a conflict in `withRetries` and in the reactor's fenced appends.
+- **A read is not free of writes.** The inline inspector creates and removes a temporary directory in the sandbox. It writes nothing under the workspace. If the P3-2 spike finds the agent's `.git` changed, the unit stops.
+- **The inline script may be too large for one exec.** The size limit of an exec command is not documented. The P3-2 spike settles it first. The fallback is a read through a Workflow task, at the cost of seconds per click.
+- **`Lens` cost.** Each read execs in a sandbox and `git add -A` hashes the tree. Refresh on demand bounds how often. P3-2 measures how long.
+- **A refused close blocks a retry.** The job stays `failed` until the owner closes the old PR. The page says what to do. If the App cannot close PRs at all, P3-5's spike stops the unit.
+- **A take over can be refused for minutes.** A merge effect in backoff holds `jobs.merging` for up to about 16 minutes. Stop is the way out, and the page says so.
+- **A forgotten hold stalls a job.** Deliberate. The inbox reminds, and an owner can force a hand back.
+- **The hand back turn may undo the driver's edits.** The steer tells the agent to keep them. The agent is not bound by it. The driver sees the result in the PR.
+- **Commands lose output on a crash.** A killed task leaves `lost` and the chunks already stored. A retry could double a `git commit`.
+- **A deploy window.** A build older than P3-1 reads `control-stop-a2:` rows and the new event types as unreadable for the seconds a deploy takes. P3-1 ships alone, before any writer.
+- **`by` holds two vocabularies.** Stored facts carry logins, and new ones `user:<id>`. A reader that compares raw `by` strings across the boundary is wrong. `resolveActors` is the only one.
+- **A held variant can drift from its decider.** `decideVerdict` and `decideHumanEffects` are parts of `decidePr` and `decideEffects`, composed and not copied. The held-fixture tests cover only the fixtures they have.
+
+## Implementation reconciliation
+
+*Empty until P3-1 starts.* Before a PR closes, record each accepted deviation from the signatures above: what the contract said, what was built, why, its acceptance source (the PR's tests and live check, with the date), and why the invariants still hold. Record measured answers to the assumptions in Proven versus assumed here too, and update that table's row in the same PR.
+
+## Next implementation step
+
+P3-1: add `attemptOf`, `stopKey`, `openAttempt`, `ATTEMPT_RESET` and `ofCurrentAttempt`, write the failing tests for attempt 2's stop, steer and late `pr.opened`, close the two `OWNERS` gaps, and ship the new strict event fields with no writer.
