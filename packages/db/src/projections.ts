@@ -348,6 +348,12 @@ export function checkRebuild(db: Db): Promise<RebuildCheck> {
       const tables = Object.keys(KEYED) as (keyof typeof KEYED)[];
       const stored = await Promise.all(tables.map((table) => rowsOf("public", table)));
       for (const { table } of PROJECTIONS) await tx.execute(sql.raw(`create temp table "${table}" (like public."${table}" including all) on commit drop`));
+      // The replay names tables unqualified, so a role or database search_path listing public first would replay into production.
+      await tx.execute(sql`set local search_path = pg_temp, public`);
+      for (const { table } of PROJECTIONS) {
+        const { rows } = await tx.execute<{ schema: string }>(sql`select n.nspname as schema from pg_class c join pg_namespace n on n.oid = c.relnamespace where c.oid = to_regclass(${`"${table}"`})`);
+        if (!rows[0]?.schema.startsWith("pg_temp")) throw new Error(`checkRebuild: ${table} resolves to ${rows[0]?.schema ?? "nothing"}, not a temporary table`);
+      }
       const replayed = await replay(tx, PROJECTIONS);
       const rebuilt = await Promise.all(tables.map((table) => rowsOf("pg_temp", table)));
       return {
