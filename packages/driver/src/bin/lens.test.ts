@@ -190,6 +190,17 @@ describe("the inspector", () => {
     expect((cut.files as { hunks: { lines: unknown[] }[] }[])[0]!.hunks[0]!.lines.length).toBeLessThan(100);
   });
 
+  test("a new file is cut only past fileDiffBytes, and a cut new file says so", () => {
+    const { dir, base } = workspace({ "a.txt": "a\n" });
+    writeFileSync(`${dir}/short-lines.txt`, "a\n".repeat(100));
+    const whole = ok(inspect({ verb: "diff", workspace: dir, base, limits: { ...LIMITS, fileDiffBytes: 250 } }, null));
+    expect(whole.truncated).toBe(false);
+    expect((whole.files as { hunks: { lines: unknown[] }[] }[])[0]!.hunks[0]!.lines.length).toBe(100);
+    const cut = ok(inspect({ verb: "diff", workspace: dir, base, limits: { ...LIMITS, fileDiffBytes: 150 } }, null));
+    expect(cut.truncated).toBe(true);
+    expect((cut.files as { additions: number; hunks: { lines: unknown[] }[] }[])[0]).toMatchObject({ additions: 100 });
+  });
+
   test("a hostile repo config and hook are not run", () => {
     const { dir, base } = workspace();
     const marker = `${parent}/pwned-${counter++}`;

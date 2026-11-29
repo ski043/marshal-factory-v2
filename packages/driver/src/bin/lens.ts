@@ -208,13 +208,16 @@ function untrackedDiff(workspace: string, path: string, max: number, countBytes:
   if (bytes.subarray(0, BINARY_PROBE).includes(0)) return { hunks: [], binary: true, additions: 0, deletions: 0, cut: false };
   const text = bytes.toString("utf8");
   const lines = text === "" ? [] : (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
-  const cut = bytes.length > max;
+  let cut = bytes.length > max;
   if (lines.length === 0) return { hunks: [], binary: false, additions: 0, deletions: 0, cut };
   const kept: string[] = [];
   let used = 0;
   for (const line of lines) {
-    used += line.length + 2;
-    if (used > max || !budget.take(line.length + 2)) break;
+    used += Buffer.byteLength(line) + 1;
+    if (used > max + (text.endsWith("\n") ? 0 : 1) || !budget.take(Buffer.byteLength(line) + 1)) {
+      cut = true;
+      break;
+    }
     kept.push(line);
   }
   const header = `@@ -0,0 +1${lines.length === 1 ? "" : `,${lines.length}`} @@`;
