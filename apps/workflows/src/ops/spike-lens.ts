@@ -2,7 +2,7 @@ import { JobId, sanitizeDisplay, scrubText } from "@factory/core";
 import { type Db, lensSlotOf, schema } from "@factory/db";
 import { and, desc, eq } from "drizzle-orm";
 import { DRIVER_DIST } from "@factory/driver/host";
-import { createLens, type InspectorTimings, LENS_LIMITS, loadLensScript, type LensSlot, shellQuote as q, WorkspacePath } from "@factory/driver/lens";
+import { createLens, type DiffFile, type InspectorTimings, LENS_LIMITS, loadLensScript, type LensSlot, shellQuote as q, WorkspacePath } from "@factory/driver/lens";
 import type { SandboxApi, SandboxClient } from "@factory/sandbox";
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -142,26 +142,24 @@ async function during(deps: SpikeLensDeps, input: z.output<typeof SpikeLensInput
   }
   if (!slot || turn?.state !== "running") return { outcome: "no_running_turn" as const, turn };
   const lens = createLens(deps.api, { clock: deps.clock, script: () => loadLensScript(DRIVER_DIST) });
-  const handAt = new Date().toISOString();
-  const hand = await handDiff(deps.sandboxes, slot);
-  const diff = await lens.diff(slot);
-  const lensAt = new Date().toISOString();
-  const rendered = diff.ok ? diff.value.files.flatMap((file) => file.hunks.flatMap((hunk) => [hunk.header, ...hunk.lines.map((line) => `${{ add: "+", del: "-", ctx: " " }[line.kind]}${line.text}`)])) : [];
-  const expected = hunkLinesOf(hand.stdout).map((line) => scrubText(sanitizeDisplay(line)));
+  const render = (files: DiffFile[]) => files.flatMap((file) => file.hunks.flatMap((hunk) => [hunk.header, ...hunk.lines.map((line) => `${{ add: "+", del: "-", ctx: " " }[line.kind]}${line.text}`)]));
+  const pairs: { handAt: string; lensAt: string; equal: boolean; files: unknown }[] = [];
   const beside: { at: string; turn: string | null; ok: boolean; files: number | null; ms: number }[] = [];
-  while (beside.length < 40) {
+  while (beside.length < 180) {
     const state = (await turnStateOf(deps.db, input.job))?.state ?? null;
+    if (beside.length % 5 === 0) {
+      const handAt = new Date().toISOString();
+      const hand = await handDiff(deps.sandboxes, slot);
+      const diff = await lens.diff(slot);
+      const expected = hunkLinesOf(hand.stdout).map((line) => scrubText(sanitizeDisplay(line)));
+      pairs.push({ handAt, lensAt: new Date().toISOString(), equal: diff.ok && JSON.stringify(render(diff.value.files)) === JSON.stringify(expected), files: diff.ok ? diff.value.files.map((file) => [file.path, file.status, file.additions, file.deletions]) : diff });
+    }
     const { ms, value } = await timed(() => lens.diff(slot));
     beside.push({ at: new Date().toISOString(), turn: state, ok: value.ok, files: value.ok ? value.value.files.length : null, ms });
     if (state !== "running") break;
+    await sleep(1_000);
   }
-  return {
-    outcome: "during" as const,
-    slot,
-    turn: turn.id,
-    pair: { handAt, lensAt, equal: diff.ok && JSON.stringify(rendered) === JSON.stringify(expected), files: diff.ok ? diff.value.files.map((file) => [file.path, file.status, file.additions, file.deletions]) : diff },
-    beside,
-  };
+  return { outcome: "during" as const, slot, turn: turn.id, pairs, beside };
 }
 
 export async function spikeLens(deps: SpikeLensDeps, input: z.output<typeof SpikeLensInput>) {
