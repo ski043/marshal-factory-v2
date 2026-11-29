@@ -27,6 +27,8 @@ const HOST_SIDE = "packages/driver/src/host.ts runs on the Workflow side: it spe
 
 const WEB_WRITES =
   "apps/web writes events only through claimJob, dispatchTurn and reviveTurn: append, appendTurnLines, recordTurnFact and moveStage belong to the Workflow side.";
+const WEB_SANDBOX =
+  "apps/web reads a sandbox only through createLens (@factory/driver/lens): three typed reads and no upload. SandboxClient and driverHost can exec and write, which belongs to Workflow tasks.";
 const ACTION_GATE = "A server action is a public endpoint: its first statement must be `await requireOwner()`.";
 
 const isOwnerCheck = (statement) => {
@@ -85,7 +87,16 @@ export default defineConfig([
     files: ["apps/web/src/**/*.{ts,tsx}"],
     ignores: ["apps/web/src/**/*.test.ts"],
     rules: {
-      "no-restricted-imports": ["error", { paths: [{ name: "@factory/db", importNames: ["append", "appendTurnLines", "recordTurnFact", "moveStage"], message: WEB_WRITES }] }],
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            { name: "@factory/db", importNames: ["append", "appendTurnLines", "recordTurnFact", "moveStage"], message: WEB_WRITES },
+            { name: "@factory/sandbox", importNames: ["SandboxClient"], message: WEB_SANDBOX },
+          ],
+          patterns: [{ regex: "^@factory/driver(?!/lens$)", message: WEB_SANDBOX }],
+        },
+      ],
     },
   },
   {

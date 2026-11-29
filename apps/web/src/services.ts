@@ -1,8 +1,10 @@
 import { RepoFullName, type TaskStarter, usdToNanoUsd } from "@factory/core";
 import { createDatabase, type Database, type SealingKeys, sealingKeysFrom } from "@factory/db";
-import { localWorkflowsRequested, renderTasks, workflowSlug } from "@factory/sandbox";
+import { createLens, LENS_LIMITS, type Lens } from "@factory/driver/lens";
+import { localWorkflowsRequested, renderSandboxApi, renderTasks, resolveWorkspaceId, workflowSlug } from "@factory/sandbox";
 import { randomUUID } from "node:crypto";
 import type pg from "pg";
+import { lensReads, type LensReads } from "./lens/reads";
 import { createHub, type JobHub } from "./live/hub";
 import { LLM_LIMITS, type LlmProxyDeps, noOpenCalls } from "./llm/proxy";
 
@@ -39,6 +41,25 @@ export function tasks(): Promise<TaskStarter> {
     starter = undefined;
   });
   return starter;
+}
+
+let sandboxLens: Promise<Lens> | undefined;
+
+/** Web reads sandboxes through the Lens only: three typed reads, and nothing it can upload or run. */
+export function lens(): Promise<Lens> {
+  const apiKey = env("RENDER_API_KEY");
+  sandboxLens ??= resolveWorkspaceId(apiKey, process.env.RENDER_WORKSPACE_ID).then((workspace) => createLens(renderSandboxApi(apiKey, workspace), { clock: () => new Date() }));
+  sandboxLens.catch(() => {
+    sandboxLens = undefined;
+  });
+  return sandboxLens;
+}
+
+const sharedReads = globalThis as typeof globalThis & { factoryLensReads?: LensReads };
+
+export function reads(): LensReads {
+  sharedReads.factoryLensReads ??= lensReads({ now: Date.now, cacheMs: LENS_LIMITS.cacheMs, concurrent: LENS_LIMITS.concurrent });
+  return sharedReads.factoryLensReads;
 }
 
 export const demoRepo = () => RepoFullName.parse(env("FACTORY_DEMO_REPO"));

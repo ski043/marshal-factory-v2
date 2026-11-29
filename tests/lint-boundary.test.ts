@@ -74,6 +74,18 @@ describe("apps/web write boundary", () => {
     expect(await coreErrors(`import { ${name} } from "@factory/db";\nexport const x = ${name};`, "apps/web/src/jobs/probe.ts")).toEqual(["no-restricted-imports"]);
   });
 
+  test.each([
+    ['import { SandboxClient } from "@factory/sandbox";\nexport const x = SandboxClient;'],
+    ['import { driverHost } from "@factory/driver/host";\nexport const x = driverHost;'],
+    ['import { collectChanges } from "@factory/driver/src/bin/changes";\nexport const x = collectChanges;'],
+  ])("apps/web may not import SandboxClient or driverHost: %p", async (code) => {
+    expect(await coreErrors(code, "apps/web/src/lens/probe.ts")).toEqual(["no-restricted-imports"]);
+  });
+
+  test("lets apps/web build a Lens from the raw sandbox API", async () => {
+    expect(await coreErrors('import { createLens } from "@factory/driver/lens";\nimport { renderSandboxApi } from "@factory/sandbox";\nexport const x = [createLens, renderSandboxApi];', "apps/web/src/services.ts")).toEqual([]);
+  });
+
   test("allows the read and dispatch paths", async () => {
     expect(await coreErrors('import { claimJob, readJobFeed, reviveTurn } from "@factory/db";\nexport const x = [claimJob, readJobFeed, reviveTurn];', "apps/web/src/jobs/probe.ts")).toEqual([]);
   });
