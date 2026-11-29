@@ -251,13 +251,13 @@ describeDb("jobs projection", () => {
     const { id } = await retriedJob();
     const live = { job: await row(id), attempts: await pg.db.select().from(attempts).where(eq(attempts.job, id)).orderBy(asc(attempts.n)) };
     const check = await checkRebuild(pg.db);
-    expect(check.tables.map((t) => ({ table: t.table, differingKeys: t.differingKeys.filter((key) => key.startsWith(id)) })), "db:rebuild --check, the live check's script").toEqual([
-      { table: "jobs", differingKeys: [] },
-      { table: "attempts", differingKeys: [] },
+    expect(check.tables.map((t) => ({ table: t.table, keys: Object.keys(t.differing).filter((key) => key.startsWith(id)) })), "db:rebuild --check, the live check's script").toEqual([
+      { table: "jobs", keys: [] },
+      { table: "attempts", keys: [] },
     ]);
     expect(await row(id), "the check writes no stored row").toEqual(live.job);
     await pg.db.update(jobs).set({ title: "drifted" }).where(eq(jobs.id, id));
-    expect((await checkRebuild(pg.db)).tables[0]!.differingKeys, "a stored row the log does not give is reported").toContain(id);
+    expect((await checkRebuild(pg.db)).tables[0]!.differing[id], "a stored row the log does not give is reported with its column").toEqual(["title"]);
     await rebuild(pg.db);
     expect({ job: await row(id), attempts: await pg.db.select().from(attempts).where(eq(attempts.job, id)).orderBy(asc(attempts.n)) }).toEqual(live);
   });

@@ -327,7 +327,8 @@ async function replay(tx: Tx, projections: readonly Projection[]): Promise<numbe
 
 export interface RebuildCheck {
   replayed: number;
-  tables: { table: string; rows: number; differingKeys: string[] }[];
+  /** `differing` maps each row key whose stored and replayed rows are not equal to the columns that differ. */
+  tables: { table: string; rows: number; differing: Record<string, string[]> }[];
 }
 
 const KEYED = { jobs: "id", attempts: "job, n" } as const;
@@ -341,7 +342,7 @@ export function checkRebuild(db: Db): Promise<RebuildCheck> {
   return db.transaction(
     async (tx) => {
       const rowsOf = async (schema: "public" | "pg_temp", table: keyof typeof KEYED) => {
-        const { rows } = await tx.execute<{ key: string; row: string }>(sql.raw(`select concat_ws('#', ${KEYED[table]}) as key, to_jsonb(t)::text as row from ${schema}."${table}" t`));
+        const { rows } = await tx.execute<{ key: string; row: Record<string, unknown> }>(sql.raw(`select concat_ws('#', ${KEYED[table]}) as key, to_jsonb(t) as row from ${schema}."${table}" t`));
         return new Map(rows.map((r) => [r.key, r.row]));
       };
       const tables = Object.keys(KEYED) as (keyof typeof KEYED)[];
@@ -351,12 +352,19 @@ export function checkRebuild(db: Db): Promise<RebuildCheck> {
       const rebuilt = await Promise.all(tables.map((table) => rowsOf("pg_temp", table)));
       return {
         replayed,
-        tables: tables.map((table, i) => {
-          const keys = new Set([...stored[i]!.keys(), ...rebuilt[i]!.keys()]);
-          return { table, rows: stored[i]!.size, differingKeys: [...keys].filter((key) => stored[i]!.get(key) !== rebuilt[i]!.get(key)) };
-        }),
+        tables: tables.map((table, i) => ({ table, rows: stored[i]!.size, differing: differingColumns(stored[i]!, rebuilt[i]!) })),
       };
     },
     { isolationLevel: "repeatable read" },
   );
+}
+
+function differingColumns(stored: Map<string, Record<string, unknown>>, rebuilt: Map<string, Record<string, unknown>>): Record<string, string[]> {
+  const differing: Record<string, string[]> = {};
+  for (const key of new Set([...stored.keys(), ...rebuilt.keys()])) {
+    const [a, b] = [stored.get(key), rebuilt.get(key)];
+    const columns = !a || !b ? [a ? "(not rebuilt)" : "(not stored)"] : [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((c) => JSON.stringify(a[c]) !== JSON.stringify(b[c]));
+    if (columns.length > 0) differing[key] = columns;
+  }
+  return differing;
 }
