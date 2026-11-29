@@ -1,5 +1,6 @@
 import { JobId, sanitizeDisplay, scrubText } from "@factory/core";
-import { type Db, lensSlotOf } from "@factory/db";
+import { type Db, lensSlotOf, schema } from "@factory/db";
+import { desc, eq } from "drizzle-orm";
 import { DRIVER_DIST } from "@factory/driver/host";
 import { createLens, type InspectorTimings, LENS_LIMITS, loadLensScript, type LensSlot, shellQuote as q, WorkspacePath } from "@factory/driver/lens";
 import type { SandboxApi, SandboxClient } from "@factory/sandbox";
@@ -9,7 +10,7 @@ import { z } from "zod";
 
 export const SpikeLensInput = z.strictObject({
   job: JobId,
-  phase: z.enum(["live", "resume", "check"]),
+  phase: z.enum(["live", "resume", "check", "during"]),
   waitMinutes: z.number().int().min(0).max(35).default(25),
   suspendedForMinutes: z.number().int().min(0).max(30).default(0),
   reads: z.number().int().min(1).max(20).default(10),
@@ -112,7 +113,47 @@ async function check(deps: SpikeLensDeps, slot: LensSlot, lens: ReturnType<typeo
   return { equal: JSON.stringify(rendered) === JSON.stringify(expected), files: diff.value.files.map((file) => [file.path, file.status, file.additions, file.deletions]), planted, handRaw: hunkLinesOf(hand.stdout).filter((line) => line.includes("gnp.exe")) };
 }
 
+const turnStateOf = async (db: Db, job: JobId) =>
+  (await db.select({ id: schema.turns.id, state: schema.turns.state }).from(schema.turns).where(eq(schema.turns.job, job)).orderBy(desc(schema.turns.n)).limit(1))[0] ?? null;
+
+/** Waits for the job's turn to run, then reads beside it: a hand `git diff` and the Lens diff back to back, and diffs until the turn ends. */
+async function during(deps: SpikeLensDeps, input: z.output<typeof SpikeLensInput>) {
+  const started = Date.now();
+  let slot = await lensSlotOf(deps.db, input.job);
+  let turn = await turnStateOf(deps.db, input.job);
+  while ((!slot || turn?.state !== "running") && Date.now() - started < 5 * 60_000) {
+    await sleep(500);
+    slot = await lensSlotOf(deps.db, input.job);
+    turn = await turnStateOf(deps.db, input.job);
+  }
+  if (!slot || turn?.state !== "running") return { outcome: "no_running_turn" as const, turn };
+  const lens = createLens(deps.api, { clock: deps.clock, script: () => loadLensScript(DRIVER_DIST) });
+  const ws = q(slot.workspace);
+  const copy = `/tmp/lens-hand-${randomBytes(4).toString("hex")}`;
+  const handAt = new Date().toISOString();
+  const hand = await deps.sandboxes.exec(slot.sandboxId, `cp -a ${ws} ${copy} && cd ${copy} && git -c safe.directory='*' add -A && git -c safe.directory='*' diff --cached --no-color --no-renames --no-ext-diff --no-textconv ${q(slot.base)}; rm -rf ${copy}`);
+  const diff = await lens.diff(slot);
+  const lensAt = new Date().toISOString();
+  const rendered = diff.ok ? diff.value.files.flatMap((file) => file.hunks.flatMap((hunk) => [hunk.header, ...hunk.lines.map((line) => `${{ add: "+", del: "-", ctx: " " }[line.kind]}${line.text}`)])) : [];
+  const expected = hunkLinesOf(hand.stdout).map((line) => scrubText(sanitizeDisplay(line)));
+  const beside: { at: string; turn: string | null; ok: boolean; files: number | null; ms: number }[] = [];
+  while (beside.length < 40) {
+    const state = (await turnStateOf(deps.db, input.job))?.state ?? null;
+    const { ms, value } = await timed(() => lens.diff(slot));
+    beside.push({ at: new Date().toISOString(), turn: state, ok: value.ok, files: value.ok ? value.value.files.length : null, ms });
+    if (state !== "running") break;
+  }
+  return {
+    outcome: "during" as const,
+    slot,
+    turn: turn.id,
+    pair: { handAt, lensAt, equal: diff.ok && JSON.stringify(rendered) === JSON.stringify(expected), files: diff.ok ? diff.value.files.map((file) => [file.path, file.status, file.additions, file.deletions]) : diff },
+    beside,
+  };
+}
+
 export async function spikeLens(deps: SpikeLensDeps, input: z.output<typeof SpikeLensInput>) {
+  if (input.phase === "during") return during(deps, input);
   const slot = await lensSlotOf(deps.db, input.job);
   if (!slot) return { outcome: "no_sandbox" as const };
   const script = loadLensScript(DRIVER_DIST);
