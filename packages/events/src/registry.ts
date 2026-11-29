@@ -18,7 +18,15 @@ import {
 import type { EventSpec } from "./define";
 import {
   answerRecorded,
+  attemptRetryRefused,
+  attemptRetryRequested,
   attemptStarted,
+  attentionDismissed,
+  commandEnded,
+  commandOutput,
+  commandRequested,
+  commandStarted,
+  driverChanged,
   controlDelivered,
   controlRequested,
   controlSettled,
@@ -102,9 +110,44 @@ export const FACTORY_SPECS = [
   effectFailed,
   watchEnded,
   revertRetryRequested,
+  attemptRetryRequested,
+  attemptRetryRefused,
+  driverChanged,
+  attentionDismissed,
+  commandRequested,
+  commandStarted,
+  commandEnded,
+  commandOutput,
 ] as const;
 
 export const EVENT_SPECS = [...TURN_SPECS, ...FACTORY_SPECS] as const;
+
+export type JobStreamType = Extract<(typeof FACTORY_SPECS)[number], { stream: "job" }>["type"];
+
+export const ATTEMPT_SCOPE: Readonly<Record<JobStreamType, "payload" | "by_id" | "job">> = {
+  "job.claimed": "job",
+  "job.stage_changed": "job",
+  "job.stage_refused": "job",
+  "pr_retry.requested": "by_id",
+  "answer.recorded": "by_id",
+  "sandbox.released": "payload",
+  "control.requested": "payload",
+  "control.delivered": "by_id",
+  "control.settled": "by_id",
+  "pr.observed": "payload",
+  "merge.recorded": "payload",
+  "merge.decided": "payload",
+  "merge.approved": "payload",
+  "effect.started": "payload",
+  "effect.finished": "by_id",
+  "effect.failed": "by_id",
+  "watch.ended": "by_id",
+  "revert.retry_requested": "by_id",
+  "attempt.retry_requested": "payload",
+  "attempt.retry_refused": "payload",
+  "driver.changed": "payload",
+  "attention.dismissed": "payload",
+};
 
 type Of<S> = S extends EventSpec<infer T, infer P> ? { type: T; payload: z.output<P> } : never;
 export type AgentEvent = Of<(typeof LINE_SPECS)[number]>;

@@ -7,13 +7,15 @@ import { append } from "./store";
 import { DeliveryId, deliveryStream } from "./streams";
 import { hintJob } from "./wakes";
 
+export const ATTEMPT_BRANCH = sql`(case when attempt > 1 then 'factory/' || key || '-a' || attempt else 'factory/' || key end)`;
+
 async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<{ id: JobId; watched: boolean }[]> {
   const list = (values: readonly (string | number)[]) => sql`(select jsonb_array_elements_text(${JSON.stringify(values)}::jsonb))`;
   const { rows } = await db.execute<{ id: JobId; watched: boolean }>(sql`
     select id, stage = 'merged' as watched from jobs
     where repo = ${repo} and ((stage <> 'merged' and (
       pr_head in ${list(t.shas)} or pr_number::text in ${list(t.prNumbers)}
-      or (case when attempt > 1 then 'factory/' || key || '-a' || attempt else 'factory/' || key end) in ${list(t.branches)}
+      or ${ATTEMPT_BRANCH} in ${list(t.branches)}
       or (${t.everyPrJob}::boolean and stage = 'pr')))
     or (stage = 'merged' and exists (
       select 1 from merges m where m.job = jobs.id and m.attempt = jobs.attempt and m.via = 'factory'

@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/threads/index.ts@21ce196
-import { AttemptNumber, JobId, Source, TurnId } from "@factory/core";
+import { AttemptNumber, CommandId, JobId, Source, TurnId } from "@factory/core";
 import { z } from "zod";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
@@ -13,7 +13,8 @@ export type StreamKey =
   | { kind: "job"; job: JobId }
   | { kind: "attempt"; job: JobId; attempt: AttemptNumber }
   | { kind: "turn"; turn: TurnId }
-  | { kind: "delivery"; source: Source; delivery: DeliveryId };
+  | { kind: "delivery"; source: Source; delivery: DeliveryId }
+  | { kind: "command"; job: JobId; attempt: AttemptNumber; command: CommandId };
 
 export const jobStream = (job: JobId) => `job:${job}`;
 export const attemptStream = (job: JobId, attempt: AttemptNumber) => `attempt:${job}#${attempt}`;
@@ -23,7 +24,7 @@ export const deliveryStream = (source: Source, delivery: DeliveryId) => `deliver
 export class InvalidStream extends Error {
   override readonly name = "InvalidStream";
   constructor(readonly stream: string) {
-    super(`${JSON.stringify(stream.slice(0, 200))} is not a job, attempt, turn or delivery stream`);
+    super(`${JSON.stringify(stream.slice(0, 200))} is not a job, attempt, turn, delivery or command stream`);
   }
 }
 
@@ -54,9 +55,16 @@ export function parseStream(stream: string): StreamKey {
       if (source.success && delivery.success) return { kind: "delivery", source: source.data, delivery: delivery.data };
       break;
     }
+    case "command": {
+      const match = /^(.+)#([1-9]\d{0,5}):([^:#]+)$/.exec(rest);
+      const job = JobId.safeParse(match?.[1]);
+      const command = CommandId.safeParse(match?.[3]);
+      if (match && job.success && command.success) return { kind: "command", job: job.data, attempt: AttemptNumber.parse(Number(match[2])), command: command.data };
+      break;
+    }
   }
   throw new InvalidStream(stream);
 }
 
 /** The job a stream's events group under, when its key names one. */
-export const jobOfStream = (key: StreamKey): JobId | null => (key.kind === "job" || key.kind === "attempt" ? key.job : null);
+export const jobOfStream = (key: StreamKey): JobId | null => (key.kind === "job" || key.kind === "attempt" || key.kind === "command" ? key.job : null);

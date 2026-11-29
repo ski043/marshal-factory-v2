@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -32,8 +32,15 @@ export const jobStageRefused = defineEvent(
   z.strictObject({ from: Stage, to: Stage, cause: StoredCause, move_id: id, reason: z.string().max(TITLE_MAX) }),
 );
 
-/** An attempt at a job starts. Its stream, `attempt:<job>#<n>`, names the attempt. */
-export const attemptStarted = defineEvent("attempt", "attempt.started", 1, z.strictObject({}));
+/**
+ * An attempt at a job starts. Its stream, `attempt:<job>#<n>`, names the attempt. `retry` is what attempt n + 1 knows about
+ * attempt n. Written only by openAttempt, so a stored {} is attempt 1.
+ */
+export const attemptStarted = defineEvent("attempt", "attempt.started", 1, z.strictObject({ retry: RetryRecord.optional() }));
+
+export const attemptOf = (stamped: AttemptNumber | undefined): AttemptNumber => stamped ?? (1 as AttemptNumber);
+
+export const attemptIfLater = (attempt: AttemptNumber): AttemptNumber | undefined => (attempt === 1 ? undefined : attempt);
 
 export const DELIVERY_JOBS_MAX = 500;
 
@@ -196,7 +203,7 @@ export const sandboxReleased = defineEvent("job", "sandbox.released", 1, z.stric
 
 /**
  * An owner's steer, interrupt or stop, or the reactor's own stop for a PR closed on GitHub. Keys: steer and interrupt
- * `control:<job>:<request_id>`, stop `control-stop:<job>` (one stop per job, ever). A PR-closed stop carries an interrupt
+ * `control:<job>:<request_id>`, stop `stopKey(job, attempt)` (one stop per attempt). A PR-closed stop carries an interrupt
  * id, because the driver takes a cancel only from an interrupt id and that turn must end interrupted, not cancelled.
  */
 export const controlRequested = defineEvent(
@@ -210,6 +217,7 @@ export const controlRequested = defineEvent(
     reason: z.enum(["owner", "pr_closed"]),
     by: name,
     request_id: z.uuid().nullable(),
+    attempt: AttemptNumber.optional(),
   }),
 );
 
@@ -301,12 +309,15 @@ export const mergeDecided = defineEvent(
 /** The owner's Merge press for a head. Key `approve:<job>:<request_id>`; recordIntent admits it only when jobActions offers Merge. */
 export const mergeApproved = defineEvent("job", "merge.approved", 1, z.strictObject({ attempt: AttemptNumber, head_sha: sha, by: name, request_id: z.uuid() }));
 
-/** Written before the outside call, fenced by the job version: one performer per attempt. Key `effect:<id>#<attempt>`. */
+/**
+ * Written before the outside call, fenced by the job version: one performer per try. Key `effect:<id>#<attempt>`. `attempt`
+ * is the effect's try number, so the job attempt the effect belongs to is `job_attempt`.
+ */
 export const effectStarted = defineEvent(
   "job",
   "effect.started",
   1,
-  z.strictObject({ effect_id: EffectId, args: Effect, attempt: z.number().int().positive(), run_id: id, lease_until: z.iso.datetime({ offset: true }) }),
+  z.strictObject({ effect_id: EffectId, args: Effect, attempt: z.number().int().positive(), run_id: id, lease_until: z.iso.datetime({ offset: true }), job_attempt: AttemptNumber.optional() }),
 );
 
 /** Once per effect, with its domain facts in the same transaction. Key `effect-finished:<id>`. */
@@ -318,4 +329,66 @@ export const effectFailed = defineEvent(
   "effect.failed",
   1,
   z.strictObject({ effect_id: EffectId, attempt: z.number().int().positive(), error: z.string().max(TITLE_MAX), next_at: z.iso.datetime({ offset: true }).nullable() }),
+);
+
+/** A person asks for attempt `from` + 1 of a failed job. Key `retry-job:<job>#<from>:<request_id>`. Written only by recordIntent. */
+export const attemptRetryRequested = defineEvent(
+  "job",
+  "attempt.retry_requested",
+  1,
+  z.strictObject({ from: AttemptNumber, note: z.string().max(NOTE_MAX).nullable(), by: name, request_id: z.uuid() }),
+);
+
+/**
+ * The reactor could not make room for attempt `from` + 1. The request is spent, and the person may press Retry again.
+ * Key `retry-refused:<job>#<from>:<request_id>`. Written only by recordJobFact.
+ */
+export const attemptRetryRefused = defineEvent(
+  "job",
+  "attempt.retry_refused",
+  1,
+  z.strictObject({ from: AttemptNumber, request_id: z.uuid(), reason: z.enum(["pr_not_owned", "close_refused", "close_failed"]), detail: z.string().max(TITLE_MAX) }),
+);
+
+export const driverChanged = defineEvent(
+  "job",
+  "driver.changed",
+  1,
+  z.strictObject({
+    attempt: AttemptNumber,
+    how: z.enum(["take_over", "hand_back", "force"]),
+    driver: name.nullable(),
+    previous: name.nullable(),
+    note: z.string().max(MESSAGE_TEXT_MAX).nullable(),
+    by: name,
+    request_id: z.uuid(),
+  }),
+);
+
+/** A person dismissed the card's current inbox item. Key `dismiss:<job>:<item_key>`. */
+export const attentionDismissed = defineEvent("job", "attention.dismissed", 1, z.strictObject({ attempt: AttemptNumber, item_key: ItemKey, by: name, request_id: z.uuid() }));
+
+/** A person's command for the attempt's sandbox. The text is stored after scrubText. */
+export const commandRequested = defineEvent(
+  "attempt",
+  "command.requested",
+  1,
+  z.strictObject({ id: CommandId, text: z.string().max(COMMAND_LIMITS.textMax), by: name, request_id: z.uuid() }),
+);
+
+export const commandStarted = defineEvent("attempt", "command.started", 1, z.strictObject({ id: CommandId, run_id: runId }));
+
+export const commandEnded = defineEvent(
+  "attempt",
+  "command.ended",
+  1,
+  z.strictObject({ id: CommandId, outcome: z.enum(["ok", "exit_nonzero", "timeout", "lost", "refused"]), exit_code: z.number().int().nullable(), bytes: count, truncated: z.boolean() }),
+);
+
+/** One sanitized, scrubbed chunk of a command's output, on `command:<job>#<attempt>:<id>`. `seq` is the stream version. */
+export const commandOutput = defineEvent(
+  "command",
+  "command.output",
+  1,
+  z.strictObject({ id: CommandId, seq: count, stream: z.enum(["out", "err"]), text: z.string().max(COMMAND_LIMITS.chunkBytes) }),
 );

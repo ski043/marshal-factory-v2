@@ -53,7 +53,7 @@ describeDb("POST /api/github/webhook", () => {
     const turn = TurnId.parse(`turn_${randomUUID().replaceAll("-", "").slice(0, 24)}`);
     await pg.db.transaction(async (tx) => {
       await append(tx, jobStream(id), [{ type: jobClaimed, source: "test", payload: { key, title: "t", repo: REPO } }], { expectedVersion: 0 });
-      await append(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: attemptStarted, source: "test", payload: {} }], { expectedVersion: 0 });
+      await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: attemptStarted, source: "test", payload: {} }], { expectedVersion: 0 });
       await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: prOpened, source: "test", payload: { turn_id: turn, number: 11, url: `https://github.com/${REPO}/pull/11`, head_sha: HEAD } }]);
       await moveStage(tx, id, { stage: "pr", at: new Date(), eventId: reportMoveId(turn, 1) });
     });

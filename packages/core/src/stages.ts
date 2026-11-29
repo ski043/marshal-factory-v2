@@ -5,7 +5,7 @@ export const STAGES = ["queued", "triage", "investigating", "implementing", "ver
 export const Stage = z.enum(STAGES);
 export type Stage = z.infer<typeof Stage>;
 
-export const FACTORY_CAUSES = ["resume", "conflict", "merged", "stop", "closed", "pr_result", "changes", "ci_failed", "turn_failed"] as const;
+export const FACTORY_CAUSES = ["resume", "conflict", "merged", "stop", "closed", "pr_result", "changes", "ci_failed", "turn_failed", "retry"] as const;
 export type FactoryCause = (typeof FACTORY_CAUSES)[number];
 export const CAUSES = ["report", ...FACTORY_CAUSES] as const;
 export const Cause = z.enum(CAUSES);
@@ -20,6 +20,8 @@ export const factoryEventId = (cause: FactoryCause, ...parts: (string | number)[
 
 /** One stop or close per attempt, whichever producer moves first: the turn that ended cancelled or the reactor's job_settled. */
 export const settleMoveId = (cause: "stop" | "closed", job: string, attempt: number) => factoryEventId(cause, `${job}#${attempt}`);
+
+export const retryMoveId = (job: string, attempt: number) => factoryEventId("retry", `${job}#${attempt}`);
 
 export function causeOf(eventId: string): StoredCause {
   const prefix = StoredCause.safeParse(eventId.slice(0, eventId.indexOf(":")));
@@ -48,7 +50,7 @@ export const STAGE_TRANSITIONS: { readonly [From in Stage]: { readonly [C in Cau
   },
   waiting: { report: REPORTED_STAGES, resume: ["queued"], closed: ["failed"], stop: ["failed"], merged: ["merged"], pr_result: PR_RESULT },
   merged: {},
-  failed: { merged: ["merged"] },
+  failed: { merged: ["merged"], retry: ["queued"] },
 };
 
 export const canTransition = (from: Stage, to: Stage, cause: Cause) => STAGE_TRANSITIONS[from][cause]?.includes(to) ?? false;

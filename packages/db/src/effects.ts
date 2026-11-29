@@ -1,9 +1,9 @@
 import { type Effect, EFFECT_RETRY, type EffectResult, factoryEventId, type JobId, type JobProgress } from "@factory/core";
-import { clip, effectFailed, effectFinished, effectStarted, mergeRecorded, TITLE_MAX } from "@factory/events";
+import { attemptIfLater, clip, effectFailed, effectFinished, effectStarted, mergeRecorded, TITLE_MAX } from "@factory/events";
 import { mergeRecordedKey } from "./job-progress";
 import type { Db, Tx } from "./pool";
 import { moveStage } from "./stage";
-import { insertEvents, type NewEvent, VersionConflict } from "./store";
+import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
 import { jobStream } from "./streams";
 import { wakeJob } from "./wakes";
 
@@ -11,7 +11,7 @@ export async function startEffect(db: Db, p: JobProgress, effect: Effect, attemp
   const event: NewEvent = {
     type: effectStarted,
     source: "workflows",
-    payload: { effect_id: effect.id, args: effect, attempt, run_id: runId, lease_until: new Date(now.getTime() + EFFECT_RETRY.leaseMs).toISOString() },
+    payload: { effect_id: effect.id, args: effect, attempt, run_id: runId, lease_until: new Date(now.getTime() + EFFECT_RETRY.leaseMs).toISOString(), job_attempt: attemptIfLater(p.attempt.n) },
     idempotencyKey: `effect:${effect.id}#${attempt}`,
   };
   try {
@@ -20,7 +20,7 @@ export async function startEffect(db: Db, p: JobProgress, effect: Effect, attemp
       return row?.inserted ? "recorded" : "already";
     });
   } catch (error) {
-    if (error instanceof VersionConflict) return "conflict";
+    if (error instanceof VersionConflict || isDeadlock(error)) return "conflict";
     throw error;
   }
 }
@@ -36,7 +36,7 @@ async function appendKeyed(db: Db, job: JobId, batch: NewEvent[], then?: (tx: Tx
         return "recorded";
       });
     } catch (error) {
-      if (!(error instanceof VersionConflict) || tries >= 3) throw error;
+      if (!(error instanceof VersionConflict || isDeadlock(error)) || tries >= 3) throw error;
     }
   }
 }

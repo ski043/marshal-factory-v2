@@ -5,7 +5,7 @@ import type { EventSpec } from "./define";
 import * as factory from "./factory";
 import { ID_MAX, MESSAGE_PART_MAX, PATH_MAX, PREVIEW_MAX, SUMMARY_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
 import { encodeLine, MAX_LINE_BYTES } from "./line";
-import { type AgentEvent, EVENT_SPECS, FACTORY_SPECS, LINE_SPECS, specFor, TURN_SPECS } from "./registry";
+import { type AgentEvent, ATTEMPT_SCOPE, EVENT_SPECS, FACTORY_SPECS, LINE_SPECS, specFor, TURN_SPECS } from "./registry";
 
 const isSpec = (value: unknown): value is EventSpec =>
   typeof value === "object" && value !== null && "type" in value && "stream" in value && "payload" in value && "version" in value;
@@ -28,6 +28,28 @@ describe("event registry", () => {
     for (const spec of TURN_SPECS) expect(spec.stream).toBe("turn");
     expect(LINE_SPECS.map((spec) => spec.type)).not.toContain("line.rejected");
     for (const spec of FACTORY_SPECS) expect(spec.stream).not.toBe("turn");
+  });
+});
+
+describe("the attempt rule", () => {
+  test("a stored attempt.started {}, a control.requested with no attempt and an effect.started with no job_attempt still parse, as attempt 1", () => {
+    expect(factory.attemptStarted.payload.parse({})).toEqual({});
+    const control = { control_id: "1795000000000-stop-abcdefgh", kind: "stop", text: null, reason: "owner", by: "jan", request_id: "3f1c2a8e-0000-4000-8000-000000000001" };
+    expect(factory.attemptOf(factory.controlRequested.payload.parse(control).attempt)).toBe(1 as never);
+    const effect = { op: "pr_comment", id: "comment:linear:FAC-1:12:decided", number: 12, event: "decided", cause: "c" };
+    const started = factory.effectStarted.payload.parse({ effect_id: effect.id, args: effect, attempt: 3, run_id: "trn-1", lease_until: "2026-11-29T10:00:00.000Z" });
+    expect(factory.attemptOf(started.job_attempt), "effect.started's attempt is the try number, not the job attempt").toBe(1 as never);
+    expect(factory.controlRequested.payload.parse({ ...control, attempt: 2 }).attempt).toBe(2 as never);
+  });
+
+  test("every job-stream type has an ATTEMPT_SCOPE row, and no other type has one", () => {
+    const jobTypes = FACTORY_SPECS.filter((spec) => spec.stream === "job").map((spec) => spec.type);
+    expect(Object.keys(ATTEMPT_SCOPE).sort()).toEqual([...jobTypes].sort());
+  });
+
+  test("a writer stamps no attempt on attempt 1, so its rows parse on a build older than the attempt rule", () => {
+    expect(factory.attemptIfLater(1 as never)).toBeUndefined();
+    expect(factory.attemptIfLater(2 as never)).toBe(2 as never);
   });
 });
 

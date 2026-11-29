@@ -1,12 +1,12 @@
-import { type Answer, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, type TaskStarter, type TurnId } from "@factory/core";
-import { answerRecorded, controlRequested, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
+import { type Answer, AttemptNumber, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, stopKey, type TaskStarter, type TurnId } from "@factory/core";
+import { answerRecorded, attemptIfLater, controlRequested, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db } from "./pool";
 import { stopRequested } from "./pr";
 import { questionOf } from "./question";
 import { events, jobs, merges } from "./schema";
-import { insertEvents, type NewEvent, VersionConflict } from "./store";
+import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
 import { jobStream } from "./streams";
 import { turnHome, UnknownTurn } from "./turns";
 import { hintJob, kickJob, wakeJob } from "./wakes";
@@ -76,18 +76,17 @@ const CONTROLLABLE: { readonly [K in ControlIntent["kind"]]: ReadonlySet<Stage> 
   stop: new Set([...STEER_STAGES, "waiting"]),
 };
 
-const stopKey = (job: JobId) => `control-stop:${job}`;
-
 async function recordControl(db: Db, job: JobId, intent: ControlIntent): Promise<IntentResult> {
-  const key = intent.kind === "stop" ? stopKey(job) : `control:${job}:${intent.requestId}`;
   return withRetries(() =>
     db.transaction(async (tx): Promise<IntentResult> => {
-      const [row] = await tx.select({ stage: jobs.stage }).from(jobs).where(eq(jobs.id, job)).for("update");
+      const [row] = await tx.select({ stage: jobs.stage, attempt: jobs.attempt }).from(jobs).where(eq(jobs.id, job)).for("update");
       if (!row) return { ok: false, refusal: "job_unknown" };
+      const attempt = AttemptNumber.parse(row.attempt);
+      const key = intent.kind === "stop" ? stopKey(job, attempt) : `control:${job}:${intent.requestId}`;
       const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
       if (first) return { ok: true, intent: key };
       if (intent.kind !== "stop") {
-        const [stopped] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, stopKey(job)));
+        const [stopped] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, stopKey(job, attempt)));
         if (stopped) return { ok: false, refusal: "already_stopped" };
       }
       if (!CONTROLLABLE[intent.kind].has(row.stage)) return { ok: false, refusal: "no_control", stage: row.stage };
@@ -106,6 +105,7 @@ async function recordControl(db: Db, job: JobId, intent: ControlIntent): Promise
           reason,
           by: intent.by,
           request_id: intent.requestId,
+          attempt: attemptIfLater(attempt),
         },
         idempotencyKey: key,
       };
@@ -210,7 +210,7 @@ async function withRetries(attempt: () => Promise<IntentResult>): Promise<Intent
     try {
       return await attempt();
     } catch (error) {
-      if (!(error instanceof VersionConflict) || tries >= MAX_TRIES) throw error;
+      if (!(error instanceof VersionConflict || isDeadlock(error)) || tries >= MAX_TRIES) throw error;
     }
   }
 }

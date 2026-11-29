@@ -1,11 +1,11 @@
-import { AttemptNumber, factoryEventId, type JobId, jobId, reportMoveId, TurnId } from "@factory/core";
+import { AttemptNumber, attemptBranch, factoryEventId, type JobId, jobId, reportMoveId, TurnId } from "@factory/core";
 import { attemptStarted, jobClaimed, mergeRecorded, prOpened, watchEnded } from "@factory/events";
 import { parseDelivery } from "@factory/github";
 import { describeDb, freshDatabase, signWebhook, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { eq, inArray } from "drizzle-orm";
-import { recentDeliveries, recordDelivery } from "./deliveries";
+import { eq, inArray, sql } from "drizzle-orm";
+import { ATTEMPT_BRANCH, recentDeliveries, recordDelivery } from "./deliveries";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
@@ -38,7 +38,7 @@ describeDb("recordDelivery on Postgres", () => {
     const turn = TurnId.parse(`turn_${randomUUID().replaceAll("-", "").slice(0, 24)}`);
     await pg.db.transaction(async (tx) => {
       await append(tx, jobStream(id), [{ type: jobClaimed, source, payload: { key, title: "Sort the list", repo: inRepo } }], { expectedVersion: 0 });
-      await append(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: attemptStarted, source, payload: {} }], { expectedVersion: 0 });
+      await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: attemptStarted, source, payload: {} }], { expectedVersion: 0 });
       if (!pr) return;
       await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: prOpened, source, payload: { turn_id: turn, number: pr.number, url: `https://github.com/${inRepo}/pull/${pr.number}`, head_sha: pr.head } }]);
       await moveStage(tx, id, { stage: "pr", at: new Date(), eventId: reportMoveId(turn, 1) });
@@ -56,6 +56,14 @@ describeDb("recordDelivery on Postgres", () => {
 
   const wakes = async (ids: JobId[]) =>
     Object.fromEntries((await pg.db.select().from(jobWakes).where(inArray(jobWakes.job, ids))).map((w) => [w.job, { version: w.version, hinted: w.hintedAt !== null }]));
+
+  test("the SQL and the TypeScript branch formulas agree for attempts 1 to 5", async () => {
+    const rows = [1, 2, 3, 4, 5].map((attempt) => sql`(${`d-${attempt}x`}::text, ${attempt}::int)`);
+    const { rows: branches } = await pg.db.execute<{ key: string; attempt: number; branch: string }>(
+      sql`select key, attempt, ${ATTEMPT_BRANCH} as branch from (values ${sql.join(rows, sql`, `)}) as jobs(key, attempt) order by attempt`,
+    );
+    expect(branches.map((b) => b.branch)).toEqual([1, 2, 3, 4, 5].map((attempt) => attemptBranch(`d-${attempt}x`, attempt)));
+  });
 
   test("a redelivery with the same GUID records and hints nothing", async () => {
     const r = repo();

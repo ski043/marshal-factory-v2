@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { AttemptNumber, JobId } from "./ids";
 
 export const CONTROL_KINDS = ["steer", "interrupt", "stop"] as const;
 export type ControlKind = (typeof CONTROL_KINDS)[number];
@@ -33,6 +34,8 @@ export function controlKindOf(stoppedBy: string): ControlKind | "deadline" {
   if (stoppedBy === DEADLINE_CONTROL_ID) return "deadline";
   return ControlId.safeParse(stoppedBy).success ? (stoppedBy.split("-")[1] as ControlKind) : "stop";
 }
+
+export const stopKey = (job: JobId, attempt: AttemptNumber): string => (attempt === 1 ? `control-stop:${job}` : `control-stop-a${attempt}:${job}`);
 
 export const MESSAGE_TEXT_MAX = 4_000;
 

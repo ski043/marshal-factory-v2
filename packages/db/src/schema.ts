@@ -90,6 +90,7 @@ export const attempts = pgTable(
     workspacePath: text("workspace_path"),
     baseSha: text("base_sha"),
     sessionId: text("session_id"),
+    keepUntil: timestamp("keep_until", { withTimezone: true }),
   },
   (t) => [primaryKey({ columns: [t.job, t.n] })],
 );

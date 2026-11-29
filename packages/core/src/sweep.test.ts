@@ -8,16 +8,24 @@ const none: SandboxOwner = { kind: "none" };
 
 describe("sweepDecision", () => {
   test("a sandbox under 10 minutes old is never swept", () => {
-    const owners: SandboxOwner[] = [none, { kind: "attempt", current: false }, { kind: "build", building: false }];
+    const owners: SandboxOwner[] = [none, { kind: "attempt", current: false, keepUntil: null }, { kind: "build", building: false }];
     for (const name of ["fx-0123456789abcdef01234567", "base_0b1f", null])
       for (const owner of owners) expect(sweepDecision({ id: "srv-x", name, createdAt: young }, owner, now), `${name} ${owner.kind}`).toEqual({ sweep: false });
   });
 
   test("an orphan fx- sandbox is swept", () => {
     expect(sweepDecision({ id: "srv-x", name: "fx-0123456789abcdef01234567", createdAt: old }, none, now)).toEqual({ sweep: true, reason: "orphan" });
-    expect(sweepDecision({ id: "srv-x", name: "fx-0123456789abcdef01234567", createdAt: old }, { kind: "attempt", current: false }, now)).toEqual({ sweep: true, reason: "earlier_attempt" });
+    expect(sweepDecision({ id: "srv-x", name: "fx-0123456789abcdef01234567", createdAt: old }, { kind: "attempt", current: false, keepUntil: null }, now)).toEqual({ sweep: true, reason: "earlier_attempt" });
     const live = { kind: "attempt", current: true, attached: null, terminal: false } as const;
     expect(sweepDecision({ id: "srv-x", name: "fx-0123456789abcdef01234567", createdAt: old }, live, now), "a live job's sandbox is the reactor's").toEqual({ sweep: false });
+  });
+
+  test("an earlier attempt is kept until keepUntil and swept after", () => {
+    const sandbox = { id: "srv-x", name: "fx-0123456789abcdef01234567", createdAt: old };
+    const kept = (until: Date): SandboxOwner => ({ kind: "attempt", current: false, keepUntil: until });
+    expect(sweepDecision(sandbox, kept(new Date(now.getTime() + 1)), now), "inside the kept window").toEqual({ sweep: false });
+    expect(sweepDecision(sandbox, kept(now), now), "the window has ended").toEqual({ sweep: true, reason: "earlier_attempt" });
+    expect(sweepDecision(sandbox, kept(new Date(now.getTime() - 1)), now)).toEqual({ sweep: true, reason: "earlier_attempt" });
   });
 
   test("a terminal job's current-attempt sandbox that no attach recorded is swept, and the recorded one is the reactor's", () => {

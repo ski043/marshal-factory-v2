@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { canTransition, CAUSES, causeOf, decideStage, FACTORY_CAUSES, factoryEventId, RETIRED_CAUSES, reportMoveId, type Cause, type Stage, STAGES, STAGE_TRANSITIONS, StoredCause } from "./stages";
+import { canTransition, CAUSES, causeOf, decideStage, FACTORY_CAUSES, factoryEventId, RETIRED_CAUSES, reportMoveId, retryMoveId, type Cause, type Stage, STAGES, STAGE_TRANSITIONS, StoredCause } from "./stages";
 
 const WORKING: Stage[] = ["queued", "triage", "investigating", "implementing", "verifying"];
 const NON_TERMINAL = STAGES.filter((stage) => stage !== "merged" && stage !== "failed");
@@ -31,6 +31,7 @@ const allowed: [Stage, Stage, Cause][] = [
   ["waiting", "failed", "stop"],
   ["waiting", "triage", "report"],
   ["failed", "merged", "merged"],
+  ["failed", "queued", "retry"],
   ...WORKING.flatMap((from): [Stage, Stage, Cause][] => [
     [from, "failed", "turn_failed"],
     [from, "failed", "stop"],
@@ -45,7 +46,7 @@ const allowed: [Stage, Stage, Cause][] = [
 const forbidden: [Stage, Stage, Cause][] = [
   ...STAGES.flatMap((to) => CAUSES.map((cause): [Stage, Stage, Cause] => ["merged", to, cause])),
   ...STAGES.flatMap((to) =>
-    CAUSES.filter((c) => !(c === "merged" && to === "merged")).map((cause): [Stage, Stage, Cause] => ["failed", to, cause]),
+    CAUSES.filter((c) => !(c === "merged" && to === "merged") && !(c === "retry" && to === "queued")).map((cause): [Stage, Stage, Cause] => ["failed", to, cause]),
   ),
   ...STAGES.flatMap((from): [Stage, Stage, Cause][] => [
     [from, "queued", "report"],
@@ -74,6 +75,13 @@ describe("STAGE_TRANSITIONS", () => {
 
   test.each(forbidden)("%s -> %s (%s) is forbidden", (from, to, cause) => {
     expect(canTransition(from, to, cause)).toBe(false);
+  });
+
+  test("failed → queued is accepted only for cause retry, and retry moves nothing else", () => {
+    expect(CAUSES.filter((cause) => canTransition("failed", "queued", cause))).toEqual(["retry"]);
+    for (const from of STAGES) for (const to of STAGES) expect(canTransition(from, to, "retry"), `${from} -> ${to}`).toBe(from === "failed" && to === "queued");
+    const failed = { key: "FAC-7", stage: "failed" as Stage, stageAt: new Date(1_000), attempt: 2, stageEventId: "turn_failed:turn_a" };
+    expect(decideStage(failed, { stage: "queued", at: new Date(2_000), eventId: retryMoveId("linear:FAC-7", 2), branch: "factory/FAC-7-a2" })).toEqual({ outcome: "apply", cause: "retry" });
   });
 
   test("V1's budget cause is gone", () => {
