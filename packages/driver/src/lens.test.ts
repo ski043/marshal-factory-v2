@@ -55,7 +55,7 @@ const replying = (stdout: string, code = 0) =>
 
 describe("the Lens", () => {
   test("the reply parses into domain types through one inline exec, and nothing is uploaded", async () => {
-    const lens = createLens(local as unknown as SandboxApi, { clock, script });
+    const lens = createLens(local as unknown as SandboxApi, { clock, script: () => script });
     const slot = slotWith({ "notes.txt": "naïve ünïcode\n" });
     const before = local.uploads.length;
     const diff = await lens.diff(slot);
@@ -72,7 +72,7 @@ describe("the Lens", () => {
   });
 
   test("planted ANSI, U+202E, <script> and an sft1. token come back marked and redacted", async () => {
-    const lens = createLens(local as unknown as SandboxApi, { clock, script });
+    const lens = createLens(local as unknown as SandboxApi, { clock, script: () => script });
     const slot = slotWith({ "evil.txt": `\u001b[31mred\u001b[0m admin‮gnp.exe <script>alert(1)</script> ${LLM_TOKEN}\n` });
     const text = "red admin⟦U+202E⟧gnp.exe <script>alert(1)</script> [redacted]";
     expect(await lens.diff(slot)).toMatchObject({ ok: true, value: { files: [{ path: "evil.txt", hunks: [{ lines: [{ kind: "add", text }] }] }] } });
@@ -81,20 +81,20 @@ describe("the Lens", () => {
 
   test("a malformed reply is unreachable, a gone sandbox expired, a slow one timeout", async () => {
     const slot: LensSlot = { sandboxId, workspace: "/workspace/x", base: "a".repeat(40) };
-    expect(await createLens(replying("not json"), { clock, script }).diff(slot)).toMatchObject({ ok: false, refusal: "unreachable" });
-    expect(await createLens(replying(JSON.stringify({ ok: true, value: { base: "nope" }, timings: { readTreeMs: 0, hashMs: 0, queryMs: 0 } })), { clock, script }).diff(slot)).toMatchObject({ ok: false, refusal: "unreachable" });
-    expect(await createLens(replying("", 1), { clock, script }).diff(slot)).toMatchObject({ ok: false, refusal: "unreachable" });
+    expect(await createLens(replying("not json"), { clock, script: () => script }).diff(slot)).toMatchObject({ ok: false, refusal: "unreachable" });
+    expect(await createLens(replying(JSON.stringify({ ok: true, value: { base: "nope" }, timings: { readTreeMs: 0, hashMs: 0, queryMs: 0 } })), { clock, script: () => script }).diff(slot)).toMatchObject({ ok: false, refusal: "unreachable" });
+    expect(await createLens(replying("", 1), { clock, script: () => script }).diff(slot)).toMatchObject({ ok: false, refusal: "unreachable" });
     const gone = fakeExec(async () => {
       throw Object.assign(new Error("not found"), { statusCode: 404 });
     });
-    expect(await createLens(gone, { clock, script }).diff(slot)).toMatchObject({ ok: false, refusal: "expired" });
+    expect(await createLens(gone, { clock, script: () => script }).diff(slot)).toMatchObject({ ok: false, refusal: "expired" });
     const hanging = fakeExec(async (_id, _command, _owner, signal) =>
       (async function* () {
         await new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));
         yield { type: "exit", exit_code: 0 };
       })(),
     );
-    expect(await createLens(hanging, { clock, script, limits: { wallMs: 50 } }).diff(slot)).toMatchObject({ ok: false, refusal: "timeout" });
+    expect(await createLens(hanging, { clock, script: () => script, limits: { wallMs: 50 } }).diff(slot)).toMatchObject({ ok: false, refusal: "timeout" });
   });
 
   test("a path with .. or a leading slash is not a WorkspacePath, and the command quotes the path as one argument", () => {

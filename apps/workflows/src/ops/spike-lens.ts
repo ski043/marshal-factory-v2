@@ -1,5 +1,6 @@
-import { JobId } from "@factory/core";
+import { JobId, sanitizeDisplay, scrubText } from "@factory/core";
 import { type Db, lensSlotOf } from "@factory/db";
+import { DRIVER_DIST } from "@factory/driver/host";
 import { createLens, type InspectorTimings, LENS_LIMITS, loadLensScript, type LensSlot, shellQuote as q, WorkspacePath } from "@factory/driver/lens";
 import type { SandboxApi, SandboxClient } from "@factory/sandbox";
 import { randomBytes } from "node:crypto";
@@ -8,7 +9,7 @@ import { z } from "zod";
 
 export const SpikeLensInput = z.strictObject({
   job: JobId,
-  phase: z.enum(["live", "resume"]),
+  phase: z.enum(["live", "resume", "check"]),
   /** resume: how long to wait for Render to suspend the sandbox before reading. */
   waitMinutes: z.number().int().min(0).max(35).default(25),
   reads: z.number().int().min(1).max(20).default(10),
@@ -87,12 +88,32 @@ async function waitSuspended(sandboxes: SandboxClient, slot: LensSlot, minutes: 
   return { suspended: false, waitedS: Math.round((Date.now() - started) / 1000), seen };
 }
 
+/** A fake turn token in LLM_TOKEN_PATTERN's shape, an ANSI colour, a right-to-left override and markup. */
+export const PLANTED = `\u001b[31mred\u001b[0m admin\u202Egnp.exe <script>alert(1)</script> sft1.turn_${"q".repeat(24)}.${"Z".repeat(43)}\n`;
+
+const hunkLinesOf = (patch: string) => patch.split("\n").filter((line) => /^(@@|[+ -])/.test(line) && !/^(\+\+\+|---) /.test(line));
+
+/** Plants a hostile file as the agent, then compares the Lens diff with `git diff` taken by hand on a copy of the workspace. */
+async function check(deps: SpikeLensDeps, slot: LensSlot, lens: ReturnType<typeof createLens>) {
+  const ws = q(slot.workspace);
+  await deps.sandboxes.writeFile(slot.sandboxId, "/tmp/lens-planted", PLANTED);
+  await deps.sandboxes.execOrThrow(slot.sandboxId, `install -o runner -g runner -m 0644 /tmp/lens-planted ${ws}/LENS_PLANTED.txt && rm -f /tmp/lens-planted`);
+  const copy = `/tmp/lens-hand-${randomBytes(4).toString("hex")}`;
+  const hand = await deps.sandboxes.exec(slot.sandboxId, `cp -a ${ws} ${copy} && cd ${copy} && git -c safe.directory='*' add -A && git -c safe.directory='*' diff --cached --no-color --no-renames --no-ext-diff --no-textconv ${q(slot.base)}; rm -rf ${copy}`);
+  const diff = await lens.diff(slot);
+  if (!diff.ok) return { equal: false, diff, hand: hand.stdout };
+  const rendered = diff.value.files.flatMap((file) => file.hunks.flatMap((hunk) => [hunk.header, ...hunk.lines.map((line) => `${{ add: "+", del: "-", ctx: " " }[line.kind]}${line.text}`)]));
+  const expected = hunkLinesOf(hand.stdout).map((line) => scrubText(sanitizeDisplay(line)));
+  const planted = diff.value.files.find((file) => file.path === "LENS_PLANTED.txt");
+  return { equal: JSON.stringify(rendered) === JSON.stringify(expected), files: diff.value.files.map((file) => [file.path, file.status, file.additions, file.deletions]), planted, handRaw: hunkLinesOf(hand.stdout).filter((line) => line.includes("gnp.exe")) };
+}
+
 export async function spikeLens(deps: SpikeLensDeps, input: z.output<typeof SpikeLensInput>) {
   const slot = await lensSlotOf(deps.db, input.job);
   if (!slot) return { outcome: "no_sandbox" as const };
-  const script = loadLensScript();
+  const script = loadLensScript(DRIVER_DIST);
   let last: InspectorTimings | undefined;
-  const lens = createLens(deps.api, { clock: deps.clock, script, limits: { wallMs: 120_000 }, onTimings: (t) => (last = t) });
+  const lens = createLens(deps.api, { clock: deps.clock, script: () => script, limits: { wallMs: 120_000 }, onTimings: (t) => (last = t) });
   const reads: Read[] = [];
   const read = async (verb: string, run: () => Promise<{ ok: boolean; refusal?: string; value?: unknown }>) => {
     last = undefined;
@@ -101,6 +122,8 @@ export async function spikeLens(deps: SpikeLensDeps, input: z.output<typeof Spik
     reads.push({ verb, ms, ok: value.ok, ...(value.ok ? {} : { refusal: value.refusal }), ...(last ? { timings: last } : {}), ...(files === undefined ? {} : { files }) });
     return value;
   };
+
+  if (input.phase === "check") return { outcome: "checked" as const, slot, check: await check(deps, slot, createLens(deps.api, { clock: deps.clock, script: () => script })) };
 
   const before = await deps.sandboxes.get(slot.sandboxId);
   const suspend = input.phase === "resume" ? await waitSuspended(deps.sandboxes, slot, input.waitMinutes) : null;

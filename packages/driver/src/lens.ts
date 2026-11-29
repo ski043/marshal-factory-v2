@@ -2,7 +2,6 @@ import { type SandboxId, sanitizeDisplay, scrubText } from "@factory/core";
 import { type SandboxApi, statusOf } from "@factory/sandbox";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { shellQuote as q } from "./protocol";
@@ -78,7 +77,8 @@ export interface InspectorScript {
   sha12: string;
 }
 
-export function loadLensScript(dir = fileURLToPath(new URL("../dist/", import.meta.url))): InspectorScript {
+/** `dir` is a build:driver output directory. Web and the Workflow service each know where theirs is. */
+export function loadLensScript(dir: string): InspectorScript {
   let code: string;
   try {
     code = readFileSync(`${dir}/lens.mjs`, "utf8");
@@ -113,7 +113,8 @@ const RETRYABLE = [429, 503];
 export interface LensOptions {
   clock: () => Date;
   limits?: Partial<LensLimits>;
-  script?: InspectorScript;
+  /** Called once, on the first read. */
+  script: () => InspectorScript;
   /** For the spike: called with the inspector's own timings after each read that it answered. */
   onTimings?: (timings: InspectorTimings) => void;
 }
@@ -152,10 +153,10 @@ async function execOnce(api: SandboxApi, slot: LensSlot, command: string, wallMs
 /** Takes the raw SandboxApi (renderSandboxApi), so web never holds a SandboxClient. */
 export function createLens(api: SandboxApi, opts: LensOptions): Lens {
   const limits: LensLimits = { ...LENS_LIMITS, ...opts.limits };
-  let script = opts.script;
+  let script: InspectorScript | undefined;
 
   async function read<T>(slot: LensSlot, request: Request, schema: z.ZodType<T>, scrub: (value: T) => T): Promise<LensResult<T>> {
-    script ??= loadLensScript();
+    script ??= opts.script();
     const result = await execOnce(api, slot, inspectorCommand(script, slot, request, limits), limits.wallMs);
     if (result.kind === "failed") return { ok: false, refusal: result.refusal, detail: clean(result.detail) };
     const unreachable = (detail: string): LensResult<T> => ({ ok: false, refusal: "unreachable", detail: clean(detail) });

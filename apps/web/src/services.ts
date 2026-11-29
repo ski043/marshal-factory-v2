@@ -1,8 +1,10 @@
 import { RepoFullName, type TaskStarter, usdToNanoUsd } from "@factory/core";
 import { createDatabase, type Database, type SealingKeys, sealingKeysFrom } from "@factory/db";
-import { createLens, LENS_LIMITS, type Lens } from "@factory/driver/lens";
+import { createLens, LENS_LIMITS, type Lens, loadLensScript } from "@factory/driver/lens";
 import { localWorkflowsRequested, renderSandboxApi, renderTasks, resolveWorkspaceId, workflowSlug } from "@factory/sandbox";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type pg from "pg";
 import { lensReads, type LensReads } from "./lens/reads";
 import { createHub, type JobHub } from "./live/hub";
@@ -45,10 +47,20 @@ export function tasks(): Promise<TaskStarter> {
 
 let sandboxLens: Promise<Lens> | undefined;
 
+/** build:web runs build:driver first. `next start` runs in apps/web, and a bundled module has no stable import.meta.url. */
+export function lensDist(cwd = process.cwd()): string {
+  const candidates = [join(cwd, "packages/driver/dist"), join(cwd, "../../packages/driver/dist")];
+  const found = candidates.find((dir) => existsSync(join(dir, "lens.mjs")));
+  if (!found) throw new Error(`lens.mjs is in none of ${candidates.join(", ")}; run bun run build:driver`);
+  return found;
+}
+
 /** Web reads sandboxes through the Lens only: three typed reads, and nothing it can upload or run. */
 export function lens(): Promise<Lens> {
   const apiKey = env("RENDER_API_KEY");
-  sandboxLens ??= resolveWorkspaceId(apiKey, process.env.RENDER_WORKSPACE_ID).then((workspace) => createLens(renderSandboxApi(apiKey, workspace), { clock: () => new Date() }));
+  sandboxLens ??= resolveWorkspaceId(apiKey, process.env.RENDER_WORKSPACE_ID).then((workspace) =>
+    createLens(renderSandboxApi(apiKey, workspace), { clock: () => new Date(), script: () => loadLensScript(lensDist()) }),
+  );
   sandboxLens.catch(() => {
     sandboxLens = undefined;
   });
