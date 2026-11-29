@@ -1,5 +1,5 @@
 import { AttemptNumber, factoryEventId, type JobId, jobId, reportMoveId, settleMoveId, type StageMove, TurnId } from "@factory/core";
-import { attemptStarted, jobClaimed, jobStageChanged, prFailed, prOpened } from "@factory/events";
+import { attemptStarted, baseRefreshed, jobClaimed, jobStageChanged, prFailed, prOpened, workspacePrepared } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -95,6 +95,20 @@ describeDb("jobs projection", () => {
     const at = new Date(Date.now() + 1_000);
     expect(await moveStage(id, { stage: "failed", at, eventId: factoryEventId("turn_failed", id, 1) })).toEqual({ outcome: "apply", cause: "turn_failed" });
     expect(await row(id)).toMatchObject({ stage: "failed" });
+  });
+
+  test("base.refreshed moves attempts.base_sha", async () => {
+    const id = newJob();
+    const attempt = attemptStream(id, AttemptNumber.parse(1));
+    const turn = TurnId.parse(`turn_${"h".repeat(24)}`);
+    await pg.db.transaction(async (tx) => {
+      await claim(tx, id);
+      await startAttempt(tx, id, 1);
+      await insertEvents(tx, attempt, [{ type: workspacePrepared, source, payload: { path: "/workspace/FAC-1", base_sha: "a".repeat(40), mode: "clone" } }]);
+      await insertEvents(tx, attempt, [{ type: baseRefreshed, source, payload: { turn_id: turn, base_sha: "b".repeat(40) } }]);
+    });
+    const [kept] = await pg.db.select({ baseSha: attempts.baseSha, workspacePath: attempts.workspacePath }).from(attempts).where(eq(attempts.job, id));
+    expect(kept).toEqual({ baseSha: "b".repeat(40), workspacePath: "/workspace/FAC-1" });
   });
 
   test("a second claim of the same job loses on the stream version", async () => {
