@@ -1,6 +1,7 @@
 import { SECRET_ENV } from "./evidence";
 import type { Answer, Question } from "./questions";
 import { logExcerpt } from "./recipe";
+import { TOKEN_FRAGMENT } from "./sanitize";
 import type { TurnKind } from "./turns";
 
 const PREAMBLE = [
@@ -100,8 +101,6 @@ export type PromptInput =
 const ANSI = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\u001b[@-_]/g;
 const LOG_TIMESTAMP = /^\d{4}-\d\d-\d\dT[\d:.]+Z ?/gm;
 const UNSTORABLE = /\u0000|\p{Cs}/gu;
-/** A token GitHub's own clip cut short (a review body, a name) no longer matches the full shapes, so any prefix goes. */
-const TOKEN_FRAGMENT = /sft1\.[A-Za-z0-9_.-]*|\b(?:gh[pousr]_|github_pat_)[A-Za-z0-9_]*/g;
 
 export function untrusted(text: string, max: number, lines: number = EVIDENCE_MAX.logLines): Untrusted {
   const plain = text

@@ -17,6 +17,7 @@ export * from "./prompts";
 export * from "./questions";
 export * from "./recipe";
 export * from "./retry";
+export * from "./sanitize";
 export * from "./screenshots";
 export * from "./sign-in";
 export * from "./stages";
