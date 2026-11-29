@@ -1,6 +1,6 @@
 import { JobId, sanitizeDisplay, scrubText } from "@factory/core";
 import { type Db, lensSlotOf, schema } from "@factory/db";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { DRIVER_DIST } from "@factory/driver/host";
 import { createLens, type InspectorTimings, LENS_LIMITS, loadLensScript, type LensSlot, shellQuote as q, WorkspacePath } from "@factory/driver/lens";
 import type { SandboxApi, SandboxClient } from "@factory/sandbox";
@@ -97,14 +97,20 @@ async function waitSuspended(sandboxes: SandboxClient, slot: LensSlot, minutes: 
 
 export const PLANTED = `\u001b[31mred\u001b[0m admin\u202Egnp.exe <script>alert(1)</script> sft1.turn_${"q".repeat(24)}.${"Z".repeat(43)}\n`;
 
+/** On a copy, without a lock the agent may hold at the moment of the copy. */
+async function handDiff(sandboxes: SandboxClient, slot: LensSlot) {
+  const copy = `/tmp/lens-hand-${randomBytes(4).toString("hex")}`;
+  const git = "git -c safe.directory='*'";
+  return sandboxes.exec(slot.sandboxId, `cp -a ${q(slot.workspace)} ${copy} && rm -f ${copy}/.git/index.lock && cd ${copy} && ${git} add -A && ${git} diff --cached --no-color --no-renames --no-ext-diff --no-textconv ${q(slot.base)}; rm -rf ${copy}`);
+}
+
 const hunkLinesOf = (patch: string) => patch.split("\n").filter((line) => /^(@@|[+ -])/.test(line) && !/^(\+\+\+|---) /.test(line));
 
 async function check(deps: SpikeLensDeps, slot: LensSlot, lens: ReturnType<typeof createLens>) {
   const ws = q(slot.workspace);
   await deps.sandboxes.writeFile(slot.sandboxId, "/tmp/lens-planted", PLANTED);
   await deps.sandboxes.execOrThrow(slot.sandboxId, `install -o runner -g runner -m 0644 /tmp/lens-planted ${ws}/LENS_PLANTED.txt && rm -f /tmp/lens-planted`);
-  const copy = `/tmp/lens-hand-${randomBytes(4).toString("hex")}`;
-  const hand = await deps.sandboxes.exec(slot.sandboxId, `cp -a ${ws} ${copy} && cd ${copy} && git -c safe.directory='*' add -A && git -c safe.directory='*' diff --cached --no-color --no-renames --no-ext-diff --no-textconv ${q(slot.base)}; rm -rf ${copy}`);
+  const hand = await handDiff(deps.sandboxes, slot);
   const diff = await lens.diff(slot);
   if (!diff.ok) return { equal: false, diff, hand: hand.stdout };
   const rendered = diff.value.files.flatMap((file) => file.hunks.flatMap((hunk) => [hunk.header, ...hunk.lines.map((line) => `${{ add: "+", del: "-", ctx: " " }[line.kind]}${line.text}`)]));
@@ -114,7 +120,15 @@ async function check(deps: SpikeLensDeps, slot: LensSlot, lens: ReturnType<typeo
 }
 
 const turnStateOf = async (db: Db, job: JobId) =>
-  (await db.select({ id: schema.turns.id, state: schema.turns.state }).from(schema.turns).where(eq(schema.turns.job, job)).orderBy(desc(schema.turns.n)).limit(1))[0] ?? null;
+  (
+    await db
+      .select({ id: schema.turns.id, state: schema.turns.state })
+      .from(schema.turns)
+      .innerJoin(schema.jobs, and(eq(schema.jobs.id, schema.turns.job), eq(schema.jobs.attempt, schema.turns.attempt)))
+      .where(eq(schema.turns.job, job))
+      .orderBy(desc(schema.turns.n))
+      .limit(1)
+  )[0] ?? null;
 
 /** Waits for the job's turn to run, then reads beside it: a hand `git diff` and the Lens diff back to back, and diffs until the turn ends. */
 async function during(deps: SpikeLensDeps, input: z.output<typeof SpikeLensInput>) {
@@ -128,10 +142,8 @@ async function during(deps: SpikeLensDeps, input: z.output<typeof SpikeLensInput
   }
   if (!slot || turn?.state !== "running") return { outcome: "no_running_turn" as const, turn };
   const lens = createLens(deps.api, { clock: deps.clock, script: () => loadLensScript(DRIVER_DIST) });
-  const ws = q(slot.workspace);
-  const copy = `/tmp/lens-hand-${randomBytes(4).toString("hex")}`;
   const handAt = new Date().toISOString();
-  const hand = await deps.sandboxes.exec(slot.sandboxId, `cp -a ${ws} ${copy} && cd ${copy} && git -c safe.directory='*' add -A && git -c safe.directory='*' diff --cached --no-color --no-renames --no-ext-diff --no-textconv ${q(slot.base)}; rm -rf ${copy}`);
+  const hand = await handDiff(deps.sandboxes, slot);
   const diff = await lens.diff(slot);
   const lensAt = new Date().toISOString();
   const rendered = diff.ok ? diff.value.files.flatMap((file) => file.hunks.flatMap((hunk) => [hunk.header, ...hunk.lines.map((line) => `${{ add: "+", del: "-", ctx: " " }[line.kind]}${line.text}`)])) : [];
