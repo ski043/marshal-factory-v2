@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, chownSync, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { AgentUser } from "./shell";
 
@@ -120,21 +120,30 @@ function parseRaw(raw: Buffer): Raw[] {
   return out;
 }
 
+interface Staged {
+  /** Every change, tracked and untracked, sorted by path as git sorts it. */
+  changes: Raw[];
+  untracked: ReadonlySet<string>;
+}
+
+const byPath = (a: { path: string }, b: { path: string }) => (Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
+
 /**
- * The base tree as the index, untracked files as intent-to-add, then diff-files: the work tree is hashed in memory and no
- * object is written. `git add -A` would write every blob it hashes, and for a blob the workspace already holds git
- * freshens the agent's copy (a utime on `.git/objects/..`), so the agent's `.git` would change on every read.
+ * The base tree as the index, then `git diff` against the work tree: git hashes the work tree in memory and writes no
+ * object. Untracked files are listed and read, never added. Adding writes objects (`add -A` every blob it hashes,
+ * `add -N` the empty blob), and for an object the agent's repository already holds git freshens the agent's loose file
+ * or pack (a utime), so the agent's `.git` would change on every read.
  */
-function stage(git: Git, base: string, timings: Timings): Raw[] {
+function stage(git: Git, base: string, timings: Timings): Staged {
   let t = Date.now();
   git(["read-tree", base]);
-  const untracked = git(["ls-files", "-z", "--others", "--exclude-standard"]);
-  if (untracked.length > 0) git(["add", "--intent-to-add", "--pathspec-from-file=-", "--pathspec-file-nul"], { input: untracked });
+  const untracked = git(["ls-files", "-z", "--others", "--exclude-standard"]).toString("utf8").split("\0").filter(Boolean);
   timings.readTreeMs = Date.now() - t;
   t = Date.now();
-  const raw = git(["diff", "--raw", "-z", "--no-renames", "--no-abbrev"]);
+  const tracked = parseRaw(git(["diff", "--raw", "-z", "--no-renames", "--no-abbrev"])).filter((entry) => entry.mode !== GITLINK && entry.baseMode !== GITLINK);
   timings.hashMs = Date.now() - t;
-  return parseRaw(raw).filter((entry) => entry.mode !== GITLINK && entry.baseMode !== GITLINK);
+  const added = untracked.map((path): Raw => ({ path, status: "added", mode: "", baseMode: "000000" }));
+  return { changes: [...tracked, ...added].sort(byPath), untracked: new Set(untracked) };
 }
 
 function readHead(path: string, max: number): { bytes: Buffer; size: number } {
@@ -158,64 +167,104 @@ interface Hunk {
   header: string;
   lines: { kind: "add" | "del" | "ctx"; text: string }[];
 }
+interface FileDiff {
+  hunks: Hunk[];
+  binary: boolean;
+  additions: number;
+  deletions: number;
+  cut: boolean;
+}
 
-function hunksOf(block: string, max: number): { hunks: Hunk[]; binary: boolean; additions: number; deletions: number; cut: boolean } {
-  const hunks: Hunk[] = [];
-  let additions = 0;
-  let deletions = 0;
+/** Shared by every file of one diff, so the whole view stays under diffBytes. */
+class Budget {
+  private used = 0;
+  cut = false;
+  constructor(private readonly max: number) {}
+  take(bytes: number): boolean {
+    this.used += bytes;
+    if (this.used > this.max) this.cut = true;
+    return !this.cut;
+  }
+}
+
+function hunksOf(block: string, max: number, budget: Budget): FileDiff {
+  const out: FileDiff = { hunks: [], binary: false, additions: 0, deletions: 0, cut: false };
   let bytes = 0;
-  let cut = false;
-  let binary = false;
   for (const line of block.split("\n")) {
-    if (line.startsWith("Binary files ") || line === "GIT binary patch") binary = true;
+    if (line.startsWith("Binary files ") || line === "GIT binary patch") out.binary = true;
     if (line.startsWith("@@")) {
-      hunks.push({ header: line, lines: [] });
+      out.hunks.push({ header: line, lines: [] });
       continue;
     }
-    const hunk = hunks.at(-1);
+    const hunk = out.hunks.at(-1);
     if (!hunk) continue;
     const kind = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith(" ") ? "ctx" : null;
     if (!kind) continue;
-    if (kind === "add") additions++;
-    if (kind === "del") deletions++;
+    if (kind === "add") out.additions++;
+    if (kind === "del") out.deletions++;
     bytes += line.length + 1;
-    if (bytes > max) cut = true;
-    if (!cut) hunk.lines.push({ kind, text: line.slice(1) });
+    if (bytes > max) out.cut = true;
+    if (!out.cut && budget.take(line.length + 1)) hunk.lines.push({ kind, text: line.slice(1) });
   }
-  return { hunks: binary ? [] : hunks, binary, additions, deletions, cut };
+  if (out.binary) out.hunks = [];
+  return out;
 }
 
-function diff(git: Git, scratch: string, req: Extract<InspectRequest, { verb: "diff" }>, timings: Timings) {
-  const entries = stage(git, req.base, timings);
+/** What `git diff` shows for a new file, built from the file itself so nothing is added to an index. Lines are counted up to `countBytes`. */
+function untrackedDiff(workspace: string, path: string, max: number, countBytes: number, user: AgentUser | null, budget: Budget): FileDiff {
+  const full = `${workspace}/${path}`;
+  const bytes = lstatSync(full).isSymbolicLink() ? Buffer.from(readlinkSync(full)) : readAsAgent(full, Math.max(max, countBytes) + 1, user);
+  if (bytes.subarray(0, BINARY_PROBE).includes(0)) return { hunks: [], binary: true, additions: 0, deletions: 0, cut: false };
+  const text = bytes.toString("utf8");
+  const lines = text === "" ? [] : (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
+  const cut = bytes.length > max;
+  if (lines.length === 0) return { hunks: [], binary: false, additions: 0, deletions: 0, cut };
+  const kept: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    used += line.length + 2;
+    if (used > max || !budget.take(line.length + 2)) break;
+    kept.push(line);
+  }
+  const header = `@@ -0,0 +1${lines.length === 1 ? "" : `,${lines.length}`} @@`;
+  return { hunks: [{ header, lines: kept.map((line) => ({ kind: "add", text: line })) }], binary: false, additions: lines.length, deletions: 0, cut };
+}
+
+function diff(git: Git, scratch: string, req: Extract<InspectRequest, { verb: "diff" }>, user: AgentUser | null, timings: Timings) {
+  const { changes, untracked } = stage(git, req.base, timings);
   const t = Date.now();
-  const shown = entries.slice(0, req.limits.files);
-  const patchPath = `${scratch}/work/patch`;
-  const files: unknown[] = [];
-  let truncated = false;
-  if (shown.length > 0) {
+  const shown = changes.slice(0, req.limits.files);
+  const tracked = shown.filter((entry) => !untracked.has(entry.path));
+  const budget = new Budget(req.limits.diffBytes);
+  const blocks = new Map<string, string>();
+  if (tracked.length > 0) {
+    const patchPath = `${scratch}/work/patch`;
     const fd = openSync(patchPath, "w", 0o600);
     try {
-      git(["diff", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", "--", ...shown.map((entry) => entry.path)], { stdout: fd });
+      git(["diff", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", "--", ...tracked.map((entry) => entry.path)], { stdout: fd });
     } finally {
       closeSync(fd);
     }
     const { bytes, size } = readHead(patchPath, req.limits.diffBytes);
-    truncated = size > req.limits.diffBytes;
-    const blocks = bytes.toString("utf8").split(/^diff --git /m).slice(1);
-    shown.forEach((entry, i) => {
-      const block = blocks[i];
-      if (block === undefined) {
-        truncated = true;
-        files.push({ path: entry.path, status: entry.status, binary: false, additions: 0, deletions: 0, hunks: [] });
-        return;
-      }
-      const parsed = hunksOf(block, req.limits.fileDiffBytes);
-      if (parsed.cut) truncated = true;
-      files.push({ path: entry.path, status: entry.status, binary: parsed.binary, additions: parsed.additions, deletions: parsed.deletions, hunks: parsed.hunks });
-    });
+    if (size > req.limits.diffBytes) budget.cut = true;
+    bytes
+      .toString("utf8")
+      .split(/^diff --git /m)
+      .slice(1)
+      .forEach((block, i) => blocks.set(tracked[i]!.path, block));
   }
+  const files = shown.map((entry) => {
+    const block = blocks.get(entry.path);
+    const parsed = untracked.has(entry.path)
+      ? untrackedDiff(req.workspace, entry.path, req.limits.fileDiffBytes, req.limits.fileBytes, user, budget)
+      : block === undefined
+        ? ((budget.cut = true), { hunks: [], binary: false, additions: 0, deletions: 0, cut: true })
+        : hunksOf(block, req.limits.fileDiffBytes, budget);
+    if (parsed.cut) budget.cut = true;
+    return { path: entry.path, status: entry.status, binary: parsed.binary, additions: parsed.additions, deletions: parsed.deletions, hunks: parsed.hunks };
+  });
   timings.queryMs = Date.now() - t;
-  return { base: req.base, files, omitted: entries.length - shown.length, truncated };
+  return { base: req.base, files, omitted: changes.length - shown.length, truncated: budget.cut };
 }
 
 function sizes(git: Git, shas: string[]): number[] {
@@ -236,7 +285,8 @@ function lstatOf(path: string) {
 }
 
 function tree(git: Git, workspace: string, req: Extract<InspectRequest, { verb: "tree" }>, timings: Timings) {
-  const changes = new Map(stage(git, req.base, timings).map((entry) => [entry.path, entry.status]));
+  const staged = stage(git, req.base, timings);
+  const changes = new Map(staged.changes.map((entry) => [entry.path, entry.status]));
   const t = Date.now();
   const listing = req.rev === "work" ? git(["ls-files", "-s", "-z"]) : git(["ls-tree", "-r", "-z", req.base]);
   const rows: { path: string; mode: string; sha: string }[] = [];
@@ -246,6 +296,10 @@ function tree(git: Git, workspace: string, req: Extract<InspectRequest, { verb: 
     const [mode = "", second = "", third = ""] = record.slice(0, tab).split(" ");
     if (mode === GITLINK) continue;
     rows.push({ path: record.slice(tab + 1), mode, sha: req.rev === "work" ? second : third });
+  }
+  if (req.rev === "work") {
+    for (const path of staged.untracked) rows.push({ path, mode: "", sha: "" });
+    rows.sort(byPath);
   }
   const shown = rows.slice(0, req.limits.treeEntries);
   const entries =
@@ -319,7 +373,7 @@ export function inspect(req: InspectRequest, user: AgentUser | null): InspectRep
   try {
     switch (req.verb) {
       case "diff":
-        return { ok: true, value: diff(git, repo.dir, req, timings), timings };
+        return { ok: true, value: diff(git, repo.dir, req, user, timings), timings };
       case "tree":
         return { ok: true, value: tree(git, req.workspace, req, timings), timings };
       case "file": {

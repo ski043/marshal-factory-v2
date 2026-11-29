@@ -104,6 +104,17 @@ describe("the inspector", () => {
     expect(fingerprint(dir)).toBe(before);
   });
 
+  test("the agent's .git is byte-identical after reads of a packed repository that holds an empty blob", () => {
+    const { dir, base } = workspace({ "a.txt": "one\n", "b.txt": "bee\n", ".gitkeep": "", "src/c.ts": "c\n" });
+    git(dir, "gc", "-q");
+    edit(dir);
+    writeFileSync(`${dir}/also-new.txt`, "more\n");
+    const before = fingerprint(dir);
+    ok(inspect({ verb: "diff", workspace: dir, base, limits: LIMITS }, null));
+    ok(inspect({ verb: "tree", workspace: dir, base, rev: "work", limits: LIMITS }, null));
+    expect(fingerprint(dir)).toBe(before);
+  });
+
   test("changes.ts's recipe writes into the agent's .git, which the inspector's does not", () => {
     const { dir, base } = workspace();
     edit(dir);
