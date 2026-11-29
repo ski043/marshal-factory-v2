@@ -255,7 +255,9 @@ describeDb("jobs projection", () => {
       { table: "jobs", differingKeys: [] },
       { table: "attempts", differingKeys: [] },
     ]);
-    expect(await row(id), "the check rolls back").toEqual(live.job);
+    expect(await row(id), "the check writes no stored row").toEqual(live.job);
+    await pg.db.update(jobs).set({ title: "drifted" }).where(eq(jobs.id, id));
+    expect((await checkRebuild(pg.db)).tables[0]!.differingKeys, "a stored row the log does not give is reported").toContain(id);
     await rebuild(pg.db);
     expect({ job: await row(id), attempts: await pg.db.select().from(attempts).where(eq(attempts.job, id)).orderBy(asc(attempts.n)) }).toEqual(live);
   });

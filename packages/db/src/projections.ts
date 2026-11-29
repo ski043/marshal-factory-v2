@@ -29,7 +29,7 @@ import {
   turnStarted,
   workspacePrepared,
 } from "@factory/events";
-import { and, asc, eq, gt, sql, TransactionRollbackError } from "drizzle-orm";
+import { and, asc, eq, gt, sql } from "drizzle-orm";
 import type { Db, Tx } from "./pool";
 import { type QuestionRow, questionRow } from "./question";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
@@ -303,12 +303,15 @@ export async function project(tx: Tx, event: LogEvent, projections = PROJECTIONS
 
 /** Empties the projections and replays the whole log into them, in seq order. Returns how many events it replayed. */
 export function rebuild(db: Db, projections = PROJECTIONS): Promise<number> {
-  return db.transaction((tx) => replay(tx, projections));
+  return db.transaction(async (tx) => {
+    // Share mode blocks appends, so no event lands between the truncate and the end of the replay.
+    await tx.execute(sql`lock table ${events} in share mode`);
+    if (projections.length) await tx.execute(sql.raw(`truncate ${projections.map((p) => `"${p.table}"`).join(", ")}`));
+    return replay(tx, projections);
+  });
 }
 
 async function replay(tx: Tx, projections: readonly Projection[]): Promise<number> {
-  await tx.execute(sql`lock table ${events} in share mode`);
-  if (projections.length) await tx.execute(sql.raw(`truncate ${projections.map((p) => `"${p.table}"`).join(", ")}`));
   let replayed = 0;
   for (let after = 0; ; ) {
     const batch = await tx.select(EVENT_COLUMNS).from(events).where(gt(events.seq, after)).orderBy(asc(events.seq)).limit(1000);
@@ -329,29 +332,31 @@ export interface RebuildCheck {
 
 const KEYED = { jobs: "id", attempts: "job, n" } as const;
 
-export async function checkRebuild(db: Db): Promise<RebuildCheck> {
-  let check: RebuildCheck | null = null;
-  await db
-    .transaction(async (tx) => {
-      const rowsOf = async (table: keyof typeof KEYED) => {
-        const { rows } = await tx.execute<{ key: string; row: string }>(sql.raw(`select concat_ws('#', ${KEYED[table]}) as key, to_jsonb(t)::text as row from "${table}" t order by ${KEYED[table]}`));
+/**
+ * db:rebuild without touching a stored table: the replay writes temporary tables that shadow the projections for this one
+ * transaction, and every stored jobs and attempts row is compared with its replayed row in the same snapshot. Safe against
+ * production: it reads the log and the projections and takes no lock that blocks a writer.
+ */
+export function checkRebuild(db: Db): Promise<RebuildCheck> {
+  return db.transaction(
+    async (tx) => {
+      const rowsOf = async (schema: "public" | "pg_temp", table: keyof typeof KEYED) => {
+        const { rows } = await tx.execute<{ key: string; row: string }>(sql.raw(`select concat_ws('#', ${KEYED[table]}) as key, to_jsonb(t)::text as row from ${schema}."${table}" t`));
         return new Map(rows.map((r) => [r.key, r.row]));
       };
       const tables = Object.keys(KEYED) as (keyof typeof KEYED)[];
-      const stored = await Promise.all(tables.map(rowsOf));
+      const stored = await Promise.all(tables.map((table) => rowsOf("public", table)));
+      for (const { table } of PROJECTIONS) await tx.execute(sql.raw(`create temp table "${table}" (like public."${table}" including all) on commit drop`));
       const replayed = await replay(tx, PROJECTIONS);
-      const rebuilt = await Promise.all(tables.map(rowsOf));
-      check = {
+      const rebuilt = await Promise.all(tables.map((table) => rowsOf("pg_temp", table)));
+      return {
         replayed,
         tables: tables.map((table, i) => {
           const keys = new Set([...stored[i]!.keys(), ...rebuilt[i]!.keys()]);
           return { table, rows: stored[i]!.size, differingKeys: [...keys].filter((key) => stored[i]!.get(key) !== rebuilt[i]!.get(key)) };
         }),
       };
-      tx.rollback();
-    })
-    .catch((error: unknown) => {
-      if (!(error instanceof TransactionRollbackError)) throw error;
-    });
-  return check!;
+    },
+    { isolationLevel: "repeatable read" },
+  );
 }
