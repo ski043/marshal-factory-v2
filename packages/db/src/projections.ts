@@ -49,10 +49,6 @@ export class ProjectionError extends Error {
   override readonly name = "ProjectionError";
 }
 
-/**
- * Every jobs column that describes the current attempt. attempt.started applies it, and a test asserts that every jobs column is
- * here or in JOB_WIDE, so a new column fails until it picks one.
- */
 export const ATTEMPT_RESET = {
   prNumber: null,
   prUrl: null,
@@ -68,13 +64,8 @@ export const ATTEMPT_RESET = {
   merging: null,
 } as const satisfies Partial<typeof jobs.$inferInsert>;
 
-/** The jobs columns that hold for the whole job, whichever attempt is current. */
 export const JOB_WIDE = ["id", "source", "key", "title", "repo", "stage", "stageAt", "stageEventId", "attempt", "task"] as const satisfies readonly (keyof typeof jobs.$inferInsert)[];
 
-/**
- * The where clause of every write to an attempt-shaped jobs column. A late event from an earlier attempt matches no row, so
- * these writes do not go through `updated()`, which treats zero rows as a job that was never claimed.
- */
 export const ofCurrentAttempt = (job: JobId, attempt: AttemptNumber) => and(eq(jobs.id, job), eq(jobs.attempt, attempt));
 
 const ROUND_OF: Readonly<Record<string, keyof LoopRounds>> = { ci_fix: "ciFix", conflict: "conflict", "changes:review": "review" };
@@ -82,7 +73,7 @@ const ROUND_OF: Readonly<Record<string, keyof LoopRounds>> = { ci_fix: "ciFix", 
 const jobsProjection: Projection = {
   table: "jobs",
   async apply(tx, event) {
-    const updated = async (rows: Promise<{ id: string }[]>) => {
+    const updateOrThrow = async (rows: Promise<{ id: string }[]>) => {
       if ((await rows).length === 0) throw new ProjectionError(`${event.type} on ${event.stream} names a job that was never claimed`);
     };
     switch (event.type) {
@@ -95,7 +86,7 @@ const jobsProjection: Projection = {
       case jobStageChanged.type: {
         const { to, move_id, at } = jobStageChanged.payload.parse(event.payload);
         const asked = to === "waiting" ? await reportedQuestion(tx, move_id) : null;
-        await updated(
+        await updateOrThrow(
           tx
             .update(jobs)
             .set({ stage: to, stageAt: new Date(at), stageEventId: move_id, ...(to === "waiting" ? (asked ? { question: asked } : {}) : { question: null }) })
@@ -107,7 +98,7 @@ const jobsProjection: Projection = {
       case attemptStarted.type: {
         const key = parseStream(event.stream);
         if (key.kind !== "attempt") throw new ProjectionError(`${event.type} belongs on an attempt stream, not ${event.stream}`);
-        await updated(tx.update(jobs).set({ ...ATTEMPT_RESET, attempt: key.attempt }).where(eq(jobs.id, key.job)).returning({ id: jobs.id }));
+        await updateOrThrow(tx.update(jobs).set({ ...ATTEMPT_RESET, attempt: key.attempt }).where(eq(jobs.id, key.job)).returning({ id: jobs.id }));
         return;
       }
       case turnRequested.type: {
@@ -316,7 +307,6 @@ export function rebuild(db: Db, projections = PROJECTIONS): Promise<number> {
 }
 
 async function replay(tx: Tx, projections: readonly Projection[]): Promise<number> {
-  // Share mode blocks appends, so no event lands between the truncate and the end of the replay.
   await tx.execute(sql`lock table ${events} in share mode`);
   if (projections.length) await tx.execute(sql.raw(`truncate ${projections.map((p) => `"${p.table}"`).join(", ")}`));
   let replayed = 0;
@@ -334,15 +324,11 @@ async function replay(tx: Tx, projections: readonly Projection[]): Promise<numbe
 
 export interface RebuildCheck {
   replayed: number;
-  tables: { table: string; rows: number; differing: string[] }[];
+  tables: { table: string; rows: number; differingKeys: string[] }[];
 }
 
 const KEYED = { jobs: "id", attempts: "job, n" } as const;
 
-/**
- * Replays the log the way db:rebuild does and compares every jobs and attempts row with the stored one, then rolls back, so the
- * database is left as it was. `differing` names each row key whose stored and replayed rows are not equal.
- */
 export async function checkRebuild(db: Db): Promise<RebuildCheck> {
   let check: RebuildCheck | null = null;
   await db
@@ -359,7 +345,7 @@ export async function checkRebuild(db: Db): Promise<RebuildCheck> {
         replayed,
         tables: tables.map((table, i) => {
           const keys = new Set([...stored[i]!.keys(), ...rebuilt[i]!.keys()]);
-          return { table, rows: stored[i]!.size, differing: [...keys].filter((key) => stored[i]!.get(key) !== rebuilt[i]!.get(key)) };
+          return { table, rows: stored[i]!.size, differingKeys: [...keys].filter((key) => stored[i]!.get(key) !== rebuilt[i]!.get(key)) };
         }),
       };
       tx.rollback();

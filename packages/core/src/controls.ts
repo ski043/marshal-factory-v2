@@ -35,10 +35,6 @@ export function controlKindOf(stoppedBy: string): ControlKind | "deadline" {
   return ControlId.safeParse(stoppedBy).success ? (stoppedBy.split("-")[1] as ControlKind) : "stop";
 }
 
-/**
- * One stop per attempt. Attempt 1 keeps Phase 2's key, so every stored stop still dedupes. Later attempts get a prefix, never a
- * suffix: a job id may contain `#` (`github:acme/web#42`), so `control-stop:<job>#2` could name two jobs.
- */
 export const stopKey = (job: JobId, attempt: AttemptNumber): string => (attempt === 1 ? `control-stop:${job}` : `control-stop-a${attempt}:${job}`);
 
 export const MESSAGE_TEXT_MAX = 4_000;

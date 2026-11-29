@@ -21,7 +21,6 @@ export const factoryEventId = (cause: FactoryCause, ...parts: (string | number)[
 /** One stop or close per attempt, whichever producer moves first: the turn that ended cancelled or the reactor's job_settled. */
 export const settleMoveId = (cause: "stop" | "closed", job: string, attempt: number) => factoryEventId(cause, `${job}#${attempt}`);
 
-/** The move failed → queued that opens attempt `attempt`, once per attempt. */
 export const retryMoveId = (job: string, attempt: number) => factoryEventId("retry", `${job}#${attempt}`);
 
 export function causeOf(eventId: string): StoredCause {

@@ -251,9 +251,9 @@ describeDb("jobs projection", () => {
     const { id } = await retriedJob();
     const live = { job: await row(id), attempts: await pg.db.select().from(attempts).where(eq(attempts.job, id)).orderBy(asc(attempts.n)) };
     const check = await checkRebuild(pg.db);
-    expect(check.tables.map((t) => ({ table: t.table, differing: t.differing.filter((key) => key.startsWith(id)) })), "db:rebuild --check, the live check's script").toEqual([
-      { table: "jobs", differing: [] },
-      { table: "attempts", differing: [] },
+    expect(check.tables.map((t) => ({ table: t.table, differingKeys: t.differingKeys.filter((key) => key.startsWith(id)) })), "db:rebuild --check, the live check's script").toEqual([
+      { table: "jobs", differingKeys: [] },
+      { table: "attempts", differingKeys: [] },
     ]);
     expect(await row(id), "the check rolls back").toEqual(live.job);
     await rebuild(pg.db);

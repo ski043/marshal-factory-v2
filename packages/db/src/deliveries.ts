@@ -7,7 +7,6 @@ import { append } from "./store";
 import { DeliveryId, deliveryStream } from "./streams";
 import { hintJob } from "./wakes";
 
-/** attemptBranch over a row's key and attempt columns. A test holds the two formulas equal. */
 export const ATTEMPT_BRANCH = sql`(case when attempt > 1 then 'factory/' || key || '-a' || attempt else 'factory/' || key end)`;
 
 async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<{ id: JobId; watched: boolean }[]> {

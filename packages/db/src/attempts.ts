@@ -8,11 +8,6 @@ import { insertEvents } from "./store";
 import { attemptStream } from "./streams";
 import { wakeJob } from "./wakes";
 
-/**
- * The only writer of attempt.started. Attempt 1 is claimJob's, with no retry. Attempt n + 1 carries the retry record of n and,
- * in the same transaction, moves the job failed → queued on the new attempt's branch and wakes it, so a retried job is never
- * left failed with a new attempt and no turn. Returns the new attempt stream's version, requestTurn's fence.
- */
 export async function openAttempt(tx: Tx, job: JobId, attempt: AttemptNumber, retry: RetryRecord | null, source: string): Promise<{ version: number } | "already"> {
   if ((attempt === 1) !== (retry === null)) throw new Error(`attempt ${attempt} of ${job} ${retry ? "cannot carry" : "needs"} a retry record`);
   const [started] = await insertEvents(tx, attemptStream(job, attempt), [{ type: attemptStarted, source, payload: retry ? { retry } : {}, idempotencyKey: `attempt-started:${job}#${attempt}` }]);

@@ -1,9 +1,5 @@
 export const SWEEP = { unownedGraceMs: 10 * 60_000, jobPrefix: "fx-", buildPrefix: "base_" } as const;
 
-/**
- * `attached`: the sandbox id the attempt recorded, if any; `terminal`: the job is failed or merged. `keepUntil`: an earlier
- * attempt's kept window, from the retry that ended it, or null when nothing kept it.
- */
 export type SandboxOwner =
   | { kind: "none" }
   | { kind: "attempt"; current: false; keepUntil: Date | null }

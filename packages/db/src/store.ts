@@ -165,16 +165,13 @@ async function existingOrConflict(tx: Tx, stream: string, event: NewEvent, first
   return found;
 }
 
-function anyCause(error: unknown, test: (pg: { code?: string; constraint?: string }) => boolean): boolean {
-  for (let cause = error; cause instanceof Error; cause = cause.cause) if (test(cause as { code?: string; constraint?: string })) return true;
+type PgError = { code?: string; constraint?: string };
+
+function anyCause(error: unknown, test: (pg: PgError) => boolean): boolean {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) if (test(cause as PgError)) return true;
   return false;
 }
 
 const isUniqueViolation = (error: unknown, constraint: string) => anyCause(error, (pg) => pg.code === "23505" && pg.constraint === constraint);
 
-/**
- * Postgres aborted the transaction to break a lock cycle (40P01). An intent locks the jobs row and then appends to the job
- * stream, and a reactor fact appends and then projects to the jobs row, so the two can wait on each other. Nothing committed,
- * so the loser retries or reloads exactly as after a VersionConflict.
- */
 export const isDeadlock = (error: unknown): boolean => anyCause(error, (pg) => pg.code === "40P01");

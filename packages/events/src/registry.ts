@@ -124,10 +124,6 @@ export const EVENT_SPECS = [...TURN_SPECS, ...FACTORY_SPECS] as const;
 
 export type JobStreamType = Extract<(typeof FACTORY_SPECS)[number], { stream: "job" }>["type"];
 
-/**
- * How each job-stream fact names its attempt (contract §0). `payload`: the fact carries it, and a missing one is 1. `by_id`: its
- * id names a turn, a control, an effect or a merge of one attempt. `job`: the fact is true for the whole job.
- */
 export const ATTEMPT_SCOPE: Readonly<Record<JobStreamType, "payload" | "by_id" | "job">> = {
   "job.claimed": "job",
   "job.stage_changed": "job",

@@ -216,10 +216,9 @@ describeDb("recordIntent beside the reactor on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
-    // Holds the reactor's merge.decided insert open before its jobs projection, so the intent takes the row lock in between.
-    await pg.db.execute(sql`create function pause_decision() returns trigger language plpgsql as $$
+    await pg.db.execute(sql`create function delay_merge_decided() returns trigger language plpgsql as $$
       begin if new.type = 'merge.decided' then perform pg_sleep(0.5); end if; return new; end $$`);
-    await pg.db.execute(sql`create trigger pause_decision after insert on events for each row execute function pause_decision()`);
+    await pg.db.execute(sql`create trigger delay_merge_decided after insert on events for each row execute function delay_merge_decided()`);
   });
   afterAll(async () => {
     await pg?.end();

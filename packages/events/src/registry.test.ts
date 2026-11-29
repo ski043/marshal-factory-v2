@@ -48,8 +48,8 @@ describe("the attempt rule", () => {
   });
 
   test("a writer stamps no attempt on attempt 1, so its rows parse on a build older than the attempt rule", () => {
-    expect(factory.attemptStamp(1 as never)).toBeUndefined();
-    expect(factory.attemptStamp(2 as never)).toBe(2 as never);
+    expect(factory.attemptIfLater(1 as never)).toBeUndefined();
+    expect(factory.attemptIfLater(2 as never)).toBe(2 as never);
   });
 });
 

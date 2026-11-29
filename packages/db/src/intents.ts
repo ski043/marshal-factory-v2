@@ -1,5 +1,5 @@
 import { type Answer, AttemptNumber, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, stopKey, type TaskStarter, type TurnId } from "@factory/core";
-import { answerRecorded, attemptStamp, controlRequested, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
+import { answerRecorded, attemptIfLater, controlRequested, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db } from "./pool";
@@ -105,7 +105,7 @@ async function recordControl(db: Db, job: JobId, intent: ControlIntent): Promise
           reason,
           by: intent.by,
           request_id: intent.requestId,
-          attempt: attemptStamp(attempt),
+          attempt: attemptIfLater(attempt),
         },
         idempotencyKey: key,
       };

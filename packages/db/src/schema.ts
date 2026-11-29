@@ -90,7 +90,6 @@ export const attempts = pgTable(
     workspacePath: text("workspace_path"),
     baseSha: text("base_sha"),
     sessionId: text("session_id"),
-    /** Until when an earlier attempt's sandbox is kept, from the retry that ended it (attempt.started.retry.keepSandboxUntil). */
     keepUntil: timestamp("keep_until", { withTimezone: true }),
   },
   (t) => [primaryKey({ columns: [t.job, t.n] })],

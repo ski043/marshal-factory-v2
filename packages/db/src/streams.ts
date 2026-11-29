@@ -20,7 +20,6 @@ export const jobStream = (job: JobId) => `job:${job}`;
 export const attemptStream = (job: JobId, attempt: AttemptNumber) => `attempt:${job}#${attempt}`;
 export const turnStream = (turn: TurnId) => `turn:${turn}`;
 export const deliveryStream = (source: Source, delivery: DeliveryId) => `delivery:${source}:${delivery}`;
-export const commandStream = (job: JobId, attempt: AttemptNumber, command: CommandId) => `command:${job}#${attempt}:${command}`;
 
 export class InvalidStream extends Error {
   override readonly name = "InvalidStream";

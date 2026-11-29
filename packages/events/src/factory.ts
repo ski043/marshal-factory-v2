@@ -38,11 +38,9 @@ export const jobStageRefused = defineEvent(
  */
 export const attemptStarted = defineEvent("attempt", "attempt.started", 1, z.strictObject({ retry: RetryRecord.optional() }));
 
-/** The attempt a fact about the job right now belongs to. Nothing could start attempt 2 before Phase 3, so a missing one is 1. */
 export const attemptOf = (stamped: AttemptNumber | undefined): AttemptNumber => stamped ?? (1 as AttemptNumber);
 
-/** The attempt a writer stamps. Attempt 1 stays unstamped, so its rows read the same on a build older than the attempt rule. */
-export const attemptStamp = (attempt: AttemptNumber): AttemptNumber | undefined => (attempt === 1 ? undefined : attempt);
+export const attemptIfLater = (attempt: AttemptNumber): AttemptNumber | undefined => (attempt === 1 ? undefined : attempt);
 
 export const DELIVERY_JOBS_MAX = 500;
 
@@ -352,7 +350,6 @@ export const attemptRetryRefused = defineEvent(
   z.strictObject({ from: AttemptNumber, request_id: z.uuid(), reason: z.enum(["pr_not_owned", "close_refused", "close_failed"]), detail: z.string().max(TITLE_MAX) }),
 );
 
-/** Who drives the attempt. `driver` is an ActorId, or null after a hand back. Key `driver:<job>#<attempt>:<request_id>`. */
 export const driverChanged = defineEvent(
   "job",
   "driver.changed",

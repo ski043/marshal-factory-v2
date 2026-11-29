@@ -1,5 +1,5 @@
 import { type Effect, EFFECT_RETRY, type EffectResult, factoryEventId, type JobId, type JobProgress } from "@factory/core";
-import { attemptStamp, clip, effectFailed, effectFinished, effectStarted, mergeRecorded, TITLE_MAX } from "@factory/events";
+import { attemptIfLater, clip, effectFailed, effectFinished, effectStarted, mergeRecorded, TITLE_MAX } from "@factory/events";
 import { mergeRecordedKey } from "./job-progress";
 import type { Db, Tx } from "./pool";
 import { moveStage } from "./stage";
@@ -11,7 +11,7 @@ export async function startEffect(db: Db, p: JobProgress, effect: Effect, attemp
   const event: NewEvent = {
     type: effectStarted,
     source: "workflows",
-    payload: { effect_id: effect.id, args: effect, attempt, run_id: runId, lease_until: new Date(now.getTime() + EFFECT_RETRY.leaseMs).toISOString(), job_attempt: attemptStamp(p.attempt.n) },
+    payload: { effect_id: effect.id, args: effect, attempt, run_id: runId, lease_until: new Date(now.getTime() + EFFECT_RETRY.leaseMs).toISOString(), job_attempt: attemptIfLater(p.attempt.n) },
     idempotencyKey: `effect:${effect.id}#${attempt}`,
   };
   try {

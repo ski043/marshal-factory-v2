@@ -19,7 +19,7 @@ switch (command) {
       if (process.argv.includes("--check")) {
         const check = await checkRebuild(database.db);
         console.log(JSON.stringify(check, null, 2));
-        if (check.tables.some((t) => t.differing.length > 0)) process.exitCode = 1;
+        if (check.tables.some((t) => t.differingKeys.length > 0)) process.exitCode = 1;
         break;
       }
       console.log(`rebuilt projections from ${await rebuild(database.db)} events`);
