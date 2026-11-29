@@ -352,7 +352,10 @@ export function agentOf(env: NodeJS.ProcessEnv): AgentUser | null {
   return name === "" ? null : lookupUser(name);
 }
 
+/** ASCII only, so no transport's decoding and no chunk boundary can split a character. */
+const asciiJson = (value: unknown) => JSON.stringify(value).replace(/[\u007f-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
 export function lensMain(argv: readonly string[], env: NodeJS.ProcessEnv): string {
   const req = JSON.parse(argv[0] ?? "") as InspectRequest;
-  return JSON.stringify(inspect(req, agentOf(env)));
+  return asciiJson(inspect(req, agentOf(env)));
 }
