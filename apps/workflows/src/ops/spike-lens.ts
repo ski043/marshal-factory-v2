@@ -11,6 +11,7 @@ export const SpikeLensInput = z.strictObject({
   job: JobId,
   phase: z.enum(["live", "resume", "check"]),
   waitMinutes: z.number().int().min(0).max(35).default(25),
+  suspendedForMinutes: z.number().int().min(0).max(30).default(0),
   reads: z.number().int().min(1).max(20).default(10),
 });
 
@@ -73,13 +74,21 @@ async function addAllOnCopy(sandboxes: SandboxClient, slot: LensSlot) {
   return { exitCode: out.exitCode, report: out.stdout.trim(), stderr: out.stderr.trim().slice(-500) };
 }
 
-async function waitSuspended(sandboxes: SandboxClient, slot: LensSlot, minutes: number) {
+async function waitSuspended(sandboxes: SandboxClient, slot: LensSlot, minutes: number, suspendedForMinutes: number) {
   const started = Date.now();
   const seen: { at: number; status: string }[] = [];
   while (Date.now() - started < minutes * 60_000) {
     const { status } = await sandboxes.get(slot.sandboxId);
     if (seen.at(-1)?.status !== status) seen.push({ at: Math.round((Date.now() - started) / 1000), status });
-    if (status === "suspended") return { suspended: true, waitedS: Math.round((Date.now() - started) / 1000), seen };
+    if (status === "suspended") {
+      const suspendedAt = Date.now();
+      while (Date.now() - suspendedAt < suspendedForMinutes * 60_000) {
+        const now = (await sandboxes.get(slot.sandboxId)).status;
+        if (seen.at(-1)?.status !== now) seen.push({ at: Math.round((Date.now() - started) / 1000), status: now });
+        await sleep(30_000);
+      }
+      return { suspended: true, waitedS: Math.round((Date.now() - started) / 1000), suspendedS: Math.round((Date.now() - suspendedAt) / 1000), seen };
+    }
     await sleep(15_000);
   }
   return { suspended: false, waitedS: Math.round((Date.now() - started) / 1000), seen };
@@ -121,7 +130,7 @@ export async function spikeLens(deps: SpikeLensDeps, input: z.output<typeof Spik
   if (input.phase === "check") return { outcome: "checked" as const, slot, check: await check(deps, slot, createLens(deps.api, { clock: deps.clock, script: () => script })) };
 
   const before = await deps.sandboxes.get(slot.sandboxId);
-  const suspend = input.phase === "resume" ? await waitSuspended(deps.sandboxes, slot, input.waitMinutes) : null;
+  const suspend = input.phase === "resume" ? await waitSuspended(deps.sandboxes, slot, input.waitMinutes, input.suspendedForMinutes) : null;
   const statusBeforeRead = input.phase === "resume" ? (await deps.sandboxes.get(slot.sandboxId)).status : before.status;
   const first = await read("diff (first exec)", () => lens.diff(slot));
 
