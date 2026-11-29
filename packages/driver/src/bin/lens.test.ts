@@ -46,7 +46,6 @@ function edit(dir: string) {
   writeFileSync(`${dir}/new.txt`, "fresh\nlines\n");
 }
 
-/** Every path under `.git`, its kind, mode, mtime and bytes. */
 function fingerprint(dir: string): string {
   const hash = createHash("sha256");
   const walk = (at: string) => {

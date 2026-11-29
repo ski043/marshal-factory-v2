@@ -6,7 +6,6 @@ const PACKAGE = fileURLToPath(new URL("../", import.meta.url));
 export const DIST = `${PACKAGE}dist`;
 
 const ENTRIES = { "driver.mjs": "src/bin/main.ts", "report-mcp.mjs": "src/report-mcp/main.ts" } as const;
-/** Sent inline with each read (`src/lens.ts`) and never installed, so it is not part of the driver bundle's sha. */
 export const LENS = { name: "lens.mjs", entry: "src/bin/lens-main.ts" } as const;
 
 async function bundle(entry: string, minify: boolean): Promise<string> {

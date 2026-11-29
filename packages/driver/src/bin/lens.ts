@@ -43,10 +43,6 @@ class Refused extends Error {
 
 type Git = (args: string[], opts?: { stdout?: number; maxBuffer?: number; input?: string | Buffer }) => Buffer;
 
-/**
- * A root-owned GIT_DIR the agent cannot plant a config or a hook in, a throwaway index, and a throwaway object directory
- * with the workspace's objects as an alternate: git reads the agent's objects and writes its own here, never in `.git`.
- */
 function scratchRepo(workspace: string, user: AgentUser | null) {
   const dir = mkdtempSync(`${tmpdir()}/factory-lens-`);
   chmodSync(dir, 0o755);
@@ -121,7 +117,6 @@ function parseRaw(raw: Buffer): Raw[] {
 }
 
 interface Staged {
-  /** Every change, tracked and untracked, sorted by path as git sorts it. */
   changes: Raw[];
   untracked: ReadonlySet<string>;
 }
@@ -129,10 +124,8 @@ interface Staged {
 const byPath = (a: { path: string }, b: { path: string }) => (Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
 
 /**
- * The base tree as the index, then `git diff` against the work tree: git hashes the work tree in memory and writes no
- * object. Untracked files are listed and read, never added. Adding writes objects (`add -A` every blob it hashes,
- * `add -N` the empty blob), and for an object the agent's repository already holds git freshens the agent's loose file
- * or pack (a utime), so the agent's `.git` would change on every read.
+ * Untracked files are read, never added: `git add` writes objects, and for an object the agent's repository already
+ * holds git freshens the agent's loose file or pack (a utime), so the agent's `.git` would change on every read.
  */
 function stage(git: Git, base: string, timings: Timings): Staged {
   let t = Date.now();
@@ -175,7 +168,6 @@ interface FileDiff {
   cut: boolean;
 }
 
-/** Shared by every file of one diff, so the whole view stays under diffBytes. */
 class Budget {
   private used = 0;
   cut = false;
@@ -210,7 +202,6 @@ function hunksOf(block: string, max: number, budget: Budget): FileDiff {
   return out;
 }
 
-/** What `git diff` shows for a new file, built from the file itself so nothing is added to an index. Lines are counted up to `countBytes`. */
 function untrackedDiff(workspace: string, path: string, max: number, countBytes: number, user: AgentUser | null, budget: Budget): FileDiff {
   const full = `${workspace}/${path}`;
   const bytes = lstatSync(full).isSymbolicLink() ? Buffer.from(readlinkSync(full)) : readAsAgent(full, Math.max(max, countBytes) + 1, user);
@@ -321,7 +312,6 @@ function textOf(bytes: Buffer, path: string): string {
   return bytes.toString("utf8");
 }
 
-/** As the agent uid, so a symlink the confinement missed reads only what the agent could read. */
 function readAsAgent(path: string, max: number, user: AgentUser | null): Buffer {
   const result = spawnSync("head", ["-c", String(max), "--", path], { maxBuffer: max + 1024, timeout: GIT_TIMEOUT_MS, ...(user ? { uid: user.uid, gid: user.gid } : {}) });
   if (result.error) throw result.error;
@@ -400,13 +390,11 @@ function lookupUser(name: string): AgentUser {
   return { name, uid: Number(uid), gid: Number(gid), home };
 }
 
-/** Production runs as root with the agent user `runner`. Tests set FACTORY_AGENT_USER="" to run as themselves. */
 export function agentOf(env: NodeJS.ProcessEnv): AgentUser | null {
   const name = env.FACTORY_AGENT_USER ?? "runner";
   return name === "" ? null : lookupUser(name);
 }
 
-/** ASCII only, so no transport's decoding and no chunk boundary can split a character. */
 const asciiJson = (value: unknown) => JSON.stringify(value).replace(/[\u007f-￿]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 export function lensMain(argv: readonly string[], env: NodeJS.ProcessEnv): string {

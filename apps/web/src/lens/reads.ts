@@ -5,7 +5,6 @@ export interface LensReadsOptions {
 }
 
 export interface LensReads {
-  /** One read in flight per key, its result served again for `cacheMs`, at most `concurrent` reads running in the process. */
   run<T>(key: string, read: () => Promise<T>): Promise<T>;
 }
 

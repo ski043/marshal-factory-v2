@@ -47,7 +47,7 @@ export function tasks(): Promise<TaskStarter> {
 
 let sandboxLens: Promise<Lens> | undefined;
 
-/** build:web runs build:driver first. `next start` runs in apps/web, and a bundled module has no stable import.meta.url. */
+/** `next start` runs in apps/web, and a bundled module has no stable import.meta.url. */
 export function lensDist(cwd = process.cwd()): string {
   const candidates = [join(cwd, "packages/driver/dist"), join(cwd, "../../packages/driver/dist")];
   const found = candidates.find((dir) => existsSync(join(dir, "lens.mjs")));
@@ -55,7 +55,6 @@ export function lensDist(cwd = process.cwd()): string {
   return found;
 }
 
-/** Web reads sandboxes through the Lens only: three typed reads, and nothing it can upload or run. */
 export function lens(): Promise<Lens> {
   const apiKey = env("RENDER_API_KEY");
   sandboxLens ??= resolveWorkspaceId(apiKey, process.env.RENDER_WORKSPACE_ID).then((workspace) =>

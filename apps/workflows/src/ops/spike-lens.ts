@@ -10,7 +10,6 @@ import { z } from "zod";
 export const SpikeLensInput = z.strictObject({
   job: JobId,
   phase: z.enum(["live", "resume", "check"]),
-  /** resume: how long to wait for Render to suspend the sandbox before reading. */
   waitMinutes: z.number().int().min(0).max(35).default(25),
   reads: z.number().int().min(1).max(20).default(10),
 });
@@ -32,7 +31,6 @@ async function timed<T>(run: () => Promise<T>): Promise<{ ms: number; value: T }
   return { ms: Math.round(performance.now() - t), value };
 }
 
-/** The agent's `.git` as a fingerprint of every path's size, mode and mtime, and the paths newer than the marker. */
 async function gitState(sandboxes: SandboxClient, slot: LensSlot, marker: string) {
   const ws = q(slot.workspace);
   const out = await sandboxes.exec(slot.sandboxId, `cd ${ws} && find .git -printf '%p %s %m %T@\\n' | sort | sha256sum | cut -c1-16 && echo --- && find .git -newer ${q(marker)} | head -50`);
@@ -56,7 +54,6 @@ async function sizeProbe(sandboxes: SandboxClient, slot: LensSlot) {
   return probes;
 }
 
-/** The recipe the contract assumed (`git add -A` into a throwaway object directory with the agent's as an alternate), on a copy of the workspace. */
 async function addAllOnCopy(sandboxes: SandboxClient, slot: LensSlot) {
   const copy = `/tmp/lens-spike-copy-${randomBytes(4).toString("hex")}`;
   const script = [
@@ -88,12 +85,10 @@ async function waitSuspended(sandboxes: SandboxClient, slot: LensSlot, minutes: 
   return { suspended: false, waitedS: Math.round((Date.now() - started) / 1000), seen };
 }
 
-/** A fake turn token in LLM_TOKEN_PATTERN's shape, an ANSI colour, a right-to-left override and markup. */
 export const PLANTED = `\u001b[31mred\u001b[0m admin\u202Egnp.exe <script>alert(1)</script> sft1.turn_${"q".repeat(24)}.${"Z".repeat(43)}\n`;
 
 const hunkLinesOf = (patch: string) => patch.split("\n").filter((line) => /^(@@|[+ -])/.test(line) && !/^(\+\+\+|---) /.test(line));
 
-/** Plants a hostile file as the agent, then compares the Lens diff with `git diff` taken by hand on a copy of the workspace. */
 async function check(deps: SpikeLensDeps, slot: LensSlot, lens: ReturnType<typeof createLens>) {
   const ws = q(slot.workspace);
   await deps.sandboxes.writeFile(slot.sandboxId, "/tmp/lens-planted", PLANTED);

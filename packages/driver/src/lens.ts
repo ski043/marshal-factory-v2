@@ -63,7 +63,6 @@ export const LENS_LIMITS = {
 } as const;
 export type LensLimits = { [K in keyof typeof LENS_LIMITS]: number };
 
-/** The reply is JSON of bounded views, so a larger stdout is not the inspector's. */
 const REPLY_MAX_CHARS = 8 * 1024 * 1024;
 
 export interface Lens {
@@ -77,20 +76,18 @@ export interface InspectorScript {
   sha12: string;
 }
 
-/** `dir` is a build:driver output directory. Web and the Workflow service each know where theirs is. */
-export function loadLensScript(dir: string): InspectorScript {
+export function loadLensScript(driverDist: string): InspectorScript {
   let code: string;
   try {
-    code = readFileSync(`${dir}/lens.mjs`, "utf8");
+    code = readFileSync(`${driverDist}/lens.mjs`, "utf8");
   } catch (error) {
-    throw new Error(`${dir}/lens.mjs is missing; run bun run build:driver`, { cause: error });
+    throw new Error(`${driverDist}/lens.mjs is missing; run bun run build:driver`, { cause: error });
   }
   return { code, sha12: createHash("sha256").update(code).digest("hex").slice(0, 12) };
 }
 
 type Request = { verb: "diff" } | { verb: "tree"; rev: Rev } | { verb: "file"; rev: Rev; path: WorkspacePath };
 
-/** One exec: the inspector goes inline as a here-document, so nothing is uploaded or installed. */
 export function inspectorCommand(script: InspectorScript, slot: LensSlot, request: Request, limits: LensLimits): string {
   const marker = `LENS_${script.sha12}`;
   if (script.code.split("\n").includes(marker)) throw new Error("the inspector holds its own here-document marker");
@@ -115,7 +112,7 @@ export interface LensOptions {
   limits?: Partial<LensLimits>;
   /** Called once, on the first read. */
   script: () => InspectorScript;
-  /** For the spike: called with the inspector's own timings after each read that it answered. */
+  /** Called with the inspector's own timings after each read that it answered. */
   onTimings?: (timings: InspectorTimings) => void;
 }
 
@@ -150,7 +147,6 @@ async function execOnce(api: SandboxApi, slot: LensSlot, command: string, wallMs
   }
 }
 
-/** Takes the raw SandboxApi (renderSandboxApi), so web never holds a SandboxClient. */
 export function createLens(api: SandboxApi, opts: LensOptions): Lens {
   const limits: LensLimits = { ...LENS_LIMITS, ...opts.limits };
   let script: InspectorScript | undefined;
