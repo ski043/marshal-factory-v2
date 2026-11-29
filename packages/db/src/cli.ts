@@ -1,7 +1,7 @@
 import { resealGitHubApp } from "./github-app";
 import { migrate } from "./migrate";
 import { createDatabase } from "./pool";
-import { rebuild } from "./projections";
+import { checkRebuild, rebuild } from "./projections";
 import { sealingKeysFrom } from "./sealed";
 
 const url = process.env.DATABASE_URL;
@@ -16,6 +16,12 @@ switch (command) {
   case "rebuild": {
     const database = createDatabase(url, 1);
     try {
+      if (process.argv.includes("--check")) {
+        const check = await checkRebuild(database.db);
+        console.log(JSON.stringify(check, null, 2));
+        if (check.tables.some((t) => t.differing.length > 0)) process.exitCode = 1;
+        break;
+      }
       console.log(`rebuilt projections from ${await rebuild(database.db)} events`);
     } finally {
       await database.end();

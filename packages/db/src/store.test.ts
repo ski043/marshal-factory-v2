@@ -1,6 +1,6 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), tests/db-postgres.test.ts@21ce196
 import { AttemptNumber, JOB_START, JobId, jobId } from "@factory/core";
-import { attemptStarted, controlDelivered, controlRequested, controlSettled, defineEvent, deliveryRecorded, jobClaimed, jobStageChanged, sessionReady, turnEnded, turnRequested } from "@factory/events";
+import { attemptStarted, commandOutput, controlDelivered, controlRequested, controlSettled, defineEvent, deliveryRecorded, jobClaimed, jobStageChanged, mergeApproved, sessionReady, turnEnded, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -10,7 +10,7 @@ import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
 import { readJob, readStream } from "./read";
 import { events } from "./schema";
-import { append, MAX_PAYLOAD_BYTES, VersionConflict, type NewEvent } from "./store";
+import { append, insertEvents, MAX_PAYLOAD_BYTES, VersionConflict, type NewEvent } from "./store";
 import { attemptStream, DeliveryId, deliveryStream, InvalidStream, jobStream } from "./streams";
 import pgModule from "pg";
 
@@ -146,7 +146,7 @@ describeDb("event log on Postgres", () => {
     await pg.db.transaction(async (tx) => {
       await append(tx, deliveryKey, [delivery("claimed", { job })]);
       await append(tx, jobStream(job), [{ type: jobClaimed, source: "test", payload: { key: "FAC-1", title: "t", repo: "acme/web" } }]);
-      await append(tx, attemptStream(job, AttemptNumber.parse(1)), [{ type: attemptStarted, source: "test", payload: {} }]);
+      await insertEvents(tx, attemptStream(job, AttemptNumber.parse(1)), [{ type: attemptStarted, source: "test", payload: {} }]);
     });
     const rows = await readJob(pg.db, job);
     expect(rows.map((event) => [event.stream, event.job])).toEqual([
@@ -191,6 +191,21 @@ describeDb("event log on Postgres", () => {
     const settled = { type: controlSettled, source: "test", payload: { control_id, result: "no_turn" } };
     await expect(pg.db.transaction((tx) => append(tx, jobStream(job), [requested]))).rejects.toThrow(/written only by recordIntent/);
     for (const event of [delivered, settled]) await expect(pg.db.transaction((tx) => append(tx, jobStream(job), [event]))).rejects.toThrow(/written only by recordJobFact/);
+  });
+
+  test("append refuses attempt.started and merge.approved, and every Phase 3 fact names its one writer", async () => {
+    const job = newJob();
+    const started = { type: attemptStarted, source: "test", payload: {} };
+    const approved = { type: mergeApproved, source: "test", payload: { attempt: 1, head_sha: "a".repeat(40), by: "jan", request_id: randomUUID() } };
+    await expect(pg.db.transaction((tx) => append(tx, attemptStream(job, AttemptNumber.parse(1)), [started]))).rejects.toThrow(/written only by openAttempt/);
+    await expect(pg.db.transaction((tx) => append(tx, jobStream(job), [approved]))).rejects.toThrow(/written only by recordIntent/);
+    const output = { type: commandOutput, source: "test", payload: { id: `cmd_${"a".repeat(24)}`, seq: 0, stream: "out", text: "hi" } };
+    await expect(pg.db.transaction((tx) => append(tx, `command:${job}#1:cmd_${"a".repeat(24)}`, [output]))).rejects.toThrow(/only appendCommandOutput writes it/);
+    const owners = { "attempt.retry_requested": "recordIntent", "driver.changed": "recordIntent", "attention.dismissed": "recordIntent", "command.requested": "recordIntent", "attempt.retry_refused": "recordJobFact", "command.started": "recordCommandFact", "command.ended": "recordCommandFact" };
+    for (const [type, owner] of Object.entries(owners)) {
+      const spec = defineEvent("job", type, 1, z.strictObject({}));
+      await expect(pg.db.transaction((tx) => append(tx, jobStream(job), [{ type: spec, source: "test", payload: {} }])), type).rejects.toThrow(new RegExp(`written only by ${owner}`));
+    }
   });
 
   test("append refuses turn.requested", async () => {

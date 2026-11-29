@@ -1,11 +1,12 @@
 import { AttemptNumber, type JobId, jobId, RepoFullName, Source, TurnId } from "@factory/core";
-import { attemptStarted, clip, jobClaimed, MODEL_MAX, TASK_MAX, TITLE_MAX } from "@factory/events";
+import { clip, jobClaimed, MODEL_MAX, TASK_MAX, TITLE_MAX } from "@factory/events";
 import { createHash } from "node:crypto";
 import { z } from "zod";
+import { openAttempt } from "./attempts";
 import type { Db } from "./pool";
 import { requestTurn } from "./requests";
 import { append } from "./store";
-import { attemptStream, jobStream } from "./streams";
+import { jobStream } from "./streams";
 import { wakeJob } from "./wakes";
 
 const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
@@ -48,8 +49,8 @@ export async function claimJob(db: Db, input: JobDraft, max: number): Promise<Cl
   const title = clip(draft.task.trim().split("\n")[0] || draft.task.trim(), TITLE_MAX);
   const turn = await db.transaction(async (tx) => {
     await append(tx, jobStream(job), [{ type: jobClaimed, source: draft.claimedBy, payload: { key: jobKeyOf(job), title, repo: draft.repo, task: draft.task }, idempotencyKey: `job-claimed:${job}` }]);
-    const [started] = await append(tx, attemptStream(job, attempt), [{ type: attemptStarted, source: draft.claimedBy, payload: {}, idempotencyKey: `attempt-started:${job}#${attempt}` }]);
-    const at = { job: { id: job }, attempt: { n: attempt, version: started?.streamVersion ?? 0 } };
+    const opened = await openAttempt(tx, job, attempt, null, draft.claimedBy);
+    const at = { job: { id: job }, attempt: { n: attempt, version: opened === "already" ? 1 : opened.version } };
     const result = await requestTurn(tx, at, { kind: "start", cause: { kind: "start" }, prompt: draft.task, model: draft.model ?? null, resume: "previous" }, max);
     switch (result.kind) {
       case "requested":

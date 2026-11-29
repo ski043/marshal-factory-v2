@@ -169,6 +169,13 @@
       "when": 1795770234948,
       "tag": "0023_merges_watch",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1795988225929,
+      "tag": "0024_attempt_scope",
+      "breakpoints": true
     }
   ]
 }

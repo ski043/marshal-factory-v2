@@ -1,7 +1,8 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { agentQuestionId, attemptOfMergeId, canTurnTransition, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, type AttemptNumber, attemptOfMergeId, canTurnTransition, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
+  attemptOf,
   attemptStarted,
   controlRequested,
   effectFailed,
@@ -28,7 +29,7 @@ import {
   turnStarted,
   workspacePrepared,
 } from "@factory/events";
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, sql, TransactionRollbackError } from "drizzle-orm";
 import type { Db, Tx } from "./pool";
 import { type QuestionRow, questionRow } from "./question";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
@@ -47,6 +48,34 @@ export interface Projection {
 export class ProjectionError extends Error {
   override readonly name = "ProjectionError";
 }
+
+/**
+ * Every jobs column that describes the current attempt. attempt.started applies it, and a test asserts that every jobs column is
+ * here or in JOB_WIDE, so a new column fails until it picks one.
+ */
+export const ATTEMPT_RESET = {
+  prNumber: null,
+  prUrl: null,
+  prHead: null,
+  prState: null,
+  checks: null,
+  prHeadOwned: null,
+  prMergeable: null,
+  question: null,
+  stopRequestedAt: null,
+  rounds: NO_ROUNDS,
+  decision: null,
+  merging: null,
+} as const satisfies Partial<typeof jobs.$inferInsert>;
+
+/** The jobs columns that hold for the whole job, whichever attempt is current. */
+export const JOB_WIDE = ["id", "source", "key", "title", "repo", "stage", "stageAt", "stageEventId", "attempt", "task"] as const satisfies readonly (keyof typeof jobs.$inferInsert)[];
+
+/**
+ * The where clause of every write to an attempt-shaped jobs column. A late event from an earlier attempt matches no row, so
+ * these writes do not go through `updated()`, which treats zero rows as a job that was never claimed.
+ */
+export const ofCurrentAttempt = (job: JobId, attempt: AttemptNumber) => and(eq(jobs.id, job), eq(jobs.attempt, attempt));
 
 const ROUND_OF: Readonly<Record<string, keyof LoopRounds>> = { ci_fix: "ciFix", conflict: "conflict", "changes:review": "review" };
 
@@ -78,7 +107,7 @@ const jobsProjection: Projection = {
       case attemptStarted.type: {
         const key = parseStream(event.stream);
         if (key.kind !== "attempt") throw new ProjectionError(`${event.type} belongs on an attempt stream, not ${event.stream}`);
-        await updated(tx.update(jobs).set({ attempt: key.attempt, rounds: NO_ROUNDS, decision: null, merging: null }).where(eq(jobs.id, key.job)).returning({ id: jobs.id }));
+        await updated(tx.update(jobs).set({ ...ATTEMPT_RESET, attempt: key.attempt }).where(eq(jobs.id, key.job)).returning({ id: jobs.id }));
         return;
       }
       case turnRequested.type: {
@@ -86,27 +115,30 @@ const jobsProjection: Projection = {
         const round = cause && ROUND_OF[cause.kind === "changes" ? `changes:${cause.from}` : cause.kind];
         if (!round) return;
         const bumped = sql`jsonb_set(${jobs.rounds}, ${`{${round}}`}::text[], to_jsonb(coalesce((${jobs.rounds}->>${round})::int, 0) + 1))`;
-        await updated(tx.update(jobs).set({ rounds: bumped }).where(eq(jobs.id, attemptKey(event).job)).returning({ id: jobs.id }));
+        const { job, attempt } = attemptKey(event);
+        await tx.update(jobs).set({ rounds: bumped }).where(ofCurrentAttempt(job, attempt));
         return;
       }
       case prOpened.type: {
         const { number, url, head_sha } = prOpened.payload.parse(event.payload);
-        await updated(tx.update(jobs).set({ prNumber: number, prUrl: url, prHead: head_sha }).where(eq(jobs.id, attemptKey(event).job)).returning({ id: jobs.id }));
+        const { job, attempt } = attemptKey(event);
+        await tx.update(jobs).set({ prNumber: number, prUrl: url, prHead: head_sha }).where(ofCurrentAttempt(job, attempt));
         return;
       }
       case controlRequested.type: {
-        if (controlRequested.payload.parse(event.payload).kind !== "stop") return;
-        await updated(tx.update(jobs).set({ stopRequestedAt: event.createdAt }).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
+        const { kind, attempt } = controlRequested.payload.parse(event.payload);
+        if (kind !== "stop") return;
+        await tx.update(jobs).set({ stopRequestedAt: event.createdAt }).where(ofCurrentAttempt(JobId.parse(event.job), attemptOf(attempt)));
         return;
       }
       case prObserved.type: {
-        const { observation, head_owned } = prObserved.payload.parse(event.payload);
+        const { attempt, observation, head_owned } = prObserved.payload.parse(event.payload);
         const values = { prState: observation.state, checks: observation.checks, prHeadOwned: head_owned, prMergeable: observation.mergeable };
-        await updated(tx.update(jobs).set(values).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
+        await tx.update(jobs).set(values).where(ofCurrentAttempt(JobId.parse(event.job), attempt));
         return;
       }
       case mergeRecorded.type:
-        await updated(tx.update(jobs).set({ prState: "merged", merging: null }).where(eq(jobs.id, JobId.parse(event.job))).returning({ id: jobs.id }));
+        await tx.update(jobs).set({ prState: "merged", merging: null }).where(ofCurrentAttempt(JobId.parse(event.job), mergeRecorded.payload.parse(event.payload).attempt));
         return;
       case mergeDecided.type: {
         const { attempt, head_sha, outcome, blockers, reasons } = mergeDecided.payload.parse(event.payload);
@@ -122,8 +154,8 @@ const jobsProjection: Projection = {
         return;
       }
       case effectStarted.type: {
-        const { effect_id, args } = effectStarted.payload.parse(event.payload);
-        if (args.op === "merge_pr") await tx.update(jobs).set({ merging: effect_id }).where(eq(jobs.id, JobId.parse(event.job)));
+        const { effect_id, args, job_attempt } = effectStarted.payload.parse(event.payload);
+        if (args.op === "merge_pr") await tx.update(jobs).set({ merging: effect_id }).where(ofCurrentAttempt(JobId.parse(event.job), attemptOf(job_attempt)));
         if (args.op === "revert_pr" && !args.retry) {
           await tx.update(merges).set({ watchState: "reverting" }).where(and(eq(merges.job, JobId.parse(event.job)), eq(merges.attempt, attemptOfMergeId(args.mergeId)), sql`${merges.watchState} is null`));
         }
@@ -141,7 +173,8 @@ const jobsProjection: Projection = {
         const text = prFailureQuestion(reason, detail);
         if (text === null) return;
         const question = { id: factoryQuestionId(turn_id), source: "factory", text, options: [], turn: turn_id, askedAt: event.createdAt } as const;
-        await updated(tx.update(jobs).set({ question: questionRow(question) }).where(eq(jobs.id, attemptKey(event).job)).returning({ id: jobs.id }));
+        const { job, attempt } = attemptKey(event);
+        await tx.update(jobs).set({ question: questionRow(question) }).where(ofCurrentAttempt(job, attempt));
         return;
       }
     }
@@ -189,6 +222,8 @@ const attemptsProjection: Projection = {
       case attemptStarted.type: {
         const { job, attempt } = attemptKey(event);
         await tx.insert(attempts).values({ job, n: attempt });
+        const { retry } = attemptStarted.payload.parse(event.payload);
+        if (retry) await tx.update(attempts).set({ keepUntil: new Date(retry.keepSandboxUntil) }).where(and(eq(attempts.job, job), eq(attempts.n, retry.of)));
         return;
       }
       case sandboxReserved.type:
@@ -276,21 +311,61 @@ export async function project(tx: Tx, event: LogEvent, projections = PROJECTIONS
 }
 
 /** Empties the projections and replays the whole log into them, in seq order. Returns how many events it replayed. */
-export async function rebuild(db: Db, projections = PROJECTIONS): Promise<number> {
-  return db.transaction(async (tx) => {
-    // Share mode blocks appends, so no event lands between the truncate and the end of the replay.
-    await tx.execute(sql`lock table ${events} in share mode`);
-    if (projections.length) await tx.execute(sql.raw(`truncate ${projections.map((p) => `"${p.table}"`).join(", ")}`));
-    let replayed = 0;
-    for (let after = 0; ; ) {
-      const batch = await tx.select(EVENT_COLUMNS).from(events).where(gt(events.seq, after)).orderBy(asc(events.seq)).limit(1000);
-      if (batch.length === 0) break;
-      for (const event of batch) {
-        await project(tx, event, projections);
-        after = event.seq;
-      }
-      replayed += batch.length;
+export function rebuild(db: Db, projections = PROJECTIONS): Promise<number> {
+  return db.transaction((tx) => replay(tx, projections));
+}
+
+async function replay(tx: Tx, projections: readonly Projection[]): Promise<number> {
+  // Share mode blocks appends, so no event lands between the truncate and the end of the replay.
+  await tx.execute(sql`lock table ${events} in share mode`);
+  if (projections.length) await tx.execute(sql.raw(`truncate ${projections.map((p) => `"${p.table}"`).join(", ")}`));
+  let replayed = 0;
+  for (let after = 0; ; ) {
+    const batch = await tx.select(EVENT_COLUMNS).from(events).where(gt(events.seq, after)).orderBy(asc(events.seq)).limit(1000);
+    if (batch.length === 0) break;
+    for (const event of batch) {
+      await project(tx, event, projections);
+      after = event.seq;
     }
-    return replayed;
-  });
+    replayed += batch.length;
+  }
+  return replayed;
+}
+
+export interface RebuildCheck {
+  replayed: number;
+  tables: { table: string; rows: number; differing: string[] }[];
+}
+
+const KEYED = { jobs: "id", attempts: "job, n" } as const;
+
+/**
+ * Replays the log the way db:rebuild does and compares every jobs and attempts row with the stored one, then rolls back, so the
+ * database is left as it was. `differing` names each row key whose stored and replayed rows are not equal.
+ */
+export async function checkRebuild(db: Db): Promise<RebuildCheck> {
+  let check: RebuildCheck | null = null;
+  await db
+    .transaction(async (tx) => {
+      const rowsOf = async (table: keyof typeof KEYED) => {
+        const { rows } = await tx.execute<{ key: string; row: string }>(sql.raw(`select concat_ws('#', ${KEYED[table]}) as key, to_jsonb(t)::text as row from "${table}" t order by ${KEYED[table]}`));
+        return new Map(rows.map((r) => [r.key, r.row]));
+      };
+      const tables = Object.keys(KEYED) as (keyof typeof KEYED)[];
+      const stored = await Promise.all(tables.map(rowsOf));
+      const replayed = await replay(tx, PROJECTIONS);
+      const rebuilt = await Promise.all(tables.map(rowsOf));
+      check = {
+        replayed,
+        tables: tables.map((table, i) => {
+          const keys = new Set([...stored[i]!.keys(), ...rebuilt[i]!.keys()]);
+          return { table, rows: stored[i]!.size, differing: [...keys].filter((key) => stored[i]!.get(key) !== rebuilt[i]!.get(key)) };
+        }),
+      };
+      tx.rollback();
+    })
+    .catch((error: unknown) => {
+      if (!(error instanceof TransactionRollbackError)) throw error;
+    });
+  return check!;
 }

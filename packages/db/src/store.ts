@@ -2,12 +2,22 @@
 import type { JobId } from "@factory/core";
 import {
   answerRecorded,
+  attemptRetryRefused,
+  attemptRetryRequested,
+  attemptStarted,
+  attentionDismissed,
+  commandEnded,
+  commandOutput,
+  commandRequested,
+  commandStarted,
   controlDelivered,
   controlRequested,
   controlSettled,
+  driverChanged,
   type EventSpec,
   jobStageChanged,
   jobStageRefused,
+  mergeApproved,
   prDispatched,
   prFailed,
   prOpened,
@@ -81,8 +91,13 @@ const OWNERS: ReadonlyMap<string, string> = new Map([
   ...[jobStageChanged, jobStageRefused].map((spec) => [spec.type, "moveStage"] as const),
   ...[prOpened, prFailed].map((spec) => [spec.type, "recordPrResult"] as const),
   [prPushing.type, "recordPrHead"],
-  ...[prRetryRequested, answerRecorded, controlRequested, revertRetryRequested].map((spec) => [spec.type, "recordIntent"] as const),
-  ...[sandboxReleased, controlDelivered, controlSettled, watchEnded].map((spec) => [spec.type, "recordJobFact"] as const),
+  ...[prRetryRequested, answerRecorded, controlRequested, revertRetryRequested, mergeApproved, attemptRetryRequested, driverChanged, attentionDismissed, commandRequested].map(
+    (spec) => [spec.type, "recordIntent"] as const,
+  ),
+  ...[sandboxReleased, controlDelivered, controlSettled, watchEnded, attemptRetryRefused].map((spec) => [spec.type, "recordJobFact"] as const),
+  ...[commandStarted, commandEnded].map((spec) => [spec.type, "recordCommandFact"] as const),
+  [commandOutput.type, "appendCommandOutput"],
+  [attemptStarted.type, "openAttempt"],
   [turnRequested.type, "requestTurn"],
 ]);
 
@@ -94,7 +109,9 @@ const OWNERS: ReadonlyMap<string, string> = new Map([
  * one commits.
  */
 export async function append(tx: Tx, stream: string, batch: readonly NewEvent[], opts: AppendOptions = {}): Promise<Appended[]> {
-  if (parseStream(stream).kind === "turn") throw new Error(`${stream} is a turn stream: only appendTurnLines writes it`);
+  const kind = parseStream(stream).kind;
+  if (kind === "turn") throw new Error(`${stream} is a turn stream: only appendTurnLines writes it`);
+  if (kind === "command") throw new Error(`${stream} is a command stream: only appendCommandOutput writes it`);
   for (const event of batch) {
     const owner = OWNERS.get(event.type.type);
     if (owner) throw new Error(`${event.type.type} is written only by ${owner}`);
@@ -148,10 +165,16 @@ async function existingOrConflict(tx: Tx, stream: string, event: NewEvent, first
   return found;
 }
 
-function isUniqueViolation(error: unknown, constraint: string): boolean {
-  for (let cause = error; cause instanceof Error; cause = cause.cause) {
-    const pg = cause as { code?: string; constraint?: string };
-    if (pg.code === "23505" && pg.constraint === constraint) return true;
-  }
+function anyCause(error: unknown, test: (pg: { code?: string; constraint?: string }) => boolean): boolean {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) if (test(cause as { code?: string; constraint?: string })) return true;
   return false;
 }
+
+const isUniqueViolation = (error: unknown, constraint: string) => anyCause(error, (pg) => pg.code === "23505" && pg.constraint === constraint);
+
+/**
+ * Postgres aborted the transaction to break a lock cycle (40P01). An intent locks the jobs row and then appends to the job
+ * stream, and a reactor fact appends and then projects to the jobs row, so the two can wait on each other. Nothing committed,
+ * so the loser retries or reloads exactly as after a VersionConflict.
+ */
+export const isDeadlock = (error: unknown): boolean => anyCause(error, (pg) => pg.code === "40P01");

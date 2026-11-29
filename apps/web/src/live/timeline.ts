@@ -440,6 +440,15 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "attempt.started":
       view.merge = NO_MERGE;
       return;
+    // Phase 3 facts with no writer yet: this build reads them, and the PR that adds each writer adds its row.
+    case "attempt.retry_requested":
+    case "attempt.retry_refused":
+    case "driver.changed":
+    case "attention.dismissed":
+    case "command.requested":
+    case "command.started":
+    case "command.ended":
+    case "command.output":
     case "delivery.recorded":
     case "sandbox.reserved":
     case "sandbox.attached":

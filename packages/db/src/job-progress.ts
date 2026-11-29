@@ -27,10 +27,12 @@ import {
   factoryEventId,
   type StoredCause,
   type TurnId,
+  turnOfQuestion,
   type TurnView,
 } from "@factory/core";
 import {
   answerRecorded,
+  attemptOf,
   clip,
   controlDelivered,
   controlReceived,
@@ -70,7 +72,7 @@ import { readStream, streamHead } from "./read";
 import { jobsAhead } from "./requests";
 import { events, jobs, jobWakes, turns as turnRows } from "./schema";
 import { moveStage } from "./stage";
-import { insertEvents, type NewEvent, VersionConflict } from "./store";
+import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
 import { attemptStream, jobStream, turnStream } from "./streams";
 import { wakeJob } from "./wakes";
 
@@ -120,7 +122,8 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
           const { question_id, option, text, by } = answerRecorded.payload.parse(fact.payload);
           answers.set(question_id, { questionId: question_id, option, text, by });
         } else if (fact.type === controlRequested.type) {
-          const { control_id, kind, text, reason } = controlRequested.payload.parse(fact.payload);
+          const { control_id, kind, text, reason, attempt: of } = controlRequested.payload.parse(fact.payload);
+          if (attemptOf(of) !== attempt) continue;
           controls.set(control_id, { id: control_id, kind, text, reason, requestedAt: fact.createdAt, delivered: null, settled: null });
         } else if (fact.type === controlDelivered.type) {
           const { control_id, turn_id } = controlDelivered.payload.parse(fact.payload);
@@ -151,7 +154,8 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
           const { attempt: of, head_sha, by, request_id } = mergeApproved.payload.parse(fact.payload);
           if (of === attempt) approvals.push({ requestId: request_id, headSha: head_sha, by });
         } else if (fact.type === effectStarted.type) {
-          const { effect_id, args, attempt: n, run_id, lease_until } = effectStarted.payload.parse(fact.payload);
+          const { effect_id, args, attempt: n, run_id, lease_until, job_attempt } = effectStarted.payload.parse(fact.payload);
+          if (attemptOf(job_attempt) !== attempt) continue;
           effects.set(effect_id, { effect: args, state: { state: "in_flight", attempt: n, runId: run_id, leaseUntil: new Date(lease_until) } });
         } else if (fact.type === effectFinished.type) {
           const { effect_id, attempt: n, result } = effectFinished.payload.parse(fact.payload);
@@ -251,7 +255,12 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
         attempt: { n: attempt, version: attemptVersion, sandbox, released, turns: views },
         live,
         question: row.stage === "waiting" ? questionOf(row.question) : null,
-        intents: { prRetries, answers, controls: all.filter((c) => c.kind !== "stop"), stop: all.find((c) => c.kind === "stop") ?? null },
+        intents: {
+          prRetries: prRetries.filter((r) => turns.has(r.turn)),
+          answers: new Map([...answers].filter(([question]) => turns.has(turnOfQuestion(question)))),
+          controls: all.filter((c) => c.kind !== "stop"),
+          stop: all.find((c) => c.kind === "stop") ?? null,
+        },
         capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
         spend: { usd: Number(spent?.usd ?? 0), capUsd: spendCapUsd },
         pr: prNumber === null ? null : { number: prNumber, ownedHeads, headSeenAt, observed, assessments },
@@ -379,7 +388,7 @@ export async function recordJobFact(db: Db, p: JobProgress, fact: JobFact): Prom
       return "recorded";
     });
   } catch (error) {
-    if (error instanceof VersionConflict && error.stream === stream) return "conflict";
+    if ((error instanceof VersionConflict && error.stream === stream) || isDeadlock(error)) return "conflict";
     throw error;
   }
 }

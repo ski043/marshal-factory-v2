@@ -1,15 +1,16 @@
-import { AttemptNumber, factoryEventId, type JobId, jobId, reportMoveId, type StageMove, TurnId } from "@factory/core";
+import { AttemptNumber, factoryEventId, type JobId, jobId, reportMoveId, settleMoveId, type StageMove, TurnId } from "@factory/core";
 import { attemptStarted, jobClaimed, jobStageChanged, prFailed, prOpened } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, getTableColumns } from "drizzle-orm";
 import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
-import { ProjectionError, rebuild } from "./projections";
+import { ATTEMPT_RESET, checkRebuild, JOB_WIDE, ProjectionError, rebuild } from "./projections";
 import { readStream } from "./read";
 import { moveStage as moveJobStage } from "./stage";
-import { jobs } from "./schema";
+import { retryFailedJob } from "./retry-fixture";
+import { attempts, jobs } from "./schema";
 import { append, insertEvents, VersionConflict } from "./store";
 import { appendTurnLines } from "./turn-log";
 import { attemptStream, jobStream } from "./streams";
@@ -35,7 +36,7 @@ describeDb("jobs projection", () => {
   const claim = (tx: Tx, id: JobId, key = "FAC-1") =>
     append(tx, jobStream(id), [{ type: jobClaimed, source, payload: { key, title: "Sort the list", repo: "acme/web" } }], { expectedVersion: 0 });
 
-  const startAttempt = (tx: Tx, id: JobId, n: number) => append(tx, attemptStream(id, AttemptNumber.parse(n)), [{ type: attemptStarted, source, payload: {} }], { expectedVersion: 0 });
+  const startAttempt = (tx: Tx, id: JobId, n: number) => insertEvents(tx, attemptStream(id, AttemptNumber.parse(n)), [{ type: attemptStarted, source, payload: {} }], { expectedVersion: 0 });
 
   const moveStage = (id: JobId, move: StageMove) => pg.db.transaction((tx) => moveJobStage(tx, id, move));
 
@@ -209,5 +210,61 @@ describeDb("jobs projection", () => {
       for (const row of rows) await moveJobStage(tx, id, { stage: row.event.type === "stage.reported" ? row.event.payload.stage : "triage", at: row.createdAt, eventId: reportMoveId(turn, row.seq) });
     });
     expect(await row(id)).toMatchObject({ stage: "waiting", question: { id: `q:${turn}:2`, source: "agent", text: "Which name?", options: ["a", "b"] } });
+  });
+
+  const turnOf = (c: string) => TurnId.parse(`turn_${c.repeat(24)}`);
+  const opened = (turn: TurnId, number: number) => ({ type: prOpened, source, payload: { turn_id: turn, number, url: `https://github.com/acme/web/pull/${number}`, head_sha: "a".repeat(40) } });
+
+  async function retriedJob() {
+    const id = newJob();
+    await pg.db.transaction(async (tx) => {
+      await claim(tx, id, `FAC-${id.slice(-8)}`);
+      await startAttempt(tx, id, 1);
+      await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [opened(turnOf("e"), 21)]);
+    });
+    await pg.db.update(jobs).set({ prState: "open", checks: { kind: "read", value: { head: "a".repeat(40), checks: [] } } as never, prHeadOwned: true, prMergeable: "mergeable", stopRequestedAt: new Date(), rounds: { ciFix: 1, conflict: 2, review: 3 }, decision: { headSha: "a".repeat(40), outcome: "handover", blockers: [], reasons: [] }, merging: "merge:x" }).where(eq(jobs.id, id));
+    await moveStage(id, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", id, 1) });
+    const retry = await retryFailedJob(pg.db, id);
+    return { id, ...retry };
+  }
+
+  test("attempt.started applies ATTEMPT_RESET and keeps the earlier attempt's sandbox window", async () => {
+    const { id, record } = await retriedJob();
+    expect(await row(id)).toMatchObject({ ...ATTEMPT_RESET, attempt: 2, stage: "queued", stageEventId: `retry:${id}#2` });
+    const kept = await pg.db.select({ n: attempts.n, keepUntil: attempts.keepUntil }).from(attempts).where(eq(attempts.job, id)).orderBy(asc(attempts.n));
+    expect(kept).toEqual([{ n: 1, keepUntil: new Date(record.keepSandboxUntil) }, { n: 2, keepUntil: null }]);
+  });
+
+  test("a late pr.opened or pr.failed from attempt 1 after attempt 2 started changes no row", async () => {
+    const { id } = await retriedJob();
+    const before = await row(id);
+    await pg.db.transaction((tx) =>
+      insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [
+        opened(turnOf("f"), 22),
+        { type: prFailed, source, payload: { turn_id: turnOf("g"), reason: "no_changes", detail: "the turn changed no files" } },
+      ]),
+    );
+    expect(await row(id)).toEqual(before);
+  });
+
+  test("db:rebuild equals the live projection with an attempt 2 in the log", async () => {
+    const { id } = await retriedJob();
+    const live = { job: await row(id), attempts: await pg.db.select().from(attempts).where(eq(attempts.job, id)).orderBy(asc(attempts.n)) };
+    const check = await checkRebuild(pg.db);
+    expect(check.tables.map((t) => ({ table: t.table, differing: t.differing.filter((key) => key.startsWith(id)) })), "db:rebuild --check, the live check's script").toEqual([
+      { table: "jobs", differing: [] },
+      { table: "attempts", differing: [] },
+    ]);
+    expect(await row(id), "the check rolls back").toEqual(live.job);
+    await rebuild(pg.db);
+    expect({ job: await row(id), attempts: await pg.db.select().from(attempts).where(eq(attempts.job, id)).orderBy(asc(attempts.n)) }).toEqual(live);
+  });
+});
+
+describe("the attempt rule", () => {
+  test("every jobs column is in ATTEMPT_RESET or JOB_WIDE, and none is in both", () => {
+    const reset = Object.keys(ATTEMPT_RESET);
+    expect([...reset, ...JOB_WIDE].sort()).toEqual(Object.keys(getTableColumns(jobs)).sort());
+    expect(reset.filter((column) => (JOB_WIDE as readonly string[]).includes(column))).toEqual([]);
   });
 });

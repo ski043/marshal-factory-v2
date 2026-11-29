@@ -1,14 +1,18 @@
-import { RepoFullName, SandboxId, SnapshotId } from "@factory/core";
+import { type Effect, mergeEffectId, RepoFullName, SandboxId, settleMoveId, SnapshotId } from "@factory/core";
 import { sandboxReleased } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { startEffect } from "./effects";
+import { recordIntent } from "./intents";
 import { claimJob } from "./jobs";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { loadPrHandoff, recordPrResult } from "./pr";
+import { retryFailedJob } from "./retry-fixture";
+import { moveStage } from "./stage";
 import { jobStream } from "./streams";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
@@ -78,5 +82,47 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
     await recordPrResult(pg.db, handoff, { kind: "opened", number: 7, url: "https://github.com/acme/web/pull/7", headSha: "d".repeat(40) }, "trn-pr-1");
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
     expect((await loadJobProgress(pg.db, c.job, NO_LIMIT)).attempt.turns).toMatchObject([{ pr: "opened" }]);
+  });
+
+  const claim = (task: string) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
+  const fail = (job: Parameters<typeof retryFailedJob>[1]) => pg.db.transaction((tx) => moveStage(tx, job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", job, 1) }));
+
+  test("a stop, a steer and an interrupt of attempt 1 are absent from attempt 2's progress", async () => {
+    const c = await claim("Controls");
+    for (const intent of [
+      { kind: "steer", text: "Use tabs.", by: "owner", requestId: randomUUID() },
+      { kind: "interrupt", by: "owner", requestId: randomUUID() },
+      { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" },
+    ] as const) expect(await recordIntent(pg.db, c.job, intent)).toMatchObject({ ok: true });
+    const first = await loadJobProgress(pg.db, c.job, NO_LIMIT);
+    expect(first.intents.stop).not.toBeNull();
+    expect(first.intents.controls.map((control) => control.kind)).toEqual(["steer", "interrupt"]);
+
+    await fail(c.job);
+    await retryFailedJob(pg.db, c.job);
+    const second = await loadJobProgress(pg.db, c.job, NO_LIMIT);
+    expect(second.attempt.n).toBe(2 as never);
+    expect(second.intents.stop, "attempt 1's stop would settle attempt 2 failed before its first turn").toBeNull();
+    expect(second.intents.controls, "attempt 1's steer would be sent again").toEqual([]);
+
+    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect((await loadJobProgress(pg.db, c.job, NO_LIMIT)).intents.stop, "attempt 2's own stop").not.toBeNull();
+  });
+
+  test("a merge effect of attempt 1 does not block attempt 2's merge", async () => {
+    const c = await claim("Merge");
+    const head = "e".repeat(40);
+    const merge = (n: number): Effect => ({ op: "merge_pr", id: mergeEffectId(c.job, head, "auto"), number: n, headSha: head, method: "squash", via: "auto", approval: null });
+    const now = new Date();
+    expect(await startEffect(pg.db, await loadJobProgress(pg.db, c.job, NO_LIMIT), merge(3), 1, "trn-merge-1", now)).toBe("recorded");
+    expect([...(await loadJobProgress(pg.db, c.job, NO_LIMIT)).effects.values()]).toMatchObject([{ state: { state: "in_flight" } }]);
+
+    await fail(c.job);
+    await retryFailedJob(pg.db, c.job);
+    const second = await loadJobProgress(pg.db, c.job, NO_LIMIT);
+    expect([...second.effects.keys()], "attempt 1's open merge would hold wantedMerge for attempt 2").toEqual([]);
+    const attempt2 = { ...merge(4), id: mergeEffectId(c.job, "f".repeat(40), "auto"), headSha: "f".repeat(40) };
+    expect(await startEffect(pg.db, second, attempt2, 1, "trn-merge-2", now)).toBe("recorded");
+    expect([...(await loadJobProgress(pg.db, c.job, NO_LIMIT)).effects.keys()]).toEqual([attempt2.id]);
   });
 });
