@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { lensUrl, useLensRead, useRefresh } from "../../lens/client";
-import { isLoading, LensSkeleton, ProblemNotice, ReadAt, RefreshButton, shown, Untrusted } from "./lens-view";
+import { isLoading, LensSkeleton, NOT_IN_BASE, ProblemNotice, ReadAt, RefreshButton, shown, Untrusted } from "./lens-view";
 
 const REV_TEXT: Record<Rev, string> = { work: "Work tree", base: "Base" };
 
@@ -108,6 +108,7 @@ function FilePane({ job, open, presses, onRev }: { job: string; open: Open; pres
         <ProblemNotice
           refusal={answer.refusal}
           detail={answer.detail}
+          {...(answer.refusal === "not_found" && open.rev === "base" ? { wording: NOT_IN_BASE } : {})}
           action={
             answer.refusal === "not_found" && open.rev === "work" ? (
               <Button variant="outline" size="sm" className="press" onClick={() => onRev("base")}>

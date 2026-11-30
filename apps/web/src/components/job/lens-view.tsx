@@ -21,8 +21,8 @@ interface ProblemText {
 }
 
 const PROBLEM: Record<LensProblem, ProblemText> = {
-  no_sandbox: { title: "No sandbox to read", body: "This attempt has no sandbox yet, or never had one. A merged job's change is its pull request.", retry: true, showPr: true, tone: "muted" },
-  expired: { title: "The sandbox has expired", body: "Its kept window is over, so the work tree is gone. The pull request still holds what was pushed.", retry: false, showPr: true, tone: "muted" },
+  no_sandbox: { title: "No sandbox to read", body: "This attempt has no sandbox yet, or no longer has one.", retry: true, showPr: true, tone: "muted" },
+  expired: { title: "The sandbox has expired", body: "Its kept window is over, so the work tree is gone.", retry: false, showPr: true, tone: "muted" },
   timeout: { title: "The sandbox is waking. Press Refresh.", body: "A suspended sandbox resumes on the first read. That read ran past its time limit.", retry: true, showPr: false, tone: "warning" },
   unreachable: { title: "Could not read the sandbox", body: "The sandbox answered with something the reader could not use.", retry: true, showPr: false, tone: "destructive" },
   network: { title: "The request did not finish", body: "Check the connection, then press Refresh.", retry: true, showPr: false, tone: "destructive" },
@@ -34,8 +34,24 @@ const PROBLEM: Record<LensProblem, ProblemText> = {
   outside_workspace: { title: "This path leads outside the workspace", body: "A link that resolves outside the work tree is not read.", retry: false, showPr: false, tone: "destructive" },
 };
 
-export function ProblemNotice({ refusal, detail, pr, refresh, action }: { refusal: LensProblem; detail: string; pr?: PrLink | null; refresh?: { loading: boolean; onRefresh: () => void }; action?: ReactNode }) {
-  const text = PROBLEM[refusal];
+export const NOT_IN_BASE = { title: "This file is not in the base", body: "The agent added it." };
+
+export function ProblemNotice({
+  refusal,
+  detail,
+  pr,
+  refresh,
+  action,
+  wording,
+}: {
+  refusal: LensProblem;
+  detail: string;
+  pr?: PrLink | null;
+  refresh?: { loading: boolean; onRefresh: () => void };
+  action?: ReactNode;
+  wording?: { title: string; body: string };
+}) {
+  const text = { ...PROBLEM[refusal], ...wording };
   const Icon = refusal === "timeout" ? MoonIcon : AlertTriangleIcon;
   return (
     <div role="status" className="flex flex-col items-center gap-3 rounded-xl border border-dashed px-6 py-10 text-center text-balance">
@@ -45,6 +61,7 @@ export function ProblemNotice({ refusal, detail, pr, refresh, action }: { refusa
       <div className="flex max-w-sm flex-col gap-1">
         <p className="text-sm font-medium">{text.title}</p>
         <p className="text-xs text-muted-foreground">{text.body}</p>
+        {text.showPr && pr ? <p className="text-xs text-muted-foreground">Its pull request holds what was pushed.</p> : null}
         {text.tone === "destructive" && detail ? <p className="font-mono text-[11px] break-words text-muted-foreground/80">{detail}</p> : null}
       </div>
       <div className="flex flex-wrap items-center justify-center gap-2">
