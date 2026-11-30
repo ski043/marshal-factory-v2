@@ -94,6 +94,30 @@ describe("a command's output is scrubbed whole, whatever splits it", () => {
     expect(out.endsWith("plain\n"), "the END on stdout closes the block for stderr too").toBe(true);
   });
 
+  test("a stream's line held while the other stream is inside a key is redacted, even when the key closes before the line ends", () => {
+    const output = new Output();
+    output.push("out", "-----BEGIN PRIVATE KEY-----\nbody\n");
+    output.push("err", "LEAKHELD");
+    output.push("out", "-----END PRIVATE KEY-----\n");
+    output.push("err", "\nplain\n");
+    output.end();
+    const out = take(output);
+    expect(out).not.toContain("LEAKHELD");
+    expect(out.endsWith("plain\n")).toBe(true);
+  });
+
+  test("a BEGIN still held in one stream's unfinished line redacts what the other stream prints", () => {
+    const output = new Output();
+    output.push("out", "-----BEGIN PRIVATE KEY-----");
+    output.push("err", "LEAKBODY\n");
+    output.push("out", "\n-----END PRIVATE KEY-----\n");
+    output.push("err", "plain\n");
+    output.end();
+    const out = take(output);
+    expect(out).not.toContain("LEAKBODY");
+    expect(out.endsWith("plain\n")).toBe(true);
+  });
+
   test("a secret at the edges of a long line is redacted", () => {
     for (const at of [1_950, 1_990, 2_000, 2_010, 15_990, 16_000, 16_010, 17_000]) {
       const line = `${"a".repeat(at)}${SECRETS.anthropic}${"b".repeat(50)}\nnext ${SECRETS.ghp}\n`;
