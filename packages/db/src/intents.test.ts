@@ -411,7 +411,7 @@ describeDb("recordIntent answers on Postgres", () => {
     test("is refused for a non-driver, with a live turn, with a second open command and with a secret in its text, and stores the text once", async () => {
       const c = await waitingJob();
       expect(await run(ALICE, c.job), "no hold").toEqual({ ok: false, refusal: "not_held" });
-      expect(await recordIntent(pg.db, ALICE, c.job, { kind: "take_over", force: false, requestId: randomUUID() })).toMatchObject({ ok: true });
+      expect(await recordIntent(pg.db, ALICE, c.job, { kind: "take_over", displaces: null, requestId: randomUUID() })).toMatchObject({ ok: true });
       expect(await run(BOB, c.job)).toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
       expect(await run(OWNER, c.job), "an owner does not run commands in another person's hold").toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
       const key = `sk-ant-api03-${"Q".repeat(40)}`;
@@ -428,7 +428,7 @@ describeDb("recordIntent answers on Postgres", () => {
       expect(await recordIntent(pg.db, ALICE, c.job, { kind: "hand_back", note: null, requestId: randomUUID() }), "no hand back while it runs").toEqual({ ok: false, refusal: "command_open" });
 
       const live = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
-      expect(await recordIntent(pg.db, ALICE, live.job, { kind: "take_over", force: false, requestId: randomUUID() })).toMatchObject({ ok: true });
+      expect(await recordIntent(pg.db, ALICE, live.job, { kind: "take_over", displaces: null, requestId: randomUUID() })).toMatchObject({ ok: true });
       expect(await run(ALICE, live.job), "interrupt first").toEqual({ ok: false, refusal: "turn_live" });
       expect(await requested(live.job)).toEqual([]);
     });
