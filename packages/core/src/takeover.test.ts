@@ -224,7 +224,7 @@ describe("hand back", () => {
     const C1 = CommandId.parse(`cmd_${"a".repeat(24)}`);
     const facts: CommandFact[] = [
       { kind: "turn_requested", turn: T1 },
-      { kind: "pr_settled", turn: T1 },
+      { kind: "pr_settled", turn: T1, failure: null },
       { kind: "command_requested", id: C1, text: "npm run fix", by: ALICE },
       { kind: "command_ended", id: C1, outcome: "ok", exitCode: 0 },
       { kind: "turn_requested", turn: T2 },
@@ -251,7 +251,7 @@ describe("hand back", () => {
     const C1 = CommandId.parse(`cmd_${"a".repeat(24)}`);
     const facts: CommandFact[] = [
       { kind: "turn_requested", turn: T1 },
-      { kind: "pr_settled", turn: T1 },
+      { kind: "pr_settled", turn: T1, failure: null },
       { kind: "command_requested", id: C1, text: "npm run fix", by: ALICE },
       { kind: "command_ended", id: C1, outcome: "ok", exitCode: 0 },
       { kind: "turn_requested", turn: T2 },
@@ -261,6 +261,6 @@ describe("hand back", () => {
     const pushing = { ...read(green), runs: new Map([["trn-pr-2", "running" as const]]) };
     const step = decided(at(facts), pushing, now);
     expect(step.kind === "perform_effect" && step.effect.op === "merge_pr", "the old head does not merge while the answer turn pushes the command's edits").toBe(false);
-    expect(decided(at([...facts, { kind: "pr_settled", turn: T2 }]), pushing, now), "once that PR settles the merge may start").toMatchObject({ kind: "perform_effect", effect: { op: "merge_pr", via: "auto" } });
+    expect(decided(at([...facts, { kind: "pr_settled", turn: T2, failure: null }]), pushing, now), "once that PR settles the merge may start").toMatchObject({ kind: "perform_effect", effect: { op: "merge_pr", via: "auto" } });
   });
 });

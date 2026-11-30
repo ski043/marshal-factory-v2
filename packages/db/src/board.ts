@@ -54,6 +54,7 @@ interface RawCommandFact {
   by: string | null;
   outcome: string | null;
   exit_code: number | null;
+  reason: string | null;
 }
 
 const COMMAND_FACT_TYPES = [turnRequested.type, prOpened.type, prFailed.type, commandRequested.type, commandEnded.type];
@@ -63,8 +64,9 @@ function commandFactOf(raw: RawCommandFact): CommandFact {
     case turnRequested.type:
       return { kind: "turn_requested", turn: TurnId.parse(raw.turn) };
     case prOpened.type:
+      return { kind: "pr_settled", turn: TurnId.parse(raw.turn), failure: null };
     case prFailed.type:
-      return { kind: "pr_settled", turn: TurnId.parse(raw.turn) };
+      return { kind: "pr_settled", turn: TurnId.parse(raw.turn), failure: StoredPrFailure.parse(raw.reason) };
     case commandRequested.type: {
       const { id, text, by } = commandRequested.payload.pick({ id: true, text: true, by: true }).parse({ id: raw.id, text: raw.text, by: raw.by });
       return { kind: "command_requested", id, text, by };
@@ -110,7 +112,7 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
       order by e.stream_version desc limit 1
     ) pr on true
     left join lateral (
-      select jsonb_agg(jsonb_build_object('type', e.type, 'turn', e.payload->>'turn_id', 'id', e.payload->>'id', 'text', e.payload->>'text', 'by', e.payload->>'by', 'outcome', e.payload->>'outcome', 'exit_code', e.payload->'exit_code') order by e.stream_version) as facts
+      select jsonb_agg(jsonb_build_object('type', e.type, 'turn', e.payload->>'turn_id', 'id', e.payload->>'id', 'text', e.payload->>'text', 'by', e.payload->>'by', 'outcome', e.payload->>'outcome', 'exit_code', e.payload->'exit_code', 'reason', e.payload->>'reason') order by e.stream_version) as facts
       from events e
       where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${sql.join(COMMAND_FACT_TYPES.map((type) => sql`${type}`), sql`, `)})
         -- A job that never ran a command folds nothing: this probe is all it costs.

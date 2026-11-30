@@ -267,7 +267,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
           }
           case prOpened.type: {
             const { number, url, head_sha, turn_id } = prOpened.payload.parse(fact.payload);
-            commandFacts.push({ kind: "pr_settled", turn: turn_id });
+            commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: null });
             prNumber = number;
             prUrl = url;
             ownedHeads.add(head_sha);
@@ -275,9 +275,11 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
             seeHead(head_sha, fact.createdAt);
             break;
           }
-          case prFailed.type:
-            commandFacts.push({ kind: "pr_settled", turn: prFailed.payload.parse(fact.payload).turn_id });
+          case prFailed.type: {
+            const { turn_id, reason } = prFailed.payload.parse(fact.payload);
+            commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: reason });
             break;
+          }
           case commandRequested.type: {
             const { id, text, by } = commandRequested.payload.parse(fact.payload);
             commandFacts.push({ kind: "command_requested", id, text, by });
