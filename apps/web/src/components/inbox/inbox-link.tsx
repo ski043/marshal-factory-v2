@@ -8,8 +8,8 @@ import { badgeOf } from "../../live/use-board-feed";
 import { useNow } from "../../live/use-now";
 
 export function InboxLink() {
-  const now = useNow();
-  const count = badgeOf(useBoard(), new Date(now ?? 0));
+  const board = useBoard();
+  const count = badgeOf(board, new Date(useNow() ?? board.readAt));
   const here = usePathname() === "/inbox";
   return (
     <Link href="/inbox" aria-current={here ? "page" : undefined} aria-label={count > 0 ? `Inbox, ${count} need you` : "Inbox"} className={buttonVariants({ variant: here ? "secondary" : "ghost", size: "sm" })}>

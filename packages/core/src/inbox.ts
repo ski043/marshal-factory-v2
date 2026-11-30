@@ -5,6 +5,7 @@ import { DRIVER_IDLE_MS } from "./takeover";
 
 export const INBOX_KINDS = ["question", "review", "failed", "revert_failed", "idle", "held_idle"] as const;
 export type InboxKind = (typeof INBOX_KINDS)[number];
+export const INBOX_FAILED_MAX_AGE_MS = 7 * 24 * 3_600_000;
 export const INBOX_RANK: Readonly<Record<InboxKind, number>> = { question: 0, revert_failed: 0, review: 1, idle: 1, held_idle: 1, failed: 2 };
 
 /** `<kind>:<job>#<attempt>:<instance>`. The instance is the fact that made the item, so an item that comes back after a dismiss has a new key. */
@@ -31,7 +32,7 @@ export interface InboxItem {
 type ItemSource = Omit<BoardCard, "acts">;
 
 function subjectOf(card: ItemSource, now: Date): { kind: InboxKind; instance: string } | null {
-  if (card.stage === "failed") return card.stageEventId === null ? null : { kind: "failed", instance: card.stageEventId };
+  if (card.stage === "failed") return card.stageEventId === null || now.getTime() - card.stageAt.getTime() > INBOX_FAILED_MAX_AGE_MS ? null : { kind: "failed", instance: card.stageEventId };
   const attention = card.attention;
   if (attention === null) return null;
   switch (attention.kind) {

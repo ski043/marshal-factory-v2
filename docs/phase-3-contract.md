@@ -144,7 +144,7 @@ packages/core/src/
   stages.ts             cause "retry"; failed → queued; retryMoveId
   retry.ts         NEW  RetryRecord, RetryBrief, retryRecordOf, briefOf, MAX_ATTEMPTS, NOTE_MAX
   takeover.ts      NEW  Driver, driverOf, Origin, originOf, CAUSE_ORIGIN, EFFECT_ORIGIN, FACT_ORIGIN, DRIVER_IDLE_MS
-  inbox.ts         NEW  InboxKind, ItemKey, InboxItem, inboxItemOf, inboxOf, INBOX_ACTIONS
+  inbox.ts         NEW  InboxKind, ItemKey, InboxItem, inboxItemOf, inboxOf, INBOX_ACTIONS, INBOX_FAILED_MAX_AGE_MS
   commands.ts      NEW  CommandId, CommandView, COMMAND_LIMITS, commandIdOf
   sanitize.ts      NEW  sanitizeDisplay, scrubText, WorkspacePath; TOKEN_FRAGMENT and SECRET_NAME move here
   board.ts              Attention + taken_over; ActionState, jobActions(state, me); BoardCard gains acts, driver
@@ -610,6 +610,7 @@ export interface InboxItem { key: ItemKey; kind: InboxKind; job: JobId; attempt:
 /** Pure. At most one item per card. Exhaustive over Attention["kind"], so a new attention kind does not compile until it decides. */
 export function inboxItemOf(card: BoardCard, now: Date): InboxItem | null {
   //   stage failed, any cause            → "failed"   (detail: the failure, "stopped", "closed on GitHub", or the last retry refusal)
+  //                                        while now - stageAt ≤ INBOX_FAILED_MAX_AGE_MS (7 days), else null
   //   question, pr_failed                → "question" (pr_failed is the factory's own question)
   //   handover, would_merge              → "review"
   //   revert_failed                      → "revert_failed"
@@ -624,6 +625,8 @@ export const inboxOf = (cards: readonly BoardCard[], now: Date): InboxItem[] => 
 ```
 
 The `failed` item keys on the stage and not on the attention. `attentionOf` returns null for a job that was stopped after a `done` turn (`board.ts:136-149`), and that job must still offer Retry.
+
+**A failed item ages out.** It leaves the inbox once `now - stageAt` passes `INBOX_FAILED_MAX_AGE_MS`, 7 days. `stageAt` is the time of the failing move, the fact the item keys on, so the age does not depend on when the board was read. The job stays on the board and its page, and Retry stays offered there. No other kind ages out. A question, a review, a failed revert, an idle job and a `held_idle` hold each wait for a person however old.
 
 **Items appear and resolve from facts.** No inbox row exists to create, expire or drift. The card is the fold of the log, and the item is the card plus one dismissal comparison. An answer moves the stage, so the question item is gone because the attention is. A retry moves the card to `queued`. A merge, a hand back and a new head each change the card.
 
@@ -1090,7 +1093,7 @@ Each has the default this contract builds and the alternative the operator can c
 10. **Command edits at hand back.** Default: a hand back after commands starts a steer turn that pushes them, and the automatic merge waits for it. Alternative: hand back without a turn, and the edits wait in the tree for the next turn.
 11. **Who reads Diff and Files.** Default: every principal, any time the sandbox exists, with no hold. Refresh is on demand only. Alternative: the driver only.
 12. **The attempt cap.** Default: 5. Alternative: none.
-13. **Stopped jobs in the inbox.** Default: a stopped job is a `failed` item until it is dismissed or retried. Alternative: only jobs that failed on their own.
+13. **Stopped jobs in the inbox.** Default: a stopped job is a `failed` item until it is dismissed or retried, or until it is 7 days old (§4). Alternative: only jobs that failed on their own.
 14. **Held jobs in the inbox.** Default: left out, except `held_idle`. Alternative: shown with a "driven by" chip.
 15. **Dismiss.** Default: bound to the item's instance, so a new head or a new failure is a new item. Alternative: V1's timestamp rule.
 16. **Settings in the activity log.** Default: deferred to the first editable setting in Phase 7.
@@ -1356,6 +1359,12 @@ Before a PR closes, record each accepted deviation from the signatures above: wh
   - **Below `sm` the tabs show their icons.** Five labelled tabs measured 470 px wide at a 390 px viewport, past the page edge. Below `sm` each tab shows its icon, and its label stays as the tab's accessible name. At 390 px every tab's page measured 390 px wide (`/tmp/swarm-p3-int/`, local).
   - **Retry PR names a hold.** `retryPr` in `jobs/retry-pr.ts` read a `held_by` refusal as "This job has no such turn." It now says who holds the job, as the other controls do. Bugbot found it on 693f8de. `retry-pr.test.ts` "retryPr while another person holds the job says so, records nothing and starts nothing" fails without the change. `retryRevert` needs no such case, because `jobActions` never answers `held_by` for it.
   - **Live check (2026-11-30).** Both services ran 693f8de (web `dep-dc6pda61egvs73d0qno0`, workflows `wfv-dc6pda61egvs73d0qnqg`) and returned to main at 30cc1a2 (web `dep-dc6pimbrjlhs73ea3i5g`, workflows `wfv-dc6pime1egvs73d1as6g`). A one-off job on factory-web wrote a ten-minute session for the bound owner, called the deployed site with its signed cookie, and deleted the session at the end. On smoke job `dashboard:48e2208a-9e28-42f4-b2fc-9a2c3939a49e` (demo #193), `take_over` and `run_command` (`git status --short && ls`) went through `submitIntent` with the web's task starter, and the command ended `ok` with the new file in its output. The job page with no tab and with each `?tab=` answered 200, rendered the five tabs, and selected the named tab. The Lens answered ok for diff (403 ms, one file), the work tree (446 ms, 58 entries) and `README.md` (614 ms). The job and activity streams answered 200, `/activity` listed the command, and the page with no session answered 307 to `/sign-in`. The job was stopped and #193 closed by hand. An earlier smoke job, demo #192, merged on its own before the check, and its page rendered the five tabs with the merged Command reason.
+
+**Inbox age (2026-11-30, operator decision).** The inbox hides a `failed` item once its failing move is more than 7 days old. P3-7 left the age to the operator, and the operator chose 7 days for `failed` only.
+- **One rule, one clock.** `INBOX_FAILED_MAX_AGE_MS` in `core/inbox.ts` is 7 days. `inboxItemOf(card, now)` returns no `failed` item when `now - stageAt` is greater than it, and `dismissibleItemOf` follows, so the job page offers no Dismiss for an item the inbox does not show. Retry stays. The list and the badge still call `inboxOf` with the same `now`, so they agree as an item crosses the age.
+- **The candidate filter stays wider than `inboxItemOf`.** `listBoard`'s older-job filter takes a `failed` job only when `stage_at >= now - INBOX_FAILED_MAX_AGE_MS`, with the `now` that `inboxItemOf` then reads. node-postgres truncates `stage_at` to milliseconds, so a row the filter leaves out never has an item. The 200 newest jobs are read as before, so the board still shows an old failed job among them. An older failed job with no other item is no longer read, which shrinks the board payload (issue #53, N3).
+- **The server HTML asks with the read's clock.** `useNow` is null on the server, and the inbox asked with `new Date(0)`, so the server HTML listed and counted every aged failed job among the 200 newest, and they dropped out once the client clock started. The layout now reads the board with one `readAt`, and `BoardProvider` carries it, so the inbox list and the badge ask with `readAt` until the client clock starts. A `held_idle` hold now shows in the server HTML too. Bugbot found it on a97496f. `web/components/inbox/inbox-ssr.test.tsx` fails without the change.
+- Acceptance: `core/inbox.test.ts` "a failed item leaves the inbox and the badge once its failing move is older than INBOX_FAILED_MAX_AGE_MS, and Retry stays on the card" and "questions, reviews, failed reverts, idle and held_idle items never age out". `db/board.test.ts` "listBoard holds every older job with an inbox item, and leaves out a failed job past INBOX_FAILED_MAX_AGE_MS, so the inbox and its badge match an unlimited read" holds a failed job at exactly the age, and fails if the filter uses `>`.
 
 ## Next implementation step
 
