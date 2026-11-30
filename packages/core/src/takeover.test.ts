@@ -218,6 +218,33 @@ describe("hand back", () => {
     expect(plain.kind === "request_turn" && plain.prompt, "no command, no paragraph").not.toContain(COMMANDS_PARAGRAPH);
   });
 
+  test("the answer prompt at waiting carries the commands no turn has pushed, though a later turn was requested", () => {
+    const T1 = TurnId.parse("turn_1");
+    const T2 = TurnId.parse("turn_2");
+    const C1 = CommandId.parse(`cmd_${"a".repeat(24)}`);
+    const facts: CommandFact[] = [
+      { kind: "turn_requested", turn: T1 },
+      { kind: "pr_settled", turn: T1 },
+      { kind: "command_requested", id: C1, text: "npm run fix", by: ALICE },
+      { kind: "command_ended", id: C1, outcome: "ok", exitCode: 0 },
+      { kind: "turn_requested", turn: T2 },
+    ];
+    const question = { id: agentQuestionId(T2, 2), source: "agent" as const, text: "Which name?", options: ["max_items", "limit"], turn: T2, askedAt: stageAt };
+    const asked = turn({ id: T2, n: 2, cause: { kind: "steer", control } });
+    const p = progress({
+      job: { stage: "waiting" },
+      question,
+      attempt: { turns: [turn(), asked] },
+      intents: { prRetries: [], answers: new Map([[question.id, { questionId: question.id, option: 1, text: "", by: ALICE }]]), controls: [], stop: null },
+      commands: commandsOf(facts),
+    });
+    const step = nextJobStep(p, { ...fresh, checkedPrDispatch: new Set([T2]) }, now);
+    expect(step).toMatchObject({ kind: "request_turn", cause: { kind: "answer" } });
+    const prompt = step.kind === "request_turn" ? step.prompt : "";
+    expect(prompt).toContain(COMMANDS_PARAGRAPH);
+    expect(prompt).toContain("npm run fix");
+  });
+
   test("wantedMerge starts no automatic merge from a hand back at waiting until the answer turn's openPr settles, though the turn was requested and reported pr", () => {
     const T1 = TurnId.parse("turn_1");
     const T2 = TurnId.parse("turn_2");

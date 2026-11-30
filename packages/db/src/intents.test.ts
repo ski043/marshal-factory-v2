@@ -1,5 +1,5 @@
 import { type Actor, actorOf, agentQuestionId, AttemptNumber, boardCard, CommandId, COMMANDS_PARAGRAPH, type Effect, factoryEventId, freshRunMemory, inboxItemOf, ItemKey, jobActions, factoryQuestionId, type JobId, mergeEffectId, nextJobStep, principalOf, RepoFullName, reportMoveId, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
-import { commandEnded, commandRequested, driverChanged, mergeApproved, type ParsedLine, prFailed } from "@factory/events";
+import { commandEnded, commandRequested, driverChanged, mergeApproved, type ParsedLine, prFailed, turnEnded, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -297,6 +297,25 @@ describeDb("recordIntent answers on Postgres", () => {
       await ran(open.job, "sleep 60", null);
       expect(await handBack(ALICE, open.job, "done")).toEqual({ ok: false, refusal: "command_open" });
       expect(await factsOf(open.job, "driver.changed")).toHaveLength(1);
+    });
+
+    test("a hand back after a command whose steer turn was interrupted before it pushed still writes the fixed steer", async () => {
+      const c = await claim();
+      await takeOver(ALICE, c.job);
+      await ran(c.job, "npm run fix", 0);
+      const T2 = `${c.turn}-steer`;
+      await pg.db.transaction((tx) =>
+        insertEvents(tx, attemptStream(c.job, AttemptNumber.parse(1)), [
+          { type: turnRequested, source: "factory", payload: { turn_id: T2, n: 2, kind: "steer", prompt: "Use the v2 API.", model: null } },
+          { type: turnEnded, source: "workflows", payload: { turn_id: T2, outcome: "interrupted", last_seq: 0, cost_usd: null } },
+        ]),
+      );
+      expect(await handBack(ALICE, c.job, null)).toMatchObject({ ok: true });
+      const steers = await factsOf(c.job, "control.requested");
+      expect(steers, "the commands are unpushed, so the hand back writes the steer").toHaveLength(1);
+      const text = (steers[0]?.payload as { text: string }).text;
+      expect(text).toStartWith(COMMANDS_PARAGRAPH);
+      expect(text).toContain("npm run fix");
     });
 
     test("a hand back at waiting refuses a note, commits without one, and the answer prompt carries the command lines", async () => {
