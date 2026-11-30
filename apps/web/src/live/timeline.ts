@@ -107,7 +107,9 @@ export type TurnPrResult = { kind: "failed"; reason: StoredPrFailure } | { kind:
 export interface TurnPr {
   result: TurnPrResult | null;
   retrying: boolean;
-  pushing: boolean;
+  /** Each openPr run settles once, and a run may settle before its dispatch is recorded, so the counts say whether one is in flight. */
+  dispatches: number;
+  failures: number;
 }
 
 export interface TurnSummary {
@@ -212,7 +214,7 @@ export function actsOf(view: JobView): ActionState {
     dismissible: null,
     turns: view.turns.length,
     live: view.turns.some((t) => t.state === "pending" || t.state === "running"),
-    pushing: view.turns.at(-1)?.pr?.pushing ?? false,
+    pushing: prInFlight(view.turns.at(-1)?.pr),
     question: openQuestion(view) !== null,
     driver: driverOfView(view)?.by ?? null,
     commandOpen: commands.open !== null,
@@ -220,6 +222,8 @@ export function actsOf(view: JobView): ActionState {
     sandbox: sandboxOf(view),
   };
 }
+
+const prInFlight = (pr: TurnPr | null | undefined) => pr !== null && pr !== undefined && pr.result?.kind !== "opened" && pr.dispatches > pr.failures;
 
 function sandboxOf(view: JobView): ActionState["sandbox"] {
   const { attached, prepared, released } = view.sandbox;
@@ -368,7 +372,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
   const notice = (level: "info" | "warn" | "error", text: string) => add({ key, at, kind: "notice", turn, level, text });
   const setPr = (id: TurnId, change: Partial<TurnPr>) => {
     const t = summary(id);
-    if (t) t.pr = { result: null, retrying: false, pushing: false, ...t.pr, ...change };
+    if (t) t.pr = { result: null, retrying: false, dispatches: 0, failures: 0, ...t.pr, ...change };
   };
   /** The row changes from its own control, so an older page whose view never saw control.requested still updates it. */
   const setControl = (id: string, change: (c: ControlView) => ControlView) => {
@@ -426,7 +430,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     }
     case "pr.dispatched": {
       const { turn_id, generation = 1 } = event.payload;
-      setPr(turn_id, { pushing: true });
+      setPr(turn_id, { dispatches: (summary(turn_id)?.pr?.dispatches ?? 0) + 1 });
       if (generation === 1) return;
       setPr(turn_id, { retrying: true });
       return add({ key, at, kind: "notice", turn: turn_id, level: "info", text: "Retrying the PR." });
@@ -511,13 +515,13 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       const { turn_id, number, url } = event.payload;
       view.pr = { number, url };
       view.commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: null });
-      setPr(turn_id, { result: { kind: "opened" }, retrying: false, pushing: false });
+      setPr(turn_id, { result: { kind: "opened" }, retrying: false });
       return add({ key, at, kind: "pr_opened", turn: turn_id, number, url });
     }
     case "pr.failed": {
       const { turn_id, reason, detail } = event.payload;
       view.commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: reason });
-      setPr(turn_id, { result: { kind: "failed", reason }, retrying: false, pushing: false });
+      setPr(turn_id, { result: { kind: "failed", reason }, retrying: false, failures: (summary(turn_id)?.pr?.failures ?? 0) + 1 });
       const text = prFailureQuestion(reason, detail);
       if (text) view.question = { id: factoryQuestionId(turn_id), source: "factory", text, options: [], turn: turn_id };
       return add({ key, at, kind: "pr_failed", turn: turn_id, reason, detail });

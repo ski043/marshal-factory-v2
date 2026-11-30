@@ -148,11 +148,12 @@ describe("foldTimeline", () => {
       expect(actsOf(foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched()])).pushing, "an openPr in flight holds the Command box").toBe(true);
       const view = foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("not_installed")]);
       expect(actsOf(view).pushing).toBe(false);
+      expect(actsOf(foldFeed(EMPTY_VIEW, [...claimed(), ended(), failed("not_installed"), dispatched()])).pushing, "a run that settled before its dispatch was recorded is not in flight").toBe(false);
       expect(retriablePrTurn(view)).toBe(TURN);
-      expect(latestTurn(view)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: false, pushing: false });
+      expect(latestTurn(view)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: false, dispatches: 1, failures: 1 });
       const retrying = foldFeed(view, [dispatched(2)]);
       expect(retriablePrTurn(retrying)).toBe(TURN);
-      expect(latestTurn(retrying)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: true, pushing: true });
+      expect(latestTurn(retrying)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: true, dispatches: 2, failures: 1 });
       expect(retrying.items.at(-1)).toMatchObject({ kind: "notice", level: "info", text: "Retrying the PR." });
       expect(latestTurn(foldFeed(retrying, [failed("not_installed")]))?.pr?.retrying).toBe(false);
     });

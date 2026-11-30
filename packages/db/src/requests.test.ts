@@ -4,6 +4,7 @@ import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDa
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
+import { loadBoardRow } from "./board";
 import { recordCommandFact } from "./commands";
 import { recordIntent } from "./intents";
 import { loadJobProgress } from "./job-progress";
@@ -358,7 +359,18 @@ describeDb("requestTurn on Postgres", () => {
     const handoff = await retriableFailure(c);
     await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "still not installed" }, "trn-pr-2");
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-2", generation: 2 });
+    expect((await loadBoardRow(pg.db, c.job))?.prPushing, "the board agrees: no openPr is in flight for the Command box").toBe(false);
     expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+  });
+
+  test("the board row counts an openPr in flight until its run settles", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1", { stage: "verifying", summary: "checks pass" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
+    expect((await loadBoardRow(pg.db, c.job))?.prPushing).toBe(true);
+    const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "install the App" }, "trn-pr-1");
+    expect((await loadBoardRow(pg.db, c.job))?.prPushing).toBe(false);
   });
 
   test("a retried openPr that pushes and fails before its pr.dispatched is recorded leaves the turn settled", async () => {

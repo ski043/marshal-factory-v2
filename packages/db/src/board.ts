@@ -106,7 +106,11 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
     select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry, j.dismissed_item, j.driver, j.driver_since, j.driver_active_at, cmd.facts as command_facts,
       (select count(*)::int from turns where job = j.id and attempt = j.attempt) as turns,
       cost.usd as cost_usd, t.id as turn_id, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
-      coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure, coalesce(pr.type = ${prDispatched.type}, false) as pr_pushing,
+      coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
+      coalesce((
+        select count(*) filter (where e.type = ${prDispatched.type}) > count(*) filter (where e.type = ${prFailed.type}) and count(*) filter (where e.type = ${prOpened.type}) = 0
+        from events e where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.payload->>'turn_id' = t.id and e.type in (${prDispatched.type}, ${prFailed.type}, ${prOpened.type})
+      ), false) as pr_pushing,
       j.question, j.stop_requested_at is not null as stop_requested,
       coalesce(a.sandbox_id is not null and a.workspace_path is not null and not exists (
         select 1 from events r where r.stream = 'job:' || j.id and r.type = ${sandboxReleased.type} and (r.payload->>'attempt')::int = j.attempt
