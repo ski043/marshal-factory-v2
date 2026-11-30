@@ -8,12 +8,10 @@ import { opsPrincipal } from "./question";
 export const SmokeRetryInput = z.strictObject({
   job: JobId,
   note: z.string().max(NOTE_MAX).nullable().default(null),
-  /** The attempt the caller saw fail; the job's current attempt when left out. */
   from: AttemptNumber.optional(),
   requestId: z.uuid().default(() => randomUUID()),
 });
 
-/** Records Retry job as the bound owner, the same submitIntent call the page will make (P3-6). */
 export async function smokeRetry(db: Db, tasks: TaskStarter, input: z.output<typeof SmokeRetryInput>) {
   const [row] = await db.select({ attempt: schema.jobs.attempt }).from(schema.jobs).where(eq(schema.jobs.id, input.job));
   if (!row) throw new Error(`job ${input.job} was never claimed`);

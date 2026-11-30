@@ -204,7 +204,7 @@ describeDb("the merge, revert and comment effects", () => {
     const read = await observePr(reader(), repo, 1, { seenAt: new Map([[HEAD, new Date(Date.now() - 3_600_000)]]), now: () => new Date() });
     expect(read.checks).toEqual({ kind: "read", value: { kind: "none" } });
     const gate = { ...mergeInputOf(p, read, new Date()), limits: ["The CI fix loop used all 3 rounds."], observed: read };
-    const ctx = { deps, p, reader: reader(), gate, read: null };
+    const ctx = { deps, p, reader: reader(), gate, observed: null };
     const merge = (via: "auto" | "owner"): Extract<Effect, { op: "merge_pr" }> => ({ op: "merge_pr", id: mergeEffectId(c.job, HEAD, via === "auto" ? "auto" : { approval: "r1" }), number: 1, headSha: HEAD, method: "squash", via, approval: via === "auto" ? null : "r1" });
 
     const auto = await EFFECTS.merge_pr(ctx, merge("auto"));
@@ -218,7 +218,7 @@ describeDb("the merge, revert and comment effects", () => {
     const { c, github, deps, reader } = await withGreenPr();
     const p = await loadJobProgress(pg.db, c.job, NO_LIMIT);
     const read = await observePr(reader(), repo, 1, { seenAt: undefined, now: () => new Date() });
-    const ctx = { deps, p, reader: reader(), gate: { ...mergeInputOf(p, read, new Date()), observed: read }, read };
+    const ctx = { deps, p, reader: reader(), gate: { ...mergeInputOf(p, read, new Date()), observed: read }, observed: read };
     const owner: Extract<Effect, { op: "merge_pr" }> = { op: "merge_pr", id: mergeEffectId(c.job, HEAD, { approval: "r1" }), number: 1, headSha: HEAD, method: "squash", via: "owner", approval: "r1" };
     github.mergeRefusal = "Pull request is in draft state";
     expect(await EFFECTS.merge_pr(ctx, owner)).toEqual({ kind: "blocked", message: "Pull request is in draft state" });
@@ -234,7 +234,7 @@ describeDb("the merge, revert and comment effects", () => {
     const { c, github, deps, reader } = await withGreenPr();
     const loaded = await loadJobProgress(pg.db, c.job, NO_LIMIT);
     const p = { ...loaded, pr: loaded.pr && { ...loaded.pr, observed: { fingerprint: "0".repeat(16), state: "open" as const, author: github.bot.name } } };
-    const ctx = { deps, p, reader: reader(), gate: null, read: null };
+    const ctx = { deps, p, reader: reader(), gate: null, observed: null };
     const comment = (number: number): Extract<Effect, { op: "pr_comment" }> => ({ op: "pr_comment", id: commentEffectId(c.job, number, "decided-x"), number, event: "decided", cause: "x" });
     expect(await EFFECTS.pr_comment(ctx, comment(2))).toEqual({ kind: "refused", reasons: ["#2 is not this job's pull request (#1)."] });
     expect(github.comments).toHaveLength(0);

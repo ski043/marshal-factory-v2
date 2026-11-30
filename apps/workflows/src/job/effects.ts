@@ -26,8 +26,7 @@ export interface EffectContext {
   p: JobProgress;
   reader: PrReader;
   gate: Extract<JobStep, { kind: "perform_effect" }>["gate"];
-  /** The run's current read of the PR, which close_pr acts on. */
-  read: PrObservation | null;
+  observed: PrObservation | null;
 }
 
 type Perform<Op extends EffectOp> = (ctx: EffectContext, effect: EffectOf<Op>) => Promise<EffectResultOf<Op>>;
@@ -159,11 +158,11 @@ export function supersededBody(p: JobProgress, e: EffectOf<"close_pr">): string 
 }
 
 async function closePr(ctx: EffectContext, e: EffectOf<"close_pr">): Promise<EffectResultOf<"close_pr">> {
-  const { p, reader, deps, read } = ctx;
-  if (read?.number !== e.number) throw new Error(`close effect ${e.id} has no read of #${e.number}`);
+  const { p, reader, deps, observed } = ctx;
+  if (observed?.number !== e.number) throw new Error(`close effect ${e.id} has no read of #${e.number}`);
   const bot = p.pr?.observed?.author;
   if (!bot?.endsWith("[bot]")) return { kind: "refused", reasons: ["The factory has not observed its own PR's author yet."] };
-  const answer = await reader.close(p.job.repo, { number: e.number, headSha: e.headSha }, read, { marker: supersededMarker(p.job.id), body: supersededBody(p, e) }, bot, {
+  const answer = await reader.close(p.job.repo, { number: e.number, headSha: e.headSha }, observed, { marker: supersededMarker(p.job.id), body: supersededBody(p, e) }, bot, {
     afterComment: () => deps.crash("after-close-comment"),
   });
   switch (answer.kind) {
@@ -217,7 +216,7 @@ export async function performEffect(deps: JobDeps, p: JobProgress, step: Extract
   const started = deps.clock().getTime();
   let result: EffectResult;
   try {
-    result = await perform({ deps, p, reader, gate: step.gate, read: reads.pr }, effect);
+    result = await perform({ deps, p, reader, gate: step.gate, observed: reads.pr }, effect);
   } catch (error) {
     const refused = refusalResult(effect, error);
     if (!refused) {

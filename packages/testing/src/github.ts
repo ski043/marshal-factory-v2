@@ -107,7 +107,6 @@ export class FakeGitHub {
   rules: { required: string[] } | { refused: string } = { required: [] };
   readonly merges: { number: number; sha: string; method: string; title: string; message: string }[] = [];
   mergeRefusal: string | null = null;
-  /** What the next PATCH /pulls/{n} answers instead of applying, such as a 403 for a token without the permission. */
   closeRefusal: { status: number; message: string } | null = null;
   readonly updates: { number: number; state: "open" | "closed" }[] = [];
   mergeMethods = { merge: true, squash: true, rebase: true };

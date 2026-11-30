@@ -13,7 +13,6 @@ export const spikeCloseMarker = (repo: RepoFullName, number: number) => `<!-- fa
 
 type Refused = { outcome: "refused"; status: number | null; message: string };
 
-/** Closes one throwaway PR the way close_pr does: read, comment, then PATCH state=closed with the comment grant. */
 export async function spikeClose(credentials: AppCredentials, input: z.output<typeof SpikeCloseInput>, fetchFn: Fetch = fetch, retry?: RetryPolicy) {
   const reader = prReader(credentials, fetchFn, retry);
   const bot = await gitHubApp(credentials, { fetch: fetchFn }).botLogin();

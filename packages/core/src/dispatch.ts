@@ -95,7 +95,6 @@ export function jobSpendCapUsd(env: Record<string, string | undefined>, fallback
 
 const KEPT_SANDBOX_SETTING = "FACTORY_KEPT_SANDBOX_MS";
 
-/** How long a failed attempt's sandbox is kept. A live check shortens it to watch the sweep; production keeps 3 days. */
 export function keptSandboxMs(env: Record<string, string | undefined>, fallback: number): number {
   const value = Number(env[KEPT_SANDBOX_SETTING]);
   return env[KEPT_SANDBOX_SETTING] && Number.isSafeInteger(value) && value > 0 ? value : fallback;

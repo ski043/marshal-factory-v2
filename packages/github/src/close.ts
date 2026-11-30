@@ -6,16 +6,14 @@ import type { GrantCall } from "./merge";
 export type CloseAnswer = { kind: "closed"; commentId: number } | { kind: "already_closed" } | { kind: "already_merged" } | { kind: "head_moved"; headSha: string };
 
 export interface CloseHooks {
-  /** Runs between the comment and the PATCH: the crash point `after-close-comment`. */
   afterComment?: () => void | Promise<void>;
 }
 
 const Closed = z.object({ state: z.enum(["open", "closed"]) });
 
 /**
- * The only caller of PATCH /pulls/{n}, which takes no sha pin. `read` is the caller's read of the PR taken moments
- * before, as the merge's is, so a replay finds the PR closed and a head the caller did not pin is not closed. A push
- * between that read and the PATCH still closes the PR, which keeps its branch and can be reopened.
+ * GitHub's PATCH /pulls/{n} takes no sha pin, so a push between `read` and the PATCH still closes the PR. GitHub keeps
+ * its branch and the PR can be reopened.
  */
 export async function closePull(
   call: GrantCall,

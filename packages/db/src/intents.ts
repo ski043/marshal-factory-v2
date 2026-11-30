@@ -167,7 +167,6 @@ async function recordRevertRetry(db: Db, by: ActorId, job: JobId, intent: Extrac
   );
 }
 
-/** One open request per failed attempt. The reactor starts the attempt: web never does, so none starts beside a live effect. */
 async function recordJobRetry(db: Db, by: ActorId, job: JobId, intent: Extract<Intent, { kind: "retry_job" }>): Promise<IntentResult> {
   const key = `retry-job:${job}#${intent.from}:${intent.requestId}`;
   return withRetries(() =>

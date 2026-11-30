@@ -39,7 +39,6 @@ describeDb("Retry job on Postgres", () => {
     await fail(c.job, 1);
     return c;
   };
-  /** Attempt 1's one turn runs and fails with a cost, so the job is failed with turn_failed. */
   const failedTurn = async (costUsd: number) => {
     const c = await claim();
     const sandboxId = SandboxId.parse(`sbx-${randomUUID().slice(0, 8)}`);
@@ -132,7 +131,7 @@ describeDb("Retry job on Postgres", () => {
     expect(await recordJobFact(pg.db, p, { kind: "attempt_opened", record }), "a replay from the stale load is fenced").toBe("conflict");
 
     const next = await loadJobProgress(pg.db, c.job, NO_LIMIT);
-    expect(next).toMatchObject({ job: { stage: "queued", stageCause: "retry", branch: `factory/${next.job.key}-a2` }, attempt: { n: 2, retry: record, turns: [] }, retry: null });
+    expect(next).toMatchObject({ job: { stage: "queued", stageCause: "retry", branch: `factory/${next.job.key}-a2` }, attempt: { n: 2, retryRecord: record, turns: [] }, retry: null });
     expect(next.spend, "the loop cap counts attempt 2 only, and the job total stays").toMatchObject({ usd: 0, jobUsd: 4 });
     const check = await checkRebuild(pg.db);
     expect(check.tables.map((t) => Object.keys(t.differing).filter((key) => key.startsWith(c.job)))).toEqual([[], []]);

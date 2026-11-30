@@ -280,7 +280,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
       return {
         job: { id: job, key: row.key, repo: RepoFullName.parse(row.repo), task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
         wake: { version: wake?.version ?? 0, hintedAt: wake?.hintedAt ?? null },
-        attempt: { n: attempt, version: attemptVersion, sandbox, released, retry: opened, turns: views },
+        attempt: { n: attempt, version: attemptVersion, sandbox, released, retryRecord: opened, turns: views },
         retry,
         live,
         question: row.stage === "waiting" ? questionOf(row.question) : null,

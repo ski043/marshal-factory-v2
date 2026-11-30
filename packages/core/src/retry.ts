@@ -22,7 +22,6 @@ export const RetryRecord = z.strictObject({
 });
 export type RetryRecord = z.infer<typeof RetryRecord>;
 
-/** The open attempt.retry_requested of the current attempt, until attempt.retry_refused spends it or attempt n + 1 starts. */
 export interface RetryRequest {
   requestId: string;
   from: AttemptNumber;
@@ -31,7 +30,6 @@ export interface RetryRequest {
   at: Date;
 }
 
-/** jobs.retry: the open request, which recordIntent checks under the row lock. */
 export interface RetryRow {
   requestId: string;
   from: number;
@@ -75,7 +73,6 @@ function failureText(failure: RetryRecord["failure"]): string {
 
 const isFailureCause = (cause: string | null): cause is FailureCause => FAILURE_CAUSES.includes(cause as FailureCause);
 
-/** Everything attempt n + 1 needs about attempt n: enums, numbers and the person's note, nothing the agent or GitHub wrote. */
 export function retryRecordOf(p: JobProgress, closedBy: "factory" | "human" | null): RetryRecord {
   const request = p.retry;
   const cause = p.job.stageCause;

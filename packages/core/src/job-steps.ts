@@ -146,8 +146,7 @@ export interface MergeView {
 export interface JobProgress {
   job: { id: JobId; key: string; repo: RepoFullName; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
   wake: { version: number; hintedAt: Date | null };
-  /** `retry` is what attempt.started carried: null for attempt 1. */
-  attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; retry: RetryRecord | null; turns: readonly TurnView[] };
+  attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; retryRecord: RetryRecord | null; turns: readonly TurnView[] };
   retry: RetryRequest | null;
   live: TurnView | null;
   question: Question | null;
@@ -159,7 +158,6 @@ export interface JobProgress {
     stop: ControlState | null;
   };
   capacity: { ahead: number; max: number };
-  /** `usd` is the current attempt's, which the loop cap checks. `jobUsd` is every attempt's, shown and never checked. */
   spend: { usd: number; capUsd: number; jobUsd: number };
   pr: PrView | null;
   merge: MergeView | null;
@@ -305,17 +303,11 @@ export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null 
   return { kind: "revive_pr", turn: latest.id, requestId: newest.requestId };
 }
 
-/**
- * Retry job (contract §2): attempt n + 1 never starts beside an open PR of attempt n, so the reactor closes that PR
- * first, and a close it cannot make spends the request, not the job. Runs after decideSettle, which reads the PR and
- * records a human merge before this decides anything. The close is read-first on the run's own read, as the merge is,
- * so it alone performs its effect: decideEffects would perform it without one.
- */
 export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const request = p.retry;
   if (!request || p.job.stage !== "failed") return null;
   if (hasStartedTurn(p)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "turn");
-  const pushing = waitForPr(p, request.at, reads, now);
+  const pushing = waitForInFlightPr(p, request.at, reads, now);
   if (pushing) return pushing;
   const refuse = (reason: RetryRefusal, detail: string): JobStep => ({ kind: "record", fact: { kind: "retry_refused", requestId: request.requestId, reason, detail: clipText(detail, RETRY_DETAIL_MAX) } });
   const open = (closedBy: "factory" | "human" | null): JobStep => ({ kind: "record", fact: { kind: "attempt_opened", record: retryRecordOf(p, closedBy) } });
@@ -353,9 +345,8 @@ const closeOf = (p: JobProgress, requestId: string) => [...p.effects.values()].f
 
 const RETRY_DETAIL_MAX = 500;
 
-const attemptBriefOf = (p: JobProgress): AttemptBrief => ({ n: p.attempt.n, branch: p.job.branch, retry: p.attempt.retry && briefOf(p.attempt.retry, p.attempt.n, p.job.key) });
+const attemptBriefOf = (p: JobProgress): AttemptBrief => ({ n: p.attempt.n, branch: p.job.branch, retry: p.attempt.retryRecord && briefOf(p.attempt.retryRecord, p.attempt.n, p.job.key) });
 
-/** The job's task, branch and attempt as every later prompt quotes them when a session could not load. */
 const turnOrigin = (p: JobProgress): TurnOrigin => ({ task: p.job.task, branch: p.job.branch, attempt: attemptBriefOf(p) });
 
 export function decideStart(p: JobProgress, now: Date): JobStep | null {
@@ -412,7 +403,7 @@ export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep
     return { kind: "follow_turn", turn: live.id, until: new Date(abandonAt) };
   }
   if (!isTerminal(p)) {
-    const prWait = waitForPr(p, stop.requestedAt, reads, now);
+    const prWait = waitForInFlightPr(p, stop.requestedAt, reads, now);
     if (prWait) return prWait;
     return { kind: "record", fact: { kind: "job_settled", cause: stop.reason === "owner" ? "stop" : "closed" } };
   }
@@ -420,12 +411,7 @@ export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep
   return queued ? { kind: "record", fact: { kind: "control_settled", control: queued.id, result: "superseded_by_stop" } } : null;
 }
 
-/**
- * No new effect starts after a stop or a retry, but one in flight finishes first (contract §3.4): an openPr run already
- * dispatched, or a done turn whose runTurn run is still alive and may dispatch one. Either may still push from the
- * sandbox, which a release or a superseding close would race. A run that is over, or lost, holds nothing up.
- */
-function waitForPr(p: JobProgress, since: Date, reads: RunMemory, now: Date): JobStep | null {
+function waitForInFlightPr(p: JobProgress, since: Date, reads: RunMemory, now: Date): JobStep | null {
   const latest = p.attempt.turns.at(-1);
   if (latest?.state !== "done") return null;
   const poll = wait(new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs), "turn");

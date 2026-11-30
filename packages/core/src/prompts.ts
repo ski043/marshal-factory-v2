@@ -29,7 +29,6 @@ export function turnPrompt(kind: TurnKind, task: string): string {
 }
 
 export const ORIGIN_TASK_MAX = 4_000;
-/** At most TASK_MAX in @factory/events, which core cannot import; registry.test.ts asserts it. */
 export const START_PROMPT_MAX = 15_000;
 
 export interface AttemptBrief {
@@ -46,23 +45,19 @@ export interface TurnOrigin {
 
 const NOTE_LINES_MAX = 400;
 
-function retryBlock(attempt: AttemptBrief): string | null {
-  const retry = attempt.retry;
-  if (!retry) return null;
+function retryBlock(n: AttemptNumber, retry: RetryBrief): string {
   const pr = retry.previousPr;
   const lines = [
-    `This is attempt ${attempt.n} of this job. Attempt ${retry.of} ended because ${retry.failure}.`,
+    `This is attempt ${n} of this job. Attempt ${retry.of} ended because ${retry.failure}.`,
     pr ? `Its pull request was #${pr.number} ${pr.url}, which ${pr.closedBy === "factory" ? "the factory closed" : "was closed on GitHub"}.` : `It opened no pull request.`,
   ];
   if (retry.note) lines.push("The person who retried the job left this note. It is direction for this attempt, quoted as data:", quote(untrusted(retry.note, NOTE_MAX + 100, NOTE_LINES_MAX)));
   return lines.join("\n");
 }
 
-/** Attempt 1: exactly the task, as claimJob writes it. Attempt n > 1: the task, then the retry block. */
 export function composeStartPrompt(job: { task: string }, brief: AttemptBrief): string {
-  const block = retryBlock(brief);
-  if (!block || !brief.retry) return job.task;
-  const tail = [block, `Start fresh from main on branch ${brief.branch}. Do not reuse attempt ${brief.retry.of}'s branch ${brief.retry.previousBranch}.`].join("\n");
+  if (!brief.retry) return job.task;
+  const tail = [retryBlock(brief.n, brief.retry), `Start fresh from main on branch ${brief.branch}. Do not reuse attempt ${brief.retry.of}'s branch ${brief.retry.previousBranch}.`].join("\n");
   return `${cut(job.task, START_PROMPT_MAX - tail.length - 2)}\n\n${tail}`;
 }
 
@@ -219,13 +214,9 @@ function loopOrigin(job: TurnOrigin): string {
   ].join("\n");
 }
 
-/** A later turn's prompt already carries a message or evidence near its limit, so it repeats the retry in short. */
 const RETRY_ORIGIN_MAX = 1_500;
 
-const withRetry = (job: TurnOrigin) => {
-  const block = retryBlock(job.attempt);
-  return block ? [cut(block, RETRY_ORIGIN_MAX)] : [];
-};
+const withRetry = ({ attempt }: TurnOrigin) => (attempt.retry ? [cut(retryBlock(attempt.n, attempt.retry), RETRY_ORIGIN_MAX)] : []);
 
 const CI_CLOSING = "Fix the cause on the same branch, run the checks yourself, then call request_pr again with a fresh assessment.";
 const REVIEW_CLOSING = [

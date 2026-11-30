@@ -42,7 +42,7 @@ function progress(over: Over = {}): JobProgress {
   return {
     job: { id: JobId.parse("dashboard:j1"), key: "d-j1", repo: RepoFullName.parse("ski043/marshal-factory-demo"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
     wake: { version: 2, hintedAt: null },
-    attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, retry: null, ...over.attempt, turns },
+    attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, retryRecord: null, ...over.attempt, turns },
     retry: over.retry ?? null,
     live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
     question: over.question ?? null,
@@ -904,7 +904,7 @@ describe("decideRetry", () => {
 
   test("decideStart's prompt for attempt 2 holds the note, the failure and the new branch, and for attempt 1 is the task", () => {
     const retry = RetryRecord.parse(record({ closedBy: "factory" }));
-    const queued = progress({ job: { stage: "queued", stageCause: "retry", branch: "factory/d-j1-a2" }, attempt: { n: AttemptNumber.parse(2), sandbox: { state: "none", name: "fx-b" }, turns: [], retry } });
+    const queued = progress({ job: { stage: "queued", stageCause: "retry", branch: "factory/d-j1-a2" }, attempt: { n: AttemptNumber.parse(2), sandbox: { state: "none", name: "fx-b" }, turns: [], retryRecord: retry } });
     const step = nextJobStep(queued, fresh, now);
     expect(step).toMatchObject({ kind: "request_turn", kindOf: "start", cause: { kind: "start" } });
     const prompt = step.kind === "request_turn" ? step.prompt : "";
