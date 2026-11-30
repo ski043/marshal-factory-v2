@@ -49,6 +49,22 @@ describe("connect-login", () => {
     expect(waitingFor("grok", GROK_OUTPUT)).toMatchObject({ state: "waiting", expiresAt: after(25 * 60_000) });
   });
 
+  test("a link off the provider's sign-in host yields no prompt", () => {
+    const hostile: Record<ProviderId, (url: string) => string> = {
+      codex: (url) => CODEX_STDOUT.replace("https://auth.openai.com/codex/device", url),
+      cursor: (url) => CURSOR_STDOUT.replace(CURSOR_URL, url),
+      grok: (url) => GROK_OUTPUT.replace("https://accounts.x.ai/oauth2/device?user_code=KQ7M-W2PD", url),
+    };
+    const links: Record<ProviderId, string[]> = {
+      codex: ["javascript:alert(1)//auth.openai.com/codex/device", "https://evil.example/codex/device", "https://auth.openai.com.evil.com/codex/device"],
+      cursor: ["javascript:alert(1)//cursor.com/loginDeepControl?challenge=x", "https://evil.example/loginDeepControl?challenge=x", "https://cursor.com.evil.com/loginDeepControl?challenge=x"],
+      grok: ["javascript:alert(1)//accounts.x.ai/oauth2/device?user_code=KQ7M-W2PD", "https://evil.example/oauth2/device?user_code=KQ7M-W2PD", "https://accounts.x.ai.evil.com/oauth2/device?user_code=KQ7M-W2PD"],
+    };
+    for (const provider of ["codex", "cursor", "grok"] as const) {
+      for (const link of links[provider]) expect(loginPrompt(provider, hostile[provider](link)), `${provider}: ${link}`).toBeNull();
+    }
+  });
+
   test("a line without a match stays starting", () => {
     const codexUrlOnly = CODEX_STDOUT.slice(0, CODEX_STDOUT.indexOf("2. Enter"));
     expect(waitingFor("codex", codexUrlOnly), "the URL arrived but not the code yet").toBe(starting);
