@@ -10,7 +10,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { type RetryJobState, retryJob } from "../../jobs/actions";
 import { NO_TEXT, retryRefusedText } from "../../jobs/refusals";
-import { actsOf, type JobView } from "../../live/timeline";
+import { actsOf, type JobView, retryAnswered } from "../../live/timeline";
 
 function RetryUnderWay({ view }: { view: JobView }) {
   const retry = view.retry!;
@@ -38,7 +38,7 @@ function RetryForm({ job, view }: { job: string; view: JobView }) {
     return next;
   }, { kind: "idle" });
   const offer = jobActions(actsOf(view), useMe()).retryJob;
-  const waiting = pending || state.kind === "recorded";
+  const waiting = pending || (state.kind === "recorded" && !retryAnswered(view, state.requestId));
   const next = view.attempt + 1;
   return (
     <section aria-label="Retry job" className="flex flex-col gap-3 rounded-lg border px-3 py-3 text-sm">

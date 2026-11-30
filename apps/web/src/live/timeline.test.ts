@@ -4,7 +4,7 @@ import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { actsOf, attemptsOf, canInterrupt, EMPTY_VIEW, foldFeed, isStopping, jobCost, jobTotal, latestTurn, messageRoute, MESSAGE_TEXT_MAX, type OlderRows, openQuestion, retriablePrTurn, withOlder } from "./timeline";
+import { actsOf, attemptsOf, canInterrupt, EMPTY_VIEW, foldFeed, isStopping, jobCost, jobTotal, latestTurn, messageRoute, MESSAGE_TEXT_MAX, type OlderRows, openQuestion, retriablePrTurn, retryAnswered, withOlder } from "./timeline";
 
 const TURN = TurnId.parse("turn_a");
 const FIXTURE = fileURLToPath(new URL("../../../../packages/testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
@@ -371,7 +371,7 @@ describe("attempts", () => {
       at({ type: "attempt.retry_refused", payload: { from: ONE, request_id: requestId, reason: "close_refused", detail: "Pull request is locked" } }, "job"),
     ]);
     expect(refused.retry).toBeNull();
-    expect(refused.retryRefused).toEqual({ reason: "close_refused", detail: "Pull request is locked", close: { number: 12, merged: false } });
+    expect(refused.retryRefused).toEqual({ requestId, reason: "close_refused", detail: "Pull request is locked", close: { number: 12, merged: false } });
     expect(refused.items.at(-1)).toMatchObject({ kind: "notice", level: "warn", text: "Retry job was refused. PR #12 was not closed: Pull request is locked. Close PR #12 on GitHub, then press Retry again." });
     expect(actsOf(refused).retryOpen).toBe(false);
   });
@@ -386,10 +386,19 @@ describe("attempts", () => {
       at({ type: "effect.finished", payload: { effect_id: effectId, attempt: 1, result: { kind: "already_merged" } } }, "job"),
       at({ type: "attempt.retry_refused", payload: { from: ONE, request_id: requestId, reason: "close_refused", detail } }, "job"),
     ]);
-    expect(merged.retryRefused).toEqual({ reason: "close_refused", detail, close: { number: 40, merged: true } });
+    expect(merged.retryRefused).toEqual({ requestId, reason: "close_refused", detail, close: { number: 40, merged: true } });
     expect(merged.items.at(-1)).toMatchObject({ kind: "notice", text: expect.stringContaining("PR #40 was merged on GitHub before the factory could close it, so its work is on main.") });
 
     const refused = foldFeed(asked, [closeStarted(40), at({ type: "effect.finished", payload: { effect_id: effectId, attempt: 1, result: { kind: "refused", reasons: ["The factory has not observed its own PR's author yet."] } } }, "job")]);
     expect(refused.items.at(-1)).toMatchObject({ kind: "notice", level: "warn", text: "PR #40 was not closed: The factory has not observed its own PR's author yet." });
+  });
+
+  test("a request refused in the same read it was recorded in still answers the press that made it", () => {
+    const failed = foldFeed(EMPTY_VIEW, attempt1Failed());
+    const detail = "#12 has commits the factory did not push (head c0a34ec). Close it on GitHub, then press Retry again.";
+    const both = foldFeed(failed, [...retried().slice(0, 1), at({ type: "attempt.retry_refused", payload: { from: ONE, request_id: requestId, reason: "pr_not_owned", detail } }, "job")]);
+    expect(both.retry, "the request never shows as under way").toBeNull();
+    expect(retryAnswered(both, requestId), "the form stops waiting on this request").toBe(true);
+    expect(retryAnswered(both, crypto.randomUUID()), "a later press waits on its own request").toBe(false);
   });
 });

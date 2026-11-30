@@ -117,7 +117,7 @@ export interface JobView {
   earlier: AttemptRow[];
   /** The open Retry job request, until its attempt starts or the reactor refuses it. */
   retry: RetryRow | null;
-  retryRefused: RetryRefusal | null;
+  retryRefused: (RetryRefusal & { requestId: string }) | null;
   closing: (RetryClose & { effectId: string }) | null;
   failedBy: FailureCause | null;
   question: OpenQuestion | null;
@@ -152,6 +152,8 @@ const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watc
 const attemptReset = (): Partial<JobView> => ({ prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
 
 export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+
+export const retryAnswered = (view: JobView, requestId: string): boolean => view.retryRefused?.requestId === requestId;
 
 export const actsOf = (view: JobView): ActionState => ({ stage: view.stage, attempt: view.attempt, stopRequested: stopOf(view) !== null, ...view.merge, retryOpen: view.retry !== null });
 
@@ -520,7 +522,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     }
     case "attempt.retry_refused": {
       const close = view.closing && { number: view.closing.number, merged: view.closing.merged };
-      const refusal = { reason: event.payload.reason, detail: event.payload.detail, close };
+      const refusal = { requestId: event.payload.request_id, reason: event.payload.reason, detail: event.payload.detail, close };
       view.retry = null;
       view.retryRefused = refusal;
       return add({ key, at, kind: "notice", turn: null, level: "warn", text: `Retry job was refused. ${retryRefusedText(refusal)}` });
