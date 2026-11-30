@@ -511,6 +511,11 @@ describe("commands", () => {
     expect(running.commands[0]!.phase.kind).toBe("running");
   });
 
+  test("a command's text is display-sanitized, so a bidi override reads as a marker", () => {
+    const asked = foldFeed(ready(), [requested(C1, "rm -rf build ‮# gnp")]);
+    expect(asked.commands[0]!.text).toBe("rm -rf build ⟦U+202E⟧# gnp");
+  });
+
   test("a chunk whose seq repeats under a new cursor is not doubled, and a chunk for a command the attempt never requested is dropped", () => {
     const running = foldFeed(ready(), [requested(C1, "ls"), startedCmd(C1), output(C1, 1, "a\n")]);
     const again = foldFeed(running, [output(C1, 1, "a\n"), output(C2, 1, "stray\n")]);

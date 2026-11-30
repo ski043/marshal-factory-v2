@@ -987,14 +987,15 @@ describe("commands in nextJobStep", () => {
     expect(steps.decideCommand(held(requested, { attempt: { released: true } }), fresh, now), "row 2: a released sandbox").toEqual(refused);
     expect(steps.decideCommand(held(requested), fresh, now), "row 3").toEqual({ kind: "dispatch_command", command: id, sandboxId });
     expect(steps.decideCommand(held(running), fresh, now), "row 4 reads the run first").toEqual({ kind: "check_run", runId: "trn-cmd" });
-    for (const over of ["succeeded", "failed", "canceled"] as const) expect(steps.decideCommand(held(running), withRun(over), now), `row 4: ${over}`).toEqual({ kind: "end_lost_command", command: id });
+    for (const over of ["succeeded", "failed", "canceled"] as const) expect(steps.decideCommand(held(running), withRun(over), now), `row 4 stops the command in its sandbox first: ${over}`).toEqual({ kind: "end_lost_command", command: id, sandboxId });
+    expect(steps.decideCommand(held(running, { attempt: { released: true } }), withRun("failed"), now), "row 4: a released sandbox runs nothing").toEqual({ kind: "end_lost_command", command: id, sandboxId: null });
     for (const live of ["pending", "running", "unknown"] as const) expect(steps.decideCommand(held(running), withRun(live), now), `row 5: ${live}`).toEqual({ kind: "wait", until: poll, on: "command" });
   });
 
   test("a killed command run ends lost, held or not, and a running command is never dispatched again", () => {
-    expect(nextJobStep(held(running), withRun("canceled"), now)).toEqual({ kind: "end_lost_command", command: id });
-    expect(nextJobStep(progress({ job: { stage: "failed", stageCause: "stop" }, commands: { open: running, unpushed: [] } }), withRun("failed"), now)).toEqual({ kind: "end_lost_command", command: id });
-    expect(originOf({ kind: "end_lost_command", command: id }), "the hold does not silence it").toBe("human");
+    expect(nextJobStep(held(running), withRun("canceled"), now)).toEqual({ kind: "end_lost_command", command: id, sandboxId });
+    expect(nextJobStep(progress({ job: { stage: "failed", stageCause: "stop" }, commands: { open: running, unpushed: [] } }), withRun("failed"), now)).toEqual({ kind: "end_lost_command", command: id, sandboxId });
+    expect(originOf({ kind: "end_lost_command", command: id, sandboxId }), "the hold does not silence it").toBe("human");
     expect(originOf({ kind: "dispatch_command", command: id, sandboxId })).toBe("human");
   });
 

@@ -59,6 +59,11 @@ describe("the command fold over an attempt stream", () => {
     for (const failure of ["open_failed", "secret_in_changes", "truncated", "not_installed"]) expect(commandsOf(settled(failure)).unpushed, failure).toEqual([C1_ENDED]);
   });
 
+  test("a refused command never ran, so it is not an unpushed edit", () => {
+    const facts: CommandFact[] = [{ kind: "turn_requested", turn: T1 }, requested(C1), { kind: "command_ended", id: C1, outcome: "refused", exitCode: null }];
+    expect(commandsOf(facts)).toEqual(NO_COMMANDS);
+  });
+
   test("an earlier turn's PR settling after the command does not push it", () => {
     const facts: CommandFact[] = [{ kind: "turn_requested", turn: T1 }, requested(C1), ended(C1), { kind: "pr_settled", turn: T1, failure: null }];
     expect(commandsOf(facts).unpushed).toEqual([C1_ENDED]);

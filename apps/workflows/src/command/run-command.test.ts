@@ -9,7 +9,7 @@ import { advanceJob } from "../job/advance-job";
 import { noJobCrash } from "../job/crash";
 import type { JobDeps } from "../job/deps";
 import { type CommandCrashHook, noCommandCrash } from "./crash";
-import { type CommandDeps, type CommandExec, RunCommandInput, runCommand } from "./run-command";
+import { type CommandDeps, type CommandExec, type CommandStop, RunCommandInput, runCommand } from "./run-command";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 const sandboxId = SandboxId.parse("sbx-command1");
@@ -44,6 +44,15 @@ function scripted(steps: Step[], exit = 0) {
   return { exec, calls };
 }
 
+function stopper(fails: () => boolean = () => false) {
+  const stops: string[] = [];
+  const stop: CommandStop = async (sandbox, command) => {
+    stops.push(`${sandbox} ${command}`);
+    if (fails()) throw new Error("the sandbox did not answer");
+  };
+  return { stop, stops };
+}
+
 function fakeRender(status: (runId: string) => RunStatus = () => "running") {
   const runs = new Map<string, string>();
   const starts: { task: TaskName; args: unknown[]; key: string }[] = [];
@@ -71,9 +80,17 @@ describeDb("runCommand against Postgres", () => {
     await database?.drop();
   });
 
-  const commandDeps = (exec: CommandExec, tasks: TaskStarter, crash: CommandCrashHook = noCommandCrash): CommandDeps => ({ db: pg.db, tasks, exec, crash, clock: () => new Date(), log: () => {} });
+  const commandDeps = (exec: CommandExec, tasks: TaskStarter, opts: { crash?: CommandCrashHook; stop?: CommandStop } = {}): CommandDeps => ({
+    db: pg.db,
+    tasks,
+    exec,
+    stop: opts.stop ?? (async () => {}),
+    crash: opts.crash ?? noCommandCrash,
+    clock: () => new Date(),
+    log: () => {},
+  });
 
-  const jobDeps = (tasks: TaskStarter): JobDeps => ({
+  const jobDeps = (tasks: TaskStarter, stopCommand: CommandStop = async () => {}): JobDeps => ({
     db: pg.db,
     runId: "trn-reactor",
     autonomy: "auto",
@@ -84,6 +101,7 @@ describeDb("runCommand against Postgres", () => {
     llmSettleMs: 0,
     sandboxes: { terminate: async () => {} },
     deliverControl: async () => {},
+    stopCommand,
     followTurn: async () => {},
     prReader: async () => null,
     crash: noJobCrash,
@@ -158,12 +176,18 @@ describeDb("runCommand against Postgres", () => {
     const kill: CommandCrashHook = (point, batch) => {
       if (point === "after-output-commit" && batch && batch.to >= 2) throw new Crash(`after-output-commit@seq2`);
     };
-    const run = runCommand(commandDeps(scripted(lines).exec, tasks, kill), RunCommandInput.parse(dispatched[0]?.args[0]));
+    const run = runCommand(commandDeps(scripted(lines).exec, tasks, { crash: kill }), RunCommandInput.parse(dispatched[0]?.args[0]));
     await expect(run).rejects.toBeInstanceOf(Crash);
     expect(await ended(c)).toEqual([]);
 
     over.add("trn-1");
-    expect(await advanceJob(jobDeps(tasks), { job: c.job })).toMatchObject({ waiting: "kept_sandbox" });
+    let down = true;
+    const { stop, stops } = stopper(() => down);
+    await expect(advanceJob(jobDeps(tasks, stop), { job: c.job })).rejects.toThrow("did not answer");
+    expect(await ended(c), "the remote command may still run, so the box stays held").toEqual([]);
+    down = false;
+    expect(await advanceJob(jobDeps(tasks, stop), { job: c.job })).toMatchObject({ waiting: "kept_sandbox" });
+    expect(stops, "lost is recorded only after the sandbox confirmed the command is stopped").toEqual([`${sandboxId} ${id}`, `${sandboxId} ${id}`]);
     expect(await ended(c)).toEqual([{ id, outcome: "lost", exit_code: null, bytes: 0, truncated: false }]);
     expect((await stored(c, id)).map((chunk) => chunk.text)).toEqual(["line 1\n", "line 2\n"]);
 
@@ -185,5 +209,37 @@ describeDb("runCommand against Postgres", () => {
     expect(await runCommand(commandDeps(exec, tasks), { ...input, id: CommandId.parse(`cmd_${"c".repeat(24)}`) })).toMatchObject({ skipped: "unknown" });
     expect(calls).toEqual([]);
     expect(await ended(c)).toEqual([{ id, outcome: "refused", exit_code: null, bytes: 0, truncated: false }]);
+  });
+
+  test("a failed exec stops the command in its sandbox before it records lost, and records nothing when the stop fails", async () => {
+    const c = await failedJob();
+    const { tasks } = fakeRender();
+    const dropped: CommandExec = async (_sandbox, _command, onData) => {
+      onData("stdout", "migrating\n");
+      throw new Error("the exec stream was reset");
+    };
+    const first = await ask(c, "make migrate");
+    const { stop, stops } = stopper();
+    expect(await runCommand(commandDeps(dropped, tasks, { stop }), RunCommandInput.parse({ job: c.job, attempt: c.attempt, id: first }))).toMatchObject({ outcome: "lost" });
+    expect(stops).toEqual([`${sandboxId} ${first}`]);
+
+    const second = await ask(c, "make migrate");
+    const down = stopper(() => true);
+    await expect(runCommand(commandDeps(dropped, tasks, { stop: down.stop }), RunCommandInput.parse({ job: c.job, attempt: c.attempt, id: second }))).rejects.toThrow("did not answer");
+    expect((await ended(c)).map((e) => (e as { id: string }).id), "the second stays open for the reactor to stop").toEqual([first]);
+  });
+
+  test("a sandbox that is gone holds no command, so the reactor records lost", async () => {
+    const c = await failedJob();
+    const id = await ask(c, "sleep 100");
+    const over = new Set<string>();
+    const { tasks } = fakeRender((runId) => (over.has(runId) ? "failed" : "running"));
+    expect(await advanceJob(jobDeps(tasks), { job: c.job })).toMatchObject({ waiting: "command" });
+    const gone: CommandStop = async () => {
+      throw Object.assign(new Error("sandbox not found"), { status: 404 });
+    };
+    over.add("trn-1");
+    await advanceJob(jobDeps(tasks, gone), { job: c.job });
+    expect(await ended(c)).toEqual([{ id, outcome: "lost", exit_code: null, bytes: 0, truncated: false }]);
   });
 });
