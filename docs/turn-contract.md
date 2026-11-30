@@ -151,7 +151,7 @@ packages/driver/    NEW. Two bundles for the sandbox plus one host module for th
   src/bin/core.ts   driverStep(): pure reducer (ACP lifecycle, normalization, coalescing, control, permission policy)
   src/bin/shell.ts  runDriver(): wires ACP SDK, LogWriter, report socket, control dir and agent process to driverStep
   src/bin/acp.ts    the ACP SDK connection. ACP wire types never leave this file and core.ts's private parser
-  src/bin/claude.ts HarnessProfile for Claude Code (the only Phase 1 harness)
+  src/bin/harness.ts HARNESS_PROFILES: one launch profile per HarnessId (Claude, Codex, Cursor, Grok)
   src/bin/report-socket.ts  UDS server: ReportRequest in, ReportReply out
   src/bin/changes.ts        step 7: bounded change set written to a file
   src/report-mcp/main.ts    stdio MCP server (report_stage, request_pr) → UDS   → bundled to report-mcp.js
@@ -233,7 +233,7 @@ export const StageReport = z.discriminatedUnion("stage", [
 ]);
 export const PrRequest = z.strictObject({ title: z.string().min(1).max(200), body: z.string().max(TEXT_MAX) });
 
-export const sessionReady   = defineEvent("turn", "session.ready", 1, z.strictObject({ harness: z.literal("claude"), harness_version: id, session_id: id, resumed: z.boolean(), mode: id }));
+export const sessionReady   = defineEvent("turn", "session.ready", 1, z.strictObject({ harness: z.enum(HARNESS_IDS), harness_version: id, session_id: id, resumed: z.boolean(), mode: id }));
 export const promptSent     = defineEvent("turn", "prompt.sent", 1, z.strictObject({ input_id: id, source: z.enum(["turn", "steer"]), text: z.string().max(TEXT_MAX) }));
 /** Coalesced text: flushed on a role change, any non-chunk update, 1 s after the first buffered char, MESSAGE_PART_MAX chars, or the prompt's end. Parts concatenate by message_id. */
 export const agentMessage   = defineEvent("turn", "agent.message", 1, z.strictObject({ message_id: id, part: count, role: z.enum(["assistant", "thought"]), text: z.string().max(MESSAGE_PART_MAX) }));
@@ -305,7 +305,7 @@ That guards the two hand-written lists.
 `core/turns.ts` gains the vocabulary that both the events package and the state machine need. `core` can't import `events`:
 
 ```ts
-export const StopReason = z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal", "stopped", "agent_exited", "error"]);
+export const StopReason = z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal", "stopped", "agent_exited", "error", "credential_rejected"]);
 export const TurnOutcome = z.enum(["done", "cancelled", "failed_agent", "failed_lost", "failed_start", "failed_protocol", "failed_sandbox", "stopped_deadline"]);
 /** The one mapping from an outcome to TURN_TRANSITIONS' terminal state and its stage effect. A total Record: a new outcome fails the build. */
 export const OUTCOMES = {
@@ -318,7 +318,7 @@ export const OUTCOMES = {
   failed_sandbox:   { state: "failed",    failsJobWith: "turn_failed" },
   stopped_deadline: { state: "failed",    failsJobWith: "turn_failed" },
 } as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJobWith: "turn_failed" | "stop" | null } };
-/** end_turn → done; cancelled → cancelled; stopped → stopped_by "deadline" ? stopped_deadline : cancelled; the rest → failed_agent. */
+/** end_turn → done; cancelled → cancelled; stopped → stopped_by "deadline" ? stopped_deadline : cancelled; credential_rejected → failed_start; the rest → failed_agent. */
 export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null }): TurnOutcome;
 ```
 
@@ -412,7 +412,7 @@ exec (held, by host.follow)  node driver.js follow <t> --after <s> --max-ms 6000
 ```
 
 - **One driver incarnation per turn, ever.** `owner.json` is never removed. Two concurrent `start` calls, from a zombie task and its retry, can both spawn `run`, but exactly one wins the link. A lost driver is never restarted. Its turn ends `failed_lost`, and a later turn can resume the session.
-- **The agent runs as `runner`, under limits.** The driver spawns it through `prlimit --nproc --fsize --nofile` (values in `bin/limits.ts`; soft and hard both set to the target, or to the driver's own hard limit when that is lower, since `runner` can't raise a hard limit) with Node's `spawn` `uid` and `gid` options and an explicit env: `HOME=/home/runner`, `PATH`, `IS_SANDBOX=1`, `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` (from `input.llm`: the factory's model proxy and this turn's token, architecture §8), and `ANTHROPIC_MODEL` (from `input.model`, when set). It never copies a key from its own env. The driver, its log and `/opt/factory` are root-owned, so the agent can read its log but can't forge or truncate it, and it can't signal the driver (§9). The report MCP server is the agent's child, so it also runs as `runner`. That is why it reaches the driver over a socket instead of writing the log. The driver ends a turn with `stop: "error"` and a `limit_reached` notice that names the cap when the agent sends more than 50 reports, its tasks near the nproc limit, or the log passes its line or byte cap. The log writer replaces every secret value the driver holds in each event, then redacts credential-shaped text in tool input and output.
+- **The agent runs as `runner`, under limits.** The driver spawns it through `prlimit --nproc --fsize --nofile` (values in `bin/limits.ts`; soft and hard both set to the target, or to the driver's own hard limit when that is lower, since `runner` can't raise a hard limit) with Node's `spawn` `uid` and `gid` options and an explicit env: `HOME=/home/runner`, `PATH`, the profile's fixed env (Claude's `IS_SANDBOX=1`; the others' in the Phase 4 contract's table), and the turn's credential. For Claude that is `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` (from `input.auth` of kind `proxy`: the factory's model proxy and this turn's token, architecture §8), and `ANTHROPIC_MODEL` (from `input.model`, when set). For Codex, Cursor and Grok an `api_key` goes in the profile's key variable (`CODEX_API_KEY` with `DEFAULT_AUTH_REQUEST`, `CURSOR_API_KEY`, `XAI_API_KEY`) and no `ANTHROPIC_*` variable is set. A `file` credential is written before the spawn to the profile's login file under `/factory/creds/<harness>/`, each directory 0700 and the file 0600, owned by `runner`. It never copies a key from its own env. The driver, its log and `/opt/factory` are root-owned, so the agent can read its log but can't forge or truncate it, and it can't signal the driver (§9). The report MCP server is the agent's child, so it also runs as `runner`. That is why it reaches the driver over a socket instead of writing the log. The driver ends a turn with `stop: "error"` and a `limit_reached` notice that names the cap when the agent sends more than 50 reports, its tasks near the nproc limit, or the log passes its line or byte cap. The log writer replaces every secret value the driver holds in each event, then redacts credential-shaped text in tool input and output.
 - **Node, not Bun.** S3 proved the ACP SDK and spawning on Node 24, and the snapshot has it. Both SDKs are bundled into the bundles, so nothing couples to the snapshot's `node_modules` versions. `claude-agent-acp` is the snapshot's global binary (0.110.1).
 
 **`TurnInput`** (`protocol.ts`; the host uploads it; it is derived only from facts, so a retry uploads the same bytes):
@@ -426,8 +426,14 @@ export const TurnInput = z.strictObject({
   resume: z.strictObject({ session_id: z.string().max(ID_MAX) }).nullable(),  // from the DB (attempts.session_id), never the sandbox. null in Phase 1
   cwd: z.string().regex(/^\/workspace\/[\w.-]+$/),
   model: z.string().max(100).nullable(),
-  llm: z.strictObject({ base_url: z.url(), token: /* LLM_TOKEN_PATTERN: sft1.<turn>.<mac> */ z.string() }),  // derived from the turn id, so a retry uploads the same bytes
-});
+  harness: z.enum(HARNESS_IDS),                   // "claude" | "codex" | "cursor" | "grok"
+  auth: z.discriminatedUnion("kind", [
+    z.strictObject({ kind: z.literal("proxy"), base_url: z.url(), token: /* LLM_TOKEN_PATTERN: sft1.<turn>.<mac> */ z.string() }),  // Claude only; derived from the turn id, so a retry uploads the same bytes
+    z.strictObject({ kind: z.literal("api_key"), value: z.string() }),  // Codex, Cursor, Grok
+    z.strictObject({ kind: z.literal("file"), text: z.string() }),      // Codex, Cursor, Grok: the subscription login file's text
+  ]),
+}).refine(/* AUTH_KINDS[harness] includes auth.kind */);
+// secretValuesOf(input): the proxy token, the api key, or every string of 20+ characters in the login file's JSON (the whole text when it is not JSON).
 export const ControlMessage = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("stop"), control_id: z.string().max(100), reason: z.enum(["deadline", "job_stopped"]) }),  // Phase 1
   z.strictObject({ type: z.literal("cancel"), control_id: z.string().max(100) }),                                             // Phase 3
@@ -456,8 +462,9 @@ export type DriverState = {
 export type DriverInput =
   | { kind: "boot"; input: TurnInput; profile: HarnessProfile; now: number }
   | { kind: "acp.response"; request: RequestId; result: unknown }
-  | { kind: "acp.error"; request: RequestId; message: string }
+  | { kind: "acp.error"; request: RequestId; error: { code: number | null; message: string; data: unknown } }
   | { kind: "acp.update"; update: unknown }                          // parsed inside by a private zod schema of the fields we read
+  | { kind: "acp.notification"; method: string; params: unknown }     // any notification but session/update
   | { kind: "acp.permission"; request: RequestId; toolCall: unknown; options: unknown }
   | { kind: "report"; request: ReportRequest }                       // already parsed at the socket boundary
   | { kind: "control"; message: ControlMessage }
@@ -466,7 +473,7 @@ export type DriverInput =
 export type DriverOutput =
   | { kind: "emit"; event: AgentEvent; replyTo?: ReportConnectionId }   // the shell writes the line, then answers the report with its seq
   | { kind: "reportError"; replyTo: ReportConnectionId; error: string }
-  | { kind: "acp.request"; request: RequestId; method: "initialize" | "session/new" | "session/load" | "session/set_mode" | "session/prompt"; params: unknown }
+  | { kind: "acp.request"; request: RequestId; method: "initialize" | "session/new" | "session/load" | "session/set_mode" | "session/set_config_option" | "session/prompt"; params: unknown }
   | { kind: "acp.notify"; method: "session/cancel"; params: { sessionId: string } }
   | { kind: "acp.permissionReply"; request: RequestId; optionId: string }
   | { kind: "killAgent" }
@@ -480,13 +487,17 @@ ACP lifecycle, as `driverStep` encodes it:
 1. `boot` → `initialize` (protocol v1, `fs: false`, `terminal: false`).
 2. If `resume` is set and the agent advertises `loadSession` → `session/load` (phase `loading`). Otherwise → `session/new` (phase `creating`). `mcpServers` always holds `{ name: "factory", command: "node", args: [bundle/report-mcp.js], env: [{ name: "FACTORY_REPORT_SOCKET", value: paths.socket }] }`.
 3. A failed load falls back to `session/new` and emits `driver.notice warn`. A load that succeeds sets `resumed: true`.
-4. When `session/new` resolves → `session/set_mode bypassPermissions`. **A failure is fatal for the turn:** the driver emits `driver.notice error`, then `driver.finished { stop: "error" }`. This catches a broken snapshot instead of running unattended in `auto`.
+4. When `session/new` resolves → `session/set_mode` with the profile's `modeAfterNew` (Claude's `bypassPermissions`; the others set none). Then, for a profile whose model goes through the session (all but Claude) and a turn with a model, `session/set_config_option { configId: "model", value }` when the new or loaded session lists a `model` config option, else a `model_unsupported` warning. **A failure of either is fatal for the turn:** the driver emits `driver.notice error`, then `driver.finished { stop: "error" }`. This catches a broken snapshot instead of running unattended in `auto`.
 5. Emit `session.ready`, then `prompt.sent`, then send `session/prompt`.
 6. An `acp.update` that arrives while `loading` is dropped, because it is replayed history (S3). Any other update is normalized through the table below.
 7. When the prompt resolves: flush the open message, emit `agent.usage` if the cost moved, emit `driver.finished { stop: stopReason, tokens }`, then `exit`. Tokens come from `_meta.quota.model_usage` summed over models when present, otherwise from `usage` (this fixes cancelled prompts).
 8. `control stop`: emit `control.received`, send `session/cancel`, and enter phase `cancelling` with `killAt = now + 30 s`. When the prompt resolves `cancelled`, the driver writes `driver.finished { stop: "stopped", stopped_by: control_id }`. A `tick` past `killAt` emits `killAgent` and then the same `driver.finished`.
 9. `agent.exit` while the phase is not `ended`: flush the open message, then `driver.finished { stop: "agent_exited", error }` and `exit`.
 10. An uncaught error in the shell writes a best-effort `driver.finished { stop: "error" }`. If even that fails, the follower reports `lost`.
+11. An error `-32000` (ACP `auth_required`), or Cursor's `-32603` with `data.message` "Failed to initialize session services", on any request but during `cancelling` → `driver.notice error credential_rejected`, then `driver.finished { stop: "credential_rejected" }`, which `outcomeOf` reads as `failed_start`. The driver never calls `authenticate`.
+12. A notification other than `session/update` is ignored, except a `retry_state` update (Grok's `_x.ai/session_notification`) while prompting. The fifth one with no `session/update` in between → `driver.notice error model_unreachable`, `killAgent`, `driver.finished { stop: "error" }`, because Grok retries an unreachable model host 50 times and never fails the prompt.
+13. Tokens also come from the prompt result's `_meta.usage` (Grok) when `usage` is absent. Codex's `usage_update` has no cost, so a Codex turn writes no `agent.usage`; Cursor reports no usage.
+14. An agent that ignores stdin EOF (codex-acp) is killed with its process group when the turn ends, as every agent is.
 
 | ACP `sessionUpdate` | Line |
 |---|---|
@@ -498,12 +509,21 @@ ACP lifecycle, as `driverStep` encodes it:
 | `user_message_chunk`, `available_commands_update`, `config_option_update`, `session_info_update`, `current_mode_update`, `usage_update` without cost | none |
 | anything else | one `driver.notice { code: "unknown_update" }` per kind per turn |
 
-Permission policy: allow the first `allow_once` or `allow_always` option and emit `permission.decided`. Under `bypassPermissions` no requests arrive (S3). The policy exists for `default` mode and later harnesses. Deny rules come with the playbook.
+Permission policy: when the options include `__ask_question_skip__` (Cursor's ask-question tool, one `allow_once` per answer), pick it and log `deny`; otherwise allow the first `allow_once` or `allow_always` option and emit `permission.decided`. Under `bypassPermissions` no requests arrive (S3). The policy exists for `default` mode and later harnesses. Deny rules come with the playbook.
 
 ```ts
-// bin/claude.ts
-export type HarnessProfile = { harness: "claude"; command: readonly string[]; env: Readonly<Record<string, string>>; modeAfterNew: string | null; user: string | null };
-export const CLAUDE: HarnessProfile = { harness: "claude", command: ["claude-agent-acp"], env: { IS_SANDBOX: "1" }, modeAfterNew: "bypassPermissions", user: "runner" };
+// bin/harness.ts
+export type HarnessProfile = {
+  harness: HarnessId;
+  command: readonly string[];
+  env: (creds: string) => Readonly<Record<string, string>>;  // creds = /factory/creds/<harness>
+  credentials: { kind: "proxy" } | { kind: "own"; keyEnv: (key: string) => Readonly<Record<string, string>>; loginFile: string };
+  model: { via: "env"; name: string } | { via: "config_option" };
+  modeAfterNew: string | null;
+  user: string | null;
+  cancelGraceMs: number;
+};
+export const HARNESS_PROFILES: { [H in HarnessId]: HarnessProfile };  // a test holds its keys to core's HARNESS_IDS
 // Tests and LocalSandbox override command and user through FACTORY_AGENT_COMMAND / FACTORY_AGENT_USER, read only in bin/main.ts.
 
 // bin/log.ts
