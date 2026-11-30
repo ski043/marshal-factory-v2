@@ -1,4 +1,4 @@
-import { actorOf, BaseSnapshotBuildId, LOGIN_SPECS, type ProviderId, SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
+import { actorOf, BaseSnapshotBuildId, LOGIN_SPECS, LOGIN_TIMINGS, type ProviderId, SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
 import { cancelLogin, createDatabase, type Database, getBaseSnapshotBuild, getLogin, listConnections, openLogin, readyBaseSnapshot, schema, sealingKeysFrom, unsealConnection } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { baseProvision, type CreateSandbox, type ExecStreamOptions, type SandboxInfo } from "@factory/sandbox";
@@ -16,9 +16,13 @@ const AUTH_FILE = '{"https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828":{"
 
 function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; failRunning?: boolean; goneSnapshots?: string[] } = {}) {
   let exit: (code: number) => void = () => {};
-  const exitWith = new Promise<number>((resolve) => {
+  let drop: (error: Error) => void = () => {};
+  const exitWith = new Promise<number>((resolve, reject) => {
     exit = resolve;
+    drop = reject;
   });
+  const files = { ...opts.files };
+  let cliRunning = true;
   const created: CreateSandbox[] = [];
   const terminated: string[] = [];
   let aborted = false;
@@ -40,11 +44,11 @@ function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; 
           aborted = true;
           reject(new Error("aborted"));
         });
-        void exitWith.then(resolve);
+        void exitWith.then(resolve, reject);
       });
     },
     async readFile(_id, path) {
-      const text = opts.files?.[path];
+      const text = files[path];
       if (text === undefined) throw new Error(`${path}: no such file`);
       return new TextEncoder().encode(text);
     },
@@ -54,8 +58,14 @@ function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; 
     async getSnapshot() {
       return null;
     },
+    async exec() {
+      return { exitCode: cliRunning ? 0 : 1, stdout: "", stderr: "" };
+    },
   };
-  return { sandboxes, created, terminated, exit, aborted: () => aborted };
+  const cliExits = () => {
+    cliRunning = false;
+  };
+  return { sandboxes, created, terminated, exit, drop, files, cliExits, aborted: () => aborted };
 }
 
 const until = async (check: () => Promise<boolean>) => {
@@ -84,9 +94,9 @@ describeDb("connectLogin", () => {
     await pg?.drop();
   });
 
-  const start = async (fake: ReturnType<typeof fakeSandboxes>, provider: ProviderId = "grok") => {
+  const start = async (fake: ReturnType<typeof fakeSandboxes>, provider: ProviderId = "grok", clock = () => new Date()) => {
     const { login } = await openLogin(database.db, provider, randomUUID(), new Date());
-    const deps: LoginDeps = { db: database.db, keys, sandboxes: fake.sandboxes, groupId: group, provisionHash: baseProvision().hash, clock: () => new Date(), pollMs: 5, log: () => {} };
+    const deps: LoginDeps = { db: database.db, keys, sandboxes: fake.sandboxes, groupId: group, provisionHash: baseProvision().hash, clock, pollMs: 5, log: () => {} };
     return { id: login.id, run: connectLogin(deps, { login: login.id, provider, actor: actorOf("owner") }) };
   };
 
@@ -167,6 +177,40 @@ describeDb("connectLogin", () => {
     ]);
     expect(await getBaseSnapshotBuild(database.db, newest[0]!.id), "the gone snapshot is retired").toMatchObject({ status: "gone" });
     expect(await readyBaseSnapshot(database.db, baseProvision().hash, fallthrough)).toMatchObject({ id: older.id });
+  });
+
+  test("after the exec stream drops, a login file written later is approved, a CLI that exits without one fails, and the link deadline expires it", async () => {
+    const late = fakeSandboxes();
+    const approving = await start(late);
+    await waiting(approving.id);
+    late.drop(new Error("read ECONNRESET"));
+    await Bun.sleep(50);
+    expect(await getLogin(database.db, approving.id), "the CLI may still be polling").toMatchObject({ state: "waiting" });
+    expect(late.terminated).toEqual([]);
+    late.files[LOGIN_SPECS.grok.loginFile] = AUTH_FILE;
+    expect(await approving.run).toBe("approved");
+    expect((await unsealConnection(database.db, keys, "grok"))?.secret).toEqual({ method: "subscription", authFile: AUTH_FILE });
+    expect(late.terminated).toEqual(["sbx-login"]);
+
+    const gone = fakeSandboxes();
+    const failing = await start(gone);
+    await waiting(failing.id);
+    gone.drop(new Error("read ECONNRESET"));
+    await Bun.sleep(50);
+    gone.cliExits();
+    expect(await failing.run).toBe("failed");
+    expect(await getLogin(database.db, failing.id)).toMatchObject({ state: "failed", error: expect.stringContaining("ECONNRESET") });
+
+    let now = Date.now();
+    const silent = fakeSandboxes();
+    const expiring = await start(silent, "grok", () => new Date(now));
+    await waiting(expiring.id);
+    silent.drop(new Error("read ECONNRESET"));
+    await Bun.sleep(50);
+    expect(await getLogin(database.db, expiring.id)).toMatchObject({ state: "waiting" });
+    now += LOGIN_SPECS.grok.linkLifetimeMs + LOGIN_TIMINGS.exitGraceMs;
+    expect(await expiring.run).toBe("expired");
+    expect(await getLogin(database.db, expiring.id)).toMatchObject({ state: "expired" });
   });
 
   test("a login that is no longer open starts no sandbox", async () => {
