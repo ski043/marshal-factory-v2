@@ -436,7 +436,7 @@ export const kickKey = (job: JobId, r: KickReason): string => { throw new Error(
 ```
 
 - `watchdog` retires. The Phase 2 watchdog revives dead runs and lets the 3 h deadline bound a live but silent turn (§9.4). Nothing fails a job "for no progress". A job whose run is lost for good fails with `turn_failed`, which says why.
-- `reclaim` retires. A new attempt (Retry job) is out of scope. No code ever called `moveStage` with it.
+- `reclaim` retires. A new attempt (Retry job) is out of scope. No code ever called `moveStage` with it. [Phase 3](phase-3-contract.md#invariants) keeps `reclaim` retired and adds the cause `retry`, which moves `failed → queued`.
 - `conflict → failed` goes. It was V1's "thread is gone" path. A conflict turn that cannot run ends `failed_*` and fails the job with `turn_failed`.
 - `closed` stays, and now also leaves the working stages and `pr`. It is the cause for a PR closed on GitHub. It is reached only as the stop ladder's last move (§3.4), never while a turn is live, so a live turn always ends first.
 - `merged` already leaves every non-terminal stage and `failed`. Phase 2 relies on that: a human merge settles the job wherever it sits once no turn is live, a stopped job included (§5.1, §5.6).
@@ -619,7 +619,7 @@ The kill timer (`cancelGraceMs`, 30 s) applies to both. An agent that does not s
 
 #### 3.4 Stop and the stop ladder
 
-A stop is one intent per job, key `control-stop:<job>`. An owner stop and the reactor's own stop for a PR closed on GitHub share that key, so the first reason wins. `decideStop` runs right after `decideEffects`, before anything else:
+A stop is one intent per job, key `control-stop:<job>` ([Phase 3](phase-3-contract.md#invariants): one stop per attempt, and attempt 1 keeps this key). An owner stop and the reactor's own stop for a PR closed on GitHub share that key, so the first reason wins. `decideStop` runs right after `decideEffects`, before anything else:
 
 | State | Step, owner stop (`reason: "owner"`) | Step, PR closed (`reason: "pr_closed"`) |
 |---|---|---|
@@ -629,7 +629,7 @@ A stop is one intent per job, key `control-stop:<job>`. An owner stop and the re
 | Delivered 90 s ago (30 s driver grace plus slack), turn not ended | `check_run`: if the run is gone, `revive_turn`, so a new generation ingests the driver's `stopped` line | same |
 | Delivered 5 min ago, run alive, turn not ended | `release` (terminate the sandbox), then `recordTurnFact(turn_ended, cancelled)` with `last_seq` at the stream head, then `cancel_run`. `runTurn`'s follow sees `sandbox_gone`, and its `end_turn` returns the existing fact | same, with outcome `interrupted` |
 | No live turn, stage not terminal | `record { job_settled, cause: "stop" }`: `moveStage(failed, "stop:<job>#<attempt>")`. After a cancelled turn this is `skip: already applied` | `record { job_settled, cause: "closed" }`: `moveStage(failed, "closed:<job>#<attempt>")` |
-| Job terminal | `release` now; a stopped job's sandbox is not kept | same |
+| Job terminal | `release` now; a stopped job's sandbox is not kept ([Phase 3](phase-3-contract.md#invariants): every failed attempt's sandbox is kept 3 days) | same |
 
 The PR-closed ladder ends a live turn as `interrupted`, not `cancelled`, because `recordTurnFact` derives a turn's stage move from `OUTCOMES[outcome].failsJobWith` alone. A cancelled turn would move the job with `stop`, and the `closed` cause would be lost. An interrupted turn moves nothing, so the ladder's last row is the one move, with the right cause.
 
@@ -906,7 +906,7 @@ export const JOB_LIMITS = {
   conflictRounds: 3,       // per attempt
   reviewRounds: 5,         // per attempt, GitHub reviews; owner messages are not capped by round
   turnsPerAttempt: 15,
-  jobSpendUsd: 60,         // FACTORY_JOB_SPEND_CAP_USD; Σ turn.ended.cost_usd over the job, the proxy's ledger
+  jobSpendUsd: 60,         // FACTORY_JOB_SPEND_CAP_USD; Σ turn.ended.cost_usd over the job, the proxy's ledger; per attempt from Phase 3 (phase-3-contract.md#invariants)
 } as const;
 ```
 
@@ -1024,10 +1024,10 @@ There is no `merge` task. A merge is the `merge_pr` effect, and its id names its
 An effect id still finishes once, so each trigger gets one try. A `blocked` or `refused` result therefore never strands the head. The automatic trigger does not retry that head (V1). The owner's next press is a new approval with a new request id, so it opens a new effect. Three rules keep a merge single:
 
 - `merge.recorded` stays keyed per attempt: key `merge-recorded:<job>#<attempt>`, and its `merge_id` is `<job>#<attempt>`. One attempt records one merge, whichever effect or human made it.
-- `decideEffects` skips every merge effect of an attempt that already has `merge.recorded`, and starts a merge effect only while no other merge effect of the job is in flight or in retry.
+- `decideEffects` skips every merge effect of an attempt that already has `merge.recorded`, and starts a merge effect only while no other merge effect of the job is in flight or in retry. [Phase 3](phase-3-contract.md#invariants) adds one condition to the automatic merge: it waits while an owner steer of the attempt has no turn yet.
 - A PR merges once on GitHub. Step 1 below reads first and never sends a PUT for a merged PR, the PUT is pinned with `sha` so a moved head gets 409 (PROVEN), and a zombie's late PUT finds the PR already merged and is refused (ASSUMED: 405).
 
-**Owner approval.** `approveMerge` records `merge.approved { head_sha, by, request_id }`, key `approve:<job>:<request_id>`. `recordIntent` accepts it only when `jobActions` offers Merge under the row lock: the head is still the PR's head, the last decision for it has no fact blockers, and no approval or merge effect for the head is open (§10.4). An approval is open until its effect is `done` or `gave_up`, or the attempt has `merge.recorded`. So a double click or two tabs record one approval, and the second gets `not_allowed`. The reactor turns the approval into its effect without a check of its own: the effect re-reads and checks the fact blockers, so there is one check, and its result is what the page shows. The owner overrules every policy reason (no CI, the agent's confidence, the caps, a draft, which GitHub then judges, and autonomy), never a fact blocker. The owner may merge under `trial`, because trial caps only what the factory does on its own.
+**Owner approval.** `approveMerge` records `merge.approved { head_sha, by, request_id }` ([Phase 3](phase-3-contract.md#invariants): a new fact's `by` is an `ActorId`, and stored facts keep their login), key `approve:<job>:<request_id>`. `recordIntent` accepts it only when `jobActions` offers Merge under the row lock: the head is still the PR's head, the last decision for it has no fact blockers, and no approval or merge effect for the head is open (§10.4). An approval is open until its effect is `done` or `gave_up`, or the attempt has `merge.recorded`. So a double click or two tabs record one approval, and the second gets `not_allowed`. The reactor turns the approval into its effect without a check of its own: the effect re-reads and checks the fact blockers, so there is one check, and its result is what the page shows. The owner overrules every policy reason (no CI, the agent's confidence, the caps, a draft, which GitHub then judges, and autonomy), never a fact blocker. The owner may merge under `trial`, because trial caps only what the factory does on its own.
 
 **The perform function** (`EFFECTS.merge_pr` in `apps/workflows/src/job/effects.ts`), with the `merge` grant:
 
@@ -1400,11 +1400,11 @@ Phase 1's four stay true:
 New:
 
 5. **`recordJobFact` is the only writer of reactor facts** (`pr.observed`, `merge.*`, `effect.*`, `watch.ended`, `control.delivered`, `control.settled`, `sandbox.released`), fenced on the loaded job stream version. `OWNERS` in `store.ts` enforces it.
-6. **`recordIntent` is the only writer of human intents** (`answer.recorded`, `control.requested`, `merge.approved`, `pr_retry.requested`, `revert.retry_requested`), including the stop the reactor raises for a closed PR. `OWNERS` enforces it.
+6. **`recordIntent` is the only writer of human intents** (`answer.recorded`, `control.requested`, `merge.approved`, `pr_retry.requested`, `revert.retry_requested`), including the stop the reactor raises for a closed PR. `OWNERS` enforces it. [Phase 3](phase-3-contract.md#invariants) adds `attempt.retry_requested`, `driver.changed`, `attention.dismissed` and `command.requested`, and gives `merge.approved` its `OWNERS` entry.
 7. **`requestTurn` is the only writer of `turn.requested`** from P2-7, when `claimJob` starts calling it. In P2-5 and P2-6, `claimJob` still writes turn 1 itself.
 8. **One live turn per attempt.** `requestTurn` refuses `busy` while the attempt has a pending or running turn.
 9. **One performer per effect attempt, and one result per effect.** `effect.started` is keyed by `<id>#<attempt>` and fenced on the job version. `effect.finished` is keyed by the effect id.
-10. **Workflow tasks are the only outside writer.** Web records intents and starts tasks. Every GitHub write after the PR is an effect, `openPr`, or the `configureWebhook` ops task. Web reads GitHub only on the setup page.
+10. **Workflow tasks are the only outside writer.** Web records intents and starts tasks. Every GitHub write after the PR is an effect, `openPr`, or the `configureWebhook` ops task. Web reads GitHub only on the setup page. [Phase 3](phase-3-contract.md#invariants) keeps this for writes and gives web three typed sandbox reads through `Lens`.
 11. **Webhooks never decide.** A delivery appends only to its own delivery stream and wakes jobs. No job stream row comes from a payload.
 12. **Every GitHub decision is read fresh at the head.** A decision uses a read newer than the run's kick and the job's last hint, and an `unknown` mergeability is read again 5 s later, three times per run. The merge re-reads immediately before a PUT pinned with `sha` and recomputes what its trigger needs: the fact blockers always, the policy reasons too for an automatic merge.
 13. **A fact and its wake commit together.** Every writer that should move a job writes the wake in its own transaction, and `scheduleWake` compares and sets on the wake row's version.
@@ -1716,7 +1716,7 @@ Each has the default this contract builds and the alternative the operator can c
 5. **Autonomy.** Default: `auto` (settled), capped at `trial` from P2-16 until P2-17 proves the revert permission. Alternative: `trial` for longer, which records "Would merge" without merging.
 6. **Revert.** Default: auto-revert a factory merge when main turns red at it and the failure is attributable, merge the revert PR without waiting for its CI, one revert per merge, and one owner Retry revert. Alternative: open the revert PR and hand it to the owner.
 7. **A stopped job's open PR.** Default: leave it open with a status comment. A human can merge it or close it. The reactor reads the open PR every 10 minutes for 30 days after the stop, so a human merge moves the job from Failed to Merged. Alternative: close it with the comment.
-8. **Limits.** Defaults: 3 CI-fix, 3 conflict and 5 review rounds per attempt, 15 turns per attempt, $60 of loop spend per job, 3 concurrent jobs, failed sandboxes kept 3 days, a failed job's open PR polled for 30 days.
+8. **Limits.** Defaults: 3 CI-fix, 3 conflict and 5 review rounds per attempt, 15 turns per attempt, $60 of loop spend per job ([Phase 3](phase-3-contract.md#invariants): per attempt), 3 concurrent jobs, failed sandboxes kept 3 days, a failed job's open PR polled for 30 days.
 9. **Webhook.** Default: after `configureWebhook`, the operator ticks Active and subscribes the six events in the App's settings. It is optional: polling is the baseline, and the webhook only cuts latency from about a minute to seconds.
 10. **Cron schedule.** Default: every minute if Render accepts it. Alternative, forced if it refuses: every 2 minutes, with the poll intervals doubled.
 11. **Forks.** Default: not in Phase 2 (§11). Alternative later: a per-repo opt-in for repos the factory may not write to.
