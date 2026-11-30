@@ -1,6 +1,6 @@
 import { ChangeSetRefused } from "@factory/driver/host";
 import { GitHubError } from "@factory/github";
-import { statusOf } from "@factory/sandbox";
+import { hasEnded, statusOf } from "@factory/sandbox";
 
 export type Failure = { kind: "transient" | "repeatable" | "gone"; detail: string };
 
@@ -18,8 +18,8 @@ export function classify(error: unknown): Failure {
     // GitHub answers a rate limit with 403, and a ref it has not caught up on after a push with 409 or 422.
     return { kind: GITHUB_REPEATABLE.includes(error.status) ? "repeatable" : "transient", detail };
   }
+  if (hasEnded(error)) return { kind: "gone", detail };
   const status = statusOf(error);
   if (status === undefined) return { kind: "transient", detail };
-  if (status === 404 || status === 410) return { kind: "gone", detail };
   return { kind: status === 408 || status === 429 || status >= 500 ? "transient" : "repeatable", detail };
 }

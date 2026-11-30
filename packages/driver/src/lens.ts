@@ -1,5 +1,5 @@
-import { type SandboxId, sanitizeDisplay, scrubLines, scrubText } from "@factory/core";
-import { type SandboxApi, statusOf } from "@factory/sandbox";
+import { cleanText, type SandboxId, scrubLines } from "@factory/core";
+import { hasEnded, type SandboxApi, statusOf } from "@factory/sandbox";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -98,22 +98,20 @@ export function inspectorCommand(script: InspectorScript, slot: LensSlot, reques
   return `node --input-type=module - ${q(arg)} <<'${marker}'\n${script.code}\n${marker}\n`;
 }
 
-const clean = (text: string) => scrubText(sanitizeDisplay(text));
-
 function cleanFileDiff(file: DiffFile): DiffFile {
   const texts = scrubLines(file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.text)));
   let at = 0;
   return {
     ...file,
-    path: clean(file.path),
-    hunks: file.hunks.map((hunk) => ({ header: clean(hunk.header), lines: hunk.lines.map((line) => ({ kind: line.kind, text: texts[at++] ?? "" })) })),
-    notices: file.notices.map((notice) => ({ reason: notice.reason, detail: clean(notice.detail) })),
+    path: cleanText(file.path),
+    hunks: file.hunks.map((hunk) => ({ header: cleanText(hunk.header), lines: hunk.lines.map((line) => ({ kind: line.kind, text: texts[at++] ?? "" })) })),
+    notices: file.notices.map((notice) => ({ reason: notice.reason, detail: cleanText(notice.detail) })),
   };
 }
 
 const cleanDiff = (view: DiffView): DiffView => ({ ...view, files: view.files.map(cleanFileDiff) });
-const cleanTree = (view: TreeView): TreeView => ({ ...view, entries: view.entries.map((entry) => ({ ...entry, path: clean(entry.path) })) });
-const cleanFile = (view: FileView): FileView => ({ ...view, path: clean(view.path), text: clean(view.text) });
+const cleanTree = (view: TreeView): TreeView => ({ ...view, entries: view.entries.map((entry) => ({ ...entry, path: cleanText(entry.path) })) });
+const cleanFile = (view: FileView): FileView => ({ ...view, path: cleanText(view.path), text: cleanText(view.text) });
 
 const RETRYABLE = [429, 503];
 
@@ -147,7 +145,7 @@ async function execOnce(api: SandboxApi, slot: LensSlot, command: string, wallMs
     } catch (error) {
       if (deadline.aborted) return { kind: "failed", refusal: "timeout", detail: `the sandbox did not answer within ${wallMs} ms` };
       const status = statusOf(error);
-      if (status === 404 || status === 410) return { kind: "failed", refusal: "expired", detail: `the sandbox is gone (${status})` };
+      if (hasEnded(error)) return { kind: "failed", refusal: "expired", detail: `the sandbox is gone (${status})` };
       if (status !== undefined && RETRYABLE.includes(status) && attempt < 3) {
         await sleep(500 * (attempt + 1), undefined, { signal: deadline }).catch(() => {});
         continue;
@@ -164,8 +162,8 @@ export function createLens(api: SandboxApi, opts: LensOptions): Lens {
   async function read<T>(slot: LensSlot, request: Request, schema: z.ZodType<T>, scrub: (value: T) => T): Promise<LensResult<T>> {
     script ??= opts.script();
     const result = await execOnce(api, slot, inspectorCommand(script, slot, request, limits), limits.wallMs);
-    if (result.kind === "failed") return { ok: false, refusal: result.refusal, detail: clean(result.detail) };
-    const unreachable = (detail: string): LensResult<T> => ({ ok: false, refusal: "unreachable", detail: clean(detail) });
+    if (result.kind === "failed") return { ok: false, refusal: result.refusal, detail: cleanText(result.detail) };
+    const unreachable = (detail: string): LensResult<T> => ({ ok: false, refusal: "unreachable", detail: cleanText(detail) });
     if (result.code !== 0) return unreachable(`the inspector exited ${result.code}: ${result.stderr.trim().slice(-1_000)}`);
     let json: unknown;
     try {
@@ -175,7 +173,7 @@ export function createLens(api: SandboxApi, opts: LensOptions): Lens {
     }
     const reply = Reply.safeParse(json);
     if (!reply.success) return unreachable(`the inspector's reply does not parse: ${z.prettifyError(reply.error).slice(0, 500)}`);
-    if (!reply.data.ok) return { ok: false, refusal: reply.data.refusal, detail: clean(reply.data.detail) };
+    if (!reply.data.ok) return { ok: false, refusal: reply.data.refusal, detail: cleanText(reply.data.detail) };
     const value = schema.safeParse(reply.data.value);
     if (!value.success) return unreachable(`the inspector's view does not parse: ${z.prettifyError(value.error).slice(0, 500)}`);
     opts.onTimings?.(reply.data.timings);

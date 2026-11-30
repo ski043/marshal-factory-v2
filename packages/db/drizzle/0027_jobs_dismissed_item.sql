@@ -1,0 +1,1 @@
+ALTER TABLE "jobs" ADD COLUMN "dismissed_item" text;

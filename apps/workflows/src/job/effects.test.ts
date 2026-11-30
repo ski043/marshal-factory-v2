@@ -1,18 +1,18 @@
-import { actorOf, commentEffectId, type Effect, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
+import { actorOf, commentEffectId, JOB_LIMITS, type Effect, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
 import { type Claimed, claimJob, createDatabase, type Database, loadJobProgress, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { jobCommentMarker, prReader, revertMarker } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { advanceJob } from "./advance-job";
-import { noJobCrash } from "./crash";
+import { JOB_CRASH_POINTS, noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
 import { EFFECTS } from "./effects";
 import { observePr } from "./observe";
 
-const OWNER = actorOf("owner");
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 const HEAD = "d".repeat(40);
 const sandboxId = SandboxId.parse("sbx-effects1");
@@ -58,9 +58,11 @@ describeDb("the merge, revert and comment effects", () => {
       tasks: { start: async () => ({ runId: "trn-x" }), status: async () => "succeeded", cancel: async () => "canceled" },
       maxRunning: NO_LIMIT,
       spendCapUsd: 60,
+      keptSandboxMs: JOB_LIMITS.keptSandboxMs,
       llmSettleMs: 0,
       sandboxes: { terminate: async () => {} },
       deliverControl: async () => {},
+      stopCommand: async () => {},
       followTurn: async () => {},
       prReader: async () => reader(),
       crash: noJobCrash,
@@ -203,7 +205,7 @@ describeDb("the merge, revert and comment effects", () => {
     const read = await observePr(reader(), repo, 1, { seenAt: new Map([[HEAD, new Date(Date.now() - 3_600_000)]]), now: () => new Date() });
     expect(read.checks).toEqual({ kind: "read", value: { kind: "none" } });
     const gate = { ...mergeInputOf(p, read, new Date()), limits: ["The CI fix loop used all 3 rounds."], observed: read };
-    const ctx = { deps, p, reader: reader(), gate };
+    const ctx = { deps, p, reader: reader(), gate, observed: null };
     const merge = (via: "auto" | "owner"): Extract<Effect, { op: "merge_pr" }> => ({ op: "merge_pr", id: mergeEffectId(c.job, HEAD, via === "auto" ? "auto" : { approval: "r1" }), number: 1, headSha: HEAD, method: "squash", via, approval: via === "auto" ? null : "r1" });
 
     const auto = await EFFECTS.merge_pr(ctx, merge("auto"));
@@ -217,7 +219,7 @@ describeDb("the merge, revert and comment effects", () => {
     const { c, github, deps, reader } = await withGreenPr();
     const p = await loadJobProgress(pg.db, c.job, NO_LIMIT);
     const read = await observePr(reader(), repo, 1, { seenAt: undefined, now: () => new Date() });
-    const ctx = { deps, p, reader: reader(), gate: { ...mergeInputOf(p, read, new Date()), observed: read } };
+    const ctx = { deps, p, reader: reader(), gate: { ...mergeInputOf(p, read, new Date()), observed: read }, observed: read };
     const owner: Extract<Effect, { op: "merge_pr" }> = { op: "merge_pr", id: mergeEffectId(c.job, HEAD, { approval: "r1" }), number: 1, headSha: HEAD, method: "squash", via: "owner", approval: "r1" };
     github.mergeRefusal = "Pull request is in draft state";
     expect(await EFFECTS.merge_pr(ctx, owner)).toEqual({ kind: "blocked", message: "Pull request is in draft state" });
@@ -233,7 +235,7 @@ describeDb("the merge, revert and comment effects", () => {
     const { c, github, deps, reader } = await withGreenPr();
     const loaded = await loadJobProgress(pg.db, c.job, NO_LIMIT);
     const p = { ...loaded, pr: loaded.pr && { ...loaded.pr, observed: { fingerprint: "0".repeat(16), state: "open" as const, author: github.bot.name } } };
-    const ctx = { deps, p, reader: reader(), gate: null };
+    const ctx = { deps, p, reader: reader(), gate: null, observed: null };
     const comment = (number: number): Extract<Effect, { op: "pr_comment" }> => ({ op: "pr_comment", id: commentEffectId(c.job, number, "decided-x"), number, event: "decided", cause: "x" });
     expect(await EFFECTS.pr_comment(ctx, comment(2))).toEqual({ kind: "refused", reasons: ["#2 is not this job's pull request (#1)."] });
     expect(github.comments).toHaveLength(0);
@@ -395,5 +397,50 @@ describeDb("the merge, revert and comment effects", () => {
     for (let run = 0; run < 3 && (await watchEnds(c)).length === 0; run++) await advanceJob(deps, { job: c.job });
     expect(await watchEnds(c)).toMatchObject([{ state: "revert_failed", detail: `The revert PR #${revert?.number} has a commit the factory did not make, so it is not merged.` }]);
     expect(github.merges).toHaveLength(1);
+  });
+
+  describe("takeover beside the reactor", () => {
+    const ALICE = { actor: actorOf("alice"), role: "member" } as const;
+    const takeOver = (job: Started<Claimed>["job"]) => recordIntent(pg.db, ALICE, job, { kind: "take_over", displaces: null, requestId: randomUUID() });
+    const turnsOf = async (c: Started<Claimed>) => (await readStream(pg.db, `attempt:${c.job}#1`)).filter((e) => e.type === "turn.requested").map((e) => e.payload as { cause?: { kind: string } });
+
+    test("a crash before the GitHub merge leaves the merge effect started, no PUT, and jobs.merging set, so a take over is refused merging", async () => {
+      const { c, github, deps } = await withGreenPr();
+      await advanceJob(deps, { job: c.job });
+      expect(await recordIntent(pg.db, OWNER, c.job, { kind: "approve_merge", headSha: HEAD, requestId: randomUUID() })).toMatchObject({ ok: true });
+      const crashing = { ...deps, crash: (point: string) => (point === "before-github-merge" ? Promise.reject(new Crashed(point)) : undefined) };
+      await expect(advanceJob(crashing, { job: c.job })).rejects.toBeInstanceOf(Crashed);
+      expect(puts(github), "no PUT reached GitHub").toHaveLength(0);
+      expect((await jobFacts(c, "effect.started")).filter((e) => (e.payload as { args: { op: string } }).args.op === "merge_pr"), "the merge effect started").toHaveLength(1);
+      const [row] = await pg.db.select({ merging: schema.jobs.merging }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
+      expect(row?.merging).toMatch(new RegExp(`^merge:${c.job}:${HEAD}:`));
+      expect(await takeOver(c.job)).toEqual({ ok: false, refusal: "merging" });
+      expect(JOB_CRASH_POINTS).toContain("before-github-merge");
+    });
+
+    test("a held job whose head is red gets no ci_fix turn, and after the hand back it gets its round", async () => {
+      const { c, github, deps } = await withGreenPr();
+      github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "completed", conclusion: "failure", app: "github-actions" }]);
+      expect(await takeOver(c.job)).toMatchObject({ ok: true });
+      expect(await advanceJob(deps, { job: c.job })).toMatchObject({ waiting: expect.any(String) });
+      expect((await jobFacts(c, "merge.decided")).map((e) => (e.payload as { head_sha: string }).head_sha), "the decision is recorded while held").toEqual([HEAD]);
+      expect((await turnsOf(c)).map((t) => t.cause?.kind ?? "start"), "no loop turn while held").toEqual(["start"]);
+      expect(await recordIntent(pg.db, ALICE, c.job, { kind: "hand_back", note: null, requestId: randomUUID() })).toMatchObject({ ok: true });
+      await advanceJob(deps, { job: c.job });
+      expect((await turnsOf(c)).map((t) => t.cause?.kind ?? "start"), "the red head's round, which the hold kept unspent").toEqual(["start", "ci_fix"]);
+    });
+
+    test("a take over while a turn is live lets it continue, and once it ends done its PR is dispatched while held", async () => {
+      const claimed: Started<Claimed> = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
+      for (const fact of attached.slice(0, 4)) expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, claimed.turn), fact)).toBe("recorded");
+      expect(await takeOver(claimed.job)).toMatchObject({ ok: true });
+      expect((await loadTurnProgress(pg.db, claimed.turn)).turn.life.phase, "the turn continues").toBe("running");
+      await recordTurnFact(pg.db, await loadTurnProgress(pg.db, claimed.turn), { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null });
+      const startedTasks: string[] = [];
+      const { deps } = await withGreenPr();
+      const tasks = { ...deps.tasks, start: async (name: string) => (startedTasks.push(name), { runId: `trn-${startedTasks.length}` }) };
+      await advanceJob({ ...deps, tasks }, { job: claimed.job });
+      expect(startedTasks, "dispatch_pr is world, so a hold does not keep a finished turn's PR").toContain("openPr");
+    });
   });
 });

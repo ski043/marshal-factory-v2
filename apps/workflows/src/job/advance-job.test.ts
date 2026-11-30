@@ -1,5 +1,5 @@
 import { actorOf, agentQuestionId, GITHUB_READS, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, commandIdOf, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
 import { type ParsedLine, prOpened, turnRequested } from "@factory/events";
@@ -12,7 +12,7 @@ import { advanceJob } from "./advance-job";
 import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
 
-const OWNER = actorOf("owner");
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 const sandboxId = SandboxId.parse("sbx-reactor1");
 
@@ -56,9 +56,11 @@ describeDb("advanceJob against Postgres", () => {
       tasks,
       maxRunning: NO_LIMIT,
       spendCapUsd: 60,
+      keptSandboxMs: 0,
       llmSettleMs: 0,
       sandboxes: { terminate: async (id) => void terminated.push(id) },
       deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),
+      stopCommand: async () => {},
       followTurn: async () => {},
       prReader,
       crash: noJobCrash,
@@ -96,10 +98,11 @@ describeDb("advanceJob against Postgres", () => {
     expect(wake?.wakeAt).toBeNull();
   });
 
-  test("a turn_failed job keeps its sandbox and schedules its release at stage_at + 3 days", async () => {
+  test.each(["failed_agent", "cancelled"] as const)("a job whose turn ended %s keeps its sandbox and schedules its release at stage_at + 3 days", async (outcome) => {
     const c = await claim();
-    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
-    const { deps: d, terminated } = deps();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome, lastSeq: 0, costUsd: null }]);
+    const { deps: base, terminated } = deps();
+    const d = { ...base, keptSandboxMs: JOB_LIMITS.keptSandboxMs };
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "kept_sandbox" });
     expect(terminated).toEqual([]);
     const [job] = await pg.db.select({ stageAt: schema.jobs.stageAt }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
@@ -154,7 +157,7 @@ describeDb("advanceJob against Postgres", () => {
     const { deps: d, tasks } = deps(fakeRender((runId) => (cancelled.has(runId) ? "canceled" : "running")));
     await dispatchTurn(pg.db, tasks, c.turn);
     await record(c.turn, attached);
-    const later = { ...d, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) };
+    const later = { ...d, keptSandboxMs: JOB_LIMITS.keptSandboxMs, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) };
 
     expect(await advanceJob(d, { job: c.job }), "a turn that just spoke is left alone").toMatchObject({ waiting: "turn", steps: 0 });
     expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "turn" });
@@ -205,6 +208,31 @@ describeDb("advanceJob against Postgres", () => {
     await Promise.all([advanceJob(d, { job: c.job }), advanceJob(d, { job: c.job })]);
     expect(new Set(tasks.starts.map((s) => s.key))).toEqual(new Set([`openPr:${c.turn}`]));
     expect(await attemptFacts(c, "pr.dispatched")).toHaveLength(1);
+  });
+
+  test("a dispatched command whose run is over ends lost and is never dispatched again", async () => {
+    const c = await claim();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
+    await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: reportMoveId(c.turn, 1) }));
+    const requestId = randomUUID();
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "run_command", text: "git status", requestId })).toMatchObject({ ok: true });
+    const id = commandIdOf(c.job, c.attempt, requestId);
+    const over = new Set<string>();
+    const { deps: base, tasks } = deps(fakeRender((runId) => (over.has(runId) ? "failed" : "running")));
+    const d = { ...base, keptSandboxMs: JOB_LIMITS.keptSandboxMs };
+
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "command" });
+    const [run] = tasks.starts.filter((s) => s.task === "runCommand");
+    expect(run?.key).toBe(`runCommand:${id}:1`);
+    expect((await attemptFacts(c, "command.started")).map((e) => e.payload)).toEqual([{ id, run_id: "trn-1" }]);
+    expect(await advanceJob(d, { job: c.job }), "a running command is waited on").toMatchObject({ waiting: "command" });
+
+    over.add("trn-1");
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "kept_sandbox" });
+    expect((await attemptFacts(c, "command.ended")).map((e) => e.payload)).toEqual([{ id, outcome: "lost", exit_code: null, bytes: 0, truncated: false }]);
+    await advanceJob(d, { job: c.job });
+    expect(tasks.starts.filter((s) => s.task === "runCommand").map((s) => s.key)).toEqual([`runCommand:${id}:1`]);
+    expect(await attemptFacts(c, "command.ended")).toHaveLength(1);
   });
 
   test("a job the agent reported failed while its turn ran frees its slot once the run is over", async () => {
@@ -438,13 +466,16 @@ describeDb("advanceJob against Postgres", () => {
     expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage, "a steer turn moves no stage").toBe("queued");
   });
 
-  test("a stop whose sandbox is gone ends the turn cancelled instead of retrying the upload forever", async () => {
+  test.each([
+    ["a 404", { statusCode: 404 }],
+    ["the SDK's SandboxEndedError for a swept sandbox", { statusCode: 409, code: "sandbox_not_running", sandboxStatus: "terminated" }],
+  ])("a stop whose sandbox is gone (%s) ends the turn cancelled instead of retrying the upload forever", async (_, answer) => {
     const c = await claim();
     const { deps: d, tasks } = deps(fakeRender(() => "running"));
     await dispatchTurn(pg.db, tasks, c.turn);
     await record(c.turn, attached);
     expect(await recordIntent(pg.db, OWNER, c.job, ownerStop())).toMatchObject({ ok: true });
-    const gone = { ...d, deliverControl: async () => Promise.reject(Object.assign(new Error("sandbox not found"), { statusCode: 404 })) };
+    const gone = { ...d, deliverControl: async () => Promise.reject(Object.assign(new Error("sandbox not found"), answer)) };
     expect(await advanceJob(gone, { job: c.job })).toMatchObject({ waiting: "settled" });
     expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["cancelled"]);
     expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");

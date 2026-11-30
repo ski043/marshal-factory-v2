@@ -1,10 +1,11 @@
 "use server";
 
-import { ANSWER_TEXT_MAX, type Answer, ControlRequest, JobId, maxRunningJobs, QuestionId, type Stage, TurnId } from "@factory/core";
-import { controlIntent, submitIntent } from "@factory/db";
+import { ActorId, ANSWER_TEXT_MAX, type Answer, AttemptNumber, COMMAND_LIMITS, ControlRequest, ItemKey, JobId, maxRunningJobs, MESSAGE_TEXT_MAX, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
+import { controlIntent, type IntentRefusal, resolveActors, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { jobPath } from "./paths";
+import { commandMessage, dismissMessage, driverMessage, NO_TEXT, retryJobMessage } from "./refusals";
 import { retryPr as retry } from "./retry-pr";
 import { NewJobForm, startJob } from "./start-job";
 import { requirePrincipal } from "../principal";
@@ -75,16 +76,74 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
         return { kind: "closed" };
       case "not_an_option":
         return { kind: "error", message: "The question did not offer that option." };
+      case "role":
+        return { kind: "error", message: NO_TEXT.role };
       case "job_unknown":
       case "not_allowed":
       case "no_control":
+      case "not_failed":
+      case "stale_attempt":
+      case "too_many_attempts":
+      case "retry_open":
+      case "item_changed":
+      case "not_driver":
+      case "not_held":
+      case "terminal":
+      case "not_started":
+      case "merging":
+      case "command_open":
+      case "turn_live":
+      case "no_sandbox":
+      case "secret_in_command":
         return { kind: "error", message: "This job has no open question." };
+      case "held_by":
+        return { kind: "error", message: driverMessage(result, await driverName(result)) };
       case "already_stopped":
         return { kind: "error", message: "This job is being stopped." };
     }
   } catch (error) {
     log("answerQuestion failed", { job, question, error: error instanceof Error ? error.message : String(error) });
     return { kind: "error", message: "The answer could not reach the database. Try again in a minute." };
+  }
+}
+
+async function driverName(refusal: IntentRefusal): Promise<string | null> {
+  if (refusal.refusal !== "held_by" || refusal.by === null) return null;
+  const name = (await resolveActors(db().db, [refusal.by]))[refusal.by];
+  return name && name !== refusal.by ? name : null;
+}
+
+export type DriverFormState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
+
+const TakeOverForm = z.strictObject({ job: JobId, displaces: z.union([z.literal("").transform(() => null), ActorId]), requestId: z.uuid() });
+
+export async function takeOver(_previous: DriverFormState, form: FormData): Promise<DriverFormState> {
+  const me = await requirePrincipal();
+  const input = TakeOverForm.safeParse({ job: form.get("job"), displaces: form.get("displaces") ?? "", requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: "The take over request is incomplete." };
+  const { job, displaces, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "take_over", displaces, requestId });
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: driverMessage(result, await driverName(result)) };
+  } catch (error) {
+    log("takeOver failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The take over could not reach the database. Try again in a minute." };
+  }
+}
+
+const HandBackForm = z.strictObject({ job: JobId, note: z.string().max(MESSAGE_TEXT_MAX, `Keep the note under ${MESSAGE_TEXT_MAX} characters.`), requestId: z.uuid() });
+
+export async function handBack(_previous: DriverFormState, form: FormData): Promise<DriverFormState> {
+  const me = await requirePrincipal();
+  const input = HandBackForm.safeParse({ job: form.get("job"), note: String(form.get("note") ?? ""), requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: input.error.issues[0]?.message ?? "The hand back request is incomplete." };
+  const { job, note, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "hand_back", note: note.trim() || null, requestId });
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: driverMessage(result, await driverName(result)) };
+  } catch (error) {
+    log("handBack failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The hand back could not reach the database. Try again in a minute." };
   }
 }
 
@@ -109,6 +168,9 @@ export async function controlJob(_previous: ControlFormState, form: FormData): P
         return { kind: "error", message: "The job is being stopped, so it takes no more messages." };
       case "no_control":
         return { kind: "error", message: NO_CONTROL_TEXT[result.stage] ?? "The job cannot take that now." };
+      case "held_by":
+      case "role":
+        return { kind: "error", message: driverMessage(result, await driverName(result)) };
       default:
         return { kind: "error", message: "The job cannot take that now." };
     }
@@ -131,6 +193,7 @@ export async function approveMerge(_previous: MergeFormState, form: FormData): P
     const result = await submitIntent(db().db, tasks, me, job, { kind: "approve_merge", headSha, requestId });
     if (result.ok) return { kind: "recorded" };
     if (result.refusal === "already_stopped") return { kind: "error", message: "The job is being stopped." };
+    if (result.refusal === "held_by") return { kind: "error", message: driverMessage(result, await driverName(result)) };
     if (result.refusal === "not_allowed" && "merge" in result && result.merge === "head_moved") return { kind: "error", message: "The PR's head moved. Merge is offered again once the factory decides at the new head." };
     return { kind: "error", message: "Merge is not offered now: something blocks it, or a merge is already under way." };
   } catch (error) {
@@ -156,5 +219,69 @@ export async function retryRevert(_previous: RevertFormState, form: FormData): P
   } catch (error) {
     log("retryRevert failed", { job, error: error instanceof Error ? error.message : String(error) });
     return { kind: "error", message: "The retry could not reach the database. Try again in a minute." };
+  }
+}
+
+export type RetryJobState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
+
+const RetryForm = z.strictObject({
+  job: JobId,
+  from: z.coerce.number().pipe(AttemptNumber),
+  note: z.string().max(NOTE_MAX, `Keep the note under ${NOTE_MAX} characters.`),
+  requestId: z.uuid(),
+});
+
+export type DismissState = { kind: "idle" } | { kind: "recorded" } | { kind: "error"; message: string };
+
+const DismissForm = z.strictObject({ job: JobId, item: ItemKey, requestId: z.uuid() });
+
+export async function dismissItem(_previous: DismissState, form: FormData): Promise<DismissState> {
+  const me = await requirePrincipal();
+  const input = DismissForm.safeParse({ job: form.get("job"), item: form.get("item"), requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: "The dismiss request is incomplete." };
+  const { job, item, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "dismiss", itemKey: item, requestId });
+    return result.ok ? { kind: "recorded" } : { kind: "error", message: dismissMessage(result) };
+  } catch (error) {
+    log("dismissItem failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The dismiss could not reach the database. Try again in a minute." };
+  }
+}
+
+/** `from` is the failed attempt the person saw, so a stale tab gets stale_attempt instead of retrying a later attempt. */
+export async function retryJob(_previous: RetryJobState, form: FormData): Promise<RetryJobState> {
+  const me = await requirePrincipal();
+  const input = RetryForm.safeParse({ job: form.get("job"), from: form.get("from"), note: String(form.get("note") ?? ""), requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: input.error.issues[0]?.message ?? "The retry request is incomplete." };
+  const { job, from, note, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "retry_job", from, note: note.trim() || null, requestId });
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: retryJobMessage(result) };
+  } catch (error) {
+    log("retryJob failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The retry could not reach the database. Try again in a minute." };
+  }
+}
+
+export type CommandFormState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
+
+const CommandForm = z.strictObject({
+  job: JobId,
+  text: z.string().trim().min(1, "Write a command to run.").max(COMMAND_LIMITS.textMax, `Keep the command under ${COMMAND_LIMITS.textMax} characters.`),
+  requestId: z.uuid(),
+});
+
+export async function runCommand(_previous: CommandFormState, form: FormData): Promise<CommandFormState> {
+  const me = await requirePrincipal();
+  const input = CommandForm.safeParse({ job: form.get("job"), text: String(form.get("text") ?? ""), requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: input.error.issues[0]?.message ?? "The command is incomplete." };
+  const { job, text, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "run_command", text, requestId });
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: commandMessage(result, await driverName(result)) };
+  } catch (error) {
+    log("runCommand failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The command could not reach the database. Try again in a minute." };
   }
 }

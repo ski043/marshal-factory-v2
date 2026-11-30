@@ -1,7 +1,8 @@
+import type { CommandId } from "./commands";
 import type { JobId, TurnId } from "./ids";
 import { isTerminalTurn, type TurnState } from "./turns";
 
-export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook";
+export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand";
 export type RunStatus = "pending" | "running" | "succeeded" | "failed" | "canceled" | "unknown";
 
 export interface TaskStarter {
@@ -33,7 +34,7 @@ export interface RetryPolicy {
   backoffScaling: number;
 }
 
-export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120 } as const satisfies Record<TaskName, number>;
+export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300 } as const satisfies Record<TaskName, number>;
 
 export const RETRY = {
   runTurn: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 },
@@ -41,6 +42,7 @@ export const RETRY = {
   advanceJob: { maxRetries: 3, waitDurationMs: 5_000, backoffScaling: 2 },
   reconcile: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   configureWebhook: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
+  runCommand: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
 } as const satisfies Record<TaskName, RetryPolicy>;
 
 export interface TaskAttempt {
@@ -61,12 +63,15 @@ export const TASK_ATTEMPT_RETENTION_MS = Math.max(...(Object.keys(RETRY) as Task
 /** `n` counts from 1; Render runs a task 1 + maxRetries times. */
 export const taskAttempt = (task: TaskName, runId: string, n: number): TaskAttempt => ({ runId, last: n > RETRY[task].maxRetries });
 
-export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot" | "wake" | "hint"; id: string };
+export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot" | "wake" | "hint" | "command"; id: string };
 
 /** One advanceJob run per reason: Render returns the first run for a repeated key. */
 export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}:${r.cause}:${r.id}`;
 
 export const openPrKey = (turn: TurnId, generation = 1): string => (generation === 1 ? `openPr:${turn}` : `openPr:${turn}:${generation}`);
+
+/** No generation: a command's run is never started again. */
+export const commandRunKey = (command: CommandId): string => `runCommand:${command}:1`;
 
 export const HINT_BUCKET_MS = 5_000;
 
@@ -91,6 +96,13 @@ const SPEND_CAP_SETTING = "FACTORY_JOB_SPEND_CAP_USD";
 export function jobSpendCapUsd(env: Record<string, string | undefined>, fallback: number): number {
   const value = Number(env[SPEND_CAP_SETTING]);
   return env[SPEND_CAP_SETTING] && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+const KEPT_SANDBOX_SETTING = "FACTORY_KEPT_SANDBOX_MS";
+
+export function keptSandboxMs(env: Record<string, string | undefined>, fallback: number): number {
+  const value = Number(env[KEPT_SANDBOX_SETTING]);
+  return env[KEPT_SANDBOX_SETTING] && Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 
 export function maxRunningJobs(env: Record<string, string | undefined>): number {

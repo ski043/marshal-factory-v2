@@ -74,6 +74,34 @@ export async function stopAgent(agent: AgentPid, graceMs: number, kill: Kill = s
   return { group, strays: killAgentProcesses(agent, kill, strays) };
 }
 
+const MARKED_STOP_MS = 10_000;
+
+const carries = (pid: number, marker: string) => {
+  try {
+    return readFileSync(`/proc/${pid}/environ`, "latin1").split("\0").includes(marker);
+  } catch {
+    return false;
+  }
+};
+
+export async function stopMarked(marker: string, uid: number, settleMs: number, kill: Kill = systemKill): Promise<boolean> {
+  const until = Date.now() + MARKED_STOP_MS;
+  let quietSince = Date.now();
+  while (Date.now() < until) {
+    const frozen = new Set<number>();
+    for (let round = 0; round < 10; round++) {
+      const fresh = listProcesses().filter((p) => p.uid === uid && !frozen.has(p.pid) && carries(p.pid, marker));
+      if (fresh.length === 0) break;
+      for (const p of fresh) if (signalUnlessGone(p.pid, "SIGSTOP", kill)) frozen.add(p.pid);
+    }
+    for (const pid of frozen) signalUnlessGone(pid, "SIGKILL", kill);
+    if (frozen.size > 0) quietSince = Date.now();
+    else if (Date.now() - quietSince >= settleMs) return true;
+    await sleep(50);
+  }
+  return false;
+}
+
 export const agentTasks = (agent: AgentPid) => agentProcesses(agent, listProcesses(true)).reduce((sum, p) => sum + p.threads, 0);
 
 function listProcesses(withZombies = false): Proc[] {

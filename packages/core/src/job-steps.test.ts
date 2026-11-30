@@ -1,76 +1,21 @@
 import { describe, expect, test } from "bun:test";
+import * as steps from "./job-steps";
+import { ActorId } from "./actors";
 import { type ControlId, controlIdOf } from "./controls";
-import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
-import { type CheckState, type ChecksAtHead, fingerprintOf, type PrObservation } from "./pr-view";
+import { AttemptNumber, TurnId } from "./ids";
+import { type CheckState, type ChecksAtHead, type PrObservation } from "./pr-view";
+import { COMMAND_POLL_MS, CommandId, type OpenCommand } from "./commands";
+import { originOf } from "./takeover";
 import type { MainObservation } from "./watch";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { type ControlState, decideEffects, freshRunMemory, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
-import type { MergeAssessment } from "./assessment";
-import { commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
+import { type BranchPr, type ControlState, decideEffects, decideRetry, loopLimitOf, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
+import { RetryRecord } from "./retry";
+import { RETIRED_CAUSES, STAGE_TRANSITIONS, type StoredCause } from "./stages";
+import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
 import { FOREIGN_HEAD } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
-
-const sandboxId = SandboxId.parse("sbx-job");
-const turnId = TurnId.parse("turn_1");
-const stageAt = new Date("2026-11-26T10:00:00Z");
-const fresh: RunMemory = freshRunMemory();
-
-function turn(over: Partial<TurnView> = {}): TurnView {
-  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, requestedAt: stageAt, lastFactAt: stageAt, pr: "opened", prDispatchSeq: null, prRunId: null, cause: { kind: "start" }, controls: [], lastSteerPromptSeq: null, ...over };
-}
-
-type Over = {
-  job?: Partial<JobProgress["job"]>;
-  attempt?: Partial<JobProgress["attempt"]>;
-  question?: JobProgress["question"];
-  intents?: Partial<JobProgress["intents"]>;
-  capacity?: JobProgress["capacity"];
-  spend?: JobProgress["spend"];
-  pr?: PrView | null;
-  merge?: JobProgress["merge"];
-  decision?: JobProgress["decision"];
-  approvals?: JobProgress["approvals"];
-  effects?: JobProgress["effects"];
-  autonomy?: JobProgress["policy"]["autonomy"];
-};
-
-function progress(over: Over = {}): JobProgress {
-  const turns = over.attempt?.turns ?? [turn()];
-  return {
-    job: { id: JobId.parse("dashboard:j1"), repo: RepoFullName.parse("ski043/marshal-factory-demo"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
-    wake: { version: 2, hintedAt: null },
-    attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, ...over.attempt, turns },
-    live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
-    question: over.question ?? null,
-    intents: { prRetries: [], answers: new Map(), controls: [], stop: null, ...over.intents },
-    capacity: over.capacity ?? { ahead: 0, max: 3 },
-    spend: over.spend ?? { usd: 0, capUsd: JOB_LIMITS.jobSpendUsd },
-    pr: over.pr ?? null,
-    merge: over.merge ?? null,
-    policy: { autonomy: over.autonomy ?? "trial" },
-    decision: over.decision ?? null,
-    approvals: over.approvals ?? [],
-    effects: over.effects ?? new Map(),
-  };
-}
-
-function decided(p: JobProgress, memory: RunMemory, now: Date): JobStep {
-  let at = p;
-  for (;;) {
-    const step = nextJobStep(at, memory, now);
-    if (step.kind === "record" && step.fact.kind === "merge_decided") {
-      const { headSha, verdict, fingerprint } = step.fact;
-      at = { ...at, job: { ...at.job, version: at.job.version + 1 }, decision: { headSha, ...verdict, fingerprint, seq: at.job.version + 1 } };
-    } else if (step.kind === "perform_effect" && step.effect.op === "pr_comment") {
-      at = { ...at, effects: new Map([...at.effects, [step.effect.id, { effect: step.effect, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) };
-    } else return step;
-  }
-}
-
-const after = (ms: number) => new Date(stageAt.getTime() + ms);
-
-const mergeView = (over: Partial<MergeView> = {}): MergeView => ({ id: "dashboard:j1#1", via: "factory", sha: "b".repeat(40), number: 1, method: "squash", mainBefore: null, at: stageAt, ended: [], retry: null, ...over });
+import { after, decided, fresh, HEAD, mergeView, observation, type Over, progress, prView, read, recorded, sandboxId, stageAt, turn, turnId } from "./progress-fixture";
 
 describe("nextJobStep", () => {
   test("a turn_failed job keeps its sandbox until stage_at + 3 days, then releases it", () => {
@@ -81,9 +26,15 @@ describe("nextJobStep", () => {
     expect(nextJobStep({ ...failed, attempt: { ...failed.attempt, released: true } }, fresh, until)).toEqual({ kind: "wait", until: null, on: "settled" });
   });
 
-  test("a stopped job releases its sandbox at once", () => {
-    const stopped = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { turns: [turn({ state: "cancelled" })] } });
-    expect(nextJobStep(stopped, fresh, after(1_000))).toEqual({ kind: "release", sandboxId });
+  test("a failed job of any cause keeps its sandbox until stageAt + 3 days, and a shorter kept window is honoured", () => {
+    for (const stageCause of ["stop", "closed", "turn_failed"] as const) {
+      const failed = progress({ job: { stage: "failed", stageCause }, attempt: { turns: [turn({ state: "cancelled" })] }, intents: stageCause === "stop" ? { stop: stopControl } : {} });
+      expect(nextJobStep(failed, fresh, after(1_000)), stageCause).toEqual({ kind: "wait", until: after(JOB_LIMITS.keptSandboxMs), on: "kept_sandbox" });
+      expect(nextJobStep(failed, fresh, after(JOB_LIMITS.keptSandboxMs)), stageCause).toEqual({ kind: "release", sandboxId });
+    }
+    const short = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { turns: [turn({ state: "cancelled" })] } });
+    const tenMinutes = { ...short, policy: { ...short.policy, keptSandboxMs: 600_000 } };
+    expect(nextJobStep(tenMinutes, fresh, after(600_000))).toEqual({ kind: "release", sandboxId });
   });
 
   test("a job that is not terminal keeps its sandbox, and a terminal job with a live turn waits for it", () => {
@@ -109,7 +60,7 @@ describe("nextJobStep", () => {
     expect(nextJobStep(progress({ attempt: { turns: [undispatched, later] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
     const stopped = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { released: true, turns: [undispatched] } });
     expect(nextJobStep(stopped, fresh, after(1_000)), "a terminal job opens no PR, after its sandbox is released or before").toEqual({ kind: "wait", until: null, on: "settled" });
-    expect(nextJobStep({ ...stopped, attempt: { ...stopped.attempt, released: false } }, fresh, after(1_000))).toEqual({ kind: "release", sandboxId });
+    expect(nextJobStep({ ...stopped, attempt: { ...stopped.attempt, released: false } }, fresh, after(1_000))).toEqual({ kind: "wait", until: after(JOB_LIMITS.keptSandboxMs), on: "kept_sandbox" });
   });
 
   test("a pending turn with no dispatch dispatches", () => {
@@ -160,7 +111,7 @@ describe("nextJobStep", () => {
     const stopped = { stage: "failed", stageCause: "stop" } as const;
     const released = { released: true };
     expect(nextJobStep(progress({ job: stopped, attempt: { ...released, turns: [turn(), pending] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
-    expect(nextJobStep(progress({ job: stopped, attempt: { turns: [turn(), pending] } }), fresh, after(1_000)), "an undispatched turn holds no sandbox").toEqual({ kind: "release", sandboxId });
+    expect(nextJobStep(progress({ job: stopped, attempt: { turns: [turn(), pending] } }), fresh, after(1_000)), "an undispatched turn does not hold the kept sandbox up").toEqual({ kind: "wait", until: after(JOB_LIMITS.keptSandboxMs), on: "kept_sandbox" });
     const retries = { prRetries: [{ requestId: "r1", turn: turnId, seq: 50 }] };
     const failedPr = turn({ pr: "failed", prDispatchSeq: 40 });
     expect(nextJobStep(progress({ job: stopped, attempt: { ...released, turns: [failedPr] }, intents: retries }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
@@ -388,8 +339,8 @@ describe("nextJobStep", () => {
         );
         const stopped = { stage: "failed", stageCause: "stop", stageAt: now } as const;
         expect(ladder({ job: stopped, intents: { controls: [steer] }, attempt: { turns: [interrupted] } }), "a queued steer settles superseded_by_stop").toEqual(record({ kind: "control_settled", control: steer.id, result: "superseded_by_stop" }));
-        expect(ladder({ job: stopped, attempt: { turns: [interrupted] } }), "a stopped job's sandbox is released at once").toEqual({ kind: "release", sandboxId });
-        expect(ladder({ job: { ...stopped, stageCause: "turn_failed" }, attempt: { turns: [turn({ state: "failed" })] } }), "a stop keeps no sandbox, even after a failed turn").toEqual({ kind: "release", sandboxId });
+        expect(ladder({ job: stopped, attempt: { turns: [interrupted] } }), "a stopped job keeps its sandbox 3 days").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.keptSandboxMs), on: "kept_sandbox" });
+        expect(ladder({ job: { ...stopped, stageCause: "turn_failed" }, attempt: { turns: [turn({ state: "failed" })] } }), "so does a stop after a failed turn").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.keptSandboxMs), on: "kept_sandbox" });
         expect(ladder({ job: stopped, attempt: { released: true, turns: [interrupted] } })).toEqual({ kind: "wait", until: null, on: "settled" });
         expect(ladder({ attempt: { turns: [running] }, intents: { controls: [steer] } }, cancelled), "the stop goes ahead of a queued steer").toEqual({ kind: "deliver_control", control: stop, turn: turnId, sandboxId });
       });
@@ -407,33 +358,6 @@ describe("nextJobStep", () => {
   });
 });
 
-const HEAD = "a".repeat(40);
-const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
-const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, ownedHeads: new Set([HEAD]), headSeenAt: new Map([[HEAD, stageAt]]), observed: null, assessments: new Map([[HEAD, confident]]), ...over });
-
-function observation(over: Partial<PrObservation> = {}): PrObservation {
-  return {
-    at: stageAt,
-    number: 7,
-    state: "open",
-    draft: false,
-    headSha: HEAD,
-    baseRef: "main",
-    author: "marshal-factory[bot]",
-    mergedSha: null,
-    mergedBy: null,
-    mergeable: "mergeable",
-    checks: { kind: "read", value: { kind: "pending", names: ["test"] } },
-    bugbot: { state: "pending" },
-    reviews: [],
-    files: [],
-    filesTruncated: false,
-    ...over,
-  };
-}
-
-const recorded = (o: PrObservation): Pick<PrView, "observed"> => ({ observed: { fingerprint: fingerprintOf(snapshotOf(o)), state: o.state, author: o.author } });
-const read = (o: PrObservation, over: Partial<RunMemory> = {}): RunMemory => ({ ...fresh, pr: o, ...over });
 
 describe("settling from the PR", () => {
   test("a PR merged during a loop turn settles merged from implementing once the turn ends, and a PR closed then raises the pr_closed stop", () => {
@@ -538,7 +462,7 @@ describe("the CI fix and review loops", () => {
   const heads = (n: number) => Array.from({ length: n }, (_, i) => String.fromCharCode(98 + i).repeat(40));
   const ciTurn = (head: string, round: number) => turn({ id: TurnId.parse(`turn_${round + 1}`), n: round + 1, state: "done", pr: "opened", cause: { kind: "ci_fix", head, round } });
   const atPr = (o: PrObservation, over: Over = {}) =>
-    progress({ job: { stage: "pr", stageCause: "pr_result" }, ...over, pr: prView({ ...recorded(o), ownedHeads: new Set([HEAD, ...heads(4)]) }) });
+    progress({ job: { stage: "pr", stageCause: "pr_result" }, ...over, attempt: { ownedHeads: new Set([HEAD, ...heads(4)]), ...over.attempt }, pr: prView(recorded(o)) });
   const ciEvidence: RunMemory["evidence"] = {
     key: `ci_fix:${HEAD}`,
     read: { kind: "ci", ci: { checks: [{ name: untrusted("test", 200, 1), conclusion: untrusted("failure", 50, 1), actionsJob: 41, excerpt: untrusted("FAIL src/app.test.ts", 4_000), note: null }], unread: [], unavailable: null } },
@@ -610,14 +534,14 @@ describe("the CI fix and review loops", () => {
   });
 
   test("spend over $60 hands over", () => {
-    const over = atPr(red(), { spend: { usd: 60.5, capUsd: JOB_LIMITS.jobSpendUsd } });
-    expect(nextJobStep(over, read(red()), now)).toMatchObject(handover(["A check failed on the latest commit."], "This job has spent $60.50, at or over its $60 cap."));
-    expect(nextJobStep(atPr(red(), { spend: { usd: 59.99, capUsd: JOB_LIMITS.jobSpendUsd } }), read(red()), now)).toMatchObject({ kind: "collect_evidence" });
-    expect(nextJobStep(atPr(red(), { spend: { usd: 0.4, capUsd: 0.25 } }), read(red()), now), "a lower cap from the run's ops").toMatchObject(
-      handover(["A check failed on the latest commit."], "This job has spent $0.40, at or over its $0.25 cap."),
+    const over = atPr(red(), { spend: { usd: 60.5, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 60.5 } });
+    expect(nextJobStep(over, read(red()), now)).toMatchObject(handover(["A check failed on the latest commit."], "This attempt has spent $60.50, at or over its $60 cap."));
+    expect(nextJobStep(atPr(red(), { spend: { usd: 59.99, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 59.99 } }), read(red()), now)).toMatchObject({ kind: "collect_evidence" });
+    expect(nextJobStep(atPr(red(), { spend: { usd: 0.4, capUsd: 0.25, jobUsd: 0.4 } }), read(red()), now), "a lower cap from the run's ops").toMatchObject(
+      handover(["A check failed on the latest commit."], "This attempt has spent $0.40, at or over its $0.25 cap."),
     );
     const review = observation({ reviews: [{ id: 9, by: "jan", human: true, state: "changes_requested", at: after(1_000).toISOString(), body: "Rename it." }] });
-    expect(nextJobStep(atPr(review, { spend: { usd: 61, capUsd: JOB_LIMITS.jobSpendUsd } }), read(review), now), "the cap stops review turns too").toMatchObject(
+    expect(nextJobStep(atPr(review, { spend: { usd: 61, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 61 } }), read(review), now), "the cap stops review turns too").toMatchObject(
       handover(expect.arrayContaining(["A reviewer requested changes: jan."]), expect.stringContaining("$60 cap")),
     );
   });
@@ -794,5 +718,314 @@ describe("the watch after a factory merge", () => {
     const green = observation({ checks: { kind: "read", value: { kind: "success", names: ["test"] } } });
     const p = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(green)), autonomy: "auto" });
     expect(nextJobStep(p, { ...fresh, pr: green }, after(JOB_LIMITS.freshHeadMs + 60_000))).toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "merge" } } });
+  });
+});
+
+const stopControl: ControlState = { id: controlIdOf("stop", stageAt, "s0"), kind: "stop", text: null, reason: "owner", requestedAt: stageAt, delivered: null, settled: null };
+
+describe("decideRetry", () => {
+  const requestId = "11111111-1111-4111-8111-111111111111";
+  const request = { requestId, from: AttemptNumber.parse(1), note: "Use the v2 API.", by: "user:u1", at: after(60_000) };
+  const now = after(120_000);
+  const open = observation();
+  const stopped = (over: Over = {}) =>
+    progress({
+      job: { stage: "failed", stageCause: "stop" },
+      attempt: { turns: [turn({ state: "cancelled", outcome: "cancelled" })] },
+      intents: { stop: stopControl },
+      pr: prView(recorded(open)),
+      spend: { usd: 2.5, capUsd: 60, jobUsd: 2.5 },
+      retry: request,
+      ...over,
+    });
+  const noPr: Over = { pr: null, attempt: { turns: [turn({ state: "cancelled", outcome: "cancelled", pr: "none" })] } };
+  const closeId = closeEffectId("dashboard:j1", 7, requestId);
+  const closeEffect: Effect = { op: "close_pr", id: closeId, number: 7, headSha: HEAD, reason: "superseded", byAttempt: AttemptNumber.parse(2) };
+  const withClose = (state: EffectView["state"]): Over => ({ effects: new Map([[closeId, { effect: closeEffect, state }]]) });
+  const done = (result: EffectResult) => withClose({ state: "done", attempt: 1, result });
+  const record = (pr: { closedBy: "factory" | "human" } | null) => RetryRecord.parse({
+    of: 1,
+    by: "user:u1",
+    request_id: requestId,
+    note: "Use the v2 API.",
+    failure: { cause: "stop", outcome: "cancelled", at: stageAt.toISOString() },
+    pr: pr && { number: 7, url: "https://github.com/ski043/marshal-factory-demo/pull/7", closedBy: pr.closedBy },
+    spendUsd: 2.5,
+    keepSandboxUntil: after(JOB_LIMITS.keptSandboxMs).toISOString(),
+  });
+
+  test("row 1: no request, or a stage that is not failed, gives nothing", () => {
+    expect(decideRetry(stopped({ retry: null }), read(open), now)).toBeNull();
+    expect(decideRetry(stopped({ job: { stage: "merged", stageCause: "merged" } }), read(open), now), "a merged job's request is void").toBeNull();
+  });
+
+  test("row 2: a started turn, a live openPr run, or an open effect waits", () => {
+    expect(decideRetry(stopped({ attempt: { turns: [turn({ state: "running" })] } }), read(open), now)).toMatchObject({ kind: "wait", on: "turn" });
+    const pushing = stopped({ attempt: { turns: [turn({ state: "done", pr: "dispatched", prRunId: "trn-pr" })] } });
+    expect(decideRetry(pushing, read(open), now), "the run's state is read first").toEqual({ kind: "check_run", runId: "trn-pr" });
+    expect(decideRetry(pushing, read(open, { runs: new Map([["trn-pr", "running"]]) }), now)).toMatchObject({ kind: "wait", on: "turn" });
+    expect(decideRetry(stopped(withClose({ state: "retry", attempt: 1, nextAt: after(600_000), error: "GitHub 502" })), read(open), now)).toMatchObject({ kind: "wait", on: "effect" });
+  });
+
+  test("rows 3 and 4: the PR is read first, an unreadable PR waits its retry time, and a merged PR is decideSettle's", () => {
+    expect(decideRetry(stopped(), fresh, now)).toBeNull();
+    expect(nextJobStep(stopped(), fresh, now)).toEqual({ kind: "observe_pr", number: 7, only: null });
+    expect(decideRetry(stopped(), { ...fresh, prUnreadable: { reason: "502", retryMs: 60_000 } }, now)).toEqual({ kind: "wait", until: new Date(now.getTime() + 60_000), on: "pr" });
+    const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
+    const human = stopped({ pr: prView(recorded(merged)) });
+    expect(decideRetry(human, read(merged), now)).toBeNull();
+    expect(nextJobStep(human, read(merged), now)).toEqual({ kind: "record", fact: { kind: "human_merge", observation: merged } });
+  });
+
+  test("row 5: an open PR whose head the factory does not own is refused pr_not_owned", () => {
+    const pushed = observation({ headSha: "c".repeat(40) });
+    expect(nextJobStep(stopped({ pr: prView(recorded(pushed)) }), read(pushed), now)).toMatchObject({ kind: "record", fact: { kind: "retry_refused", requestId, reason: "pr_not_owned" } });
+  });
+
+  test("row 6: an owned open PR is closed first, pinned to the head the run read", () => {
+    expect(nextJobStep(stopped(), read(open), now)).toEqual({ kind: "perform_effect", effect: closeEffect, attempt: 1, fresh: true, gate: null });
+    expect(decideRetry(stopped(), read(open, { githubGets: GITHUB_READS.perRun }), now), "over the run's GitHub budget it waits").toMatchObject({ kind: "wait", on: "effect" });
+  });
+
+  test("row 7: a refused close ends the request with GitHub's message, and a close that gave up is close_failed", () => {
+    expect(nextJobStep(stopped(done({ kind: "refused", reasons: ["Resource not accessible by integration"] })), read(open), now)).toEqual({
+      kind: "record",
+      fact: { kind: "retry_refused", requestId, reason: "close_refused", detail: "Resource not accessible by integration" },
+    });
+    expect(nextJobStep(stopped(withClose({ state: "gave_up", attempt: 6, error: "GitHub 502" })), read(open), now)).toEqual({
+      kind: "record",
+      fact: { kind: "retry_refused", requestId, reason: "close_failed", detail: "GitHub 502" },
+    });
+  });
+
+  test("row 8: no PR, a closed PR, or a finished close opens attempt 2 with the retry record", () => {
+    expect(nextJobStep(stopped(noPr), fresh, now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record(null) } });
+    expect(nextJobStep(stopped(done({ kind: "closed", commentId: 9 })), read(open), now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record({ closedBy: "factory" }) } });
+    expect(nextJobStep(stopped(done({ kind: "already_closed" })), read(open), now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record({ closedBy: "human" }) } });
+    const shut = observation({ state: "closed" });
+    expect(nextJobStep(stopped({ pr: prView(recorded(shut)) }), read(shut), now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record({ closedBy: "human" }) } });
+  });
+
+  test("a close whose run died is performed again only by decideRetry, on this run's read, never by decideEffects", () => {
+    const dead = stopped(withClose({ state: "in_flight", attempt: 1, runId: "trn-dead", leaseUntil: after(60_000) }));
+    expect(decideEffects(dead, read(open), now)).toBeNull();
+    expect(decideRetry(dead, fresh, now), "no read yet: decideSettle reads first").toBeNull();
+    expect(nextJobStep(dead, read(open), now)).toEqual({ kind: "perform_effect", effect: closeEffect, attempt: 2, fresh: true, gate: null });
+    expect(nextJobStep(dead, read(open), after(30_000)), "inside the dead run's lease it waits").toMatchObject({ kind: "wait", until: after(60_000), on: "effect" });
+  });
+
+  test("every cause that can move a job to failed gives a retry record", () => {
+    const failing = Object.values(STAGE_TRANSITIONS).flatMap((by) => Object.entries(by).filter(([, to]) => (to as readonly string[]).includes("failed")).map(([cause]) => cause));
+    expect(failing.length).toBeGreaterThan(0);
+    for (const cause of new Set([...failing, ...RETIRED_CAUSES])) {
+      const p = stopped({ ...noPr, job: { stage: "failed", stageCause: cause as StoredCause } });
+      expect(nextJobStep(p, fresh, now), cause).toMatchObject({ kind: "record", fact: { kind: "attempt_opened", record: { failure: { cause } } } });
+    }
+  });
+
+  describe("a later turn's push died unsettled beside the recorded PR", () => {
+    const deadPush = (over: Over = {}) =>
+      stopped({ attempt: { turns: [turn(), turn({ id: TurnId.parse("turn_2"), n: 2, requestedAt: after(1_000), pr: "dispatched", prRunId: "trn-push", outcome: "done" })] }, ...over });
+    const dead = { runs: new Map([["trn-push", "failed" as const]]) };
+
+    test("the retry reads the run, then the PR, then closes it, and never waits out the kept sandbox", () => {
+      expect(nextJobStep(deadPush(), fresh, now)).toEqual({ kind: "check_run", runId: "trn-push" });
+      expect(nextJobStep(deadPush(), { ...fresh, ...dead }, now)).toEqual({ kind: "observe_pr", number: 7, only: null });
+      expect(nextJobStep(deadPush(), read(open, dead), now)).toEqual({ kind: "perform_effect", effect: closeEffect, attempt: 1, fresh: true, gate: null });
+    });
+
+    test("a human merge found by that read settles the job, and a close that found it merged lets decideSettle read again", () => {
+      const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
+      expect(nextJobStep(deadPush({ pr: prView(recorded(merged)) }), read(merged, dead), now)).toEqual({ kind: "record", fact: { kind: "human_merge", observation: merged } });
+      expect(nextJobStep(deadPush(done({ kind: "already_merged" })), { ...fresh, ...dead }, now)).toEqual({ kind: "observe_pr", number: 7, only: null });
+    });
+
+    test("while the push may still run, nothing reads or closes", () => {
+      expect(nextJobStep(deadPush(), read(open, { runs: new Map([["trn-push", "running"]]) }), now)).toMatchObject({ kind: "wait", on: "turn" });
+    });
+  });
+
+  describe("no PR was recorded, but an openPr run of the attempt ran", () => {
+    const unrecorded = (pr: TurnView["pr"], over: Over = {}) => stopped({ pr: null, attempt: { turns: [turn({ state: "done", outcome: "done", pr, prRunId: "trn-push" })] }, ...over });
+    const dead = { runs: new Map([["trn-push", "failed" as const]]) };
+    const found = (over: Partial<BranchPr> = {}): RunMemory => ({ ...fresh, ...dead, branchPr: { found: { number: 9, url: "https://github.com/ski043/marshal-factory-demo/pull/9", state: "open", headSha: HEAD, author: "marshal-factory[bot]", ...over } } });
+    const closeNine: Effect = { ...closeEffect, id: closeEffectId("dashboard:j1", 9, requestId), number: 9 };
+    const opened = (pr: RetryRecord["pr"]): JobStep => ({ kind: "record", fact: { kind: "attempt_opened", record: { ...record(null), failure: { ...record(null).failure, outcome: "done" }, pr } } });
+
+    test.each(["dispatched", "failed"] as const)("a push that is %s asks the branch for an open PR before attempt 2 opens", (pr) => {
+      expect(nextJobStep(unrecorded(pr), { ...fresh, ...dead }, now)).toEqual({ kind: "find_pr", branch: "factory/d-j1" });
+      expect(nextJobStep(unrecorded(pr), { ...fresh, ...dead, branchPr: { found: null } }, now), "no open PR on the branch").toEqual(opened(null));
+    });
+
+    test("an open PR the factory pushed is closed first, and attempt 2's record names it", () => {
+      expect(nextJobStep(unrecorded("dispatched"), found(), now)).toEqual({ kind: "perform_effect", effect: closeNine, attempt: 1, fresh: true, gate: null });
+      const closed = unrecorded("dispatched", { effects: new Map([[closeNine.id, { effect: closeNine, state: { state: "done", attempt: 1, result: { kind: "closed", commentId: 3 } } }]]) });
+      expect(nextJobStep(closed, { ...fresh, ...dead }, now)).toEqual(opened({ number: 9, url: "https://github.com/ski043/marshal-factory-demo/pull/9", closedBy: "factory" }));
+    });
+
+    test("a close that found the unrecorded PR merged ends the request, since no decideSettle can read it", () => {
+      const merged = unrecorded("dispatched", { effects: new Map([[closeNine.id, { effect: closeNine, state: { state: "done", attempt: 1, result: { kind: "already_merged" } } }]]) });
+      expect(nextJobStep(merged, { ...fresh, ...dead }, now)).toEqual({ kind: "record", fact: { kind: "retry_refused", requestId, reason: "close_refused", detail: "#9 was merged on GitHub before the factory could close it. Press Retry again to start a new attempt anyway." } });
+    });
+
+    test("an open PR with a head the factory did not push is refused pr_not_owned", () => {
+      expect(nextJobStep(unrecorded("dispatched"), found({ headSha: "c".repeat(40) }), now)).toMatchObject({ kind: "record", fact: { kind: "retry_refused", requestId, reason: "pr_not_owned" } });
+    });
+
+    test("an unreadable branch waits its retry time, and a close whose run died asks the branch again", () => {
+      expect(nextJobStep(unrecorded("failed"), { ...fresh, prUnreadable: { reason: "502", retryMs: 60_000 } }, now)).toMatchObject({ kind: "wait", on: "pr" });
+      const dying = unrecorded("failed", { effects: new Map([[closeNine.id, { effect: closeNine, state: { state: "in_flight", attempt: 1, runId: "trn-dead", leaseUntil: after(60_000) } }]]) });
+      expect(nextJobStep(dying, fresh, now)).toEqual({ kind: "find_pr", branch: "factory/d-j1" });
+      expect(nextJobStep(dying, found(), now)).toEqual({ kind: "perform_effect", effect: closeNine, attempt: 2, fresh: true, gate: null });
+      expect(nextJobStep(dying, { ...fresh, branchPr: { found: null } }, now), "the dead run's PATCH landed").toMatchObject({ kind: "record", fact: { kind: "attempt_opened", record: { pr: { number: 9, closedBy: "human" } } } });
+    });
+  });
+
+  test("a close that found the PR merged is left to decideSettle, which reads it again", () => {
+    expect(decideRetry(stopped(done({ kind: "already_merged" })), fresh, now)).toBeNull();
+  });
+
+  test("decideStart's prompt for attempt 2 holds the note, the failure and the new branch, and for attempt 1 is the task", () => {
+    const retry = RetryRecord.parse(record({ closedBy: "factory" }));
+    const queued = progress({ job: { stage: "queued", stageCause: "retry", branch: "factory/d-j1-a2" }, attempt: { n: AttemptNumber.parse(2), sandbox: { state: "none", name: "fx-b" }, turns: [], retryRecord: retry } });
+    const step = nextJobStep(queued, fresh, now);
+    expect(step).toMatchObject({ kind: "request_turn", kindOf: "start", cause: { kind: "start" } });
+    const prompt = step.kind === "request_turn" ? step.prompt : "";
+    expect(prompt.startsWith("Create hello.txt\n\n")).toBe(true);
+    expect(prompt).toContain("Attempt 1 ended because the owner stopped it.");
+    expect(prompt).toContain("factory/d-j1-a2");
+    expect(prompt).toContain("> Use the v2 API.");
+    const first = nextJobStep(progress({ job: { stage: "queued", stageCause: null }, attempt: { sandbox: { state: "none", name: "fx-a" }, turns: [] } }), fresh, now);
+    expect(first).toMatchObject({ kind: "request_turn", prompt: "Create hello.txt" });
+  });
+
+  test("the loop cap counts the current attempt's spend only, and the reason says so", () => {
+    const onPr = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(open)) });
+    expect(loopLimitOf({ ...onPr, spend: { usd: 10, capUsd: 60, jobUsd: 70 } }, "ci_fix")).toBe(false);
+    expect(loopReasons({ ...onPr, spend: { usd: 60, capUsd: 60, jobUsd: 90 } }, open)).toContain("This attempt has spent $60, at or over its $60 cap.");
+  });
+});
+
+describe("takeover in nextJobStep", () => {
+  const now = after(JOB_LIMITS.freshHeadMs + 60_000);
+  const green = observation({ checks: { kind: "read", value: { kind: "success", names: ["test"] } } });
+  const red = (head = HEAD) => observation({ headSha: head, checks: { kind: "read", value: { kind: "failure", failed: [{ name: "test", runId: 41 }] } } });
+  const atPr = (o: PrObservation, over: Over = {}) => progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(o)), ...over });
+  const steer = (over: Partial<ControlState> = {}): ControlState => ({ id: controlIdOf("steer", after(1_000), "r1"), kind: "steer", text: "Use the v2 API.", reason: "owner", requestedAt: after(1_000), delivered: null, settled: null, ...over });
+  const withControls = (controls: ControlState[]) => ({ prRetries: [], answers: new Map(), controls, stop: null });
+  const ALICE = ActorId.parse("user:alice");
+
+  function phaseTwo(p: JobProgress, reads: RunMemory, at: Date): JobStep {
+    const order = [steps.decideStop, steps.decideRelease, steps.decideControl, steps.decideTurnHealth, steps.decidePrDispatch, steps.decidePrRetry, steps.decideSettle, steps.decideRetry, steps.decideQuestion, steps.decideStart, steps.decidePr, steps.decideEffects, steps.decideWatchStep];
+    const waits: Extract<JobStep, { kind: "wait" }>[] = [];
+    for (const decide of order) {
+      const step = decide(p, reads, at);
+      if (!step) continue;
+      if (step.kind !== "wait") return step;
+      waits.push(step);
+    }
+    const earliest = waits.reduce<(typeof waits)[number] | null>((min, w) => (w.until && (!min?.until || w.until < min.until) ? w : min), null);
+    return earliest ?? waits[0] ?? { kind: "wait", until: null, on: p.live ? "turn" : "settled" };
+  }
+
+  test("a job that is not held gives the same step as Phase 2 for every Phase 2 fixture", () => {
+    const question = { id: agentQuestionId(turnId, 2), source: "agent" as const, text: "Which name?", options: ["a", "b"], turn: turnId, askedAt: stageAt };
+    const fixtures: [string, JobProgress, RunMemory][] = [
+      ["queued with no turn", progress({ job: { stage: "queued" }, attempt: { turns: [] } }), fresh],
+      ["a pending turn", progress({ attempt: { turns: [turn({ state: "pending", dispatch: null, pr: "none" })] } }), fresh],
+      ["a silent running turn", progress({ attempt: { turns: [turn({ state: "running", pr: "none" })] } }), { ...fresh, runs: new Map([["trn-1", "failed"]]) }],
+      ["a done turn with no PR", progress({ attempt: { turns: [turn({ pr: "none" })] } }), fresh],
+      ["a steer with no turn", progress({ intents: withControls([steer()]) }), fresh],
+      ["an answered question", progress({ job: { stage: "waiting" }, question, intents: { ...withControls([]), answers: new Map([[question.id, { questionId: question.id, option: 0, text: "", by: "jan" }]]) } }), fresh],
+      ["a red head", atPr(red()), read(red())],
+      ["a green PR at auto", atPr(green, { autonomy: "auto" }), read(green)],
+      ["a green PR at trial", atPr(green), read(green)],
+      ["a failed job", progress({ job: { stage: "failed", stageCause: "turn_failed" } }), fresh],
+      ["a stopped job", progress({ intents: { ...withControls([]), stop: stopControl } }), fresh],
+    ];
+    for (const [name, p, reads] of fixtures) expect(nextJobStep(p, reads, now), name).toEqual(phaseTwo(p, reads, now));
+  });
+
+  test("after a hand back a red head gets its fix round and an already fixed head gets none", () => {
+    const heldBy = { by: ALICE, since: stageAt, lastActiveAt: stageAt };
+    expect(nextJobStep({ ...atPr(red()), driver: heldBy }, read(red()), now), "while held the decision is recorded, no loop").toMatchObject({ kind: "record", fact: { kind: "merge_decided" } });
+    expect(nextJobStep(atPr(red()), read(red()), now), "handed back: the round the hold kept unspent").toMatchObject({ kind: "collect_evidence", need: { kind: "ci", head: HEAD } });
+    const fixed = turn({ id: TurnId.parse("turn_2"), n: 2, cause: { kind: "ci_fix", head: HEAD, round: 1 } });
+    expect(nextJobStep(atPr(red(), { attempt: { turns: [turn(), fixed] } }), read(red()), now), "a head that had its round gets none").toMatchObject({ kind: "record", fact: { kind: "merge_decided" } });
+  });
+
+  test("no automatic merge starts while an owner steer has no turn", () => {
+    const decision = { headSha: HEAD, outcome: "merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "0".repeat(16), seq: 5 };
+    const full = { ahead: 3, max: 3 };
+    const waitingSteer = atPr(green, { autonomy: "auto", decision, capacity: full, intents: withControls([steer()]) });
+    expect(decideEffects(waitingSteer, read(green), now), "the steer waits for a slot, and the old head waits for the steer").toBeNull();
+    expect(decideEffects(atPr(green, { autonomy: "auto", decision, intents: withControls([steer({ settled: "no_turn" })]) }), read(green), now), "a settled steer holds nothing").toMatchObject({ kind: "perform_effect", effect: { via: "auto" } });
+    const own = turn({ id: TurnId.parse("turn_2"), n: 2, cause: { kind: "changes", from: "owner", control: steer().id } });
+    expect(decideEffects(atPr(green, { autonomy: "auto", decision, attempt: { turns: [turn(), own] }, intents: withControls([steer()]) }), read(green), now), "an applied steer holds nothing").toMatchObject({ kind: "perform_effect", effect: { via: "auto" } });
+    const approved = atPr(green, { decision, capacity: full, intents: withControls([steer()]), approvals: [{ requestId: "r1", headSha: HEAD, by: "jan" }] });
+    expect(decideEffects(approved, read(green), now), "the owner's own Merge is not affected").toMatchObject({ kind: "perform_effect", effect: { via: "owner" } });
+  });
+});
+
+describe("commands in nextJobStep", () => {
+  const now = after(60_000);
+  const poll = new Date(now.getTime() + COMMAND_POLL_MS);
+  const id = CommandId.parse(`cmd_${"c".repeat(24)}`);
+  const ALICE = ActorId.parse("user:alice");
+  const requested: OpenCommand = { id, text: "bun test", by: ALICE, runId: null };
+  const running: OpenCommand = { ...requested, runId: "trn-cmd" };
+  const driver = { by: ALICE, since: stageAt, lastActiveAt: stageAt };
+  const held = (open: OpenCommand, over: Over = {}) => progress({ driver, commands: { open, unpushed: [] }, ...over });
+  const withRun = (status: RunStatus): RunMemory => ({ ...fresh, runs: new Map([["trn-cmd", status]]) });
+  const liveTurn: Over = { attempt: { turns: [turn({ state: "running", pr: "none" })] } };
+
+  test("every row of decideCommand", () => {
+    expect(steps.decideCommand(progress(), fresh, now), "no open command").toBeNull();
+    expect(steps.decideCommand(held(requested, liveTurn), fresh, now), "row 1: requested beside a live turn waits for it").toEqual({ kind: "wait", until: poll, on: "turn" });
+    const refused: JobStep = { kind: "record", fact: { kind: "command_ended", command: id, outcome: "refused" } };
+    expect(steps.decideCommand(held(requested, { attempt: { sandbox: { state: "reserved", name: "fx-a" } } }), fresh, now), "row 2: no attached sandbox").toEqual(refused);
+    expect(steps.decideCommand(held(requested, { attempt: { released: true } }), fresh, now), "row 2: a released sandbox").toEqual(refused);
+    expect(steps.decideCommand(held(requested), fresh, now), "row 3").toEqual({ kind: "dispatch_command", command: id, sandboxId });
+    expect(steps.decideCommand(held(running), fresh, now), "row 4 reads the run first").toEqual({ kind: "check_run", runId: "trn-cmd" });
+    for (const over of ["succeeded", "failed", "canceled"] as const) expect(steps.decideCommand(held(running), withRun(over), now), `row 4 stops the command in its sandbox first: ${over}`).toEqual({ kind: "end_lost_command", command: id, sandboxId });
+    expect(steps.decideCommand(held(running, { attempt: { released: true } }), withRun("failed"), now), "row 4: a released sandbox runs nothing").toEqual({ kind: "end_lost_command", command: id, sandboxId: null });
+    for (const live of ["pending", "running", "unknown"] as const) expect(steps.decideCommand(held(running), withRun(live), now), `row 5: ${live}`).toEqual({ kind: "wait", until: poll, on: "command" });
+  });
+
+  test("a killed command run ends lost, held or not, and a running command is never dispatched again", () => {
+    expect(nextJobStep(held(running), withRun("canceled"), now)).toEqual({ kind: "end_lost_command", command: id, sandboxId });
+    expect(nextJobStep(progress({ job: { stage: "failed", stageCause: "stop" }, commands: { open: running, unpushed: [] } }), withRun("failed"), now)).toEqual({ kind: "end_lost_command", command: id, sandboxId });
+    expect(originOf({ kind: "end_lost_command", command: id, sandboxId }), "the hold does not silence it").toBe("human");
+    expect(originOf({ kind: "dispatch_command", command: id, sandboxId })).toBe("human");
+  });
+
+  test("a request_turn step becomes a wait while a command is open", () => {
+    const steer: ControlState = { id: controlIdOf("steer", after(1_000), "r1"), kind: "steer", text: "Use the v2 API.", reason: "owner", requestedAt: after(1_000), delivered: null, settled: null };
+    const steered: Over = { intents: { prRetries: [], answers: new Map(), controls: [steer], stop: null } };
+    expect(nextJobStep(progress({ driver, ...steered }), fresh, now), "the steer alone requests its turn").toMatchObject({ kind: "request_turn", cause: { kind: "steer" } });
+    expect(nextJobStep(held(running, steered), withRun("running"), now)).toEqual({ kind: "wait", until: poll, on: "command" });
+    const queued: Over = { job: { stage: "queued" }, attempt: { turns: [] } };
+    expect(nextJobStep(progress(queued), fresh, now), "the start turn alone is requested").toMatchObject({ kind: "request_turn", cause: { kind: "start" } });
+    expect(nextJobStep(progress({ ...queued, commands: { open: running, unpushed: [] } }), withRun("running"), now)).toEqual({ kind: "wait", until: poll, on: "command" });
+  });
+
+  test("a command waits for an openPr in flight, a PR dispatch waits for a running command, and neither waits on the other", () => {
+    const pushing: Over = { attempt: { turns: [turn({ pr: "dispatched" })] } };
+    expect(steps.decideCommand(held(requested, pushing), fresh, now)).toEqual({ kind: "wait", until: poll, on: "turn" });
+    const done: Over = { attempt: { turns: [turn({ pr: "none" })] } };
+    expect(nextJobStep(progress(done), fresh, now), "the backstop alone dispatches the PR").toEqual({ kind: "dispatch_pr", turn: turnId });
+    expect(nextJobStep(held(running, done), withRun("running"), now)).toEqual({ kind: "wait", until: poll, on: "command" });
+    expect(nextJobStep(held(requested, done), fresh, now), "a command not yet started lets the PR go first").toEqual({ kind: "dispatch_pr", turn: turnId });
+  });
+
+  test("decideRelease and decideRetry wait for an open command", () => {
+    const failed = (open: OpenCommand | null) => progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { turns: [turn({ state: "cancelled", outcome: "cancelled", pr: "none" })] }, pr: null, commands: { open, unpushed: [] } });
+    const late = after(JOB_LIMITS.keptSandboxMs + 60_000);
+    expect(steps.decideRelease(failed(null), fresh, late), "past the kept window with no command the sandbox goes").toEqual({ kind: "release", sandboxId });
+    expect(steps.decideRelease(failed(running), withRun("running"), late), "an open command holds the sandbox").toBeNull();
+    expect(nextJobStep(failed(running), withRun("running"), late)).toEqual({ kind: "wait", until: new Date(late.getTime() + COMMAND_POLL_MS), on: "command" });
+    const retry = { requestId: "11111111-1111-4111-8111-111111111111", from: AttemptNumber.parse(1), note: null, by: "user:u1", at: after(30_000) };
+    expect(decideRetry({ ...failed(running), retry }, withRun("running"), now)).toEqual({ kind: "wait", until: poll, on: "command" });
+    expect(decideRetry({ ...failed(null), retry }, fresh, now), "with no command the retry opens the attempt").toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
   });
 });

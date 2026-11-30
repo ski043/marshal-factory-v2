@@ -3,6 +3,7 @@ import type { Db } from "@factory/db";
 import type { ControlMessage } from "@factory/driver/host";
 import type { PrReader } from "@factory/github";
 import type { SandboxClient } from "@factory/sandbox";
+import type { CommandStop } from "../command/run-command";
 import type { JobCrashHook } from "./crash";
 
 export interface JobDeps {
@@ -12,9 +13,11 @@ export interface JobDeps {
   tasks: TaskStarter;
   maxRunning: number;
   spendCapUsd: number;
+  keptSandboxMs: number;
   llmSettleMs: number;
   sandboxes: Pick<SandboxClient, "terminate">;
   deliverControl: (sandboxId: SandboxId, turn: TurnId, message: ControlMessage) => Promise<void>;
+  stopCommand: CommandStop;
   /** Runs the turn's own loop in this run, which follows the driver to its end: runTurn's run was cancelled. */
   followTurn: (turn: TurnId) => Promise<void>;
   prReader: () => Promise<PrReader | null>;

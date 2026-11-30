@@ -1,4 +1,5 @@
 import {
+  ActorId,
   type Answer,
   AttemptNumber,
   type Autonomy,
@@ -11,7 +12,10 @@ import {
   attemptBranch,
   clipText,
   type ControlId,
+  type CommandFact,
+  commandsOf,
   type ControlState,
+  type Driver,
   JOB_LIMITS,
   type JobId,
   type JobProgress,
@@ -20,6 +24,8 @@ import {
   type PrView,
   type QuestionId,
   type ReactorFact,
+  type RetryRecord,
+  type RetryRequest,
   RepoFullName,
   type SandboxId,
   type SandboxSlot,
@@ -32,12 +38,19 @@ import {
 } from "@factory/core";
 import {
   answerRecorded,
+  attemptRetryRefused,
+  attemptRetryRequested,
+  attemptStarted,
   attemptOf,
   clip,
+  commandEnded,
+  commandRequested,
+  commandStarted,
   controlDelivered,
   controlReceived,
   controlRequested,
   controlSettled,
+  driverChanged,
   effectFailed,
   effectFinished,
   effectStarted,
@@ -48,6 +61,7 @@ import {
   promptSent,
   prDispatched,
   prObserved,
+  prFailed,
   prOpened,
   prPushing,
   prRequested,
@@ -64,6 +78,7 @@ import {
   turnStarted,
 } from "@factory/events";
 import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { openAttempt } from "./attempts";
 import { sandboxNameOf } from "./jobs";
 import { type PrState, prStateOf } from "./pr";
 import type { Db, Queryable } from "./pool";
@@ -78,9 +93,15 @@ import { wakeJob } from "./wakes";
 
 const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opened: "opened" } as const satisfies Record<PrState, TurnView["pr"]>;
 
-export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | ReactorFact;
+export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | Exclude<ReactorFact, { kind: "command_ended" }>;
 
-export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCapUsd: number = JOB_LIMITS.jobSpendUsd, autonomy: Autonomy = "auto"): Promise<JobProgress> {
+export interface ProgressPolicy {
+  spendCapUsd?: number;
+  autonomy?: Autonomy;
+  keptSandboxMs?: number;
+}
+
+export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendCapUsd = JOB_LIMITS.jobSpendUsd, autonomy = "auto", keptSandboxMs = JOB_LIMITS.keptSandboxMs }: ProgressPolicy = {}): Promise<JobProgress> {
   return db.transaction(
     async (tx) => {
       const [row] = await tx
@@ -94,6 +115,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
       let jobVersion = 0;
       let stageCause: StoredCause | null = null;
       let released = false;
+      let retry: RetryRequest | null = null;
       const prRetries: PrRetry[] = [];
       const answers = new Map<QuestionId, Answer>();
       const controls = new Map<ControlId, ControlState>();
@@ -107,6 +129,10 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
         if (view) effects.set(id, { ...view, state });
       };
       const observedHeads: { sha: string; at: Date }[] = [];
+      let driver: Driver | null = null;
+      const driverActed = (by: string, at: Date) => {
+        if (driver?.by === by && at > driver.lastActiveAt) driver = { ...driver, lastActiveAt: at };
+      };
       const changeControl = (id: ControlId, change: Partial<ControlState>) => {
         const control = controls.get(id);
         if (control) controls.set(id, { ...control, ...change });
@@ -118,13 +144,23 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
         else if (fact.type === prRetryRequested.type) {
           const { turn_id, request_id } = prRetryRequested.payload.parse(fact.payload);
           prRetries.push({ requestId: request_id, turn: turn_id, seq: fact.seq });
+        } else if (fact.type === attemptRetryRequested.type) {
+          const { from, note, by, request_id } = attemptRetryRequested.payload.parse(fact.payload);
+          if (from === attempt) retry = { requestId: request_id, from, note, by, at: fact.createdAt };
+        } else if (fact.type === attemptRetryRefused.type) {
+          if (attemptRetryRefused.payload.parse(fact.payload).request_id === retry?.requestId) retry = null;
         } else if (fact.type === answerRecorded.type) {
           const { question_id, option, text, by } = answerRecorded.payload.parse(fact.payload);
           answers.set(question_id, { questionId: question_id, option, text, by });
+          driverActed(by, fact.createdAt);
         } else if (fact.type === controlRequested.type) {
-          const { control_id, kind, text, reason, attempt: of } = controlRequested.payload.parse(fact.payload);
+          const { control_id, kind, text, reason, by, attempt: of } = controlRequested.payload.parse(fact.payload);
           if (attemptOf(of) !== attempt) continue;
           controls.set(control_id, { id: control_id, kind, text, reason, requestedAt: fact.createdAt, delivered: null, settled: null });
+          if (kind !== "stop" && reason === "owner") driverActed(by, fact.createdAt);
+        } else if (fact.type === driverChanged.type) {
+          const { attempt: of, driver: by } = driverChanged.payload.parse(fact.payload);
+          if (of === attempt) driver = by === null ? null : { by: ActorId.parse(by), since: fact.createdAt, lastActiveAt: fact.createdAt };
         } else if (fact.type === controlDelivered.type) {
           const { control_id, turn_id } = controlDelivered.payload.parse(fact.payload);
           changeControl(control_id, { delivered: { turn: turn_id, at: fact.createdAt } });
@@ -170,6 +206,8 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
       let sandbox: SandboxSlot = { state: "none", name: sandboxNameOf(job, attempt) };
       const turns = new Map<TurnId, TurnView>();
       let prNumber: number | null = null;
+      let prUrl = "";
+      let opened: RetryRecord | null = null;
       const ownedHeads = new Set<string>();
       const turnOfHead = new Map<string, TurnId>();
       const headSeenAt = new Map<string, Date>();
@@ -177,6 +215,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
         const first = headSeenAt.get(sha);
         if (!first || at < first) headSeenAt.set(sha, at);
       };
+      const commandFacts: CommandFact[] = [];
       const update = (id: TurnId, change: Partial<TurnView>) => {
         const turn = turns.get(id);
         if (turn) turns.set(id, { ...turn, ...change });
@@ -185,6 +224,9 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
       for (const fact of facts) {
         attemptVersion = fact.streamVersion;
         switch (fact.type) {
+          case attemptStarted.type:
+            opened = attemptStarted.payload.parse(fact.payload).retry ?? null;
+            break;
           case sandboxReserved.type:
             sandbox = { state: "reserved", name: sandboxReserved.payload.parse(fact.payload).name };
             break;
@@ -195,7 +237,8 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
           }
           case turnRequested.type: {
             const { turn_id, n, cause = { kind: "start" } } = turnRequested.payload.parse(fact.payload);
-            turns.set(turn_id, { id: turn_id, n, state: "pending", dispatch: null, requestedAt: fact.createdAt, lastFactAt: fact.createdAt, pr: "none", prDispatchSeq: null, prRunId: null, cause, controls: [], lastSteerPromptSeq: null });
+            commandFacts.push({ kind: "turn_requested", turn: turn_id });
+            turns.set(turn_id, { id: turn_id, n, state: "pending", dispatch: null, requestedAt: fact.createdAt, lastFactAt: fact.createdAt, pr: "none", prDispatchSeq: null, prRunId: null, cause, controls: [], lastSteerPromptSeq: null, outcome: null });
             break;
           }
           case turnDispatched.type: {
@@ -208,7 +251,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
             break;
           case turnEnded.type: {
             const { turn_id, outcome } = turnEnded.payload.parse(fact.payload);
-            update(turn_id, { state: OUTCOMES[outcome].state });
+            update(turn_id, { state: OUTCOMES[outcome].state, outcome });
             break;
           }
           case prDispatched.type: {
@@ -224,11 +267,34 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
             break;
           }
           case prOpened.type: {
-            const { number, head_sha, turn_id } = prOpened.payload.parse(fact.payload);
+            const { number, url, head_sha, turn_id } = prOpened.payload.parse(fact.payload);
+            commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: null });
             prNumber = number;
+            prUrl = url;
             ownedHeads.add(head_sha);
             turnOfHead.set(head_sha, turn_id);
             seeHead(head_sha, fact.createdAt);
+            break;
+          }
+          case prFailed.type: {
+            const { turn_id, reason } = prFailed.payload.parse(fact.payload);
+            commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: reason });
+            break;
+          }
+          case commandRequested.type: {
+            const { id, text, by } = commandRequested.payload.parse(fact.payload);
+            commandFacts.push({ kind: "command_requested", id, text, by });
+            driverActed(by, fact.createdAt);
+            break;
+          }
+          case commandStarted.type: {
+            const { id, run_id } = commandStarted.payload.parse(fact.payload);
+            commandFacts.push({ kind: "command_started", id, runId: run_id });
+            break;
+          }
+          case commandEnded.type: {
+            const { id, outcome, exit_code } = commandEnded.payload.parse(fact.payload);
+            commandFacts.push({ kind: "command_ended", id, outcome, exitCode: exit_code });
             break;
           }
         }
@@ -247,12 +313,17 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
         ...steering.get(t.id),
       }));
       const all = [...controls.values()];
-      const [spent] = await tx.select({ usd: sql<string | null>`sum(coalesce(${turnRows.costUsd}, ${turnRows.sessionCostUsd}))` }).from(turnRows).where(eq(turnRows.job, job));
+      const cost = sql`coalesce(${turnRows.costUsd}, ${turnRows.sessionCostUsd})`;
+      const [spent] = await tx
+        .select({ usd: sql<string | null>`sum(${cost}) filter (where ${turnRows.attempt} = ${attempt})`, jobUsd: sql<string | null>`sum(${cost})` })
+        .from(turnRows)
+        .where(eq(turnRows.job, job));
       const live = views.find((t) => t.id === liveId) ?? null;
       return {
-        job: { id: job, repo: RepoFullName.parse(row.repo), task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
+        job: { id: job, key: row.key, repo: RepoFullName.parse(row.repo), task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
         wake: { version: wake?.version ?? 0, hintedAt: wake?.hintedAt ?? null },
-        attempt: { n: attempt, version: attemptVersion, sandbox, released, turns: views },
+        attempt: { n: attempt, version: attemptVersion, sandbox, released, retryRecord: opened, turns: views, ownedHeads },
+        retry,
         live,
         question: row.stage === "waiting" ? questionOf(row.question) : null,
         intents: {
@@ -262,13 +333,15 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, spendCap
           stop: all.find((c) => c.kind === "stop") ?? null,
         },
         capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
-        spend: { usd: Number(spent?.usd ?? 0), capUsd: spendCapUsd },
-        pr: prNumber === null ? null : { number: prNumber, ownedHeads, headSeenAt, observed, assessments },
+        spend: { usd: Number(spent?.usd ?? 0), capUsd: spendCapUsd, jobUsd: Number(spent?.jobUsd ?? 0) },
+        pr: prNumber === null ? null : { number: prNumber, url: prUrl, headSeenAt, observed, assessments },
         merge,
-        policy: { autonomy },
+        policy: { autonomy, keptSandboxMs },
         decision,
         approvals,
         effects,
+        driver,
+        commands: commandsOf(commandFacts),
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -320,7 +393,7 @@ export const mergeRecordedKey = (p: Pick<JobProgress, "job" | "attempt">) => `me
 /** merge.recorded keeps `by` to the event catalog's name length. */
 const MERGED_BY_MAX = 100;
 
-function jobFactEvent(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" }>): NewEvent {
+function jobFactEvent(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" | "attempt_opened" }>): NewEvent {
   if (fact.kind === "human_merge") {
     const { number, mergedSha, mergedBy } = fact.observation;
     return { type: mergeRecorded, source: "workflows", payload: { attempt: p.attempt.n, number, sha: mergedSha, via: "human", by: mergedBy && (clipText(mergedBy, MERGED_BY_MAX) || null) }, idempotencyKey: mergeRecordedKey(p) };
@@ -328,9 +401,16 @@ function jobFactEvent(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settle
   return jobFact(p, fact);
 }
 
-function jobFact(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" | "human_merge" }>): NewEvent {
+function jobFact(p: JobProgress, fact: Exclude<JobFact, { kind: "job_settled" | "human_merge" | "attempt_opened" }>): NewEvent {
   const job = p.job.id;
   switch (fact.kind) {
+    case "retry_refused":
+      return {
+        type: attemptRetryRefused,
+        source: "workflows",
+        payload: { from: p.attempt.n, request_id: fact.requestId, reason: fact.reason, detail: clip(fact.detail, TITLE_MAX) },
+        idempotencyKey: `retry-refused:${job}#${p.attempt.n}:${fact.requestId}`,
+      };
     case "sandbox_released":
       return { type: sandboxReleased, source: "workflows", payload: { attempt: p.attempt.n, sandbox_id: fact.sandboxId }, idempotencyKey: `sandbox-released:${job}#${p.attempt.n}` };
     case "control_delivered":
@@ -375,6 +455,12 @@ export async function recordJobFact(db: Db, p: JobProgress, fact: JobFact): Prom
         if ((await streamHead(tx, stream)) !== p.job.version) return "conflict";
         const move = { stage: "failed", at: new Date(rows[0]!.now), eventId: settleMoveId(fact.cause, p.job.id, p.attempt.n), branch: p.job.branch } as const;
         if ((await moveStage(tx, p.job.id, move)).outcome === "skip") return "already";
+      } else if (fact.kind === "attempt_opened") {
+        const [row] = await tx.select({ stage: jobs.stage, attempt: jobs.attempt, retry: jobs.retry }).from(jobs).where(eq(jobs.id, p.job.id)).for("update");
+        if ((await streamHead(tx, stream)) !== p.job.version) return "conflict";
+        const { record } = fact;
+        if (row?.stage !== "failed" || row.attempt !== record.of || row.retry?.requestId !== record.request_id) throw new Error(`${p.job.id} has no open retry ${record.request_id} of failed attempt ${record.of}`);
+        return (await openAttempt(tx, p.job.id, AttemptNumber.parse(record.of + 1), record, "workflows")) === "already" ? "already" : "recorded";
       } else {
         const [row] = await insertEvents(tx, stream, [jobFactEvent(p, fact)], { expectedVersion: p.job.version });
         if (!row?.inserted) return "already";

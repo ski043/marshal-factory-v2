@@ -24,7 +24,7 @@ import { recordIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
-const OWNER = actorOf("owner");
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 const repo = RepoFullName.parse("acme/web");
 const usage = (cost: number): AgentEvent => ({ type: "agent.usage", payload: { session_cost_usd: cost, context_used: 1, context_size: 2 } });
