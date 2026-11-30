@@ -1,12 +1,13 @@
 import { CommandId, COMMAND_LIMITS } from "@factory/core";
 import { spawn } from "node:child_process";
-import { lstatSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs";
+import { join } from "node:path";
 import { constants } from "node:os";
 import type { AgentUser } from "./shell";
 
 export const KILL_GRACE_SECONDS = 5;
 /** Exit codes of the verb's own refusals, before anything runs. */
-export const EXEC_REFUSED = { notADirectory: 2, asRoot: 3 } as const;
+export const EXEC_REFUSED = { notADirectory: 2, asRoot: 3, alreadyRan: 4 } as const;
 const DRAIN_MS = 1_000;
 
 /** The agent's shell enters the workspace, so root never resolves a path the agent controls. */
@@ -31,7 +32,7 @@ export function parseExecCommand(argv: readonly string[]): ExecCommand {
 }
 
 /** Runs the text once under `timeout -k`, as the agent uid with PATH and HOME only, and resolves with its exit code. */
-export function execCommand(command: ExecCommand, user: AgentUser | null): Promise<number> {
+export function execCommand(command: ExecCommand, user: AgentUser | null, ran: string): Promise<number> {
   if ((user?.uid ?? process.getuid?.()) === 0) {
     process.stderr.write("exec-command never runs as root\n");
     return Promise.resolve(EXEC_REFUSED.asRoot);
@@ -39,6 +40,10 @@ export function execCommand(command: ExecCommand, user: AgentUser | null): Promi
   if (!isDirectory(command.workspace)) {
     process.stderr.write(`the workspace ${command.workspace} is not a directory\n`);
     return Promise.resolve(EXEC_REFUSED.notADirectory);
+  }
+  if (!claimRun(ran, command.id)) {
+    process.stderr.write(`command ${command.id} already ran in this sandbox, and a command runs at most once\n`);
+    return Promise.resolve(EXEC_REFUSED.alreadyRan);
   }
   const wall = String(command.wallMs / 1_000);
   const child = spawn("timeout", ["-k", String(KILL_GRACE_SECONDS), wall, "bash", "-c", ENTER, "exec-command", command.workspace, command.text], {
@@ -61,6 +66,18 @@ export function execCommand(command: ExecCommand, user: AgentUser | null): Promi
       });
     });
   });
+}
+
+/** A root-only marker per command: an exec the sandbox API repeats, such as a retried 503 while the stream opened, runs nothing. */
+function claimRun(ran: string, id: CommandId): boolean {
+  mkdirSync(ran, { recursive: true, mode: 0o700 });
+  try {
+    closeSync(openSync(join(ran, id), "wx", 0o600));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
 }
 
 function isDirectory(path: string): boolean {

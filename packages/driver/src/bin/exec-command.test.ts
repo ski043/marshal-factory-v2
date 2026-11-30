@@ -8,7 +8,8 @@ const IMAGE = "node:24-bookworm-slim";
 const DIST = "/srv/factory/driver/test";
 /** Not 1000 (the image's node user), 1001 (the CI runner), 4242 or 4243 (the other contained tests): RLIMIT_NPROC counts a uid across the whole kernel. */
 const RUNNER_UID = 4244;
-const ID = `cmd_${"a".repeat(24)}`;
+let calls = 0;
+const freshId = () => `cmd_${"abcdefghijklmnopqrstuvwxyz234567"[calls++ % 32]!.repeat(24)}`;
 
 let container = "";
 let dist = "";
@@ -21,8 +22,8 @@ function docker(args: string[]): string {
 
 const root = (script: string) => docker(["exec", container, "bash", "-c", script]);
 
-function execCommand(text: string, opts: { workspace?: string; wallMs?: number; env?: string[] } = {}) {
-  const args = [ID, opts.workspace ?? "/workspace/demo", Buffer.from(text).toString("base64"), ...(opts.wallMs ? ["--wall-ms", String(opts.wallMs)] : [])];
+function execCommand(text: string, opts: { workspace?: string; wallMs?: number; env?: string[]; id?: string } = {}) {
+  const args = [opts.id ?? freshId(), opts.workspace ?? "/workspace/demo", Buffer.from(text).toString("base64"), ...(opts.wallMs ? ["--wall-ms", String(opts.wallMs)] : [])];
   const started = Date.now();
   const result = spawnSync("docker", ["exec", ...(opts.env ?? []).flatMap((e) => ["-e", e]), container, "node", `${DIST}/driver.mjs`, "exec-command", ...args], { encoding: "utf8", timeout: 60_000 });
   return { code: result.status, stdout: result.stdout, stderr: result.stderr, ms: Date.now() - started };
@@ -80,6 +81,16 @@ describe("driver exec-command as root in a Debian container", () => {
     expect(linked.code).toBe(2);
     expect(linked.stderr).toContain("not a directory");
     expect(root("ls -A /tmp")).toBe("");
+  }, 30_000);
+
+  test("a command id runs at most once, even when the exec is repeated", () => {
+    const id = freshId();
+    expect(execCommand("echo ran >> /workspace/demo/once.log", { id })).toMatchObject({ code: 0 });
+    const again = execCommand("echo ran >> /workspace/demo/once.log", { id });
+    expect(again.code).toBe(4);
+    expect(again.stderr).toContain("runs at most once");
+    expect(root("cat /workspace/demo/once.log")).toBe("ran\n");
+    expect(root(`stat -c %U:%a /srv/factory/commands`).trim(), "the markers are root's alone").toBe("root:700");
   }, 30_000);
 
   test("passes the text through unquoted, and a background process holding the output does not hold the exec", () => {

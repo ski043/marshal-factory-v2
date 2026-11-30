@@ -1,7 +1,7 @@
 import { TurnId } from "@factory/core";
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   AgentPid,
@@ -176,7 +176,7 @@ async function print(lines: string): Promise<void> {
 
 async function main(): Promise<void> {
   if (command === "exec-command") {
-    process.exitCode = await execCommand(parseExecCommand(process.argv.slice(3)), agentOf(process.env));
+    process.exitCode = await execCommand(parseExecCommand(process.argv.slice(3)), agentOf(process.env), join(root, "commands"));
     return;
   }
   const paths = turnPaths(root, TurnId.parse(turnArg));
