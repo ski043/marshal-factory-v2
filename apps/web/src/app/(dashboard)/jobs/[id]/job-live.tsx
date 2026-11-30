@@ -89,13 +89,17 @@ const arrivedLive = (key: string, lastInitialKey: string | null) => lastInitialK
 
 function useFollowBottom(newest: string, following: boolean) {
   const atBottom = useRef(true);
+  const place = useRef(0);
   const follow = useRef(following);
   useLayoutEffect(() => {
     follow.current = following;
+    if (following) window.scrollTo({ top: atBottom.current ? document.documentElement.scrollHeight : place.current });
   }, [following]);
   useEffect(() => {
     const onScroll = () => {
-      if (follow.current) atBottom.current = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
+      if (!follow.current) return;
+      atBottom.current = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
+      place.current = window.scrollY;
     };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
