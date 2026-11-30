@@ -908,6 +908,28 @@ describe("decideRetry", () => {
     }
   });
 
+  describe("a later turn's push died unsettled beside the recorded PR", () => {
+    const deadPush = (over: Over = {}) =>
+      stopped({ attempt: { turns: [turn(), turn({ id: TurnId.parse("turn_2"), n: 2, requestedAt: after(1_000), pr: "dispatched", prRunId: "trn-push", outcome: "done" })] }, ...over });
+    const dead = { runs: new Map([["trn-push", "failed" as const]]) };
+
+    test("the retry reads the run, then the PR, then closes it, and never waits out the kept sandbox", () => {
+      expect(nextJobStep(deadPush(), fresh, now)).toEqual({ kind: "check_run", runId: "trn-push" });
+      expect(nextJobStep(deadPush(), { ...fresh, ...dead }, now)).toEqual({ kind: "observe_pr", number: 7, only: null });
+      expect(nextJobStep(deadPush(), read(open, dead), now)).toEqual({ kind: "perform_effect", effect: closeEffect, attempt: 1, fresh: true, gate: null });
+    });
+
+    test("a human merge found by that read settles the job, and a close that found it merged lets decideSettle read again", () => {
+      const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
+      expect(nextJobStep(deadPush({ pr: prView(recorded(merged)) }), read(merged, dead), now)).toEqual({ kind: "record", fact: { kind: "human_merge", observation: merged } });
+      expect(nextJobStep(deadPush(done({ kind: "already_merged" })), { ...fresh, ...dead }, now)).toEqual({ kind: "observe_pr", number: 7, only: null });
+    });
+
+    test("while the push may still run, nothing reads or closes", () => {
+      expect(nextJobStep(deadPush(), read(open, { runs: new Map([["trn-push", "running"]]) }), now)).toMatchObject({ kind: "wait", on: "turn" });
+    });
+  });
+
   test("a close that found the PR merged is left to decideSettle, which reads it again", () => {
     expect(decideRetry(stopped(done({ kind: "already_merged" })), fresh, now)).toBeNull();
   });

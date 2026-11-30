@@ -473,9 +473,13 @@ const currentRead = (p: JobProgress, reads: RunMemory): PrObservation | null =>
 const mergeabilityDue = (p: JobProgress, pr: PrObservation, reads: RunMemory, now: Date) =>
   p.job.stage === "pr" && pr.state === "open" && pr.mergeable === "unknown" && canReread(reads) && now.getTime() >= pr.at.getTime() + MERGEABILITY_POLL.everyMs;
 
+/** No one revives a failed job's push, so once a retry has stopped waiting for it the PR is read as it stands. */
+const pushPending = (p: JobProgress, reads: RunMemory, now: Date) =>
+  p.attempt.turns.at(-1)?.pr === "dispatched" && !(p.job.stage === "failed" && p.retry && !waitForInFlightPr(p, p.retry.at, reads, now));
+
 export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const pr = p.pr;
-  if (!pr || p.job.stage === "merged" || p.live || p.attempt.turns.at(-1)?.pr === "dispatched") return null;
+  if (!pr || p.job.stage === "merged" || p.live || pushPending(p, reads, now)) return null;
   const watchEnd = p.job.stage === "failed" ? p.job.stageAt.getTime() + JOB_LIMITS.failedPrWatchMs : Infinity;
   // The wake at the window's end still reads once, so a merge in its last 10 minutes is seen.
   const poll = (ms: number) => (now.getTime() >= watchEnd ? null : wait(new Date(Math.min(watchEnd, now.getTime() + ms)), "pr"));
