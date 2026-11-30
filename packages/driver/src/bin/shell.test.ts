@@ -1,6 +1,6 @@
 import { TurnId } from "@factory/core";
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { DRIVER_PROTOCOL, type TurnInput } from "../protocol";
 import { HARNESS_PROFILES } from "./harness";
@@ -49,9 +49,16 @@ describe("writeCredentials", () => {
     }
   });
 
-  test("an api_key turn writes no file", () => {
+  test("an api_key turn gets its empty 0700 creds dir, which codex-acp needs as CODEX_HOME, and no file", () => {
     const root = mkdtempSync(`${tmpdir()}/creds-`);
     writeCredentials(`${root}/codex`, HARNESS_PROFILES.codex, { ...base, harness: "codex", auth: { kind: "api_key", value: KEY } }, null);
-    expect(() => statSync(`${root}/codex`)).toThrow();
+    expect(mode(`${root}/codex`)).toBe(0o700);
+    expect(readdirSync(`${root}/codex`)).toEqual([]);
+  });
+
+  test("a claude turn creates no creds dir", () => {
+    const root = mkdtempSync(`${tmpdir()}/creds-`);
+    writeCredentials(`${root}/claude`, HARNESS_PROFILES.claude, { ...base, harness: "claude", auth: { kind: "proxy", base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` } }, null);
+    expect(() => statSync(`${root}/claude`)).toThrow();
   });
 });

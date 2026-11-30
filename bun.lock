@@ -106,6 +106,7 @@
       },
       "devDependencies": {
         "@factory/testing": "workspace:*",
+        "@renderinc/sdk": "1.10.0",
       },
     },
     "packages/events": {

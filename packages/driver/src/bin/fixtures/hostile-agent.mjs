@@ -11,7 +11,6 @@ if (!MODES.includes(mode)) throw new Error(`usage: hostile-agent.mjs <${MODES.jo
 const write = (frame) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
 const update = (update) => write({ method: "session/update", params: { sessionId: "s1", update } });
 let socket = null;
-/** What the creds file looked like when the agent started, read before it speaks ACP. */
 /** Like codex-acp, it keeps running after stdin closes. */
 if (mode === "deaf") setInterval(() => {}, 1_000);
 const credsAtStart = mode === "creds" ? credsSeen(args[0]) : null;

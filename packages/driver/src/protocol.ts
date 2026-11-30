@@ -65,7 +65,6 @@ export const TurnAuth = z.discriminatedUnion("kind", [
 ]);
 export type TurnAuth = z.infer<typeof TurnAuth>;
 
-/** Claude reaches the model only through the factory's proxy; the others bring the owner's own credential. */
 export const AUTH_KINDS: { readonly [H in HarnessId]: readonly TurnAuth["kind"][] } = {
   claude: ["proxy"],
   codex: ["api_key", "file"],
@@ -102,7 +101,6 @@ export function secretValuesOf(input: TurnInput): string[] {
   }
 }
 
-/** A login file's tokens: every string of 20 or more characters in its JSON, or the whole text when it is not JSON. */
 function loginFileSecrets(text: string): string[] {
   let json: unknown;
   try {

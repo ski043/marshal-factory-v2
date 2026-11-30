@@ -1,4 +1,4 @@
-import { controlIdOf, HARNESS_IDS, outcomeOf, steerPrompt, TurnId } from "@factory/core";
+import { controlIdOf, HARNESS_IDS, type HarnessId, outcomeOf, steerPrompt, TurnId } from "@factory/core";
 import { type AgentEvent, parseLine, TEXT_MAX } from "@factory/events";
 import { readAcpFixture } from "@factory/testing";
 import { describe, expect, test } from "bun:test";
@@ -293,7 +293,6 @@ const retryState = (attempt: number): DriverInput => ({
   kind: "acp.notification",
   method: "_x.ai/session_notification",
   params: { update: { sessionUpdate: "retry_state", type: "retrying", attempt, max_retries: 50, reason: "request error: operation timed out" } },
-  now: 0,
 });
 
 describe("driverStep across harnesses", () => {
@@ -342,9 +341,9 @@ describe("driverStep across harnesses", () => {
     const before = h.out.length;
     expect(classify({ jsonrpc: "2.0", method: "_x.ai/mcp_initialized", params: { mcpToolCount: 1 } })).toEqual({ kind: "notification", method: "_x.ai/mcp_initialized", params: { mcpToolCount: 1 } });
     h.feed(
-      { kind: "acp.notification", method: "_x.ai/mcp_initialized", params: { mcpToolCount: 1 }, now: 0 },
-      { kind: "acp.notification", method: "auth/status_update", params: { state: "authenticated" }, now: 0 },
-      { kind: "acp.notification", method: "_auth/status_update", params: null, now: 0 },
+      { kind: "acp.notification", method: "_x.ai/mcp_initialized", params: { mcpToolCount: 1 } },
+      { kind: "acp.notification", method: "auth/status_update", params: { state: "authenticated" } },
+      { kind: "acp.notification", method: "_auth/status_update", params: null },
     );
     expect(h.out.length).toBe(before);
   });
@@ -365,6 +364,13 @@ describe("driverStep across harnesses", () => {
       expect(last.payload.stop).toBe("credential_rejected");
       expect(outcomeOf({ stop: last.payload.stop, stoppedBy: last.payload.stopped_by })).toBe("failed_start");
     }
+  });
+
+  test("Grok's HTTP 400 on session/prompt, when its key probe let a bad key through, ends credential_rejected", () => {
+    const h = started(HARNESS_PROFILES.grok, { ...INPUT, harness: "grok", auth: { kind: "api_key", value: "xai-not-a-real-key-0000" } });
+    const message = "API error (status 400 Bad Request): invalid-argument: Incorrect API key provided. You can obtain an API key from https://console.x.ai.";
+    h.feed({ kind: "acp.error", request: 2, error: acpError("Internal error", -32603, { message, http_status: 400 }) });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "credential_rejected", error: message } });
   });
 
   test("a -32603 with another message is not a rejected credential", () => {
@@ -429,6 +435,63 @@ describe("driverStep across harnesses", () => {
     h.feed({ kind: "acp.response", request: 2, result: { stopReason: "end_turn", _meta: { totalTokens: 1500, usage: { totalTokens: 1500, inputTokens: 1200, outputTokens: 300, cachedReadTokens: 800 } } } });
     expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn", tokens: { input: 1200, output: 300, cache_read: 800, cache_write: 0 } } });
   });
+});
+
+const FAKE_AUTH: Record<Exclude<HarnessId, "claude">, TurnInput["auth"]> = {
+  codex: { kind: "api_key", value: "sk-proj-not-a-real-key-p4-driver-0000" },
+  cursor: { kind: "api_key", value: "key_not-a-real-key-p4-driver-0000" },
+  grok: { kind: "api_key", value: "xai-not-a-real-key-p4-driver-0000" },
+};
+
+/** Replays a recording made by scripts/live-harnesses.ts with a fake credential. */
+function replayHarness(harness: Exclude<HarnessId, "claude">, name: string) {
+  const records = readAcpFixture(`${FIXTURES}${harness}-${name}.acp.jsonl`);
+  const live = readFileSync(`${FIXTURES}${harness}-${name}.events.jsonl`, "utf8").trim().split("\n").map(parseLine).flatMap((l) => (l.kind === "event" ? [l.event] : []));
+  const sent = records.filter((r) => r.dir === "out").map((r) => r.frame);
+  const param = <T>(method: string) => (sent.find((f) => f.method === method) as { params: T } | undefined)?.params;
+  const created = param<{ cwd: string; mcpServers: McpServer[] }>("session/new");
+  const turnId = TurnId.parse(param<{ prompt: { text: string }[] }>("session/prompt") ? (live.find((e) => e.type === "prompt.sent") as Extract<AgentEvent, { type: "prompt.sent" }>).payload.input_id : "turn_replay");
+  const input: TurnInput = {
+    ...INPUT,
+    turn_id: turnId,
+    input_id: turnId,
+    prompt: param<{ prompt: { text: string }[] }>("session/prompt")?.prompt[0]?.text ?? INPUT.prompt,
+    cwd: created?.cwd ?? INPUT.cwd,
+    model: param<{ value: string }>("session/set_config_option")?.value ?? null,
+    harness,
+    auth: FAKE_AUTH[harness],
+  };
+  const h = new Harness();
+  h.feed({ kind: "boot", input, profile: HARNESS_PROFILES[harness], mcp: created?.mcpServers[0] ?? MCP, now: 0 });
+  let ticked = 0;
+  for (const record of records) {
+    for (; ticked + 250 <= record.t; ticked += 250) h.feed({ kind: "tick", now: ticked + 250 });
+    if (record.dir !== "in") continue;
+    const message = classify(record.frame);
+    if (message?.kind === "response") h.feed({ kind: "acp.response", request: message.id, result: message.result });
+    if (message?.kind === "error") h.feed({ kind: "acp.error", request: message.id, error: message.error });
+    if (message?.kind === "update") h.feed({ kind: "acp.update", update: message.update, now: record.t });
+    if (message?.kind === "notification") h.feed({ kind: "acp.notification", method: message.method, params: message.params });
+  }
+  return { h, live, sent };
+}
+
+describe("driverStep over live recordings with a fake credential", () => {
+  for (const [harness, name, ready] of [
+    ["codex", "fake-key", true],
+    ["codex", "fake-login", true],
+    ["cursor", "fake-key", false],
+    ["grok", "fake-key", false],
+  ] as const) {
+    test(`${harness} ${name}: the replay reproduces the live log and ends credential_rejected${ready ? " after session.ready" : ""}`, () => {
+      const { h, live, sent } = replayHarness(harness, name);
+      expect(merged(h.events)).toEqual(merged(live));
+      expect(h.out.flatMap((o): string[] => (o.kind === "acp.request" ? [o.method] : []))).toEqual(sent.flatMap((f) => (typeof f.method === "string" && f.id !== undefined ? [f.method] : [])));
+      expect(h.events[0]?.type === "session.ready").toBe(ready);
+      if (ready) expect(h.events[0]).toMatchObject({ payload: { harness } });
+      expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "credential_rejected" } });
+    });
+  }
 });
 
 const AT = new Date("2026-11-27T10:00:00Z");

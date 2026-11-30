@@ -22,7 +22,6 @@ export interface DriverRun {
   input: TurnInput;
   log: LogWriter;
   profile: HarnessProfile;
-  /** Each harness gets `<credsRoot>/<harness>`. */
   credsRoot: string;
   reportMcp: string;
   user: AgentUser | null;
@@ -90,7 +89,7 @@ export async function runDriver(run: DriverRun): Promise<void> {
         case "update":
           return dispatch({ kind: "acp.update", update: message.update, now: Date.now() });
         case "notification":
-          return dispatch({ kind: "acp.notification", method: message.method, params: message.params, now: Date.now() });
+          return dispatch({ kind: "acp.notification", method: message.method, params: message.params });
         case "permission":
           return dispatch({ kind: "acp.permission", request: message.id, toolCall: message.toolCall, options: message.options });
       }
@@ -198,10 +197,10 @@ export function agentEnv(profile: HarnessProfile, input: TurnInput, user: AgentU
   return env;
 }
 
-/** Idempotent: a retried start rewrites the same file. The creds dir is the agent's and no one else's. */
+/** Codex refuses to start when CODEX_HOME is missing, so the dir exists for an api_key turn too. */
 export function writeCredentials(creds: string, profile: HarnessProfile, input: TurnInput, user: AgentUser | null): void {
-  if (input.auth.kind !== "file") return;
-  const file = `${creds}/${ownCredentials(profile).loginFile}`;
+  if (profile.credentials.kind === "proxy") return;
+  const file = `${creds}/${profile.credentials.loginFile}`;
   mkdirSync(dirname(creds), { recursive: true, mode: 0o755 });
   for (let dir = dirname(file); ; dir = dirname(dir)) {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -209,9 +208,9 @@ export function writeCredentials(creds: string, profile: HarnessProfile, input: 
     if (user) chownSync(dir, user.uid, user.gid);
     if (dir === creds) break;
   }
+  if (input.auth.kind !== "file") return;
   const draft = `${file}.${process.pid}`;
   writeFileSync(draft, input.auth.text, { mode: 0o600 });
-  chmodSync(draft, 0o600);
   if (user) chownSync(draft, user.uid, user.gid);
   renameSync(draft, file);
 }

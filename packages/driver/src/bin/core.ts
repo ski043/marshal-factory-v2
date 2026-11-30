@@ -30,7 +30,6 @@ type Phase =
 
 type Steer = { controlId: string; text: string };
 
-/** A request between the session's start and the first prompt; its failure ends the turn. */
 type Setup = { method: "session/set_mode" | "session/set_config_option"; params: unknown; code: string; what: string };
 
 type AfterCancel = { kind: "end"; control: "stop" | "cancel"; controlId: string } | { kind: "prompt"; steers: readonly Steer[] };
@@ -54,8 +53,7 @@ export type DriverState = {
   reports: number;
   earlySteers: readonly Steer[];
   earlierPromptTokens: Tokens;
-  /** Model-call retries the agent reported since its last session/update. */
-  retries: number;
+  retriesSinceUpdate: number;
 };
 
 export const initialDriverState: DriverState = {
@@ -72,7 +70,7 @@ export const initialDriverState: DriverState = {
   reports: 0,
   earlySteers: [],
   earlierPromptTokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
-  retries: 0,
+  retriesSinceUpdate: 0,
 };
 
 export type DriverInput =
@@ -80,7 +78,7 @@ export type DriverInput =
   | { kind: "acp.response"; request: RequestId; result: unknown }
   | { kind: "acp.error"; request: RequestId; error: AcpError }
   | { kind: "acp.update"; update: unknown; now: number }
-  | { kind: "acp.notification"; method: string; params: unknown; now: number }
+  | { kind: "acp.notification"; method: string; params: unknown }
   | { kind: "acp.permission"; request: RequestId; toolCall: unknown; options: unknown }
   | { kind: "report"; request: ReportRequest; replyTo: ReportConnectionId }
   | { kind: "control"; message: ControlMessage; now: number }
@@ -104,7 +102,7 @@ export type DriverOutput =
 
 const NO_TOKENS: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
 
-/** Grok retries an unreachable model host up to 50 times and never fails the prompt itself. */
+/** Grok retriesSinceUpdate an unreachable model host up to 50 times and never fails the prompt itself. */
 export const MODEL_RETRIES_MAX = 5;
 
 /** Cursor's ask-question tool arrives as a permission request with one allow option per answer. */
@@ -157,7 +155,7 @@ class Step {
       case "acp.update":
         return this.update(input.update, input.now);
       case "acp.notification":
-        return this.notification(input.params);
+        return this.retryReport(input.params);
       case "acp.permission":
         return this.permission(input);
       case "report":
@@ -204,7 +202,7 @@ class Step {
     switch (phase.kind) {
       case "initializing": {
         const init = InitializeResult.safeParse(result);
-        const version = init.success ? (init.data.agentInfo?.version ?? "unknown") : "unknown";
+        const version = init.success ? (init.data.agentInfo?.version ?? init.data._meta?.agentVersion ?? "unknown") : "unknown";
         this.state = { ...this.state, harnessVersion: clip(version, ID_MAX) };
         const resume = this.turn.input.resume;
         if (resume && init.success && init.data.agentCapabilities?.loadSession) {
@@ -267,7 +265,7 @@ class Step {
     const { phase } = this.state;
     if (!("request" in phase) || phase.request !== request) return;
     const { message } = error;
-    if (phase.kind !== "cancelling" && credentialRejected(error)) return this.credentialRejected(message);
+    if (phase.kind !== "cancelling" && credentialRejected(error)) return this.credentialRejected(InternalErrorData.safeParse(error.data).data?.message ?? message);
     switch (phase.kind) {
       case "loading":
         this.notice("warn", "load_failed", `session/load failed, starting a new session: ${message}`);
@@ -386,7 +384,7 @@ class Step {
   private update(raw: unknown, now: number) {
     const { phase } = this.state;
     if (phase.kind === "loading" || phase.kind === "booting") return;
-    if (this.state.retries > 0) this.state = { ...this.state, retries: 0 };
+    if (this.state.retriesSinceUpdate > 0) this.state = { ...this.state, retriesSinceUpdate: 0 };
     const kind = UpdateKind.safeParse(raw).data?.sessionUpdate;
     if (kind === undefined) return this.unknown("(missing)", "bad_update");
     switch (kind) {
@@ -411,15 +409,14 @@ class Step {
     }
   }
 
-  /** Notifications other than session/update are ignored, except a model-call retry report. */
-  private notification(params: unknown) {
+  private retryReport(params: unknown) {
     if (this.state.phase.kind !== "prompting") return;
     const retry = RetryState.safeParse(params);
     if (!retry.success) return;
-    const retries = this.state.retries + 1;
-    this.state = { ...this.state, retries };
-    if (retries < MODEL_RETRIES_MAX) return;
-    const reason = `the agent retried its model call ${retries} times without an answer: ${retry.data.update.reason ?? "no reason given"}`;
+    const retriesSinceUpdate = this.state.retriesSinceUpdate + 1;
+    this.state = { ...this.state, retriesSinceUpdate };
+    if (retriesSinceUpdate < MODEL_RETRIES_MAX) return;
+    const reason = `the agent retried its model call ${retriesSinceUpdate} times without an answer: ${retry.data.update.reason ?? "no reason given"}`;
     this.notice("error", "model_unreachable", reason);
     this.out.push({ kind: "killAgent" });
     this.finish("error", null, this.state.earlierPromptTokens, reason);
@@ -593,7 +590,11 @@ function tokensOf(result: z.infer<typeof PromptResult>): Tokens {
 }
 
 const n = z.number().int().nonnegative();
-const InitializeResult = z.object({ agentInfo: z.object({ version: z.string().min(1) }).nullish(), agentCapabilities: z.object({ loadSession: z.boolean().nullish() }).nullish() });
+const InitializeResult = z.object({
+  agentInfo: z.object({ version: z.string().min(1) }).nullish(),
+  agentCapabilities: z.object({ loadSession: z.boolean().nullish() }).nullish(),
+  _meta: z.object({ agentVersion: z.string().min(1).nullish() }).nullish(),
+});
 const SessionResult = z.object({
   sessionId: z.string().min(1).optional(),
   modes: z.object({ currentModeId: z.string().min(1) }).nullish(),
@@ -639,13 +640,18 @@ const ToolCall = z.object({
 });
 const Plan = z.object({ entries: z.array(z.object({ content: z.string(), status: z.string() })) });
 const Usage = z.object({ used: n.optional(), size: n.optional(), cost: z.object({ amount: z.number().nonnegative() }).nullish() });
-const RetryState = z.object({ update: z.object({ sessionUpdate: z.literal("retry_state"), reason: z.string().optional() }) });
+const RetryState = z.object({ update: z.object({ sessionUpdate: z.literal("retry_state"), type: z.literal("retrying"), reason: z.string().optional() }) });
 const PermissionOptions = z.array(z.object({ optionId: z.string(), kind: z.string() }));
 
-const SESSION_SERVICES_FAILED = "Failed to initialize session services";
+const InternalErrorData = z.object({ message: z.string().optional(), http_status: z.number().optional() });
 
-/** ACP's auth_required, or Cursor's answer to a bad key. */
+/**
+ * ACP's auth_required; Cursor's answer to a bad key on session/new; or Grok's on session/prompt when its key probe at
+ * initialize timed out and let the key through (HTTP 400 "Incorrect API key provided", live 2026-11-30).
+ */
 function credentialRejected({ code, data }: AcpError): boolean {
   if (code === -32000) return true;
-  return code === -32603 && typeof data === "object" && data !== null && (data as { message?: unknown }).message === SESSION_SERVICES_FAILED;
+  if (code !== -32603) return false;
+  const { message = "", http_status } = InternalErrorData.safeParse(data).data ?? {};
+  return message === "Failed to initialize session services" || http_status === 401 || http_status === 403 || message.includes("Incorrect API key provided");
 }
