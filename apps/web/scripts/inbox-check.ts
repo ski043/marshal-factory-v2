@@ -20,15 +20,25 @@ const inbox = async () => {
   return { cards, items, badge: badgeOf({ cards }) };
 };
 
-const show = (label: string, { items, badge }: Awaited<ReturnType<typeof inbox>>) =>
-  console.log(JSON.stringify({ label, badge, items: items.map((item) => ({ key: item.key, kind: item.kind, title: item.card.title, offers: offersOf(jobActions(item.card.acts, me)) })) }));
+const watched = process.argv.slice(2).filter((arg) => !arg.startsWith("{")).map((job) => JobId.parse(job));
+const presses = process.argv.slice(2).filter((arg) => arg.startsWith("{"));
+
+const show = (label: string, { cards, items, badge }: Awaited<ReturnType<typeof inbox>>) => {
+  const kinds = Object.fromEntries([...Map.groupBy(items, (item) => item.kind)].map(([kind, of]) => [kind, of.length]));
+  const jobs = watched.map((job) => {
+    const card = cards.find((c) => c.id === job);
+    const item = items.find((i) => i.card.id === job);
+    return { job, stage: card?.stage, attempt: card?.attempt, attention: card?.attention?.kind ?? null, item: item ? { key: item.key, kind: item.kind } : null, offers: card ? offersOf(jobActions(card.acts, me)) : null };
+  });
+  console.log(JSON.stringify({ label, badge, listed: items.length, kinds, jobs }));
+};
 
 const offersOf = (can: JobActions) => Object.fromEntries(Object.entries(can).map(([action, offer]) => [action, typeof offer === "object" && "no" in offer ? `no:${offer.no}` : offer]));
 
 const before = await inbox();
 show("before", before);
 
-for (const arg of process.argv.slice(2)) {
+for (const arg of presses) {
   const press = Press.parse(JSON.parse(arg));
   const item = before.items.find((i) => i.card.id === press.job);
   if (!item) throw new Error(`${press.job} has no inbox item`);
@@ -52,5 +62,5 @@ for (const arg of process.argv.slice(2)) {
   console.log(JSON.stringify({ press, result: await submitIntent(db().db, tasks, me, press.job, intent) }));
 }
 
-if (process.argv.length > 2) show("after", await inbox());
+if (presses.length > 0) show("after", await inbox());
 await db().end();
