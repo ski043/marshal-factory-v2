@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { REPORTED_STAGES, START_PROMPT_MAX } from "@factory/core";
+import { ANSWER_TEXT_MAX, AttemptNumber, briefOf, composeTurnPrompt, NOTE_MAX, ORIGIN_TASK_MAX, REPORTED_STAGES, PROMPT_MAX } from "@factory/core";
 import * as agent from "./agent";
 import type { EventSpec } from "./define";
 import * as factory from "./factory";
@@ -113,6 +113,37 @@ describe("pr.opened", () => {
   });
 });
 
-test("a retried attempt's start prompt fits a start turn: START_PROMPT_MAX is at most TASK_MAX", () => {
-  expect(START_PROMPT_MAX).toBeLessThanOrEqual(factory.TASK_MAX);
+test("a retried attempt's start prompt fits a start turn: PROMPT_MAX is at most TASK_MAX", () => {
+  expect(PROMPT_MAX).toBeLessThanOrEqual(factory.TASK_MAX);
+});
+
+describe("an answer prompt at the schema maxima fits a turn", () => {
+  const lines = (n: number) => "a\n".repeat(n / 2);
+  const two = AttemptNumber.parse(2);
+  const record = {
+    of: AttemptNumber.parse(1),
+    by: "user:u1",
+    request_id: "11111111-1111-4111-8111-111111111111",
+    note: lines(NOTE_MAX),
+    failure: { cause: "stop", outcome: "cancelled", at: "2026-11-26T10:00:00.000Z" },
+    pr: { number: 12, url: `https://github.com/acme/web/pull/${"9".repeat(250)}`, closedBy: "factory" },
+    spendUsd: 3.5,
+    keepSandboxUntil: "2026-11-29T10:00:00.000Z",
+  } as const;
+  const attempts = {
+    "attempt 1": { n: AttemptNumber.parse(1), branch: "factory/d-abc", retry: null },
+    "a retried attempt": { n: two, branch: "factory/d-abc-a2", retry: briefOf(record, two, "d-abc") },
+  };
+  const questions = {
+    agent: { source: "agent", text: lines(SUMMARY_MAX), options: [lines(TITLE_MAX), lines(TITLE_MAX), lines(TITLE_MAX)] },
+    factory: { source: "factory", text: lines(SUMMARY_MAX), options: [] },
+  } as const;
+
+  test.each(Object.keys(attempts).flatMap((attempt) => Object.keys(questions).map((source) => [attempt, source] as const)))("%s, %s question", (attempt, source) => {
+    const job = { task: lines(ORIGIN_TASK_MAX * 2), branch: "factory/d-abc", attempt: attempts[attempt] };
+    const prompt = composeTurnPrompt({ kind: "answer", question: questions[source], answer: { option: source === "agent" ? 2 : null, text: lines(ANSWER_TEXT_MAX) }, job });
+    expect(prompt.length, "TASK_MAX is turn.requested's prompt limit less the answer wrapper").toBeLessThanOrEqual(factory.TASK_MAX);
+    expect(prompt).toContain("git status and git log first");
+    expect(prompt).toEndWith("report waiting with one more concrete question.");
+  });
 });

@@ -29,7 +29,8 @@ export function turnPrompt(kind: TurnKind, task: string): string {
 }
 
 export const ORIGIN_TASK_MAX = 4_000;
-export const START_PROMPT_MAX = 15_000;
+/** Every composed prompt is at most this long, which registry.test.ts holds to TASK_MAX. */
+export const PROMPT_MAX = 15_000;
 
 export interface AttemptBrief {
   n: AttemptNumber;
@@ -58,7 +59,7 @@ function retryBlock(n: AttemptNumber, retry: RetryBrief, { withNote }: { withNot
 export function composeStartPrompt(job: { task: string }, brief: AttemptBrief): string {
   if (!brief.retry) return job.task;
   const tail = [retryBlock(brief.n, brief.retry, { withNote: true }), `Start fresh from main on branch ${brief.branch}. Do not reuse attempt ${brief.retry.of}'s branch ${brief.retry.previousBranch}.`].join("\n");
-  return `${cut(job.task, START_PROMPT_MAX - tail.length - 2)}\n\n${tail}`;
+  return `${cut(job.task, PROMPT_MAX - tail.length - 2)}\n\n${tail}`;
 }
 
 type AskedQuestion = Pick<Question, "source" | "text" | "options">;
@@ -151,8 +152,10 @@ export function composeTurnPrompt(input: PromptInput): string {
   switch (input.kind) {
     case "steer":
       return `${cut(steerPrompt([input.message]), QUOTED_MESSAGE_MAX)}\n\n${originBlock(input.job)}`;
-    case "answer":
-      return `${answerBlock(input.question, input.answer)}\n\n${originBlock(input.job)}\n${ANSWER_CLOSING}`;
+    case "answer": {
+      const tail = `${originBlock(input.job)}\n${ANSWER_CLOSING}`;
+      return `${answerBlock(input.question, input.answer, PROMPT_MAX - tail.length - 2)}\n\n${tail}`;
+    }
     case "ci_fix":
       return [ciBlock(input.head, input.loop, input.evidence), loopOrigin(input.job), CI_CLOSING].join("\n\n");
     case "review":
@@ -241,14 +244,23 @@ const ANSWER_CLOSING = [
   "If the answer still is not enough, report waiting with one more concrete question.",
 ].join("\n");
 
-function answerBlock(question: AskedQuestion, answer: GivenAnswer): string {
+const QUOTED_QUESTION_MAX = 1_500;
+
+/** The agent asked the question, so it is cut first; the owner's answer gets the rest of `max`. */
+function answerBlock(question: AskedQuestion, answer: GivenAnswer, max: number): string {
   const note = answer.text.trim();
-  if (question.source === "factory") {
-    return ["The factory could not open your pull request:", quote(question.text), "The owner's answer:", quote(note)].join("\n");
-  }
-  const offered = question.options.map((option, i) => `${i + 1}. ${option}`).join("  ");
-  const chosen = answer.option === null ? "Answer:" : `Answer: option ${answer.option + 1} (${question.options[answer.option] ?? "unknown"})${note ? ", with this note:" : "."}`;
-  return ["Your question:", quote(question.text), `Options you offered: ${offered}`, chosen, ...(note ? [quote(note)] : [])].join("\n");
+  const asked = cut(quote(question.text), QUOTED_QUESTION_MAX);
+  const head =
+    question.source === "factory"
+      ? ["The factory could not open your pull request:", asked, "The owner's answer:"]
+      : [
+          "Your question:",
+          asked,
+          `Options you offered: ${question.options.map((option, i) => `${i + 1}. ${option}`).join("  ")}`,
+          answer.option === null ? "Answer:" : `Answer: option ${answer.option + 1} (${question.options[answer.option] ?? "unknown"})${note ? ", with this note:" : "."}`,
+        ];
+  const block = head.join("\n");
+  return note ? `${block}\n${cut(quote(note), max - block.length - 1)}` : block;
 }
 
 function originBlock(job: TurnOrigin): string {

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { MESSAGE_TEXT_MAX } from "./controls";
 import { AttemptNumber } from "./ids";
-import { type AttemptBrief, composeStartPrompt, composeTurnPrompt, ORIGIN_TASK_MAX, START_PROMPT_MAX, steerPrompt, turnPrompt } from "./prompts";
+import { type AttemptBrief, composeStartPrompt, composeTurnPrompt, ORIGIN_TASK_MAX, PROMPT_MAX, steerPrompt, turnPrompt } from "./prompts";
 import { briefOf, type RetryRecord } from "./retry";
 import { TURN_KINDS } from "./turns";
 
@@ -97,9 +97,9 @@ describe("composeStartPrompt", () => {
     expect(prompt).not.toContain("<<<end>>>");
   });
 
-  test("a task at TASK_MAX with a full note still fits START_PROMPT_MAX", () => {
+  test("a task at TASK_MAX with a full note still fits PROMPT_MAX", () => {
     const long = composeStartPrompt({ task: "x".repeat(16_000) }, { ...brief, retry: briefOf({ ...record, note: "n\n".repeat(2_000) }, two, "d-abc") });
-    expect(long.length).toBeLessThanOrEqual(START_PROMPT_MAX);
+    expect(long.length).toBeLessThanOrEqual(PROMPT_MAX);
     expect(long).toContain("Start fresh from main on branch factory/d-abc-a2.");
   });
 
