@@ -229,7 +229,7 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
 export async function turnCostUsd(db: Db, p: TurnProgress, settleMs: number): Promise<number | null> {
   if (p.turn.life.phase === "pending") return null;
   if (p.job.harness === "claude") return closeLlmAccess(db, p.turn.id, { settleMs });
-  const [row] = await db.select({ usd: sql<number | null>`${sessionShareUsd}` }).from(turns).where(eq(turns.id, p.turn.id));
+  const [row] = await db.select({ usd: sql<number | null>`${sessionShareUsd("turns")}` }).from(turns).where(eq(turns.id, p.turn.id));
   return row?.usd ?? null;
 }
 

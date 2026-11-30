@@ -22,8 +22,7 @@ export interface PrDeps {
   tasks: TaskStarter;
   sandboxes: SandboxClient;
   driver: DriverHostOptions;
-  /** `held` is every credential value a turn of the attempt was handed, read back from the sandbox. */
-  pullRequests: (turn: TurnId, held: readonly string[]) => Promise<PullRequests | null>;
+  pullRequests: (turn: TurnId, handed: readonly string[]) => Promise<PullRequests | null>;
   prReader: () => Promise<PrReader | null>;
   crash: (point: PrCrashPoint) => void | Promise<void>;
   log: (msg: string, fields?: Record<string, unknown>) => void;
@@ -88,7 +87,7 @@ async function attemptPr(deps: PrDeps, handoff: PrHandoff): Promise<PrResult> {
   }
   if (changes.files.length === 0 && !changes.truncated) return { kind: "empty" };
 
-  const inputs = await Promise.all(handoff.turns.map((turn) => host.input(turn)));
+  const inputs = await Promise.all(handoff.attemptTurns.map((turn) => host.input(turn)));
   const pulls = await deps.pullRequests(handoff.turn, inputs.flatMap((input) => (input ? secretValuesOf(input) : [])));
   if (!pulls) return { kind: "failed", reason: "no_github_app", detail: "create the App from GitHub App setup" };
   let outcome: PrOutcome;

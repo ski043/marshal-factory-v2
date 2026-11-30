@@ -314,8 +314,9 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
         ...steering.get(t.id),
       }));
       const all = [...controls.values()];
+      const spend = turnSpendUsd("turns");
       const [spent] = await tx
-        .select({ usd: sql<string | null>`sum(${turnSpendUsd}) filter (where ${turnRows.attempt} = ${attempt})`, jobUsd: sql<string | null>`sum(${turnSpendUsd})` })
+        .select({ usd: sql<string | null>`sum(${spend}) filter (where ${turnRows.attempt} = ${attempt})`, jobUsd: sql<string | null>`sum(${spend})` })
         .from(turnRows)
         .where(eq(turnRows.job, job));
       const live = views.find((t) => t.id === liveId) ?? null;

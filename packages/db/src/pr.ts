@@ -22,8 +22,7 @@ export interface PrHandoff {
   base: { branch: string; sha: string };
   head: { branch: string };
   sandboxId: SandboxId;
-  /** Every turn of the attempt so far: the change set can carry any credential one of them was handed. */
-  turns: TurnId[];
+  attemptTurns: TurnId[];
   mode: "scratch" | "clone";
   text: { title: string; body: string };
   bases: string[];
@@ -145,7 +144,7 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
     base: { branch: BASE_BRANCH, sha: latestBase() },
     head: { branch: attemptBranch(job.key, input.attempt) },
     sandboxId,
-    turns: requestedTurns(facts).map((t) => t.turn_id),
+    attemptTurns: requestedTurns(facts).map((t) => t.turn_id),
     mode,
     text: {
       title: clip(oneLine(request?.title ?? "") || oneLine(job.title), PR_TITLE_MAX),

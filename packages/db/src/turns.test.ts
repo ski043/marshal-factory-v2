@@ -272,7 +272,6 @@ describeDb("turn storage on Postgres", () => {
   });
 
   describe("loadTurnProgress against a concurrent follower", () => {
-    const waiting: AgentEvent = { type: "stage.reported", payload: { stage: "waiting", summary: "asked", question: { text: "Which greeting?", options: ["hi", "hello"] } } };
     const finished: AgentEvent = { type: "driver.finished", payload: { stop: "end_turn", stopped_by: null, tokens: { input: 1, output: 2, cache_read: 0, cache_write: 0 }, error: null } };
 
     function dbRunningBefore(nthQuery: number, commit: () => Promise<unknown>) {

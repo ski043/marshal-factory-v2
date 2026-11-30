@@ -122,8 +122,7 @@ export interface TurnSummary {
   outcome: TurnOutcome | null;
   costUsd: number | null;
   pr: TurnPr | null;
-  /** The agent's session reports a cumulative cost, so a turn's share starts from the session's report before it. */
-  session: { id: string; baseUsd: number; reportedUsd: number | null } | null;
+  session: { id: string; reportedBeforeUsd: number; reportedUsd: number | null } | null;
 }
 
 export type CommandChunk = { seq: number; stream: "out" | "err"; text: string };
@@ -286,10 +285,10 @@ const sum = (costs: readonly (number | null)[]): number | null => {
   return known.length === 0 ? null : Math.round(known.reduce((a, b) => a + b, 0) * 1e6) / 1e6;
 };
 
-/** The current attempt's cost. */
 const sessionReportBefore = (turns: readonly TurnSummary[], turn: TurnSummary, sessionId: string): number =>
   turns.findLast((t) => t.n < turn.n && t.session?.id === sessionId && t.session.reportedUsd !== null)?.session?.reportedUsd ?? 0;
 
+/** The current attempt's cost. */
 export const jobCost = (view: JobView): number | null => sum(view.turns.map((t) => t.costUsd));
 
 /** Every attempt's cost, shown beside the current attempt's and never checked. */
@@ -575,7 +574,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       const t = summary(turn);
       if (!t) return;
       if (t.session) t.session.reportedUsd = event.payload.session_cost_usd;
-      if (t.outcome === null) t.costUsd = Math.max(0, event.payload.session_cost_usd - (t.session?.baseUsd ?? 0));
+      if (t.outcome === null) t.costUsd = Math.max(0, event.payload.session_cost_usd - (t.session?.reportedBeforeUsd ?? 0));
       return;
     }
     case "control.received":
@@ -597,7 +596,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "session.ready": {
       const { session_id, resumed } = event.payload;
       const t = summary(turn);
-      if (t) t.session = { id: session_id, baseUsd: sessionReportBefore(view.turns, t, session_id), reportedUsd: null };
+      if (t) t.session = { id: session_id, reportedBeforeUsd: sessionReportBefore(view.turns, t, session_id), reportedUsd: null };
       const later = turn !== null && nOf(turn) > 1;
       return notice("info", resumed ? `Resumed session ${session_id}.` : later ? `New session ${session_id} (the old one could not be loaded).` : `New session ${session_id}.`);
     }

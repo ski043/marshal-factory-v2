@@ -360,7 +360,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       const edit = `printf 'HELLO\\n' > README.md; printf 'token=%s\\n' '${accessToken}' > leak.txt; cp '${refreshed}' "$CODEX_HOME/auth.json"`;
       const { claimed, input, github, prDeps } = await openPrInputAfterTurn(edit, seededGitHub(), "Say hello louder", origin, { harness: "codex", fixture: CODEX_FIXTURE });
       expect((await unsealConnection(pg.db, LLM_KEY, "codex"))?.secret, "the write-back replaced the row").toEqual({ method: "subscription", authFile: readFileSync(refreshed, "utf8") });
-      const scanned: PrDeps = { ...prDeps(), pullRequests: async (turn, held) => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch, { secrets: await jobPrSecrets(pg.db, LLM_KEY, turn, held) }) };
+      const scanned: PrDeps = { ...prDeps(), pullRequests: async (turn, handed) => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch, { secrets: await jobPrSecrets(pg.db, LLM_KEY, turn, handed) }) };
       expect(await openPr(scanned, input, attempt)).toEqual({ kind: "failed", reason: "secret_in_changes", detail: "the Codex credential appears in leak.txt" });
       expect(JSON.stringify(await facts(claimed.job, "pr.failed"))).not.toContain(accessToken);
       expect(github.calls).toEqual([]);
