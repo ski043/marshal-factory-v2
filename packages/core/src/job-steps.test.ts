@@ -982,7 +982,7 @@ describe("commands in nextJobStep", () => {
   test("every row of decideCommand", () => {
     expect(steps.decideCommand(progress(), fresh, now), "no open command").toBeNull();
     expect(steps.decideCommand(held(requested, liveTurn), fresh, now), "row 1: requested beside a live turn waits for it").toEqual({ kind: "wait", until: poll, on: "turn" });
-    const refused = { kind: "record", fact: { kind: "command_ended", command: id, outcome: "refused" } };
+    const refused: JobStep = { kind: "record", fact: { kind: "command_ended", command: id, outcome: "refused" } };
     expect(steps.decideCommand(held(requested, { attempt: { sandbox: { state: "reserved", name: "fx-a" } } }), fresh, now), "row 2: no attached sandbox").toEqual(refused);
     expect(steps.decideCommand(held(requested, { attempt: { released: true } }), fresh, now), "row 2: a released sandbox").toEqual(refused);
     expect(steps.decideCommand(held(requested), fresh, now), "row 3").toEqual({ kind: "dispatch_command", command: id, sandboxId });
