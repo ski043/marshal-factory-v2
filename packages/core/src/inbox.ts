@@ -7,7 +7,7 @@ export type InboxKind = (typeof INBOX_KINDS)[number];
 export const INBOX_RANK: Readonly<Record<InboxKind, number>> = { question: 0, revert_failed: 0, review: 1, idle: 1, failed: 2 };
 
 /** `<kind>:<job>#<attempt>:<instance>`. The instance is the fact that made the item, so an item that comes back after a dismiss has a new key. */
-export const ItemKey = z.string().min(1).max(400).brand<"ItemKey">();
+export const ItemKey = z.string().min(1).max(1000).brand<"ItemKey">();
 export type ItemKey = z.infer<typeof ItemKey>;
 
 export type InboxAction = "answer" | "approve_merge" | "request_changes" | "retry_job" | "retry_revert" | "steer" | "dismiss";

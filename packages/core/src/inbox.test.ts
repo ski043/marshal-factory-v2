@@ -1,8 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { type Attention, boardCard, type BoardCard, type BoardRow, jobActions } from "./board";
-import { JobId, RepoFullName, TurnId } from "./ids";
+import { EXTERNAL_ID_MAX, JobId, RepoFullName, TurnId } from "./ids";
 import { INBOX_ACTIONS, inboxItemOf, inboxOf, type InboxKind, ItemKey } from "./inbox";
 import { agentQuestionId } from "./questions";
+import { MAX_ATTEMPTS } from "./retry";
+import { factoryEventId, FACTORY_CAUSES, reportMoveId } from "./stages";
 
 const JOB = JobId.parse("dashboard:00000000-0000-4000-8000-000000000007");
 const TURN = TurnId.parse("t-0000000000000007");
@@ -127,6 +129,23 @@ describe("the inbox", () => {
     expect(idle(TURN, idle(TURN)!.key), "a dismissed interruption is hidden").toBeNull();
     expect(idle(LATER, idle(TURN)!.key)?.key, "a new interruption comes back").toBe(ItemKey.parse(`idle:${JOB}#1:${LATER}`));
     expect(prFailed(LATER, prFailed(TURN)!.key)?.key, "a new PR failure comes back").toBe(ItemKey.parse(`question:${JOB}#1:${LATER}`));
+  });
+
+  test("every kind keys within ItemKey at the longest job id, turn id and event id", () => {
+    const id = JobId.parse(`dashboard:${"x".repeat(EXTERNAL_ID_MAX)}`);
+    const turn = TurnId.parse(`t${"y".repeat(199)}`);
+    const longestCause = [...FACTORY_CAUSES].sort((a, b) => b.length - a.length)[0]!;
+    const ended = { id: turn, kind: "steer" as const, state: "done" as const, outcome: "interrupted" as const, since };
+    const at = (over: Partial<BoardRow>) => () => inboxItemOf(boardCard(row({ id, attempt: MAX_ATTEMPTS, ...over })))?.kind;
+    const cases = {
+      "failed by a factory move": at({ stage: "failed", stageEventId: factoryEventId(longestCause, `${id}#${MAX_ATTEMPTS}`) }),
+      "failed by a report": at({ stage: "failed", stageEventId: reportMoveId(turn, Number.MAX_SAFE_INTEGER) }),
+      question: at({ stage: "waiting", question: { id: agentQuestionId(turn, Number.MAX_SAFE_INTEGER), text: "?", options: [] } }),
+      pr_failed: at({ stage: "waiting", prFailure: "not_installed", turn: { ...ended, outcome: "done" } }),
+      idle: at({ turn: ended }),
+      revert_failed: at({ stage: "merged", watch: { at: since, state: "revert_failed", detail: "x", revertNumber: null, retried: true } }),
+    };
+    for (const [label, item] of Object.entries(cases)) expect(item, label).not.toThrow();
   });
 
   test("inboxOf sorts by rank and then by age", () => {
