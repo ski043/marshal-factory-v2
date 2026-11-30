@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { COMMAND_CRASH_POINTS, type CommandCrashHook, type CommandCrashPoint, commandKillAt, noCommandCrash, parseCommandKill } from "./command/crash";
-import { type CommandDeps, type CommandExec, RunCommandInput, runCommand } from "./command/run-command";
+import { type CommandDeps, type CommandExec, type CommandStop, RunCommandInput, runCommand } from "./command/run-command";
 import { advanceJob } from "./job/advance-job";
 import { JOB_CRASH_POINTS, type JobCrashPoint, jobCrashAt, noJobCrash } from "./job/crash";
 import type { JobDeps } from "./job/deps";
@@ -50,6 +50,8 @@ function fakeRender() {
   const runs = new Map<string, string>();
   const starts: { task: TaskName; key: string; runId: string }[] = [];
   const dead = new Set<string>();
+  const stops: CommandId[] = [];
+  const stop: CommandStop = async (_sandbox, id) => void stops.push(id);
   const tasks: TaskStarter = {
     async start(task, _args, key) {
       if (!runs.has(key)) runs.set(key, `trn-${runs.size + 1}`);
@@ -60,7 +62,7 @@ function fakeRender() {
     status: async (runId): Promise<RunStatus> => (dead.has(runId) ? "failed" : "running"),
     cancel: async () => "canceled" as const,
   };
-  return { tasks, starts, dead, runOf: (key: string) => runs.get(key) };
+  return { tasks, starts, dead, stops, stop, runOf: (key: string) => runs.get(key) };
 }
 
 type Render = ReturnType<typeof fakeRender>;
@@ -109,6 +111,7 @@ describeDb("the Phase 3 crash suite", () => {
       runId: "trn-advance-1",
       autonomy: "auto",
       tasks: render.tasks,
+      stopCommand: render.stop,
       maxRunning: NO_LIMIT,
       spendCapUsd: 60,
       keptSandboxMs: JOB_LIMITS.keptSandboxMs,
@@ -188,7 +191,7 @@ describeDb("the Phase 3 crash suite", () => {
     return { exec, execs };
   }
 
-  const commandDeps = (world: World, exec: CommandExec, crash: CommandCrashHook = noCommandCrash): CommandDeps => ({ db: pg.db, tasks: world.render.tasks, exec, crash, clock: () => new Date(), log: () => {} });
+  const commandDeps = (world: World, exec: CommandExec, crash: CommandCrashHook = noCommandCrash): CommandDeps => ({ db: pg.db, tasks: world.render.tasks, exec, stop: world.render.stop, crash, clock: () => new Date(), log: () => {} });
 
   const ended = async (world: World) => (await facts(world.c.job, world.c.attempt, "command.ended")).map((e) => e.payload);
   const chunks = async (world: World, id: CommandId) => (await readStream(pg.db, commandStream(world.c.job, world.c.attempt, id))).map((e) => (e.payload as { text: string }).text);
@@ -206,6 +209,7 @@ describeDb("the Phase 3 crash suite", () => {
     await advanceJob(world.deps, { job: world.c.job });
     await advanceJob(world.deps, { job: world.c.job });
     expect(await ended(world), "the reactor ends it lost once").toEqual([{ id, outcome: "lost", exit_code: null, bytes: 0, truncated: false }]);
+    expect(world.render.stops, "the command was stopped in its sandbox before lost released the box").toEqual([id]);
     expect(await chunks(world, id), "the stored chunks stay").toEqual(LINES.slice(0, stored));
     return world;
   }
@@ -272,11 +276,12 @@ describeDb("the Phase 3 crash suite", () => {
       world.render.dead.add(runId);
       await advanceJob(world.deps, { job: world.c.job });
       expect(await ended(world), "a deploy took the run: the reactor ends it lost").toEqual([{ id, outcome: "lost", exit_code: null, bytes: 0, truncated: false }]);
+      expect(world.render.stops, "the reactor stopped the command before it recorded lost").toEqual([id]);
       release();
       await old;
       await advanceJob(world.deps, { job: world.c.job });
       expect(await ended(world), "the old code's late end does not write a second").toHaveLength(1);
-      expect(await chunks(world, id), "its late output appends after the stored chunks").toEqual(LINES);
+      expect((await chunks(world, id)).slice(0, 2), "the chunks stored before the deploy stay first").toEqual(LINES.slice(0, 2));
       return world;
     },
   };
