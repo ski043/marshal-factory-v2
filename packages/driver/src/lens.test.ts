@@ -62,7 +62,7 @@ describe("the Lens", () => {
     expect(diff).toEqual({
       ok: true,
       takenAt: clock(),
-      value: { base: slot.base, omitted: 0, truncated: false, files: [{ path: "notes.txt", status: "added", binary: false, additions: 1, deletions: 0, hunks: [{ header: "@@ -0,0 +1 @@", lines: [{ kind: "add", text: "naïve ünïcode" }] }] }] },
+      value: { base: slot.base, omitted: 0, truncated: false, files: [{ path: "notes.txt", status: "added", binary: false, additions: 1, deletions: 0, hunks: [{ header: "@@ -0,0 +1 @@", lines: [{ kind: "add", text: "naïve ünïcode" }] }], notices: [] }] },
     });
     expect(await lens.tree(slot, "base")).toMatchObject({ ok: true, value: { rev: "base", entries: [{ path: "README.md", kind: "file", size: 6, changed: null }] } });
     expect(await lens.file(slot, WorkspacePath.parse("README.md"), "base")).toMatchObject({ ok: true, value: { text: "hello\n", truncated: false } });

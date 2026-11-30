@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { BUILD_SCRIPT, LENS } from "../../scripts/build";
 import { collectChanges } from "./changes";
@@ -65,6 +65,10 @@ const ok = (reply: InspectReply) => {
   if (!reply.ok) throw new Error(`refused: ${reply.refusal} ${reply.detail}`);
   return reply.value as Record<string, unknown>;
 };
+
+type ShownFile = { path: string; status: string; hunks: { header: string; lines: { kind: string; text: string }[] }[]; notices: { reason: string; detail: string }[] };
+const filesOf = (reply: InspectReply) => ok(reply).files as ShownFile[];
+const summary = (files: ShownFile[]) => files.map((file) => [file.path, file.status, file.hunks.flatMap((hunk) => hunk.lines.map((line) => `${line.kind}:${line.text}`)), file.notices.map((notice) => notice.reason)]);
 
 describe("the inspector", () => {
   test("diff includes untracked files and equals git diff of a throwaway clone", () => {
@@ -175,7 +179,7 @@ describe("the inspector", () => {
     expect(inspect({ verb: "file", workspace: dir, base, rev: "base", path: "blob.bin", limits: LIMITS }, null)).toMatchObject({ ok: false, refusal: "binary" });
     writeFileSync(`${dir}/blob.bin`, "abc\0xyz");
     const view = ok(inspect({ verb: "diff", workspace: dir, base, limits: LIMITS }, null));
-    expect(view.files).toEqual([{ path: "blob.bin", status: "modified", binary: true, additions: 0, deletions: 0, hunks: [] }]);
+    expect(view.files).toEqual([{ path: "blob.bin", status: "modified", binary: true, additions: 0, deletions: 0, hunks: [], notices: [] }]);
   });
 
   test("a diff over its limits is cut and says so", () => {
@@ -201,10 +205,110 @@ describe("the inspector", () => {
     expect((cut.files as { additions: number; hunks: { lines: unknown[] }[] }[])[0]).toMatchObject({ additions: 100 });
   });
 
+  test("a file that became a symlink shows under its own path, and the files after it still show", () => {
+    const { dir, base } = workspace({ a: "aaa\n", b: "bbb\n", c: "ccc\n" });
+    unlinkSync(`${dir}/a`);
+    symlinkSync("target", `${dir}/a`);
+    writeFileSync(`${dir}/b`, "B\n");
+    writeFileSync(`${dir}/c`, "C\n");
+    expect(summary(filesOf(inspect({ verb: "diff", workspace: dir, base, limits: LIMITS }, null)))).toEqual([
+      ["a", "modified", ["del:aaa", "add:target"], ["type_changed"]],
+      ["b", "modified", ["del:bbb", "add:B"], []],
+      ["c", "modified", ["del:ccc", "add:C"], []],
+    ]);
+  });
+
+  test("paths git quotes in a patch header keep their own hunks", () => {
+    const names = ['q"uote', "sp ace", "tab\tname", "zz"];
+    const { dir, base } = workspace(Object.fromEntries(names.map((name) => [name, `${name} before\n`])));
+    for (const name of names) writeFileSync(`${dir}/${name}`, `${name} after\n`);
+    expect(summary(filesOf(inspect({ verb: "diff", workspace: dir, base, limits: LIMITS }, null)))).toEqual(names.map((name) => [name, "modified", [`del:${name} before`, `add:${name} after`], []]));
+  });
+
+  test("an untracked nested repository is a notice in the diff and a dir in the tree, and the rest still shows", () => {
+    const { dir, base } = workspace({ a: "a\n" });
+    mkdirSync(`${dir}/vendor/lib`, { recursive: true });
+    git(`${dir}/vendor/lib`, "init", "-q");
+    writeFileSync(`${dir}/vendor/lib/x.txt`, "x\n");
+    writeFileSync(`${dir}/a`, "A\n");
+    writeFileSync(`${dir}/z.txt`, "z\n");
+    expect(summary(filesOf(inspect({ verb: "diff", workspace: dir, base, limits: LIMITS }, null)))).toEqual([
+      ["a", "modified", ["del:a", "add:A"], []],
+      ["vendor/lib/", "added", [], ["not_a_file"]],
+      ["z.txt", "added", ["add:z"], []],
+    ]);
+    expect(ok(inspect({ verb: "tree", workspace: dir, base, rev: "work", limits: LIMITS }, null)).entries).toContainEqual({ path: "vendor/lib/", kind: "dir", size: null, changed: "added" });
+  });
+
+  test("unreadable, unstattable and non-regular paths are notices, and the rest of the diff still shows", () => {
+    const { dir, base } = workspace({ "locked-tracked": "t\n", "fifo-tracked": "f\n", b: "bee\n", gone: "g\n" });
+    rmSync(`${dir}/gone`);
+    writeFileSync(`${dir}/locked-tracked`, "changed\n");
+    chmodSync(`${dir}/locked-tracked`, 0);
+    rmSync(`${dir}/fifo-tracked`);
+    spawnSync("mkfifo", [`${dir}/fifo-tracked`]);
+    writeFileSync(`${dir}/locked-new`, "secret\n");
+    chmodSync(`${dir}/locked-new`, 0);
+    mkdirSync(`${dir}/closed`);
+    writeFileSync(`${dir}/closed/inside`, "x\n");
+    chmodSync(`${dir}/closed`, 0o644);
+    writeFileSync(`${dir}/b`, "B\n");
+    try {
+      expect(summary(filesOf(inspect({ verb: "diff", workspace: dir, base, limits: LIMITS }, null)))).toEqual([
+        ["b", "modified", ["del:bee", "add:B"], []],
+        ["closed/inside", "added", [], ["unreadable"]],
+        ["fifo-tracked", "modified", [], ["unreadable"]],
+        ["gone", "deleted", ["del:g"], []],
+        ["locked-new", "added", [], ["unreadable"]],
+        ["locked-tracked", "modified", [], ["unreadable"]],
+      ]);
+      expect(ok(inspect({ verb: "tree", workspace: dir, base, rev: "work", limits: LIMITS }, null)).truncated).toBe(false);
+    } finally {
+      chmodSync(`${dir}/closed`, 0o755);
+    }
+  });
+
+  test("a patch past diffBytes is cut, and each file it cut says so", () => {
+    const { dir, base } = workspace({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n" });
+    writeFileSync(`${dir}/a.txt`, "x".repeat(800) + "\n");
+    writeFileSync(`${dir}/b.txt`, "y".repeat(800) + "\n");
+    writeFileSync(`${dir}/c.txt`, "z".repeat(800) + "\n");
+    const view = ok(inspect({ verb: "diff", workspace: dir, base, limits: { ...LIMITS, diffBytes: 1_000 } }, null));
+    expect(view.truncated).toBe(true);
+    const files = view.files as ShownFile[];
+    expect(files.map((file) => [file.path, file.notices.map((notice) => notice.reason)])).toEqual([
+      ["a.txt", []],
+      ["b.txt", ["cut"]],
+      ["c.txt", ["cut"]],
+    ]);
+    expect(files[2]!.notices[0]!.detail).toContain("KiB");
+  });
+
+  test("head runs as the agent with PATH and nothing else from the inspector's environment", () => {
+    const { dir, base } = workspace({ "a.txt": "a\n" });
+    const bin = `${parent}/fake-head-${counter++}`;
+    mkdirSync(bin);
+    writeFileSync(`${bin}/head`, "#!/bin/sh\nenv | cut -d= -f1 | sort\n", { mode: 0o755 });
+    const saved = { PATH: process.env.PATH, LENS_PROBE_SECRET: process.env.LENS_PROBE_SECRET };
+    process.env.PATH = `${bin}:${saved.PATH}`;
+    process.env.LENS_PROBE_SECRET = "leaked";
+    try {
+      const text = String(ok(inspect({ verb: "file", workspace: dir, base, rev: "work", path: "a.txt", limits: LIMITS }, null)).text);
+      const shellSets = ["PWD", "SHLVL", "_"];
+      expect(text.split("\n").filter((name) => name && !shellSets.includes(name))).toEqual(["PATH"]);
+    } finally {
+      process.env.PATH = saved.PATH;
+      if (saved.LENS_PROBE_SECRET === undefined) delete process.env.LENS_PROBE_SECRET;
+    }
+  });
+
   test("a hostile repo config and hook are not run", () => {
     const { dir, base } = workspace();
     const marker = `${parent}/pwned-${counter++}`;
-    writeFileSync(`${dir}/.git/config`, `${readFileSync(`${dir}/.git/config`, "utf8")}[core]\n\tfsmonitor = "touch ${marker}"\n\thooksPath = hooks\n[diff]\n\texternal = "touch ${marker}"\n[filter "evil"]\n\tclean = "touch ${marker}"\n`);
+    writeFileSync(
+      `${dir}/.git/config`,
+      `${readFileSync(`${dir}/.git/config`, "utf8")}[core]\n\tfsmonitor = "touch ${marker}"\n\thooksPath = hooks\n[diff]\n\texternal = "touch ${marker}"\n[filter "evil"]\n\tclean = "touch ${marker}"\n`,
+    );
     mkdirSync(`${dir}/hooks`);
     for (const hook of ["pre-commit", "post-index-change", "fsmonitor-watchman"]) writeFileSync(`${dir}/hooks/${hook}`, `#!/bin/sh\ntouch ${marker}\n`, { mode: 0o755 });
     writeFileSync(`${dir}/.gitattributes`, "* filter=evil diff=evil\n");
@@ -218,7 +322,10 @@ describe("the inspector", () => {
     const { dir, base } = workspace();
     edit(dir);
     const script = readFileSync(`${dist}/${LENS.name}`, "utf8");
-    const run = spawnSync("node", ["--input-type=module", "-", JSON.stringify({ verb: "diff", workspace: dir, base, limits: LIMITS })], { input: script, env: { ...process.env, FACTORY_AGENT_USER: "" } });
+    const run = spawnSync("node", ["--input-type=module", "-", JSON.stringify({ verb: "diff", workspace: dir, base, limits: LIMITS })], {
+      input: script,
+      env: { ...process.env, FACTORY_AGENT_USER: "" },
+    });
     expect(run.stderr.toString()).toBe("");
     const reply = JSON.parse(run.stdout.toString()) as InspectReply;
     expect(reply).toMatchObject({ ok: true, value: { base, omitted: 0 } });

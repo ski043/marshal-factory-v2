@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, chownSync, closeSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import type { AgentUser } from "./shell";
 
@@ -18,6 +18,10 @@ export type InspectRequest =
   | { verb: "file"; workspace: string; base: string; rev: Rev; path: string; limits: InspectLimits };
 
 export type Change = "added" | "modified" | "deleted";
+export interface Notice {
+  reason: "type_changed" | "not_a_file" | "unreadable" | "cut";
+  detail: string;
+}
 export type InspectRefusal = "not_found" | "not_a_file" | "binary" | "outside_workspace";
 export interface Timings {
   readTreeMs: number;
@@ -31,6 +35,7 @@ const GIT_TIMEOUT_MS = 60_000;
 const BINARY_PROBE = 8_000;
 const GITLINK = "160000";
 const LINK = "120000";
+const searchPath = () => process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
 
 class Refused extends Error {
   constructor(
@@ -41,41 +46,61 @@ class Refused extends Error {
   }
 }
 
-type Git = (args: string[], opts?: { stdout?: number; maxBuffer?: number; input?: string | Buffer }) => Buffer;
+class GitFailed extends Error {}
 
+interface GitOptions {
+  maxBuffer?: number;
+  input?: string;
+  literalPathspecs?: boolean;
+}
+interface Git {
+  (args: string[], opts?: GitOptions): Buffer;
+  /** At most `max` bytes of stdout, and whether git had more. */
+  capped(args: string[], max: number): { bytes: Buffer; cut: boolean };
+}
+
+const asUser = (user: AgentUser | null) => (user ? { uid: user.uid, gid: user.gid } : {});
+
+/**
+ * Root writes only inside its own mkdtemp, which the agent can neither list nor write. The agent uid owns one
+ * directory in it, `index.d`, for git's index and its lock. Root never opens, chowns or deletes anything inside
+ * `index.d`: the agent empties it, and root removes it with rmdir, which follows no link.
+ */
 function scratchRepo(workspace: string, user: AgentUser | null) {
   const dir = mkdtempSync(`${tmpdir()}/factory-lens-`);
-  chmodSync(dir, 0o755);
-  mkdirSync(`${dir}/refs`);
-  mkdirSync(`${dir}/work`, { mode: 0o700 });
-  mkdirSync(`${dir}/work/objects`, { mode: 0o700 });
+  mkdirSync(`${dir}/refs`, { mode: 0o755 });
+  mkdirSync(`${dir}/objects`, { mode: 0o755 });
   writeFileSync(`${dir}/HEAD`, "ref: refs/heads/lens\n", { mode: 0o644 });
   writeFileSync(`${dir}/config`, "[core]\n\trepositoryformatversion = 0\n\tbare = false\n", { mode: 0o644 });
-  if (user) {
-    chownSync(`${dir}/work`, user.uid, user.gid);
-    chownSync(`${dir}/work/objects`, user.uid, user.gid);
-  }
-  const env = {
-    GIT_DIR: dir,
-    GIT_WORK_TREE: workspace,
-    GIT_INDEX_FILE: `${dir}/work/index`,
-    GIT_OBJECT_DIRECTORY: `${dir}/work/objects`,
-    GIT_ALTERNATE_OBJECT_DIRECTORIES: `${workspace}/.git/objects`,
+  const index = `${dir}/index.d`;
+  mkdirSync(index, { mode: 0o700 });
+  if (user) chownSync(index, user.uid, user.gid);
+  chmodSync(dir, 0o711);
+  const env = { GIT_DIR: dir, GIT_WORK_TREE: workspace, GIT_INDEX_FILE: `${index}/index`, GIT_OBJECT_DIRECTORY: `${dir}/objects`, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${workspace}/.git/objects` };
+  const dispose = () => {
+    if (user) {
+      spawnSync("rm", ["-rf", "--", index], { env: { PATH: searchPath() }, timeout: GIT_TIMEOUT_MS, killSignal: "SIGKILL", stdio: "ignore", ...asUser(user) });
+      try {
+        rmdirSync(index);
+      } catch {
+        return;
+      }
+    }
+    rmSync(dir, { recursive: true, force: true });
   };
-  return { dir, env, dispose: () => rmSync(dir, { recursive: true, force: true }) };
+  return { env, dispose };
 }
 
 function gitIn(workspace: string, user: AgentUser | null, repoEnv: Record<string, string>): Git {
-  return (args, { stdout, maxBuffer = 64 * 1024 * 1024, input } = {}) => {
-    const result = spawnSync("git", [...HARDENED, ...args], {
+  const run = (args: string[], { maxBuffer = 64 * 1024 * 1024, input, literalPathspecs = true }: GitOptions = {}) =>
+    spawnSync("git", [...HARDENED, ...args], {
       cwd: workspace,
       input,
       maxBuffer,
       timeout: GIT_TIMEOUT_MS,
       killSignal: "SIGKILL",
-      stdio: ["pipe", stdout ?? "pipe", "pipe"],
       env: {
-        PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+        PATH: searchPath(),
         HOME: "/nonexistent",
         LANG: "C.UTF-8",
         GIT_CONFIG_NOSYSTEM: "1",
@@ -85,15 +110,30 @@ function gitIn(workspace: string, user: AgentUser | null, repoEnv: Record<string
         GIT_OPTIONAL_LOCKS: "0",
         GIT_TERMINAL_PROMPT: "0",
         GIT_NO_LAZY_FETCH: "1",
-        GIT_LITERAL_PATHSPECS: "1",
+        ...(literalPathspecs ? { GIT_LITERAL_PATHSPECS: "1" } : {}),
         ...repoEnv,
       },
-      ...(user ? { uid: user.uid, gid: user.gid } : {}),
+      ...asUser(user),
     });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`git ${args[0]} exited ${result.status}: ${result.stderr.toString().slice(-2_000)}`);
-    return result.stdout ?? Buffer.alloc(0);
-  };
+  const failed = (args: string[], result: ReturnType<typeof run>) => new GitFailed(`git ${args[0]} exited ${result.status}: ${result.stderr.toString().slice(-2_000)}`);
+  const git: Git = Object.assign(
+    (args: string[], opts?: GitOptions) => {
+      const result = run(args, opts);
+      if (result.error) throw result.error;
+      if (result.status !== 0) throw failed(args, result);
+      return result.stdout;
+    },
+    {
+      capped: (args: string[], max: number) => {
+        const result = run(args, { maxBuffer: max });
+        if ((result.error as NodeJS.ErrnoException | undefined)?.code === "ENOBUFS") return { bytes: result.stdout.subarray(0, max), cut: true };
+        if (result.error) throw result.error;
+        if (result.status !== 0) throw failed(args, result);
+        return { bytes: result.stdout, cut: false };
+      },
+    },
+  );
+  return git;
 }
 
 interface Raw {
@@ -101,6 +141,7 @@ interface Raw {
   status: Change;
   mode: string;
   baseMode: string;
+  notice: Notice | null;
 }
 
 const STATUS: Record<string, Change> = { A: "added", M: "modified", D: "deleted", T: "modified" };
@@ -111,9 +152,65 @@ function parseRaw(raw: Buffer): Raw[] {
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const [baseMode = "", mode = "", , , status = ""] = (fields[i] ?? "").slice(1).split(" ");
     const change = STATUS[status.charAt(0)];
-    if (change) out.push({ path: fields[i + 1] ?? "", status: change, mode, baseMode });
+    const notice: Notice | null = status.startsWith("T") ? { reason: "type_changed", detail: mode === LINK ? "a file became a symlink" : "a symlink became a file" } : null;
+    if (change) out.push({ path: fields[i + 1] ?? "", status: change, mode, baseMode, notice });
   }
   return out;
+}
+
+const UNHASHABLE_PROBE = `const fs = require("fs");
+let input = "";
+process.stdin.on("data", (d) => (input += d)).on("end", () => {
+  for (const path of input.split("\\0")) {
+    if (!path) continue;
+    try {
+      const stat = fs.lstatSync(path);
+      if (stat.isFile()) fs.accessSync(path, fs.constants.R_OK);
+      else if (!stat.isSymbolicLink() && !stat.isDirectory()) throw new Error("not a file");
+    } catch (error) {
+      if (error.code !== "ENOENT" && error.code !== "ENOTDIR") process.stdout.write(path + "\\0");
+    }
+  }
+});`;
+
+/**
+ * Tracked paths that git, as the agent uid, cannot hash: a file it cannot read, a path it cannot stat, or a FIFO or
+ * socket in a file's place. A missing path is a deletion and a directory in a file's place is too, so neither is named.
+ */
+function unhashable(git: Git, workspace: string, user: AgentUser | null): string[] {
+  const tracked = git(["ls-files", "-z"]);
+  const result = spawnSync(process.execPath, ["-e", UNHASHABLE_PROBE], {
+    cwd: workspace,
+    input: tracked,
+    env: { PATH: searchPath() },
+    maxBuffer: tracked.length + 1,
+    timeout: GIT_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    ...asUser(user),
+  });
+  if (result.error) throw result.error;
+  return result.stdout.toString("utf8").split("\0").filter(Boolean);
+}
+
+/** `git diff` stops at the first tracked path it cannot hash, so a second try runs without the paths `unhashable` names. */
+function skipping<T>(probe: () => string[], run: (skip: ReadonlySet<string>) => T): { value: T; skipped: ReadonlySet<string> } {
+  try {
+    return { value: run(new Set()), skipped: new Set() };
+  } catch (error) {
+    if (!(error instanceof GitFailed && error.message.includes("cannot hash"))) throw error;
+  }
+  const skipped = new Set(probe());
+  return { value: run(skipped), skipped };
+}
+
+const UNREADABLE: Notice = { reason: "unreadable", detail: "the agent's user cannot read it as a file, so its change is unknown" };
+const DIFF_RAW = ["diff", "--raw", "-z", "--no-renames", "--no-abbrev"];
+
+function trackedChanges(git: Git, probe: () => string[]): Raw[] {
+  const { value, skipped } = skipping(probe, (skip) =>
+    parseRaw(skip.size === 0 ? git(DIFF_RAW) : git([...DIFF_RAW, "--", ".", ...[...skip].map((path) => `:(exclude,literal)${path}`)], { literalPathspecs: false })),
+  );
+  return [...value, ...[...skipped].map((path): Raw => ({ path, status: "modified", mode: "", baseMode: "", notice: UNREADABLE }))];
 }
 
 interface Staged {
@@ -127,46 +224,35 @@ const byPath = (a: { path: string }, b: { path: string }) => (Buffer.compare(Buf
  * Untracked files are read, never added: `git add` writes objects, and for an object the agent's repository already
  * holds git freshens the agent's loose file or pack (a utime), so the agent's `.git` would change on every read.
  */
-function stage(git: Git, base: string, timings: Timings): Staged {
+function stage(git: Git, probe: () => string[], base: string, timings: Timings): Staged {
   let t = Date.now();
   git(["read-tree", base]);
   const untracked = git(["ls-files", "-z", "--others", "--exclude-standard"]).toString("utf8").split("\0").filter(Boolean);
   timings.readTreeMs = Date.now() - t;
   t = Date.now();
-  const tracked = parseRaw(git(["diff", "--raw", "-z", "--no-renames", "--no-abbrev"])).filter((entry) => entry.mode !== GITLINK && entry.baseMode !== GITLINK);
+  const tracked = trackedChanges(git, probe).filter((entry) => entry.mode !== GITLINK && entry.baseMode !== GITLINK);
   timings.hashMs = Date.now() - t;
-  const added = untracked.map((path): Raw => ({ path, status: "added", mode: "", baseMode: "000000" }));
+  const added = untracked.map((path): Raw => ({ path, status: "added", mode: "", baseMode: "000000", notice: null }));
   return { changes: [...tracked, ...added].sort(byPath), untracked: new Set(untracked) };
-}
-
-function readHead(path: string, max: number): { bytes: Buffer; size: number } {
-  const fd = openSync(path, "r");
-  try {
-    const size = fstatSync(fd).size;
-    const bytes = Buffer.alloc(Math.min(size, max));
-    let at = 0;
-    while (at < bytes.length) {
-      const n = readSync(fd, bytes, at, bytes.length - at, at);
-      if (n === 0) break;
-      at += n;
-    }
-    return { bytes: bytes.subarray(0, at), size };
-  } finally {
-    closeSync(fd);
-  }
 }
 
 interface Hunk {
   header: string;
   lines: { kind: "add" | "del" | "ctx"; text: string }[];
 }
+/** `file` when the file passed fileDiffBytes, `total` when the whole diff passed diffBytes. */
+type Cut = "file" | "total" | null;
 interface FileDiff {
   hunks: Hunk[];
   binary: boolean;
   additions: number;
   deletions: number;
-  cut: boolean;
+  cut: Cut;
+  notices: Notice[];
 }
+
+const EMPTY: FileDiff = { hunks: [], binary: false, additions: 0, deletions: 0, cut: null, notices: [] };
+const only = (notice: Notice): FileDiff => ({ ...EMPTY, notices: [notice] });
 
 class Budget {
   private used = 0;
@@ -179,86 +265,168 @@ class Budget {
   }
 }
 
-function hunksOf(block: string, max: number, budget: Budget): FileDiff {
-  const out: FileDiff = { hunks: [], binary: false, additions: 0, deletions: 0, cut: false };
+/** A type change prints two blocks for one path, one deleting the old entry and one adding the new. */
+function hunksOf(blocks: readonly string[], max: number, budget: Budget): FileDiff {
+  const out: FileDiff = { ...EMPTY, hunks: [], notices: [] };
   let bytes = 0;
-  for (const line of block.split("\n")) {
-    if (line.startsWith("Binary files ") || line === "GIT binary patch") out.binary = true;
-    if (line.startsWith("@@")) {
-      out.hunks.push({ header: line, lines: [] });
-      continue;
+  for (const block of blocks) {
+    let hunk: Hunk | undefined;
+    for (const line of block.split("\n")) {
+      if (line.startsWith("Binary files ") || line === "GIT binary patch") out.binary = true;
+      if (line.startsWith("@@")) {
+        hunk = { header: line, lines: [] };
+        out.hunks.push(hunk);
+        continue;
+      }
+      if (!hunk) continue;
+      const kind = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith(" ") ? "ctx" : null;
+      if (!kind) continue;
+      if (kind === "add") out.additions++;
+      if (kind === "del") out.deletions++;
+      bytes += line.length + 1;
+      if (!out.cut && bytes > max) out.cut = "file";
+      if (!out.cut && !budget.take(line.length + 1)) out.cut = "total";
+      if (!out.cut) hunk.lines.push({ kind, text: line.slice(1) });
     }
-    const hunk = out.hunks.at(-1);
-    if (!hunk) continue;
-    const kind = line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : line.startsWith(" ") ? "ctx" : null;
-    if (!kind) continue;
-    if (kind === "add") out.additions++;
-    if (kind === "del") out.deletions++;
-    bytes += line.length + 1;
-    if (bytes > max) out.cut = true;
-    if (!out.cut && budget.take(line.length + 1)) hunk.lines.push({ kind, text: line.slice(1) });
   }
   if (out.binary) out.hunks = [];
   return out;
 }
 
+function untrackedBytes(full: string, max: number, user: AgentUser | null): Buffer | Notice {
+  if (full.endsWith("/")) return { reason: "not_a_file", detail: "an untracked directory with its own git repository; its files are not listed" };
+  try {
+    const stat = lstatSync(full);
+    if (stat.isSymbolicLink()) return Buffer.from(readlinkSync(full));
+    if (!stat.isFile()) return { reason: "not_a_file", detail: "not a regular file or a symlink" };
+    return readAsAgent(full, max, user);
+  } catch (error) {
+    return { reason: "unreadable", detail: error instanceof Error ? error.message.slice(-500) : String(error) };
+  }
+}
+
 function untrackedDiff(workspace: string, path: string, max: number, countBytes: number, user: AgentUser | null, budget: Budget): FileDiff {
-  const full = `${workspace}/${path}`;
-  const bytes = lstatSync(full).isSymbolicLink() ? Buffer.from(readlinkSync(full)) : readAsAgent(full, Math.max(max, countBytes) + 1, user);
-  if (bytes.subarray(0, BINARY_PROBE).includes(0)) return { hunks: [], binary: true, additions: 0, deletions: 0, cut: false };
+  const bytes = untrackedBytes(`${workspace}/${path}`, Math.max(max, countBytes) + 1, user);
+  if (!Buffer.isBuffer(bytes)) return only(bytes);
+  if (bytes.subarray(0, BINARY_PROBE).includes(0)) return { ...EMPTY, binary: true };
   const text = bytes.toString("utf8");
   const lines = text === "" ? [] : (text.endsWith("\n") ? text.slice(0, -1) : text).split("\n");
-  let cut = bytes.length > max;
-  if (lines.length === 0) return { hunks: [], binary: false, additions: 0, deletions: 0, cut };
+  let cut: Cut = bytes.length > max ? "file" : null;
+  if (lines.length === 0) return { ...EMPTY, cut };
   const kept: string[] = [];
   let used = 0;
   for (const line of lines) {
     used += Buffer.byteLength(line) + 1;
-    if (used > max + (text.endsWith("\n") ? 0 : 1) || !budget.take(Buffer.byteLength(line) + 1)) {
-      cut = true;
+    if (used > max + (text.endsWith("\n") ? 0 : 1)) {
+      cut = "file";
+      break;
+    }
+    if (!budget.take(Buffer.byteLength(line) + 1)) {
+      cut = "total";
       break;
     }
     kept.push(line);
   }
   const header = `@@ -0,0 +1${lines.length === 1 ? "" : `,${lines.length}`} @@`;
-  return { hunks: [{ header, lines: kept.map((line) => ({ kind: "add", text: line })) }], binary: false, additions: lines.length, deletions: 0, cut };
+  return { ...EMPTY, hunks: [{ header, lines: kept.map((line) => ({ kind: "add", text: line })) }], additions: lines.length, cut };
 }
 
-function diff(git: Git, scratch: string, req: Extract<InspectRequest, { verb: "diff" }>, user: AgentUser | null, timings: Timings) {
-  const { changes, untracked } = stage(git, req.base, timings);
-  const t = Date.now();
-  const shown = changes.slice(0, req.limits.files);
-  const tracked = shown.filter((entry) => !untracked.has(entry.path));
-  const budget = new Budget(req.limits.diffBytes);
-  const blocks = new Map<string, string>();
-  if (tracked.length > 0) {
-    const patchPath = `${scratch}/work/patch`;
-    const fd = openSync(patchPath, "w", 0o600);
-    try {
-      git(["diff", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index", "--", ...tracked.map((entry) => entry.path)], { stdout: fd });
-    } finally {
-      closeSync(fd);
+const C_ESCAPES: Record<string, number> = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, "\\": 92 };
+
+/** Reads the C-quoted string at the start of `text`, as git quotes a path with a quote, a backslash or a control character. */
+function unquote(text: string): string | null {
+  const bytes: number[] = [];
+  for (let i = 1; i < text.length; i++) {
+    const char = text[i]!;
+    if (char === '"') return Buffer.from(bytes).toString("utf8");
+    if (char !== "\\") {
+      bytes.push(...Buffer.from(char));
+      continue;
     }
-    const { bytes, size } = readHead(patchPath, req.limits.diffBytes);
-    if (size > req.limits.diffBytes) budget.cut = true;
-    bytes
-      .toString("utf8")
-      .split(/^diff --git /m)
-      .slice(1)
-      .forEach((block, i) => blocks.set(tracked[i]!.path, block));
+    const octal = /^[0-7]{3}/.exec(text.slice(i + 1))?.[0];
+    const escaped = C_ESCAPES[text[i + 1] ?? ""];
+    if (octal) bytes.push(Number.parseInt(octal, 8));
+    else if (escaped !== undefined) bytes.push(escaped);
+    else return null;
+    i += octal ? 3 : 1;
   }
+  return null;
+}
+
+/** The path of a block's `diff --git a/<path> b/<path>` line. With renames off, both sides name the same path. */
+function headerPath(block: string): string | null {
+  const line = block.slice(0, block.indexOf("\n"));
+  if (line.startsWith('"')) {
+    const side = unquote(line);
+    return side?.startsWith("a/") ? side.slice(2) : null;
+  }
+  const path = line.slice(2, 2 + (line.length - 5) / 2);
+  return line === `a/${path} b/${path}` ? path : null;
+}
+
+const kib = (bytes: number) => `${Math.round(bytes / 1_024)} KiB`;
+
+interface Patch {
+  blocks: ReadonlyMap<string, string[]>;
+  /** The path whose block the cap cut short. */
+  partial: string | null;
+  cut: boolean;
+  skipped: ReadonlySet<string>;
+}
+
+const DIFF_PATCH = ["diff", "-p", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--full-index"];
+
+function patchOf(git: Git, probe: () => string[], paths: readonly string[], max: number): Patch {
+  const { value, skipped } = skipping(probe, (skip) => {
+    const left = paths.filter((path) => !skip.has(path));
+    return left.length === 0 ? { bytes: Buffer.alloc(0), cut: false } : git.capped([...DIFF_PATCH, "--", ...left], max);
+  });
+  const text = value.bytes.toString("utf8");
+  const blocks = new Map<string, string[]>();
+  let partial: string | null = null;
+  for (const block of (value.cut ? text.slice(0, text.lastIndexOf("\n") + 1) : text).split(/^diff --git /m).slice(1)) {
+    const path = headerPath(block);
+    if (path === null) continue;
+    blocks.set(path, [...(blocks.get(path) ?? []), block]);
+    partial = value.cut ? path : null;
+  }
+  return { blocks, partial, cut: value.cut, skipped };
+}
+
+function trackedDiff(entry: Raw, patch: Patch, max: number, budget: Budget): FileDiff {
+  if (entry.notice === UNREADABLE) return EMPTY;
+  if (patch.skipped.has(entry.path)) return only(UNREADABLE);
+  const blocks = patch.blocks.get(entry.path);
+  if (blocks === undefined) return patch.cut ? { ...EMPTY, cut: "total" } : only({ reason: "unreadable", detail: "git printed no patch for it" });
+  const parsed = hunksOf(blocks, max, budget);
+  return entry.path === patch.partial ? { ...parsed, cut: parsed.cut ?? "total" } : parsed;
+}
+
+function diff(git: Git, probe: () => string[], req: Extract<InspectRequest, { verb: "diff" }>, user: AgentUser | null, timings: Timings) {
+  const { changes, untracked } = stage(git, probe, req.base, timings);
+  const t = Date.now();
+  const { limits } = req;
+  const shown = changes.slice(0, limits.files);
+  const patch = patchOf(
+    git,
+    probe,
+    shown.filter((entry) => !untracked.has(entry.path) && entry.notice !== UNREADABLE).map((entry) => entry.path),
+    limits.diffBytes,
+  );
+  const budget = new Budget(limits.diffBytes);
+  const cutNotice = (cut: "file" | "total"): Notice => ({
+    reason: "cut",
+    detail: cut === "file" ? `this file's diff passed ${kib(limits.fileDiffBytes)}; the rest is not shown` : `the whole diff passed ${kib(limits.diffBytes)}; the rest is not shown`,
+  });
+  let truncated = false;
   const files = shown.map((entry) => {
-    const block = blocks.get(entry.path);
-    const parsed = untracked.has(entry.path)
-      ? untrackedDiff(req.workspace, entry.path, req.limits.fileDiffBytes, req.limits.fileBytes, user, budget)
-      : block === undefined
-        ? ((budget.cut = true), { hunks: [], binary: false, additions: 0, deletions: 0, cut: true })
-        : hunksOf(block, req.limits.fileDiffBytes, budget);
-    if (parsed.cut) budget.cut = true;
-    return { path: entry.path, status: entry.status, binary: parsed.binary, additions: parsed.additions, deletions: parsed.deletions, hunks: parsed.hunks };
+    const parsed = untracked.has(entry.path) ? untrackedDiff(req.workspace, entry.path, limits.fileDiffBytes, limits.fileBytes, user, budget) : trackedDiff(entry, patch, limits.fileDiffBytes, budget);
+    if (parsed.cut) truncated = true;
+    const notices = [...(entry.notice ? [entry.notice] : []), ...parsed.notices, ...(parsed.cut ? [cutNotice(parsed.cut)] : [])];
+    return { path: entry.path, status: entry.status, binary: parsed.binary, additions: parsed.additions, deletions: parsed.deletions, hunks: parsed.hunks, notices };
   });
   timings.queryMs = Date.now() - t;
-  return { base: req.base, files, omitted: changes.length - shown.length, truncated: budget.cut };
+  return { base: req.base, files, omitted: changes.length - shown.length, truncated };
 }
 
 function sizes(git: Git, shas: string[]): number[] {
@@ -278,8 +446,8 @@ function lstatOf(path: string) {
   }
 }
 
-function tree(git: Git, workspace: string, req: Extract<InspectRequest, { verb: "tree" }>, timings: Timings) {
-  const staged = stage(git, req.base, timings);
+function tree(git: Git, probe: () => string[], req: Extract<InspectRequest, { verb: "tree" }>, timings: Timings) {
+  const staged = stage(git, probe, req.base, timings);
   const changes = new Map(staged.changes.map((entry) => [entry.path, entry.status]));
   const t = Date.now();
   const listing = req.rev === "work" ? git(["ls-files", "-s", "-z"]) : git(["ls-tree", "-r", "-z", req.base]);
@@ -299,7 +467,8 @@ function tree(git: Git, workspace: string, req: Extract<InspectRequest, { verb: 
   const entries =
     req.rev === "work"
       ? shown.map((row) => {
-          const stat = changes.get(row.path) === "deleted" ? null : lstatOf(`${workspace}/${row.path}`);
+          if (row.path.endsWith("/")) return { path: row.path, kind: "dir", size: null, changed: changes.get(row.path) ?? null };
+          const stat = changes.get(row.path) === "deleted" ? null : lstatOf(`${req.workspace}/${row.path}`);
           return { path: row.path, kind: stat?.isSymbolicLink() ? "link" : "file", size: stat?.size ?? null, changed: changes.get(row.path) ?? null };
         })
       : (() => {
@@ -316,7 +485,7 @@ function textOf(bytes: Buffer, path: string): string {
 }
 
 function readAsAgent(path: string, max: number, user: AgentUser | null): Buffer {
-  const result = spawnSync("head", ["-c", String(max), "--", path], { maxBuffer: max + 1024, timeout: GIT_TIMEOUT_MS, ...(user ? { uid: user.uid, gid: user.gid } : {}) });
+  const result = spawnSync("head", ["-c", String(max), "--", path], { env: { PATH: searchPath() }, maxBuffer: max + 1024, timeout: GIT_TIMEOUT_MS, killSignal: "SIGKILL", ...asUser(user) });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Refused("not_found", `${path} could not be read: ${result.stderr.toString().slice(-500)}`);
   return result.stdout;
@@ -363,12 +532,13 @@ export function inspect(req: InspectRequest, user: AgentUser | null): InspectRep
   }
   const repo = scratchRepo(req.workspace, user);
   const git = gitIn(req.workspace, user, repo.env);
+  const probe = () => unhashable(git, req.workspace, user);
   try {
     switch (req.verb) {
       case "diff":
-        return { ok: true, value: diff(git, repo.dir, req, user, timings), timings };
+        return { ok: true, value: diff(git, probe, req, user, timings), timings };
       case "tree":
-        return { ok: true, value: tree(git, req.workspace, req, timings), timings };
+        return { ok: true, value: tree(git, probe, req, timings), timings };
       case "file": {
         const t = Date.now();
         const value = req.rev === "work" ? workFile(req, user) : baseFile(git, req);

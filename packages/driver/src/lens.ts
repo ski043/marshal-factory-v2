@@ -25,6 +25,7 @@ const Change = z.enum(["added", "modified", "deleted"]);
 const Rev = z.enum(["work", "base"]);
 export type Rev = z.infer<typeof Rev>;
 
+const Notice = z.strictObject({ reason: z.enum(["type_changed", "not_a_file", "unreadable", "cut"]), detail: z.string() });
 const DiffFile = z.strictObject({
   path: z.string(),
   status: Change,
@@ -32,13 +33,15 @@ const DiffFile = z.strictObject({
   additions: z.number().int().nonnegative(),
   deletions: z.number().int().nonnegative(),
   hunks: z.array(z.strictObject({ header: z.string(), lines: z.array(z.strictObject({ kind: z.enum(["add", "del", "ctx"]), text: z.string() })) })),
+  notices: z.array(Notice),
 });
 const DiffView = z.strictObject({ base: Sha, files: z.array(DiffFile), omitted: z.number().int().nonnegative(), truncated: z.boolean() });
-const TreeEntry = z.strictObject({ path: z.string(), kind: z.enum(["file", "link"]), size: z.number().int().nonnegative().nullable(), changed: Change.nullable() });
+const TreeEntry = z.strictObject({ path: z.string(), kind: z.enum(["file", "link", "dir"]), size: z.number().int().nonnegative().nullable(), changed: Change.nullable() });
 const TreeView = z.strictObject({ rev: Rev, entries: z.array(TreeEntry), truncated: z.boolean() });
 const FileView = z.strictObject({ path: z.string(), rev: Rev, size: z.number().int().nonnegative(), text: z.string(), truncated: z.boolean() });
 export type DiffView = z.infer<typeof DiffView>;
 export type DiffFile = z.infer<typeof DiffFile>;
+export type DiffNotice = z.infer<typeof Notice>;
 export type TreeView = z.infer<typeof TreeView>;
 export type TreeEntry = z.infer<typeof TreeEntry>;
 export type FileView = z.infer<typeof FileView>;
@@ -98,10 +101,16 @@ export function inspectorCommand(script: InspectorScript, slot: LensSlot, reques
 
 const clean = (text: string) => scrubText(sanitizeDisplay(text));
 
-const cleanDiff = (view: DiffView): DiffView => ({
-  ...view,
-  files: view.files.map((file) => ({ ...file, path: clean(file.path), hunks: file.hunks.map((hunk) => ({ header: clean(hunk.header), lines: hunk.lines.map((line) => ({ kind: line.kind, text: clean(line.text) })) })) })),
-});
+function cleanFileDiff(file: DiffFile): DiffFile {
+  return {
+    ...file,
+    path: clean(file.path),
+    hunks: file.hunks.map((hunk) => ({ header: clean(hunk.header), lines: hunk.lines.map((line) => ({ kind: line.kind, text: clean(line.text) })) })),
+    notices: file.notices.map((notice) => ({ reason: notice.reason, detail: clean(notice.detail) })),
+  };
+}
+
+const cleanDiff = (view: DiffView): DiffView => ({ ...view, files: view.files.map(cleanFileDiff) });
 const cleanTree = (view: TreeView): TreeView => ({ ...view, entries: view.entries.map((entry) => ({ ...entry, path: clean(entry.path) })) });
 const cleanFile = (view: FileView): FileView => ({ ...view, path: clean(view.path), text: clean(view.text) });
 
