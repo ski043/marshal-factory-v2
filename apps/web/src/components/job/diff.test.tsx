@@ -95,6 +95,14 @@ describe("DiffTab", () => {
     expect(container.querySelector("[onerror]")).toBeNull();
   });
 
+  test("a response whose body fails mid-read shows the network message with Refresh, not a spinner", async () => {
+    answer = new Response(new ReadableStream({ start: (controller) => controller.error(new Error("connection reset")) }), { status: 200 });
+    render(<DiffTab job={JOB} pr={null} />);
+    await settle();
+    expect(screen().getByText("The request did not finish")).toBeTruthy();
+    expect(screen().getByRole("button", { name: /refresh/i })).toBeTruthy();
+  });
+
   test("a diff with no files says the work tree equals the base", async () => {
     answer = { ...diff, value: { ...diff.value, files: [] } };
     render(<DiffTab job={JOB} pr={null} />);

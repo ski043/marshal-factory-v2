@@ -89,17 +89,21 @@ const arrivedLive = (key: string, lastInitialKey: string | null) => lastInitialK
 
 function useFollowBottom(newest: string, following: boolean) {
   const atBottom = useRef(true);
+  const follow = useRef(following);
+  useLayoutEffect(() => {
+    follow.current = following;
+  }, [following]);
   useEffect(() => {
     const onScroll = () => {
-      atBottom.current = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
+      if (follow.current) atBottom.current = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 120;
     };
     onScroll();
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
   useLayoutEffect(() => {
-    if (following && atBottom.current) window.scrollTo({ top: document.documentElement.scrollHeight });
-  }, [newest, following]);
+    if (follow.current && atBottom.current) window.scrollTo({ top: document.documentElement.scrollHeight });
+  }, [newest]);
 }
 
 function useTab(initial: JobTab): [JobTab, (tab: JobTab) => void] {

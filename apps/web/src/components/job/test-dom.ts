@@ -15,7 +15,8 @@ export function lensDom(answer: (url: URL) => unknown): CountedFetch {
     async (input: RequestInfo | URL) => {
       const url = new URL(input instanceof Request ? input.url : input.toString(), "http://factory.test");
       counted.urls.push(`${url.pathname}${url.search}`);
-      return Response.json(answer(url));
+      const body = answer(url);
+      return body instanceof Response ? body : Response.json(body);
     },
     { preconnect: () => {} },
   );

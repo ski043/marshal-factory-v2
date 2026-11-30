@@ -22,13 +22,14 @@ const isAnswer = (body: unknown): body is LensAnswer<unknown> =>
 
 async function fetchLens<T>(url: string, signal: AbortSignal): Promise<LensAnswer<T>> {
   let response: Response;
+  let text: string;
   try {
     response = await fetch(url, { cache: "no-store", signal });
+    text = await response.text();
   } catch (error) {
     if (signal.aborted) throw error;
     return { ok: false, refusal: "network", detail: error instanceof Error ? error.message : String(error) };
   }
-  const text = await response.text();
   let body: unknown = null;
   try {
     body = JSON.parse(text);
