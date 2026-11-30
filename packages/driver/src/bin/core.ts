@@ -53,7 +53,7 @@ export type DriverState = {
   reports: number;
   earlySteers: readonly Steer[];
   earlierPromptTokens: Tokens;
-  retriesSinceUpdate: number;
+  retriesSinceAnswer: number;
 };
 
 export const initialDriverState: DriverState = {
@@ -70,7 +70,7 @@ export const initialDriverState: DriverState = {
   reports: 0,
   earlySteers: [],
   earlierPromptTokens: { input: 0, output: 0, cache_read: 0, cache_write: 0 },
-  retriesSinceUpdate: 0,
+  retriesSinceAnswer: 0,
 };
 
 export type DriverInput =
@@ -102,11 +102,13 @@ export type DriverOutput =
 
 const NO_TOKENS: Tokens = { input: 0, output: 0, cache_read: 0, cache_write: 0 };
 
-/** Grok retriesSinceUpdate an unreachable model host up to 50 times and never fails the prompt itself. */
+/** Grok retries an unreachable model host up to 50 times and never fails the prompt itself. */
 export const MODEL_RETRIES_MAX = 5;
 
 /** Cursor's ask-question tool arrives as a permission request with one allow option per answer. */
 export const ASK_QUESTION_SKIP = "__ask_question_skip__";
+
+const ANSWER_KINDS = new Set(["agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan"]);
 
 const UNSHOWN_UPDATE_KINDS = new Set(["user_message_chunk", "available_commands_update", "config_option_update", "session_info_update", "current_mode_update"]);
 
@@ -265,7 +267,7 @@ class Step {
     const { phase } = this.state;
     if (!("request" in phase) || phase.request !== request) return;
     const { message } = error;
-    if (phase.kind !== "cancelling" && credentialRejected(error)) return this.credentialRejected(InternalErrorData.safeParse(error.data).data?.message ?? message);
+    if (phase.kind !== "cancelling" && this.turn.profile.credentials.kind === "own" && credentialRejected(error)) return this.credentialRejected(InternalErrorData.safeParse(error.data).data?.message ?? message);
     switch (phase.kind) {
       case "loading":
         this.notice("warn", "load_failed", `session/load failed, starting a new session: ${message}`);
@@ -384,9 +386,9 @@ class Step {
   private update(raw: unknown, now: number) {
     const { phase } = this.state;
     if (phase.kind === "loading" || phase.kind === "booting") return;
-    if (this.state.retriesSinceUpdate > 0) this.state = { ...this.state, retriesSinceUpdate: 0 };
     const kind = UpdateKind.safeParse(raw).data?.sessionUpdate;
     if (kind === undefined) return this.unknown("(missing)", "bad_update");
+    if (this.state.retriesSinceAnswer > 0 && ANSWER_KINDS.has(kind)) this.state = { ...this.state, retriesSinceAnswer: 0 };
     switch (kind) {
       case "agent_message_chunk":
       case "agent_thought_chunk": {
@@ -413,10 +415,10 @@ class Step {
     if (this.state.phase.kind !== "prompting") return;
     const retry = RetryState.safeParse(params);
     if (!retry.success) return;
-    const retriesSinceUpdate = this.state.retriesSinceUpdate + 1;
-    this.state = { ...this.state, retriesSinceUpdate };
-    if (retriesSinceUpdate < MODEL_RETRIES_MAX) return;
-    const reason = `the agent retried its model call ${retriesSinceUpdate} times without an answer: ${retry.data.update.reason ?? "no reason given"}`;
+    const retriesSinceAnswer = this.state.retriesSinceAnswer + 1;
+    this.state = { ...this.state, retriesSinceAnswer };
+    if (retriesSinceAnswer < MODEL_RETRIES_MAX) return;
+    const reason = `the agent retried its model call ${retriesSinceAnswer} times without an answer: ${retry.data.update.reason ?? "no reason given"}`;
     this.notice("error", "model_unreachable", reason);
     this.out.push({ kind: "killAgent" });
     this.finish("error", null, this.state.earlierPromptTokens, reason);

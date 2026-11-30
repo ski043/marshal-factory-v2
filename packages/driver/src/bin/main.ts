@@ -1,6 +1,6 @@
 import { CommandId, TurnId } from "@factory/core";
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fchmodSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -79,7 +79,8 @@ async function start(paths: TurnPaths): Promise<StartResult> {
   if (owner.kind === "alive") return { kind: "running", pid: owner.owner.pid };
   if (owner.kind === "dead") return endsWithTerminal(paths.log) ? { kind: "finished" } : { kind: "lost" };
 
-  const err = openSync(paths.err, "a", 0o644);
+  const err = openSync(paths.err, "a", 0o600);
+  fchmodSync(err, 0o600);
   const child = spawn(process.execPath, [driverPath, "run", paths.dir.slice(paths.dir.lastIndexOf("/") + 1)], { detached: true, stdio: ["ignore", err, err] });
   closeSync(err);
   child.unref();
@@ -89,7 +90,7 @@ async function start(paths: TurnPaths): Promise<StartResult> {
     if (now.kind !== "absent") return now.owner.pid === child.pid ? { kind: "started", pid: now.owner.pid } : { kind: "running", pid: now.owner.pid };
     await sleep(50);
   }
-  return { kind: "start_failed", detail: tailOf(paths.err) };
+  return { kind: "start_failed", detail: new Secrets(process.env, secretValuesOf(input)).scrub(tailOf(paths.err)) };
 }
 
 const tailOf = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").slice(-2_000) : "");

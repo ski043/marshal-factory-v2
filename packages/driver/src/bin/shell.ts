@@ -1,5 +1,5 @@
-import { spawn } from "node:child_process";
-import { appendFileSync, chmodSync, chownSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { type AgentPid, ControlMessage, REPORT_SOCKET_ENV, type ReportReply, type TurnInput, type TurnPaths } from "../protocol";
 import { AcpConnection } from "./acp";
@@ -200,20 +200,38 @@ export function agentEnv(profile: HarnessProfile, input: TurnInput, user: AgentU
 /** Codex refuses to start when CODEX_HOME is missing, so the dir exists for an api_key turn too. */
 export function writeCredentials(creds: string, profile: HarnessProfile, input: TurnInput, user: AgentUser | null): void {
   if (profile.credentials.kind === "proxy") return;
-  const file = `${creds}/${profile.credentials.loginFile}`;
-  mkdirSync(dirname(creds), { recursive: true, mode: 0o755 });
-  for (let dir = dirname(file); ; dir = dirname(dir)) {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    chmodSync(dir, 0o700);
-    if (user) chownSync(dir, user.uid, user.gid);
-    if (dir === creds) break;
-  }
-  if (input.auth.kind !== "file") return;
-  const draft = `${file}.${process.pid}`;
-  writeFileSync(draft, input.auth.text, { mode: 0o600 });
-  if (user) chownSync(draft, user.uid, user.gid);
-  renameSync(draft, file);
+  ensureDriverOnlyDir(dirname(creds));
+  if (lstatSync(creds, { throwIfNoEntry: false })?.isDirectory() === false) unlinkSync(creds);
+  mkdirSync(creds, { recursive: true, mode: 0o700 });
+  chmodSync(creds, 0o700);
+  if (user) chownSync(creds, user.uid, user.gid);
+  const login = input.auth.kind === "file" ? { file: profile.credentials.loginFile, text: input.auth.text } : null;
+  refillAsAgent(creds, login, user);
 }
+
+function ensureDriverOnlyDir(dir: string): void {
+  mkdirSync(dir, { recursive: true, mode: 0o755 });
+  const stat = lstatSync(dir);
+  if (!stat.isDirectory() || stat.uid !== process.getuid?.() || stat.mode & 0o022) throw new Error(`${dir} must be a directory of the driver's own that no one else can write`);
+}
+
+function refillAsAgent(creds: string, login: { file: string; text: string } | null, user: AgentUser | null): void {
+  const filled = spawnSync("sh", ["-c", REFILL_CREDS, "sh", creds, login?.file ?? ""], {
+    input: login?.text ?? "",
+    env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+    ...(user ? { uid: user.uid, gid: user.gid } : {}),
+  });
+  if (filled.status !== 0) throw new Error(`writing ${creds} failed: ${filled.error?.message ?? filled.stderr.toString().trim()}`);
+}
+
+const REFILL_CREDS = `set -eu
+chmod -R u+rwX "$1"
+find "$1" -mindepth 1 -delete
+[ -n "$2" ] || exit 0
+umask 077
+mkdir -p "$(dirname "$1/$2")"
+set -C
+cat > "$1/$2"`;
 
 function ownCredentials(profile: HarnessProfile) {
   if (profile.credentials.kind !== "own") throw new Error(`${profile.harness} takes no credential of its own`);
