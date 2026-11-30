@@ -1,30 +1,37 @@
+import { ActivityIcon, LogOutIcon, PlugIcon } from "lucide-react";
 import Link from "next/link";
 import { signOut } from "@/app/actions";
 import { InboxLink } from "@/components/inbox/inbox-link";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Button, buttonVariants } from "@/components/ui/button";
 
+const navLink = buttonVariants({ variant: "ghost", size: "sm" });
+const label = "sr-only sm:not-sr-only";
+
 export function SiteHeader({ login }: { login: string }) {
   return (
     <header className="border-b">
-      <div className="flex h-12 items-center justify-between gap-4 px-4">
-        <Link href="/" className="flex items-center gap-2 text-sm font-semibold tracking-tight">
+      <div className="flex h-12 items-center justify-between gap-2 px-4 sm:gap-4">
+        <Link href="/" className="flex shrink-0 items-center gap-2 text-sm font-semibold tracking-tight whitespace-nowrap">
           <span aria-hidden className="size-2 rounded-full bg-foreground" />
           Marshal Factory
         </Link>
-        <div className="flex items-center gap-1">
+        <div className="flex min-w-0 items-center gap-0.5 sm:gap-1">
           <span className="mr-2 hidden text-xs text-muted-foreground sm:inline">{login}</span>
           <InboxLink />
-          <Link href="/activity" className={buttonVariants({ variant: "ghost", size: "sm" })}>
-            Activity
+          <Link href="/activity" aria-label="Activity" className={navLink}>
+            <ActivityIcon aria-hidden className="sm:hidden" />
+            <span className={label}>Activity</span>
           </Link>
-          <Link href="/setup/github-app" className={buttonVariants({ variant: "ghost", size: "sm" })}>
-            GitHub App
+          <Link href="/setup/github-app" aria-label="GitHub App" className={navLink}>
+            <PlugIcon aria-hidden className="sm:hidden" />
+            <span className={label}>GitHub App</span>
           </Link>
           <ThemeToggle />
           <form action={signOut}>
-            <Button type="submit" variant="ghost" size="sm">
-              Sign out
+            <Button type="submit" variant="ghost" size="sm" aria-label="Sign out">
+              <LogOutIcon aria-hidden className="sm:hidden" />
+              <span className={label}>Sign out</span>
             </Button>
           </form>
         </div>
