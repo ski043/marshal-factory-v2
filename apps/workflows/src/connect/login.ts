@@ -11,7 +11,7 @@ export type ConnectLoginInput = z.infer<typeof ConnectLoginInput>;
 export interface LoginDeps {
   db: Db;
   keys: SealingKeys;
-  sandboxes: Pick<SandboxClient, "create" | "getSnapshot" | "waitUntilRunning" | "execStream" | "exec" | "readFile" | "terminate">;
+  sandboxes: Pick<SandboxClient, "create" | "getSnapshot" | "waitUntilRunning" | "execStream" | "exec" | "readFile" | "terminate" | "get">;
   groupId: SandboxGroupId;
   provisionHash: ProvisionHash;
   clock: () => Date;
@@ -138,7 +138,17 @@ async function runnerAlive(deps: LoginDeps, sandboxId: SandboxId): Promise<boole
   try {
     return (await deps.sandboxes.exec(sandboxId, "pgrep -u runner >/dev/null")).exitCode !== 1;
   } catch {
-    return true;
+    return sandboxStillUp(deps, sandboxId);
+  }
+}
+
+const SANDBOX_DOWN = new Set(["terminated", "errored"]);
+
+async function sandboxStillUp(deps: LoginDeps, sandboxId: SandboxId): Promise<boolean> {
+  try {
+    return !SANDBOX_DOWN.has((await deps.sandboxes.get(sandboxId)).status);
+  } catch (error) {
+    return (error as { statusCode?: number }).statusCode !== 404;
   }
 }
 

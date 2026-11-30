@@ -23,6 +23,7 @@ function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; 
   });
   const files = { ...opts.files };
   let cliRunning = true;
+  let sandboxDown = false;
   const created: CreateSandbox[] = [];
   const terminated: string[] = [];
   let aborted = false;
@@ -59,13 +60,20 @@ function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; 
       return null;
     },
     async exec() {
+      if (sandboxDown) throw Object.assign(new Error("Render answered 409"), { statusCode: 409 });
       return { exitCode: cliRunning ? 0 : 1, stdout: "", stderr: "" };
     },
+    async get(id) {
+      return { id, name: null, groupId: group, status: sandboxDown ? "terminated" : "running", networkPolicy: { type: "deny-all" }, createdAt: new Date() };
+    },
+  };
+  const sandboxDies = () => {
+    sandboxDown = true;
   };
   const cliExits = () => {
     cliRunning = false;
   };
-  return { sandboxes, created, terminated, exit, drop, files, cliExits, aborted: () => aborted };
+  return { sandboxes, created, terminated, exit, drop, files, cliExits, sandboxDies, aborted: () => aborted };
 }
 
 const until = async (check: () => Promise<boolean>) => {
@@ -211,6 +219,17 @@ describeDb("connectLogin", () => {
     now += LOGIN_SPECS.grok.linkLifetimeMs + LOGIN_TIMINGS.exitGraceMs;
     expect(await expiring.run).toBe("expired");
     expect(await getLogin(database.db, expiring.id)).toMatchObject({ state: "expired" });
+  });
+
+  test("after the exec stream drops, a sandbox Render reports terminated ends the login failed instead of waiting out the link", async () => {
+    const fake = fakeSandboxes();
+    const login = await start(fake);
+    await waiting(login.id);
+    fake.drop(new Error("read ECONNRESET"));
+    await Bun.sleep(50);
+    fake.sandboxDies();
+    expect(await login.run).toBe("failed");
+    expect(await getLogin(database.db, login.id)).toMatchObject({ state: "failed" });
   });
 
   test("a login that is no longer open starts no sandbox", async () => {
