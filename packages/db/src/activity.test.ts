@@ -1,10 +1,10 @@
-import { actorOf, type JobId, RepoFullName } from "@factory/core";
+import { actorOf, FACTORY_ACTOR, type JobId, RepoFullName } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { activityQuery, listActivity } from "./activity";
+import { activityQuery, listActivity, newestActivity } from "./activity";
 import { ownerPrincipal, resolveActors } from "./actors";
 import { recordIntent } from "./intents";
 import { claimJob } from "./jobs";
@@ -70,6 +70,15 @@ describeDb("activity on Postgres", () => {
       return rows.map((r) => r["QUERY PLAN"]).join("\n");
     });
     expect(plan).toContain("events_activity");
+  });
+
+  test("the factory's stop of a closed PR is neither listed nor the newest activity", async () => {
+    const c = await file("Close me on GitHub", OWNER);
+    const before = await newestActivity(pg.db);
+    expect(await recordIntent(pg.db, FACTORY_ACTOR, c.job, { kind: "stop", requestId: null, reason: "pr_closed" })).toMatchObject({ ok: true });
+    expect(await newestActivity(pg.db)).toBe(before);
+    const page = await listActivity(pg.db, { limit: 1 });
+    expect(page.entries.map((e) => [e.job, e.action])).toEqual([[c.job, "filed"]]);
   });
 
   test("resolveActors leaves a legacy login as written", async () => {

@@ -14,16 +14,19 @@ export interface ActivityPage {
   next: number | null;
 }
 
+/** ACTIVITY's row for control.requested returns null for the factory's stop of a closed PR, so the page never counts one. */
+const HUMAN = sql`e.type in (${HUMAN_TYPE_LIST}) and e.job is not null and not (e.type = 'control.requested' and e.payload->>'reason' = 'pr_closed')`;
+
 export const activityQuery = ({ before, limit }: { before?: number | undefined; limit: number }): SQL => sql`
   select e.seq, e.tx::text as tx, e.stream, e.stream_version as "streamVersion", e.job, e.type, e.version, e.source,
          e.idempotency_key as "idempotencyKey", e.payload, e.created_at as "createdAt", j.title
   from events e left join jobs j on j.id = e.job
-  where e.type in (${HUMAN_TYPE_LIST}) and e.job is not null ${before === undefined ? sql`` : sql`and e.seq < ${before}`}
+  where ${HUMAN} ${before === undefined ? sql`` : sql`and e.seq < ${before}`}
   order by e.seq desc
   limit ${limit + 1}`;
 
 export async function newestActivity(db: Queryable): Promise<number> {
-  const { rows } = await db.execute<{ seq: string | null }>(sql`select max(seq) as seq from events where type in (${HUMAN_TYPE_LIST}) and job is not null`);
+  const { rows } = await db.execute<{ seq: string | null }>(sql`select max(e.seq) as seq from events e where ${HUMAN}`);
   return Number(rows[0]?.seq ?? 0);
 }
 
