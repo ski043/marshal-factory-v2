@@ -1,4 +1,4 @@
-import { type BoardCard, inboxOf, JobId, QuestionId, RepoFullName } from "@factory/core";
+import { ActorId, type BoardCard, DRIVER_IDLE_MS, inboxOf, JobId, QuestionId, RepoFullName } from "@factory/core";
 import { expect, test } from "bun:test";
 import { badgeOf, type BoardState, foldBoard } from "./use-board-feed";
 
@@ -61,4 +61,16 @@ test("the badge count equals inboxOf over the same feed and drops when a card le
 
   state = foldBoard(state, { type: "remove", ids: [asking.id] }, 3);
   expect(badgeOf(state, new Date()), "a card that leaves the board takes its item with it").toBe(0);
+});
+
+test("a hold crossing DRIVER_IDLE_MS raises the badge at the same now the list shows its held_idle item, with no new frame", () => {
+  const by = ActorId.parse("user:me");
+  const since = new Date("2026-11-30T08:00:00Z");
+  const held = card(1, { stage: "pr", driver: { by, since, activeAt: since }, attention: { kind: "taken_over", by, since, activeAt: since } });
+  const state = foldBoard(empty, { type: "snapshot", cards: [wire(held)] }, 1);
+  const before = new Date(since.getTime() + DRIVER_IDLE_MS - 1_000);
+  const after = new Date(since.getTime() + DRIVER_IDLE_MS);
+  expect([badgeOf(state, before), inboxOf(state.cards, before).length]).toEqual([0, 0]);
+  expect(inboxOf(state.cards, after).map((item) => item.kind)).toEqual(["held_idle"]);
+  expect(badgeOf(state, after)).toBe(1);
 });
