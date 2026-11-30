@@ -1,4 +1,5 @@
-import { type Action, can, type Role } from "./actors";
+import { type Action, type ActorId, can, type Principal, type Role } from "./actors";
+import type { CommandsView } from "./commands";
 import type { JobId, RepoFullName, TurnId } from "./ids";
 import { type ItemKey, dismissibleItemOf } from "./inbox";
 import { STEER_STAGES } from "./job-steps";
@@ -63,6 +64,11 @@ export interface BoardRow {
   watch: WatchRow | null;
   retry: RetryRow | null;
   dismissedItem: ItemKey | null;
+  /** jobs.driver, driver_since and driver_active_at: the hold and the driver's latest own action. */
+  driver: { by: ActorId; since: Date; activeAt: Date } | null;
+  /** The current attempt's turn count. */
+  turns: number;
+  commands: CommandsView;
 }
 
 export type CardQuestion = Pick<Question, "id" | "text" | "options">;
@@ -82,11 +88,12 @@ export type Attention =
   | { kind: "reverting" }
   | { kind: "reverted"; number: number }
   | { kind: "revert_failed"; reason: string; retried: boolean }
-  | { kind: "red_preexisting" };
+  | { kind: "red_preexisting" }
+  | { kind: "taken_over"; by: ActorId; since: Date; activeAt: Date };
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry" | "turns" | "commands"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
@@ -119,29 +126,68 @@ export interface ActionState {
   watch: Pick<WatchRow, "state" | "retried"> | null;
   retryOpen: boolean;
   dismissible: ItemKey | null;
+  turns: number;
+  live: boolean;
+  question: boolean;
+  driver: ActorId | null;
+  commandOpen: boolean;
+  commandsSinceTurn: number;
+  commandsUnpushed: number;
 }
 
-export const ACTION_REFUSALS = ["role", "stopping", "merging", "not_offered", "not_failed", "too_many_attempts", "retry_open", "no_control"] as const;
+export const ACTION_REFUSALS = [
+  "role",
+  "terminal",
+  "not_started",
+  "stopping",
+  "merging",
+  "held_by",
+  "not_driver",
+  "not_held",
+  "command_open",
+  "not_offered",
+  "not_failed",
+  "too_many_attempts",
+  "retry_open",
+  "no_control",
+] as const;
 export type ActionRefusal = (typeof ACTION_REFUSALS)[number];
 
-/** The reason a control is disabled, and the refusal recordIntent returns for it. */
+/** The reason a control is disabled, and the refusal recordIntent returns for it. `by` names the driver for held_by and not_driver. */
 export interface No<R extends ActionRefusal = ActionRefusal> {
   no: R;
+  by?: ActorId;
 }
 
 export interface JobActions {
-  merge: { headSha: string } | No<"role" | "stopping" | "merging" | "not_offered">;
+  takeOver: true | "force" | No<"role" | "terminal" | "stopping" | "merging" | "not_started" | "held_by">;
+  handBack: true | "force" | No<"role" | "not_held" | "command_open" | "not_driver">;
+  steer: true | No<"role" | "stopping" | "held_by" | "no_control">;
+  interrupt: true | No<"role" | "stopping" | "held_by" | "no_control">;
+  stop: true | No<"role" | "stopping" | "no_control">;
+  answer: true | No<"role" | "held_by" | "not_offered">;
+  merge: { headSha: string } | No<"role" | "stopping" | "held_by" | "merging" | "not_offered">;
   retryRevert: true | No<"role" | "not_offered">;
+  /** Only the hold and the role: prRetryBlock decides whether the turn's PR can be retried at all. */
+  retryPr: true | No<"role" | "held_by">;
   retryJob: true | No<"role" | "not_failed" | "too_many_attempts" | "retry_open">;
-  steer: true | No<"role" | "stopping" | "no_control">;
   dismiss: ItemKey | No<"role" | "not_offered">;
 }
 
 const gated = <T, R extends ActionRefusal>(role: Role, action: Action, answer: () => T | No<R>): T | No<R | "role"> => (can(role, action) ? answer() : { no: "role" });
 
-function mergeAnswer(s: ActionState): { headSha: string } | No<"stopping" | "merging" | "not_offered"> {
+type Me = Pick<Principal, "actor" | "role">;
+
+/** Steer, interrupt, answer, Retry PR and Merge are the driver's while a job is held (contract §3.3). */
+const heldBy = (s: ActionState, me: Me): No<"held_by"> | null => (s.driver !== null && s.driver !== me.actor ? { no: "held_by", by: s.driver } : null);
+
+const isTerminal = (s: ActionState) => s.stage === "failed" || s.stage === "merged";
+
+function mergeAnswer(s: ActionState, me: Me): { headSha: string } | No<"stopping" | "held_by" | "merging" | "not_offered"> {
   if (s.stage !== "pr") return { no: "not_offered" };
   if (s.stopRequested) return { no: "stopping" };
+  const held = heldBy(s, me);
+  if (held) return held;
   if (s.merging !== null) return { no: "merging" };
   const offered = s.prState === "open" && s.decision !== null && s.decision.blockers.length === 0;
   return offered && s.decision ? { headSha: s.decision.headSha } : { no: "not_offered" };
@@ -153,13 +199,44 @@ function retryJobAnswer(s: ActionState): true | No<"not_failed" | "too_many_atte
   return s.retryOpen ? { no: "retry_open" } : true;
 }
 
+function takeOverAnswer(s: ActionState, me: Me): true | "force" | No<"terminal" | "stopping" | "merging" | "not_started" | "held_by"> {
+  if (s.driver === me.actor) return true;
+  if (isTerminal(s)) return { no: "terminal" };
+  if (s.stopRequested) return { no: "stopping" };
+  if (s.merging !== null) return { no: "merging" };
+  // decideControl makes no turn for a steer on an attempt with none, so a driver could not move the job.
+  if (s.turns === 0) return { no: "not_started" };
+  if (s.driver === null) return true;
+  return can(me.role, "force_hand_back") ? "force" : { no: "held_by", by: s.driver };
+}
+
+function handBackAnswer(s: ActionState, me: Me): true | "force" | No<"not_held" | "command_open" | "not_driver"> {
+  if (s.driver === null) return { no: "not_held" };
+  if (s.commandOpen) return { no: "command_open" };
+  if (s.driver === me.actor) return true;
+  return can(me.role, "force_hand_back") ? "force" : { no: "not_driver", by: s.driver };
+}
+
+function controlAnswer(s: ActionState, me: Me, stages: ReadonlySet<Stage>): true | No<"stopping" | "held_by" | "no_control"> {
+  if (s.stopRequested) return { no: "stopping" };
+  return heldBy(s, me) ?? (stages.has(s.stage) ? true : { no: "no_control" });
+}
+
+const STOP_STAGES: ReadonlySet<Stage> = new Set([...STEER_STAGES, "waiting"]);
+
 /** The UI shows what this returns, and recordIntent refuses what it does not offer. */
-export function jobActions(s: ActionState, me: { role: Role }): JobActions {
+export function jobActions(s: ActionState, me: Me): JobActions {
   return {
-    merge: gated(me.role, "approve_merge", () => mergeAnswer(s)),
+    takeOver: gated(me.role, "take_over", () => takeOverAnswer(s, me)),
+    handBack: gated(me.role, "hand_back", () => handBackAnswer(s, me)),
+    steer: gated(me.role, "steer", () => controlAnswer(s, me, STEER_STAGES)),
+    interrupt: gated(me.role, "interrupt", () => controlAnswer(s, me, STEER_STAGES)),
+    stop: gated(me.role, "stop", (): true | No<"stopping" | "no_control"> => (s.stopRequested ? { no: "stopping" } : STOP_STAGES.has(s.stage) ? true : { no: "no_control" })),
+    answer: gated(me.role, "answer", (): true | No<"held_by" | "not_offered"> => (s.stage === "waiting" && s.question ? (heldBy(s, me) ?? true) : { no: "not_offered" })),
+    merge: gated(me.role, "approve_merge", () => mergeAnswer(s, me)),
     retryRevert: gated(me.role, "retry_revert", (): true | No<"not_offered"> => (s.stage === "merged" && s.watch?.state === "revert_failed" && !s.watch.retried ? true : { no: "not_offered" })),
+    retryPr: gated(me.role, "retry_pr", (): true | No<"held_by"> => heldBy(s, me) ?? true),
     retryJob: gated(me.role, "retry_job", () => retryJobAnswer(s)),
-    steer: gated(me.role, "steer", (): true | No<"stopping" | "no_control"> => (s.stopRequested ? { no: "stopping" } : STEER_STAGES.has(s.stage) ? true : { no: "no_control" })),
     dismiss: gated(me.role, "dismiss", (): ItemKey | No<"not_offered"> => s.dismissible ?? { no: "not_offered" }),
   };
 }
@@ -174,6 +251,13 @@ const actionStateOf = (row: BoardRow, dismissible: ItemKey | null): ActionState 
   watch: row.watch && { state: row.watch.state, retried: row.watch.retried },
   retryOpen: row.retry !== null,
   dismissible,
+  turns: row.turns,
+  live: row.turn !== null && (row.turn.state === "pending" || row.turn.state === "running"),
+  question: row.question !== null,
+  driver: row.driver?.by ?? null,
+  commandOpen: row.commands.open,
+  commandsSinceTurn: row.commands.sinceTurn.length,
+  commandsUnpushed: row.commands.unpushed,
 });
 
 function watchAttention(watch: WatchRow, now: Date): Attention | null {
@@ -203,6 +287,7 @@ export function attentionOf(row: BoardRow, now: Date): Attention | null {
   if (row.stopRequested && !terminal) return { kind: "stopping" };
   if (row.stage === "failed" && row.stageCause === "closed") return { kind: "closed" };
   if (row.stage === "failed" && outcome && OUTCOMES[outcome].state !== "done") return { kind: "failed", outcome };
+  if (row.driver && !terminal) return { kind: "taken_over", ...row.driver };
   if (row.stage === "waiting" && row.question) return { kind: "question", ...row.question };
   if (row.stage === "waiting" && row.prFailure && row.turn) return { kind: "pr_failed", reason: row.prFailure, turn: row.turn.id };
   if (row.stage === "queued" && !row.turn) return { kind: "slot" };
@@ -218,8 +303,8 @@ export function attentionOf(row: BoardRow, now: Date): Attention | null {
 }
 
 export function boardCard(full: BoardRow, now: Date = new Date()): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, ...row } = full;
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, turns: _t, commands: _c, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
   const card = { ...row, live, attention: attentionOf(full, now), ci: ciOf(full) };
-  return { ...card, acts: actionStateOf(full, dismissibleItemOf(card)) };
+  return { ...card, acts: actionStateOf(full, dismissibleItemOf(card, now)) };
 }

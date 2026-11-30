@@ -213,7 +213,7 @@ describe("takeover in jobActions", () => {
 
     const member = jobActions(heldBy(), BOB);
     expect(member.takeOver).toEqual({ no: "held_by", by: ALICE.actor });
-    expect(member.handBack).toEqual({ no: "not_driver" });
+    expect(member.handBack).toEqual({ no: "not_driver", by: ALICE.actor });
     for (const name of ["steer", "interrupt", "retryPr"] as const) expect(member[name], name).toEqual({ no: "held_by", by: ALICE.actor });
     expect(member.stop, "Stop stays open to every role while held").toBe(true);
 

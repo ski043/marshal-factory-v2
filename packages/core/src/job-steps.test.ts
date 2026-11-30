@@ -2,20 +2,18 @@ import { describe, expect, test } from "bun:test";
 import * as steps from "./job-steps";
 import { ActorId } from "./actors";
 import { type ControlId, controlIdOf } from "./controls";
-import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
-import { type CheckState, type ChecksAtHead, fingerprintOf, type PrObservation } from "./pr-view";
+import { AttemptNumber, TurnId } from "./ids";
+import { type CheckState, type ChecksAtHead, type PrObservation } from "./pr-view";
 import type { MainObservation } from "./watch";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { type BranchPr, type ControlState, decideEffects, decideRetry, freshRunMemory, loopLimitOf, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
-import type { MergeAssessment } from "./assessment";
+import { type BranchPr, type ControlState, decideEffects, decideRetry, loopLimitOf, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
 import { RetryRecord } from "./retry";
 import { RETIRED_CAUSES, STAGE_TRANSITIONS, type StoredCause } from "./stages";
 import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
 import { FOREIGN_HEAD } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
-import { after, confident, decided, fresh, HEAD, mergeView, observation, progress, prView, read, recorded, sandboxId, stageAt, turn, turnId } from "./progress-fixture";
-import type { Over } from "./progress-fixture";
+import { after, decided, fresh, HEAD, mergeView, observation, type Over, progress, prView, read, recorded, sandboxId, stageAt, turn, turnId } from "./progress-fixture";
 
 describe("nextJobStep", () => {
   test("a turn_failed job keeps its sandbox until stage_at + 3 days, then releases it", () => {

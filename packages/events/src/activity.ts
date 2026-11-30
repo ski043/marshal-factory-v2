@@ -53,7 +53,8 @@ export const ACTIVITY = {
   "pr_retry.requested": (p) => ({ actor: p.by, action: "retried_pr", attempt: null, detail: "" }),
   "revert.retry_requested": (p) => ({ actor: p.by, action: "retried_revert", attempt: attemptOfMergeId(p.merge_id) as AttemptNumber, detail: "" }),
   "attempt.retry_requested": (p) => ({ actor: p.by, action: "retried_job", attempt: p.from, detail: p.note ?? "" }),
-  "driver.changed": (p) => ({ actor: p.by, action: DRIVER_ACTION[p.how], attempt: p.attempt, detail: p.note ?? "" }),
+  // A forced change with a new driver is an owner's take over of another person's hold, not a hand back.
+  "driver.changed": (p) => ({ actor: p.by, action: p.how === "force" && p.driver !== null ? "took_over" : DRIVER_ACTION[p.how], attempt: p.attempt, detail: p.note ?? "" }),
   "attention.dismissed": (p) => ({ actor: p.by, action: "dismissed", attempt: p.attempt, detail: p.item_key }),
   "command.requested": (p) => ({ actor: p.by, action: "ran_command", attempt: null, detail: p.text }),
 } satisfies { [T in StoredEvent["type"]]?: (payload: PayloadOf<T>, source: string) => Described | null };

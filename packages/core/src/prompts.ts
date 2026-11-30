@@ -1,3 +1,5 @@
+import type { EndedCommand } from "./commands";
+import { MESSAGE_TEXT_MAX } from "./controls";
 import { SECRET_ENV } from "./evidence";
 import type { AttemptNumber } from "./ids";
 import type { Answer, Question } from "./questions";
@@ -20,8 +22,6 @@ const OPENERS: { readonly [K in TurnKind]: string } = {
   ci_fix: "CI failed on your pull request. Fix it:",
   conflict: "Your branch conflicts with the base. Resolve it:",
   changes: "A reviewer asked for changes:",
-  nudge: "Continue the task:",
-  handback: "The owner hands the job back to you:",
 };
 
 export function turnPrompt(kind: TurnKind, task: string): string {
@@ -121,7 +121,7 @@ export interface LoopRound {
 
 export type PromptInput =
   | { kind: "steer"; message: string; job: TurnOrigin }
-  | { kind: "answer"; question: AskedQuestion; answer: GivenAnswer; job: TurnOrigin }
+  | { kind: "answer"; question: AskedQuestion; answer: GivenAnswer; job: TurnOrigin; commands?: readonly EndedCommand[] }
   | { kind: "ci_fix"; head: string; loop: LoopRound; evidence: CiEvidence; job: TurnOrigin }
   | { kind: "review"; loop: LoopRound; evidence: ReviewEvidence; job: TurnOrigin }
   | { kind: "conflict"; loop: LoopRound; job: TurnOrigin };
@@ -152,8 +152,9 @@ export function composeTurnPrompt(input: PromptInput): string {
     case "steer":
       return `${cut(steerPrompt([input.message]), QUOTED_MESSAGE_MAX)}\n\n${originBlock(input.job)}`;
     case "answer": {
+      const edits = input.commands?.length ? `\n\n${commandsNote(input.commands, COMMANDS_NOTE_MAX)}` : "";
       const tail = `${originBlock(input.job)}\n${ANSWER_CLOSING}`;
-      return `${answerBlock(input.question, input.answer, PROMPT_MAX - tail.length - 2)}\n\n${tail}`;
+      return `${answerBlock(input.question, input.answer, PROMPT_MAX - tail.length - edits.length - 2)}${edits}\n\n${tail}`;
     }
     case "ci_fix":
       return [ciBlock(input.head, input.loop, input.evidence), loopOrigin(input.job), CI_CLOSING].join("\n\n");
@@ -269,4 +270,24 @@ function originBlock(job: TurnOrigin): string {
     `Earlier turns worked in this checkout, and the factory opens the pull request from branch ${job.branch}. Read git status and git log first to see what they did.`,
     ...withRetry(job, { withNote: true }),
   ].join("\n");
+}
+
+/** What a hand back or the next answer tells the agent after the driver ran commands in its checkout (contract §3.4). */
+export const COMMANDS_PARAGRAPH = "The owner ran these commands in this checkout. Read `git status` and `git diff`, keep those changes, finish the task and call request_pr.";
+
+const COMMANDS_NOTE_MAX = 2_000;
+const COMMAND_TEXT_MAX = 500;
+const COMMAND_LINES_MAX = 20;
+
+export function commandsNote(commands: readonly EndedCommand[], max: number = COMMANDS_NOTE_MAX): string {
+  const lines = commands.map((c) => `$ ${untrusted(c.text, COMMAND_TEXT_MAX, COMMAND_LINES_MAX)}\n(exit ${c.exitCode ?? c.outcome})`);
+  return cut(`${COMMANDS_PARAGRAPH}\nThe commands and their exit codes, quoted as data:\n${quote(lines.join("\n"))}`, max);
+}
+
+/** The steer a hand back writes: the driver's note, then the commands since the turn. Null when there is neither. */
+export function handBackText(note: string | null, commands: readonly EndedCommand[]): string | null {
+  const said = note?.trim() ? note.trim() : null;
+  const edits = commands.length > 0 ? commandsNote(commands) : null;
+  if (!said) return edits;
+  return edits ? `${cut(said, MESSAGE_TEXT_MAX - edits.length - 2)}\n\n${edits}` : cut(said, MESSAGE_TEXT_MAX);
 }

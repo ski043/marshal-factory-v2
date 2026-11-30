@@ -93,7 +93,7 @@ describe("whom a step is for", () => {
     const exported = Object.entries(steps).filter(([name, value]) => name.startsWith("decide") && typeof value === "function");
     const named = DECIDERS.flatMap((d) => (d.held ? [d.decide, d.held] : [d.decide]));
     expect(new Set(named).size, "no function is named twice").toBe(named.length);
-    expect(new Set(named)).toEqual(new Set(exported.map(([, value]) => value)));
+    expect(new Set<unknown>(named)).toEqual(new Set<unknown>(exported.map(([, value]) => value)));
     expect(DECIDERS.map((d) => d.name)).toEqual([
       "decideStop",
       "decideRelease",
@@ -150,7 +150,8 @@ describe("a held job", () => {
     const comment: Effect = { op: "pr_comment", id: commentEffectId(job, 7, "decided-5"), number: 7, event: "decided", cause: "f" };
     const retrying: [EffectId, EffectView] = [comment.id, { effect: comment, state: { state: "retry", attempt: 1, nextAt: stageAt, error: "GitHub answered 502" } }];
     const approved = atPr(green, { approvals: [{ requestId: "r1", headSha: HEAD, by: ALICE }], effects: new Map([retrying]) });
-    expect(decided(approved, read(green), now), "not held: the open comment comes first").toMatchObject({ kind: "perform_effect", effect: { op: "pr_comment" } });
+    expect(steps.decideEffects(approved, read(green), now), "not held: the open comment comes first").toMatchObject({ kind: "perform_effect", effect: { op: "pr_comment" } });
+    expect(steps.decideHumanEffects(approved, read(green), now), "held: the driver's merge").toMatchObject({ kind: "perform_effect", effect: { op: "merge_pr", via: "owner" } });
     expect(decided(held(approved), read(green), now), "held: the driver's merge is not hidden behind the comment").toMatchObject({ kind: "perform_effect", effect: { op: "merge_pr", via: "owner", approval: "r1" } });
 
     const steered = progress({ intents: { prRetries: [], answers: new Map(), controls: [{ id: control, kind: "steer", text: "Use the v2 API.", reason: "owner", requestedAt: after(1_000), delivered: null, settled: null }], stop: null } });

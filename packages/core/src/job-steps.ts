@@ -1,4 +1,5 @@
 import type { MergeAssessment } from "./assessment";
+import type { CommandsView } from "./commands";
 import type { ControlId, ControlKind } from "./controls";
 import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, revertEffectId, revertMergeEffectId } from "./effects";
 import { AttemptNumber, type JobId, type RepoFullName, type SandboxId, type TurnId } from "./ids";
@@ -10,6 +11,7 @@ import { type AttemptBrief, type CiEvidence, composeStartPrompt, composeTurnProm
 import type { Answer, Question, QuestionId } from "./questions";
 import { briefOf, type RetryRecord, retryRecordOf, type RetryRequest } from "./retry";
 import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
+import { type Driver, driverOf, originOf } from "./takeover";
 import { type ComparedCommit, comparedCommitOf, decideWatch, type MainObservation, WATCH, WATCH_DETAIL_MAX, type WatchEnd, watchUntil } from "./watch";
 
 export const JOB_LIMITS = {
@@ -172,6 +174,9 @@ export interface JobProgress {
   decision: RecordedDecision | null;
   approvals: readonly MergeApproval[];
   effects: ReadonlyMap<EffectId, EffectView>;
+  /** The last driver.changed of this attempt. Read it through driverOf, which drops it once the job is failed or merged. */
+  driver: Driver | null;
+  commands: CommandsView;
 }
 
 export interface RunMemory {
@@ -226,7 +231,7 @@ export type Evidence = { kind: "ci"; ci: CiEvidence } | { kind: "review"; review
 
 export type EvidenceRead = { key: string; read: Evidence } | { key: string; failed: "refused" | "outage"; reason: string };
 
-export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr" | "effect" | "watch";
+export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr" | "effect" | "watch" | "driver";
 
 export interface TurnMove {
   stage: Stage;
@@ -276,7 +281,7 @@ const wait = (until: Date | null, on: WaitReason): Wait => ({ kind: "wait", unti
 /** A pending turn with no dispatch holds nothing: no run will start it on a terminal job. */
 const hasStartedTurn = (p: JobProgress) => p.live !== null && (p.live.state === "running" || p.live.dispatch !== null);
 
-export function decideRelease(p: JobProgress, now: Date): JobStep | null {
+export function decideRelease(p: JobProgress, _reads: RunMemory, now: Date): JobStep | null {
   const { sandbox, released } = p.attempt;
   if (hasStartedTurn(p) || released || sandbox.state !== "attached") return null;
   if (p.job.stage === "merged") return { kind: "release", sandboxId: sandbox.sandboxId };
@@ -302,13 +307,13 @@ export function decideTurnHealth(p: JobProgress, reads: RunMemory, now: Date): J
   return revive ? { kind: "revive_turn", turn: live.id, runId: live.dispatch.runId } : { kind: "end_lost_turn", turn: live.id };
 }
 
-export function decidePrDispatch(p: JobProgress, reads: RunMemory): JobStep | null {
+export function decidePrDispatch(p: JobProgress, reads: RunMemory, _now: Date): JobStep | null {
   const latest = p.attempt.turns.at(-1);
   if (isTerminal(p) || p.intents.stop || !latest || latest.state !== "done" || latest.pr !== "none" || reads.checkedPrDispatch.has(latest.id)) return null;
   return { kind: "dispatch_pr", turn: latest.id };
 }
 
-export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null {
+export function decidePrRetry(p: JobProgress, reads: RunMemory, _now: Date): JobStep | null {
   if (isTerminal(p) || p.intents.stop) return null;
   const latest = p.attempt.turns.at(-1);
   if (!latest || latest.pr === "opened") return null;
@@ -373,13 +378,13 @@ const attemptBriefOf = (p: JobProgress): AttemptBrief => ({ n: p.attempt.n, bran
 
 const turnOrigin = (p: JobProgress): TurnOrigin => ({ task: p.job.task, branch: p.job.branch, attempt: attemptBriefOf(p) });
 
-export function decideStart(p: JobProgress, now: Date): JobStep | null {
+export function decideStart(p: JobProgress, _reads: RunMemory, now: Date): JobStep | null {
   if (p.job.stage !== "queued" || p.attempt.turns.length > 0) return null;
   if (p.capacity.ahead >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
   return { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: composeStartPrompt(p.job, attemptBriefOf(p)), move: null };
 }
 
-export function decideQuestion(p: JobProgress, now: Date): JobStep | null {
+export function decideQuestion(p: JobProgress, _reads: RunMemory, now: Date): JobStep | null {
   const question = p.job.stage === "waiting" ? p.question : null;
   if (!question || hasStartedTurn(p)) return null;
   const answer = p.intents.answers.get(question.id);
@@ -389,7 +394,7 @@ export function decideQuestion(p: JobProgress, now: Date): JobStep | null {
     kind: "request_turn",
     kindOf: "answer",
     cause: { kind: "answer", question: question.id },
-    prompt: composeTurnPrompt({ kind: "answer", question, answer, job: turnOrigin(p) }),
+    prompt: composeTurnPrompt({ kind: "answer", question, answer, job: turnOrigin(p), commands: p.commands.sinceTurn }),
     move: { stage: "queued", eventId: factoryEventId("resume", question.id) },
   };
 }
@@ -452,7 +457,7 @@ function waitForInFlightPr(p: JobProgress, since: Date, reads: RunMemory, now: D
 export const STEER_STAGES: ReadonlySet<Stage> = new Set(["queued", "triage", "investigating", "implementing", "verifying", "pr"]);
 
 /** Steers and interrupts, oldest first (contract §3.1). A steer is never dropped: one its turn did not apply becomes a turn of its own. */
-export function decideControl(p: JobProgress, now: Date): JobStep | null {
+export function decideControl(p: JobProgress, _reads: RunMemory, now: Date): JobStep | null {
   if (p.intents.stop) return null;
   const sandboxId = p.attempt.sandbox.state === "attached" ? p.attempt.sandbox.sandboxId : null;
   const live = p.live;
@@ -519,19 +524,35 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
   return p.job.stage === "pr" ? null : poll(JOB_LIMITS.quietPrPollMs);
 }
 
-export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+/** The PR a loop or a decision acts on: open at stage pr, read this run, with no live turn and no stop. */
+function prToDecide(p: JobProgress, reads: RunMemory): { pr: PrView; read: PrObservation } | null {
   const read = currentRead(p, reads);
-  if (p.job.stage !== "pr" || !p.pr || !read || read.state !== "open" || p.live || p.intents.stop) return null;
-  if (p.attempt.ownedHeads.has(read.headSha) && read.checks.kind === "read") {
-    const loop = decideConflict(p, read, now) ?? decideCiFix(p, read, reads, now) ?? decideReview(p, read, reads, now);
-    if (loop) return loop;
-  }
+  return p.job.stage !== "pr" || !p.pr || !read || read.state !== "open" || p.live || p.intents.stop ? null : { pr: p.pr, read };
+}
+
+export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const at = prToDecide(p, reads);
+  return at && (decideLoops(p, at.read, reads, now) ?? verdictAt(p, at, reads, now));
+}
+
+/** decidePr without its loops, which a driver's hold silences: the decision is still recorded and Merge still offered. */
+export function decideVerdict(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const at = prToDecide(p, reads);
+  return at && verdictAt(p, at, reads, now);
+}
+
+function decideLoops(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
+  if (!p.attempt.ownedHeads.has(read.headSha) || read.checks.kind !== "read") return null;
+  return decideConflict(p, read, now) ?? decideCiFix(p, read, reads, now) ?? decideReview(p, read, reads, now);
+}
+
+function verdictAt(p: JobProgress, { pr, read }: { pr: PrView; read: PrObservation }, reads: RunMemory, now: Date): JobStep {
   if (read.mergeable === "unknown" && canReread(reads)) return wait(new Date(read.at.getTime() + MERGEABILITY_POLL.everyMs), "mergeability");
   const verdict = decideMerge(mergeInputOf(p, read, now));
   const fingerprint = hashOf({ headSha: read.headSha, ...verdict });
   if (p.decision?.fingerprint !== fingerprint) return { kind: "record", fact: { kind: "merge_decided", headSha: read.headSha, verdict, fingerprint } };
   if (read.mergeable === "unknown") return wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
-  const seenAt = p.pr.headSeenAt.get(read.headSha) ?? read.at;
+  const seenAt = pr.headSeenAt.get(read.headSha) ?? read.at;
   if (p.attempt.ownedHeads.has(read.headSha) && read.checks.kind === "read" && read.checks.value.kind === "pending") return wait(later(now, JOB_LIMITS.busyPrPollMs), "ci");
   const quiet = wait(later(now, now.getTime() - seenAt.getTime() < JOB_LIMITS.freshHeadMs ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs), "owner");
   const why = verdict.outcome === "handover" ? (verdict.blockers[0] ?? verdict.reasons[0]) : undefined;
@@ -567,6 +588,19 @@ export const STOPPED_MERGE = "The job was stopped, so the factory did not merge.
 const openMergeEffect = (p: JobProgress) => [...p.effects.values()].find((v) => v.effect.op === "merge_pr" && isOpenEffect(v)) ?? null;
 
 export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  return effectStep(p, reads, now, "all");
+}
+
+/** decideEffects while held: the owner's merge and the stop's cancel. No automatic merge, revert or comment starts. */
+export function decideHumanEffects(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  return effectStep(p, reads, now, "human");
+}
+
+type EffectScope = "all" | "human";
+
+const ownerMerge = (e: Effect) => e.op === "merge_pr" && e.via === "owner";
+
+function effectStep(p: JobProgress, reads: RunMemory, now: Date, scope: EffectScope): JobStep | null {
   const waits: Wait[] = [];
   const read = currentRead(p, reads);
   const affordable = (op: Effect["op"]) => affordableGets(reads, EFFECT_GETS[op]);
@@ -584,6 +618,7 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
     const next = nextEffectAttempt(v.state, reads.runId, now);
     // No new merge attempt after a stop (contract §3.4); a replay of this run's own attempt still completes.
     const halted = v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
+    if (scope === "human" && !halted && !ownerMerge(v.effect)) continue;
     if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) {
       // An attempt may have reached GitHub before the stop: only a current read says whether it landed, so without one it waits.
       if (!read || read.number !== v.effect.number) continue;
@@ -599,11 +634,11 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
     if (step) return step;
   }
   const merge = wantedMerge(p, read);
-  if (merge && !openMergeEffect(p)) {
+  if (merge && !openMergeEffect(p) && (scope === "all" || ownerMerge(merge))) {
     const step = perform(merge, 1, true);
     if (step) return step;
   }
-  const comment = wantedComment(p);
+  const comment = scope === "all" ? wantedComment(p) : null;
   if (comment && !p.effects.has(comment.id)) {
     const step = perform(comment, 1, true);
     if (step) return step;
@@ -620,9 +655,14 @@ function wantedMerge(p: JobProgress, read: PrObservation | null): Effect | null 
   const approval = p.approvals.find((a) => a.headSha === head && !p.effects.has(mergeEffectId(p.job.id, head, { approval: a.requestId })));
   if (approval) return { ...base, id: mergeEffectId(p.job.id, head, { approval: approval.requestId }), via: "owner", approval: approval.requestId };
   const auto = mergeEffectId(p.job.id, head, "auto");
+  if (editsWaitForATurn(p)) return null;
   if (p.decision?.headSha === head && p.decision.outcome === "merge" && !p.effects.has(auto)) return { ...base, id: auto, via: "auto", approval: null };
   return null;
 }
+
+/** Command edits the driver left unpushed, or an owner steer with no turn yet: the old head must not merge on its own (contract §3.4). */
+const editsWaitForATurn = (p: JobProgress) =>
+  p.commands.unpushed > 0 || p.intents.controls.some((c) => c.kind === "steer" && c.reason === "owner" && !c.settled && !steerApplied(c, p.attempt.turns));
 
 export function wantedComment(p: JobProgress): Extract<Effect, { op: "pr_comment" }> | null {
   if (!p.pr) return null;
@@ -846,28 +886,48 @@ function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now
   });
 }
 
+type Decide = (p: JobProgress, reads: RunMemory, now: Date) => JobStep | null;
+
+export interface Decider {
+  name: string;
+  decide: Decide;
+  /** Runs in place of `decide` while a driver holds the job. */
+  held?: Decide;
+}
+
+/** The order of contract §9. The first step that is not a wait and survives the hold wins. */
+export const DECIDERS: readonly Decider[] = [
+  { name: "decideStop", decide: decideStop },
+  { name: "decideRelease", decide: decideRelease },
+  { name: "decideControl", decide: decideControl },
+  { name: "decideTurnHealth", decide: decideTurnHealth },
+  { name: "decidePrDispatch", decide: decidePrDispatch },
+  { name: "decidePrRetry", decide: decidePrRetry },
+  { name: "decideSettle", decide: decideSettle },
+  { name: "decideRetry", decide: decideRetry },
+  { name: "decideQuestion", decide: decideQuestion },
+  { name: "decideStart", decide: decideStart },
+  { name: "decidePr", decide: decidePr, held: decideVerdict },
+  { name: "decideEffects", decide: decideEffects, held: decideHumanEffects },
+  { name: "decideWatchStep", decide: decideWatchStep },
+];
+
+/** The only reader of the driver: while held, a step whose origin is the factory becomes a wait (contract §3.2). */
 export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobStep {
   const waits: Wait[] = [];
-  const deciders = [
-    () => decideStop(p, reads, now),
-    () => decideRelease(p, now),
-    () => decideControl(p, now),
-    () => decideTurnHealth(p, reads, now),
-    () => decidePrDispatch(p, reads),
-    () => decidePrRetry(p, reads),
-    () => decideSettle(p, reads, now),
-    () => decideRetry(p, reads, now),
-    () => decideQuestion(p, now),
-    () => decideStart(p, now),
-    () => decidePr(p, reads, now),
-    () => decideEffects(p, reads, now),
-    () => decideWatchStep(p, reads, now),
-  ];
-  for (const decide of deciders) {
-    const step = decide();
+  const held = driverOf(p) !== null;
+  for (const d of DECIDERS) {
+    const step = (held && d.held ? d.held : d.decide)(p, reads, now);
     if (!step) continue;
-    if (step.kind !== "wait") return step;
-    waits.push(step);
+    if (step.kind === "wait") {
+      waits.push(step);
+      continue;
+    }
+    if (held && originOf(step) === "factory") {
+      waits.push(wait(null, "driver"));
+      continue;
+    }
+    return step;
   }
   const earliest = waits.reduce<Wait | null>((min, w) => (w.until && (!min?.until || w.until < min.until) ? w : min), null);
   return earliest ?? waits[0] ?? wait(null, hasStartedTurn(p) ? "turn" : "settled");
