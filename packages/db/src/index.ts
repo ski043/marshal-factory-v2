@@ -1,4 +1,4 @@
-export { type ActivityPage, listActivity } from "./activity";
+export { type ActivityPage, type JobActivity, listActivity, newestActivity } from "./activity";
 export { ownerPrincipal, resolveActors } from "./actors";
 export * from "./base-snapshots";
 export { dispatchFirstPr, dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";

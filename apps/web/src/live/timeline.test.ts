@@ -12,7 +12,7 @@ const FIXTURE = fileURLToPath(new URL("../../../../packages/testing/fixtures/acp
 let seq = 0;
 const at = (event: FeedEvent["event"], stream: FeedEvent["stream"] = "turn"): FeedEvent => {
   seq++;
-  return { cursor: `100-${seq}`, at: new Date(1_700_000_000_000 + seq).toISOString(), stream, turn: stream === "job" ? null : TURN, streamVersion: seq, event };
+  return { cursor: `100-${seq}`, at: new Date(1_700_000_000_000 + seq).toISOString(), stream, turn: stream === "job" ? null : TURN, streamVersion: seq, source: "web", event };
 };
 const claimed = () => [
   at({ type: "job.claimed", payload: { key: "d-abc", title: "Create hello.txt", repo: RepoFullName.parse("acme/web") } }, "job"),
@@ -273,5 +273,19 @@ describe("controls", () => {
     const stopped = foldFeed(stopping, [stage("failed", "stop")]);
     expect(isStopping(stopped)).toBe(false);
     expect(phaseOf(stopped, stopId), "a stop that moved the job is applied, even with no driver to tell").toMatchObject({ control: { phase: "applied" } });
+  });
+});
+
+describe("the job's activity", () => {
+  test("is the same fold as /activity: the claim by its source, a steer by its actor, and no row for a pr_closed stop", () => {
+    const [claim, request] = claimed();
+    const steer = at({ type: "control.requested", payload: { control_id: controlIdOf("steer", new Date(), "r1"), kind: "steer", text: "Use tabs.", reason: "owner", by: "user:u1", request_id: crypto.randomUUID() } }, "job");
+    const closed = at({ type: "control.requested", payload: { control_id: controlIdOf("interrupt", new Date(), "r2"), kind: "stop", text: null, reason: "pr_closed", by: "factory", request_id: null } }, "job");
+    const view = foldFeed(EMPTY_VIEW, [{ ...claim!, source: "octocat" }, request!, steer, closed]);
+    expect(view.activity.map((a) => [a.key, a.actor, a.action, a.detail])).toEqual([
+      [claim!.cursor, "octocat", "filed", "Create hello.txt"],
+      [steer.cursor, "user:u1", "steered", "Use tabs."],
+    ]);
+    expect(foldFeed(view, [steer]).activity, "a replayed event adds no row").toHaveLength(2);
   });
 });

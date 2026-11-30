@@ -5,7 +5,7 @@ import { FACTORY_SPECS, type StoredEvent } from "./registry";
 
 const JOB = "dashboard:j1" as JobId;
 let seq = 0;
-const fact = (event: StoredEvent, source = "web"): LoggedFact => ({ key: String(++seq), at: new Date(Date.UTC(2026, 10, 30, 12, 0, seq)).toISOString(), job: JOB, source, event });
+const fact = (event: StoredEvent, source = "web"): LoggedFact => ({ key: String(++seq), at: new Date(Date.UTC(2026, 10, 30, 12, 0, seq)).toISOString(), source, event });
 const control = (over: Partial<Extract<StoredEvent, { type: "control.requested" }>["payload"]>): StoredEvent => ({
   type: "control.requested",
   payload: { control_id: "c_1" as never, kind: "stop", text: null, reason: "owner", by: "user:u1", request_id: "6f1c1c7e-1b9a-4d0e-9d5e-2f0c4f3e9a11", ...over },
@@ -20,7 +20,7 @@ describe("activityOf", () => {
   test("job.claimed's actor is the event's source", () => {
     const claimed: StoredEvent = { type: "job.claimed", payload: { key: "d-abc", title: "Fix the footer", repo: "acme/web" as never } };
     expect(activityOf([fact(claimed, "octocat")])).toEqual([
-      { key: expect.any(String), at: expect.any(String), actor: "octocat", action: "filed", job: JOB, attempt: 1 as never, detail: "Fix the footer" },
+      { key: expect.any(String), at: expect.any(String), actor: "octocat", action: "filed", attempt: 1 as never, detail: "Fix the footer" },
     ]);
   });
 

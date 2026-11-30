@@ -17,11 +17,13 @@ export interface BoardTiming {
 
 export const BOARD_TIMING: BoardTiming = { ...FEED_TIMING, coalesceMs: 250 };
 
-export interface BoardSource {
-  read(): Promise<BoardCard[]>;
+export interface LiveSource<T> {
+  read(): Promise<T>;
   subscribe(wake: () => void): () => void;
   allowed(): Promise<boolean>;
 }
+
+export type BoardSource = LiveSource<BoardCard[]>;
 
 /** sha256 of the card's JSON, 16 hex: the stream sends a card only when its hash changed. */
 export const cardHash = (card: BoardCard) => createHash("sha256").update(JSON.stringify(card)).digest("hex").slice(0, 16);
@@ -37,6 +39,20 @@ export function diffBoard(sent: ReadonlyMap<JobId, string>, cards: readonly Boar
 const encoder = new TextEncoder();
 
 export function boardStream(source: BoardSource, signal: AbortSignal, timing: BoardTiming = BOARD_TIMING): ReadableStream<Uint8Array> {
+  let sent = new Map<JobId, string>();
+  return liveStream<BoardCard[], BoardFrame>(source, signal, timing, (cards, first) => {
+    const { upsert, remove, next } = diffBoard(sent, cards);
+    sent = next;
+    if (first) return [{ type: "snapshot", cards }];
+    return [...(upsert.length ? [{ type: "upsert" as const, cards: upsert }] : []), ...(remove.length ? [{ type: "remove" as const, ids: remove }] : [])];
+  });
+}
+
+/**
+ * An SSE stream that reads the source once, then again after each wake (at most once per coalesceMs) or poll, and sends
+ * the frames `framesOf` makes of each read. It re-checks `allowed` and ends after maxLifetimeMs; the client reconnects.
+ */
+export function liveStream<T, F>(source: LiveSource<T>, signal: AbortSignal, timing: BoardTiming, framesOf: (value: T, first: boolean) => F[]): ReadableStream<Uint8Array> {
   const stop = new AbortController();
   const abort = () => stop.abort();
   signal.addEventListener("abort", abort, { once: true });
@@ -69,7 +85,7 @@ export function boardStream(source: BoardSource, signal: AbortSignal, timing: Bo
       const send = (text: string) => {
         if (!stop.signal.aborted) controller.enqueue(encoder.encode(text));
       };
-      const frame = (f: BoardFrame) => send(`data: ${JSON.stringify(f)}\n\n`);
+      const frame = (f: F) => send(`data: ${JSON.stringify(f)}\n\n`);
       const finish = () => {
         stop.abort();
         clearInterval(keepalive);
@@ -93,9 +109,7 @@ export function boardStream(source: BoardSource, signal: AbortSignal, timing: Bo
 
       (async () => {
         woken = false;
-        const first = await source.read();
-        let sent = diffBoard(new Map(), first).next;
-        frame({ type: "snapshot", cards: first });
+        framesOf(await source.read(), true).forEach(frame);
         let readAt = Date.now();
         while (!stop.signal.aborted) {
           if (!woken) await pause(timing.pollMs, { wakeable: true });
@@ -104,13 +118,10 @@ export function boardStream(source: BoardSource, signal: AbortSignal, timing: Bo
           if (stop.signal.aborted) break;
           woken = false;
           readAt = Date.now();
-          const { upsert, remove, next } = diffBoard(sent, await source.read());
-          sent = next;
-          if (upsert.length) frame({ type: "upsert", cards: upsert });
-          if (remove.length) frame({ type: "remove", ids: remove });
+          framesOf(await source.read(), false).forEach(frame);
         }
       })()
-        .catch((error: unknown) => console.error(JSON.stringify({ level: "warn", component: "board", msg: "board read failed; the client reconnects", error: String(error) })))
+        .catch((error: unknown) => console.error(JSON.stringify({ level: "warn", component: "live", msg: "live read failed; the client reconnects", error: String(error) })))
         .finally(finish);
     },
     cancel() {

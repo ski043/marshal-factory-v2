@@ -16,6 +16,8 @@ export interface FeedEvent {
   stream: StreamKind;
   turn: TurnId | null;
   streamVersion: number;
+  /** The events column. job.claimed's is the person who filed the job. */
+  source: string;
   event: StoredEvent | UnreadableEvent;
 }
 
@@ -46,6 +48,7 @@ export function feedEventOf(row: LogEvent): FeedEvent {
     stream: key.kind,
     turn: key.kind === "turn" ? key.turn : (named ?? null),
     streamVersion: row.streamVersion,
+    source: row.source,
     event,
   };
 }

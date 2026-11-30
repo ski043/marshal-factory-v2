@@ -25,7 +25,7 @@ import {
   type WatchRow,
 } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
-import { clip, isRetriablePrFailure, type PrRequest, prFailureQuestion, type StageReport, type StoredPrFailure } from "@factory/events";
+import { type Activity, activityOf, clip, isRetriablePrFailure, type PrRequest, prFailureQuestion, type StageReport, type StoredPrFailure } from "@factory/events";
 import { outcomeText } from "./format";
 
 export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started"; sandboxId: string } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; costUsd: number | null };
@@ -98,6 +98,8 @@ export interface JobView {
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
   merge: MergeView;
+  /** The job's human facts, oldest first: activityOf over the feed, as /activity folds them across jobs. */
+  activity: Activity[];
   items: TimelineItem[];
   hasOlder: boolean;
   cursor: string;
@@ -116,7 +118,7 @@ export interface MergeView {
 
 const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watch: null };
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 const actionsOf = (view: JobView) => jobActions({ stage: view.stage, stopRequested: stopOf(view) !== null, ...view.merge });
 export const mergeOffer = (view: JobView) => actionsOf(view).merge;
@@ -191,6 +193,7 @@ export function foldFeed(view: JobView, events: readonly FeedEvent[], window: Fo
     next.items = next.items.slice(-window.keepNewest);
     next.hasOlder = true;
   }
+  next.activity = [...view.activity, ...activityOf(fresh.flatMap(({ cursor, at, source, event }) => (event.type === "feed.unreadable" ? [] : [{ key: cursor, at, source, event }])))];
   next.cursor = fresh.at(-1)!.cursor;
   next.events += fresh.length;
   return next;
