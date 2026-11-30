@@ -9,6 +9,7 @@ import * as services from "../../../services";
 const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
 let signedIn: { id: string } | null = null;
 let database: Database | undefined;
+const started: { task: string; args: unknown[]; key: string }[] = [];
 
 mock.module("../../../owner", () => ({
   requireOwner: async () => signedIn ?? redirect("/sign-in"),
@@ -20,9 +21,15 @@ mock.module("../../../services", () => ({
     return database;
   },
   sealingKey: () => keys,
+  tasks: async () => ({
+    start: async (task: string, args: unknown[], key: string) => {
+      started.push({ task, args, key });
+      return { runId: `trn-${started.length}` };
+    },
+  }),
 }));
 
-const { saveApiKey } = await import("./actions");
+const { cancelSignIn, saveApiKey, startLogin } = await import("./actions");
 
 const keyForm = (apiKey: string, provider = "codex") => {
   const form = new FormData();
@@ -49,6 +56,8 @@ describeDb("the Connect screen's saveApiKey action", () => {
   });
   beforeEach(async () => {
     await database!.db.delete(schema.connections);
+    await database!.db.delete(schema.connectionLogins);
+    started.length = 0;
   });
   afterAll(async () => {
     await database?.end();
@@ -76,5 +85,33 @@ describeDb("the Connect screen's saveApiKey action", () => {
     expect(await listConnections(database!.db)).toEqual([{ provider: "codex", method: "api_key", hint: "key ending 4f2a", updatedAt: expect.any(Date) }]);
     const [row] = await database!.db.select().from(schema.connections);
     expect<string | undefined>(row?.updatedBy).toBe("user:owner-1");
+  });
+
+  const providerForm = (provider: string) => {
+    const form = new FormData();
+    form.set("provider", provider);
+    return form;
+  };
+
+  test("startLogin refuses a non-owner, and a second press while a login is open returns the open one", async () => {
+    signedIn = null;
+    expect(await redirectOf(startLogin(providerForm("grok")))).toBe("/sign-in");
+    expect(started).toEqual([]);
+
+    signedIn = { id: "owner-1" };
+    expect(await redirectOf(startLogin(providerForm("grok")))).toBe("/connect");
+    expect(await redirectOf(startLogin(providerForm("grok")))).toBe("/connect");
+    const logins = await database!.db.select().from(schema.connectionLogins);
+    expect(logins).toHaveLength(1);
+    const id = logins[0]!.id;
+    expect(started).toEqual([
+      { task: "connectLogin", args: [{ login: id, provider: "grok", actor: "user:owner-1" }], key: `connectLogin:${id}` },
+      { task: "connectLogin", args: [{ login: id, provider: "grok", actor: "user:owner-1" }], key: `connectLogin:${id}` },
+    ]);
+
+    const cancel = new FormData();
+    cancel.set("login", id);
+    expect(await redirectOf(cancelSignIn(cancel))).toBe("/connect");
+    expect((await database!.db.select().from(schema.connectionLogins))[0]?.state).toBe("cancelled");
   });
 });
