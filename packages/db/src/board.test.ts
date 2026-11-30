@@ -80,6 +80,7 @@ describeDb("the board read past its limit", () => {
   test("listBoard holds every job with an inbox item however old, so the inbox and its badge never undercount", async () => {
     const old = new Date("2020-01-01T00:00:00Z");
     const [failed, asked, review, idle, revert, quiet] = [await claim("Old failure"), await claim("Old question"), await claim("Old review"), await claim("Old interruption"), await claim("Old failed revert"), await claim("Old and quiet")];
+    const [held, busy] = [await claim("Old hold, idle past DRIVER_IDLE_MS"), await claim("Old hold, its driver just acted")];
     for (let i = 0; i < BOARD_LIMIT; i++) await claim(`Recent ${i}`);
     const set = (job: string, values: Partial<typeof jobs.$inferInsert>) => pg.db.update(jobs).set({ stageAt: old, ...values }).where(eq(jobs.id, job));
     await set(failed.job, { stage: "failed", stageEventId: "turn_failed:old" });
@@ -90,12 +91,15 @@ describeDb("the board read past its limit", () => {
     await set(revert.job, { stage: "merged" });
     await pg.db.insert(merges).values({ job: revert.job, attempt: 1, number: 7, sha: "b".repeat(40), via: "factory", at: old, watchState: "revert_failed", watchDetail: "conflict" });
     await set(quiet.job, { stage: "merged" });
+    await set(held.job, { stage: "implementing", driver: "user:alice", driverSince: old, driverActiveAt: old });
+    await set(busy.job, { stage: "implementing", driver: "user:alice", driverSince: old, driverActiveAt: new Date() });
 
-    const expected = [failed, asked, review, idle, revert].map((c) => c.job).sort();
+    const expected = [failed, asked, review, idle, revert, held].map((c) => c.job).sort();
     expect(await inboxJobs(10_000), "every old item, read without a limit").toEqual(expected);
     expect(await inboxJobs(), "the same items under the board limit").toEqual(expected);
     const board = await listBoard(pg.db);
     expect(board.length, "the newest rows plus the older rows with an item").toBe(BOARD_LIMIT + expected.length);
     expect(board.some((row) => row.id === quiet.job), "an old job with nothing for a person stays off").toBe(false);
+    expect(board.some((row) => row.id === busy.job), "a hold whose driver is active is not an item").toBe(false);
   }, 60_000);
 });
