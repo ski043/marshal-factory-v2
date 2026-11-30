@@ -1,11 +1,11 @@
 import { actorOf } from "@factory/core";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
-import { randomBytes } from "node:crypto";
-import { deleteConnection, listConnections, saveConnection, unsealConnection } from "./connections";
+import { randomBytes, randomUUID } from "node:crypto";
+import { approveLogin, cancelLogin, deleteConnection, getLogin, listConnections, openLogin, saveConnection, unsealConnection } from "./connections";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
-import { connections } from "./schema";
+import { connectionLogins, connections } from "./schema";
 import { sealingKeysFrom, unseal } from "./sealed";
 
 const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
@@ -24,6 +24,7 @@ describeDb("connections on Postgres", () => {
   });
   afterEach(async () => {
     await pg.db.delete(connections);
+    await pg.db.delete(connectionLogins);
   });
   afterAll(async () => {
     await pg?.end();
@@ -76,6 +77,14 @@ describeDb("connections on Postgres", () => {
     expect(await deleteConnection(pg.db, "codex")).toBe(true);
     expect(await deleteConnection(pg.db, "codex")).toBe(false);
     expect(await unsealConnection(pg.db, keys, "codex")).toBeNull();
+  });
+
+  test("a login cancelled before its approval lands saves nothing and stays cancelled", async () => {
+    const { login } = await openLogin(pg.db, "grok", randomUUID(), new Date());
+    expect(await cancelLogin(pg.db, login.id)).toBe(true);
+    expect(await approveLogin(pg.db, keys, login.id, AUTH_FILE, owner, new Date())).toBeNull();
+    expect(await listConnections(pg.db)).toEqual([]);
+    expect(await getLogin(pg.db, login.id)).toMatchObject({ state: "cancelled" });
   });
 
   test("db:reseal re-seals a connection under the new key", async () => {
