@@ -5,6 +5,7 @@ import { ChevronUpIcon, GitPullRequestIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useTransition } from "react";
 import { JobActivity } from "@/components/activity/job-activity";
 import { Attempts } from "@/components/job/attempts";
+import { CommandBox } from "@/components/job/command-box";
 import { DriverBar } from "@/components/job/driver-bar";
 import { useMe } from "@/components/me";
 import { RetryPanel } from "@/components/job/retry-form";
@@ -77,6 +78,7 @@ function Header({ job, view, status }: { job: string; view: JobView; status: Fee
         </span>
       </div>
       <DriverBar job={job} view={view} />
+      <CommandBox job={job} view={view} />
       {view.prompt && view.prompt !== view.title ? <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm whitespace-pre-wrap text-muted-foreground">{view.prompt}</p> : null}
       {question ? <QuestionCard key={question.id} job={job} question={question} answered={view.answers[question.id]} blocked={answer !== true && answer.no === "held_by" ? answer : null} /> : <PrControls view={view} />}
       <MergePanel job={job} view={view} />

@@ -62,6 +62,7 @@ describeDb("the merge, revert and comment effects", () => {
       llmSettleMs: 0,
       sandboxes: { terminate: async () => {} },
       deliverControl: async () => {},
+      stopCommand: async () => {},
       followTurn: async () => {},
       prReader: async () => reader(),
       crash: noJobCrash,

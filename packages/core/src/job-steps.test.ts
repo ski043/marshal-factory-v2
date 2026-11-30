@@ -4,6 +4,8 @@ import { ActorId } from "./actors";
 import { type ControlId, controlIdOf } from "./controls";
 import { AttemptNumber, TurnId } from "./ids";
 import { type CheckState, type ChecksAtHead, type PrObservation } from "./pr-view";
+import { COMMAND_POLL_MS, CommandId, type OpenCommand } from "./commands";
+import { originOf } from "./takeover";
 import type { MainObservation } from "./watch";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
@@ -962,5 +964,68 @@ describe("takeover in nextJobStep", () => {
     expect(decideEffects(atPr(green, { autonomy: "auto", decision, attempt: { turns: [turn(), own] }, intents: withControls([steer()]) }), read(green), now), "an applied steer holds nothing").toMatchObject({ kind: "perform_effect", effect: { via: "auto" } });
     const approved = atPr(green, { decision, capacity: full, intents: withControls([steer()]), approvals: [{ requestId: "r1", headSha: HEAD, by: "jan" }] });
     expect(decideEffects(approved, read(green), now), "the owner's own Merge is not affected").toMatchObject({ kind: "perform_effect", effect: { via: "owner" } });
+  });
+});
+
+describe("commands in nextJobStep", () => {
+  const now = after(60_000);
+  const poll = new Date(now.getTime() + COMMAND_POLL_MS);
+  const id = CommandId.parse(`cmd_${"c".repeat(24)}`);
+  const ALICE = ActorId.parse("user:alice");
+  const requested: OpenCommand = { id, text: "bun test", by: ALICE, runId: null };
+  const running: OpenCommand = { ...requested, runId: "trn-cmd" };
+  const driver = { by: ALICE, since: stageAt, lastActiveAt: stageAt };
+  const held = (open: OpenCommand, over: Over = {}) => progress({ driver, commands: { open, unpushed: [] }, ...over });
+  const withRun = (status: RunStatus): RunMemory => ({ ...fresh, runs: new Map([["trn-cmd", status]]) });
+  const liveTurn: Over = { attempt: { turns: [turn({ state: "running", pr: "none" })] } };
+
+  test("every row of decideCommand", () => {
+    expect(steps.decideCommand(progress(), fresh, now), "no open command").toBeNull();
+    expect(steps.decideCommand(held(requested, liveTurn), fresh, now), "row 1: requested beside a live turn waits for it").toEqual({ kind: "wait", until: poll, on: "turn" });
+    const refused: JobStep = { kind: "record", fact: { kind: "command_ended", command: id, outcome: "refused" } };
+    expect(steps.decideCommand(held(requested, { attempt: { sandbox: { state: "reserved", name: "fx-a" } } }), fresh, now), "row 2: no attached sandbox").toEqual(refused);
+    expect(steps.decideCommand(held(requested, { attempt: { released: true } }), fresh, now), "row 2: a released sandbox").toEqual(refused);
+    expect(steps.decideCommand(held(requested), fresh, now), "row 3").toEqual({ kind: "dispatch_command", command: id, sandboxId });
+    expect(steps.decideCommand(held(running), fresh, now), "row 4 reads the run first").toEqual({ kind: "check_run", runId: "trn-cmd" });
+    for (const over of ["succeeded", "failed", "canceled"] as const) expect(steps.decideCommand(held(running), withRun(over), now), `row 4 stops the command in its sandbox first: ${over}`).toEqual({ kind: "end_lost_command", command: id, sandboxId });
+    expect(steps.decideCommand(held(running, { attempt: { released: true } }), withRun("failed"), now), "row 4: a released sandbox runs nothing").toEqual({ kind: "end_lost_command", command: id, sandboxId: null });
+    for (const live of ["pending", "running", "unknown"] as const) expect(steps.decideCommand(held(running), withRun(live), now), `row 5: ${live}`).toEqual({ kind: "wait", until: poll, on: "command" });
+  });
+
+  test("a killed command run ends lost, held or not, and a running command is never dispatched again", () => {
+    expect(nextJobStep(held(running), withRun("canceled"), now)).toEqual({ kind: "end_lost_command", command: id, sandboxId });
+    expect(nextJobStep(progress({ job: { stage: "failed", stageCause: "stop" }, commands: { open: running, unpushed: [] } }), withRun("failed"), now)).toEqual({ kind: "end_lost_command", command: id, sandboxId });
+    expect(originOf({ kind: "end_lost_command", command: id, sandboxId }), "the hold does not silence it").toBe("human");
+    expect(originOf({ kind: "dispatch_command", command: id, sandboxId })).toBe("human");
+  });
+
+  test("a request_turn step becomes a wait while a command is open", () => {
+    const steer: ControlState = { id: controlIdOf("steer", after(1_000), "r1"), kind: "steer", text: "Use the v2 API.", reason: "owner", requestedAt: after(1_000), delivered: null, settled: null };
+    const steered: Over = { intents: { prRetries: [], answers: new Map(), controls: [steer], stop: null } };
+    expect(nextJobStep(progress({ driver, ...steered }), fresh, now), "the steer alone requests its turn").toMatchObject({ kind: "request_turn", cause: { kind: "steer" } });
+    expect(nextJobStep(held(running, steered), withRun("running"), now)).toEqual({ kind: "wait", until: poll, on: "command" });
+    const queued: Over = { job: { stage: "queued" }, attempt: { turns: [] } };
+    expect(nextJobStep(progress(queued), fresh, now), "the start turn alone is requested").toMatchObject({ kind: "request_turn", cause: { kind: "start" } });
+    expect(nextJobStep(progress({ ...queued, commands: { open: running, unpushed: [] } }), withRun("running"), now)).toEqual({ kind: "wait", until: poll, on: "command" });
+  });
+
+  test("a command waits for an openPr in flight, a PR dispatch waits for a running command, and neither waits on the other", () => {
+    const pushing: Over = { attempt: { turns: [turn({ pr: "dispatched" })] } };
+    expect(steps.decideCommand(held(requested, pushing), fresh, now)).toEqual({ kind: "wait", until: poll, on: "turn" });
+    const done: Over = { attempt: { turns: [turn({ pr: "none" })] } };
+    expect(nextJobStep(progress(done), fresh, now), "the backstop alone dispatches the PR").toEqual({ kind: "dispatch_pr", turn: turnId });
+    expect(nextJobStep(held(running, done), withRun("running"), now)).toEqual({ kind: "wait", until: poll, on: "command" });
+    expect(nextJobStep(held(requested, done), fresh, now), "a command not yet started lets the PR go first").toEqual({ kind: "dispatch_pr", turn: turnId });
+  });
+
+  test("decideRelease and decideRetry wait for an open command", () => {
+    const failed = (open: OpenCommand | null) => progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { turns: [turn({ state: "cancelled", outcome: "cancelled", pr: "none" })] }, pr: null, commands: { open, unpushed: [] } });
+    const late = after(JOB_LIMITS.keptSandboxMs + 60_000);
+    expect(steps.decideRelease(failed(null), fresh, late), "past the kept window with no command the sandbox goes").toEqual({ kind: "release", sandboxId });
+    expect(steps.decideRelease(failed(running), withRun("running"), late), "an open command holds the sandbox").toBeNull();
+    expect(nextJobStep(failed(running), withRun("running"), late)).toEqual({ kind: "wait", until: new Date(late.getTime() + COMMAND_POLL_MS), on: "command" });
+    const retry = { requestId: "11111111-1111-4111-8111-111111111111", from: AttemptNumber.parse(1), note: null, by: "user:u1", at: after(30_000) };
+    expect(decideRetry({ ...failed(running), retry }, withRun("running"), now)).toEqual({ kind: "wait", until: poll, on: "command" });
+    expect(decideRetry({ ...failed(null), retry }, fresh, now), "with no command the retry opens the attempt").toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
   });
 });

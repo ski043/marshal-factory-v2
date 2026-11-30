@@ -1,4 +1,4 @@
-import { type AttemptNumber, attemptOfMergeId } from "@factory/core";
+import { type AttemptNumber, attemptOfMergeId, sanitizeDisplay } from "@factory/core";
 import { attemptOf } from "./factory";
 import { clip } from "./limits";
 import type { StoredEvent } from "./registry";
@@ -68,6 +68,6 @@ export function activityOf(facts: readonly LoggedFact[]): Activity[] {
   return facts.flatMap(({ key, at, source, event }) => {
     if (!isHuman(event.type)) return [];
     const row = (ACTIVITY[event.type] as (payload: unknown, source: string) => Described | null)(event.payload, source);
-    return row ? [{ key, at, ...row, detail: clip(row.detail, DETAIL_MAX) }] : [];
+    return row ? [{ key, at, ...row, detail: clip(sanitizeDisplay(row.detail), DETAIL_MAX) }] : [];
   });
 }

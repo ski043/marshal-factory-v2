@@ -11,17 +11,20 @@ import { FollowUpInput, smokeFollowUp } from "./ops/follow-up";
 import { ObservePrInput, observePrOps } from "./ops/observe-pr";
 import { AnswerInput, ControlOpsInput, JobStateInput, jobState, smokeAnswer, smokeControl } from "./ops/question";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
+import { SmokeCommandInput, smokeCommand } from "./ops/smoke-command";
 import { SmokeInboxInput, smokeInbox } from "./ops/smoke-inbox";
 import { SmokeRetryInput, smokeRetry } from "./ops/smoke-retry";
 import { SmokeTakeoverInput, smokeTakeover } from "./ops/smoke-takeover";
 import { SpikeCloseInput, spikeClose } from "./ops/spike-close";
 import { SpikeLensInput, spikeLens } from "./ops/spike-lens";
 import { SpikeRevertInput, spikeRevert } from "./ops/spike-revert";
+import { commandKillAt, noCommandCrash, parseCommandKill } from "./command/crash";
+import { RunCommandInput, runCommand } from "./command/run-command";
 import { AdvanceInput, advanceJob } from "./job/advance-job";
 import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { ReconcileInput, reconcile } from "./reconcile/reconcile";
-import { withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withReconcileDeps, withSpikeLensDeps, withTurnDeps } from "./services";
+import { withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withReconcileDeps, withSpikeLensDeps, withTurnDeps } from "./services";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -48,6 +51,13 @@ task({ name: "openPr", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.ope
 task({ name: "advanceJob", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.advanceJob, retry: RETRY.advanceJob }, (ctx, input: unknown) => {
   const parsed = AdvanceInput.parse(input);
   return withJobDeps(ctx.metadata.taskRunId ?? `local:${randomUUID()}`, parsed.ops?.crashAt ? jobCrashAt(parsed.ops.crashAt) : noJobCrash, (deps) => advanceJob(deps, parsed));
+});
+
+const CommandOps = z.strictObject({ crashAt: z.string() }).partial().optional();
+
+task({ name: "runCommand", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.runCommand, retry: RETRY.runCommand }, (_ctx, input: unknown, ops?: unknown) => {
+  const { crashAt } = CommandOps.parse(ops) ?? {};
+  return withCommandDeps(crashAt ? commandKillAt(parseCommandKill(crashAt)) : noCommandCrash, (deps) => runCommand(deps, RunCommandInput.parse(input)));
 });
 
 task({ name: "reconcile", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.reconcile, retry: RETRY.reconcile }, (_ctx, input: unknown) =>
@@ -79,6 +89,8 @@ task({ name: "smokeRetry", plan: "starter" }, (_ctx, input: unknown) => withTurn
 task({ name: "smokeInbox", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeInbox(deps.db, SmokeInboxInput.parse(input))));
 
 task({ name: "smokeTakeover", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeTakeover(deps.db, deps.tasks, SmokeTakeoverInput.parse(input))));
+
+task({ name: "smokeCommand", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeCommand(deps.db, deps.tasks, SmokeCommandInput.parse(input))));
 
 task({ name: "spikeClose", plan: "starter", timeoutSeconds: 300 }, (_ctx, input: unknown) => withGitHubApp((app) => spikeClose(app, SpikeCloseInput.parse(input))));
 

@@ -17,8 +17,42 @@ export const NO_TEXT: Readonly<Record<ActionRefusal, string>> = {
   held_by: "Someone else has taken over this job.",
   not_driver: "Only the person who took over can hand back.",
   not_held: "Nobody has taken over this job.",
-  command_open: "A command is still running.",
+  command_open: "A command is still running. It ends within 120 s.",
+  turn_live: "A turn is running. Interrupt it first.",
+  no_sandbox: "This attempt has no sandbox to run in. Its first turn attaches one, and a failed job's sandbox is released after 3 days.",
 };
+
+const COMMAND_TEXT: Partial<Record<ActionRefusal, string>> = {
+  not_held: "Take over to run commands.",
+  terminal: "The job is merged, so its sandbox takes no more commands.",
+};
+
+/** The Command box's reason. A refused run_command reads the same through commandMessage. */
+export function commandNoText(no: No, driver: string | null): string {
+  return COMMAND_TEXT[no.no] ?? noText(no, driver);
+}
+
+export function commandMessage(refusal: IntentRefusal, driver: string | null): string {
+  switch (refusal.refusal) {
+    case "held_by":
+      return commandNoText({ no: "held_by" }, driver);
+    case "already_stopped":
+      return commandNoText({ no: "stopping" }, null);
+    case "role":
+    case "not_held":
+    case "terminal":
+    case "turn_live":
+    case "command_open":
+    case "no_sandbox":
+      return commandNoText({ no: refusal.refusal }, null);
+    case "secret_in_command":
+      return "The command holds what looks like a secret, and a command is stored as typed. Read the value from a file or the environment instead.";
+    case "job_unknown":
+      return "This job does not exist.";
+    default:
+      return NO_TEXT.not_offered;
+  }
+}
 
 export function noText(no: No, driver: string | null = null): string {
   if (driver === null) return NO_TEXT[no.no];

@@ -35,6 +35,8 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   driver: null,
   turns: 1,
   commands: NO_COMMANDS,
+  sandboxLive: true,
+  prPushing: false,
   ...over,
 });
 
@@ -52,10 +54,12 @@ const state = (over: Partial<ActionState> = {}): ActionState => ({
   dismissible: null,
   turns: 1,
   live: false,
+  pushing: false,
   question: false,
   driver: null,
   commandOpen: false,
   commandsUnpushed: 0,
+  sandbox: "attached",
   ...over,
 });
 
@@ -185,7 +189,7 @@ describe("the board", () => {
     const card = boardCard(row({ stage: "queued", attempt: 2, costUsd: 1.75, stopRequested: true, retry: null, turn: null }));
     expect(card.attempt).toBe(2);
     expect(card.costUsd, "the cost of every attempt's turns").toBe(1.75);
-    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0 });
+    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, pushing: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0, sandbox: "attached" });
     const open = boardCard(row({ stage: "failed", retry: { requestId: crypto.randomUUID(), from: 1, note: "use the v2 API", by: "user:owner" } }));
     expect(open.acts.retryOpen).toBe(true);
     expect(jobActions(open.acts, OWNER).retryJob).toEqual({ no: "retry_open" });
@@ -263,8 +267,41 @@ describe("takeover in jobActions", () => {
     expect(boardCard(row({ driver, stopRequested: true })).attention).toEqual({ kind: "stopping" });
     expect(boardCard(row({ driver, stage: "pr", observed: { state: "open", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true, mergeable: "mergeable" }, decision: { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] } })).attention).toMatchObject({ kind: "taken_over" });
     const ran = { id: CommandId.parse(`cmd_${"a".repeat(24)}`), text: "npm test", by: "user:alice", outcome: "ok", exitCode: 0 } as const;
-    const card = boardCard(row({ driver, turns: 2, commands: { open: true, unpushed: [ran, ran, ran] } }));
+    const card = boardCard(row({ driver, turns: 2, commands: { open: { id: ran.id, text: "ls", by: "user:alice", runId: null }, unpushed: [ran, ran, ran] } }));
     expect(card.driver).toEqual(driver);
     expect(card.acts).toMatchObject({ driver: driver.by, turns: 2, commandOpen: true, commandsUnpushed: 3 });
+  });
+});
+
+describe("runCommand in jobActions", () => {
+  const ALICE = { actor: ActorId.parse("user:alice"), role: "member" } as const;
+  const BOB = { actor: ActorId.parse("user:bob"), role: "member" } as const;
+  const held = (over: Partial<ActionState> = {}) => state({ stage: "implementing", prState: null, driver: ALICE.actor, ...over });
+
+  test("the driver of a held job with no live turn may run one command, and nobody else may", () => {
+    expect(jobActions(held(), ALICE).runCommand).toBe(true);
+    expect(jobActions(held(), BOB).runCommand, "another member").toEqual({ no: "held_by", by: ALICE.actor });
+    expect(jobActions(held(), OWNER).runCommand, "an owner does not run commands in someone else's hold").toEqual({ no: "held_by", by: ALICE.actor });
+    expect(jobActions(state({ stage: "implementing" }), ALICE).runCommand, "no hold").toEqual({ no: "not_held" });
+    expect(jobActions(held({ live: true }), ALICE).runCommand).toEqual({ no: "turn_live" });
+    expect(jobActions(held({ pushing: true }), ALICE).runCommand, "openPr is pushing the checkout").toEqual({ no: "turn_live" });
+    expect(jobActions(held({ commandOpen: true }), ALICE).runCommand).toEqual({ no: "command_open" });
+    expect(jobActions(held({ stopRequested: true }), ALICE).runCommand).toEqual({ no: "stopping" });
+    expect(jobActions(held({ sandbox: "none" }), ALICE).runCommand).toEqual({ no: "no_sandbox" });
+    expect(jobActions(state({ stage: "merged" }), ALICE).runCommand).toEqual({ no: "terminal" });
+  });
+
+  test("a failed job's kept sandbox takes a command from anyone with the role, without a hold, one at a time", () => {
+    const failed = (over: Partial<ActionState> = {}) => state({ stage: "failed", prState: null, sandbox: "kept", ...over });
+    expect(jobActions(failed(), BOB).runCommand).toBe(true);
+    expect(jobActions(failed(), OWNER).runCommand).toBe(true);
+    expect(jobActions(failed({ commandOpen: true }), BOB).runCommand).toEqual({ no: "command_open" });
+    expect(jobActions(failed({ sandbox: "none" }), BOB).runCommand, "released after the kept window").toEqual({ no: "no_sandbox" });
+  });
+
+  test("the card names a failed attempt's live sandbox kept, and a released one none", () => {
+    expect(boardCard(row({ stage: "failed" })).acts.sandbox).toBe("kept");
+    expect(boardCard(row({ stage: "implementing" })).acts.sandbox).toBe("attached");
+    expect(boardCard(row({ stage: "failed", sandboxLive: false })).acts.sandbox).toBe("none");
   });
 });

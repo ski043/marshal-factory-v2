@@ -29,7 +29,7 @@ const card = (over: Partial<BoardCard> = {}): BoardCard => ({
   live: null,
   attention: null,
   ci: null,
-  acts: { stage: "pr", attempt: 1, stopRequested: false, prState: "open", decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0 },
+  acts: { stage: "pr", attempt: 1, stopRequested: false, prState: "open", decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, pushing: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0, sandbox: "none" },
   ...over,
 });
 const heldBy = (by: ActorId) =>

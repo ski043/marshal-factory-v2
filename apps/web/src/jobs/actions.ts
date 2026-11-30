@@ -1,11 +1,11 @@
 "use server";
 
-import { ActorId, ANSWER_TEXT_MAX, type Answer, AttemptNumber, ControlRequest, ItemKey, JobId, maxRunningJobs, MESSAGE_TEXT_MAX, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
+import { ActorId, ANSWER_TEXT_MAX, type Answer, AttemptNumber, COMMAND_LIMITS, ControlRequest, ItemKey, JobId, maxRunningJobs, MESSAGE_TEXT_MAX, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
 import { controlIntent, type IntentRefusal, resolveActors, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { jobPath } from "./paths";
-import { dismissMessage, driverMessage, NO_TEXT, retryJobMessage } from "./refusals";
+import { commandMessage, dismissMessage, driverMessage, NO_TEXT, retryJobMessage } from "./refusals";
 import { retryPr as retry } from "./retry-pr";
 import { NewJobForm, startJob } from "./start-job";
 import { requirePrincipal } from "../principal";
@@ -92,6 +92,9 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
       case "not_started":
       case "merging":
       case "command_open":
+      case "turn_live":
+      case "no_sandbox":
+      case "secret_in_command":
         return { kind: "error", message: "This job has no open question." };
       case "held_by":
         return { kind: "error", message: driverMessage(result, await driverName(result)) };
@@ -258,5 +261,27 @@ export async function retryJob(_previous: RetryJobState, form: FormData): Promis
   } catch (error) {
     log("retryJob failed", { job, error: error instanceof Error ? error.message : String(error) });
     return { kind: "error", message: "The retry could not reach the database. Try again in a minute." };
+  }
+}
+
+export type CommandFormState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
+
+const CommandForm = z.strictObject({
+  job: JobId,
+  text: z.string().trim().min(1, "Write a command to run.").max(COMMAND_LIMITS.textMax, `Keep the command under ${COMMAND_LIMITS.textMax} characters.`),
+  requestId: z.uuid(),
+});
+
+export async function runCommand(_previous: CommandFormState, form: FormData): Promise<CommandFormState> {
+  const me = await requirePrincipal();
+  const input = CommandForm.safeParse({ job: form.get("job"), text: String(form.get("text") ?? ""), requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: input.error.issues[0]?.message ?? "The command is incomplete." };
+  const { job, text, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "run_command", text, requestId });
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: commandMessage(result, await driverName(result)) };
+  } catch (error) {
+    log("runCommand failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The command could not reach the database. Try again in a minute." };
   }
 }

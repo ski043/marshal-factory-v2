@@ -41,6 +41,7 @@ describeDb("smokeInbox", () => {
         llmSettleMs: 0,
         sandboxes: { terminate: outside("terminate") },
         deliverControl: outside("deliverControl"),
+        stopCommand: outside("stopCommand"),
         followTurn: outside("followTurn"),
         prReader: outside("prReader"),
         crash: noJobCrash,

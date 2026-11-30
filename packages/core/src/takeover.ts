@@ -47,6 +47,7 @@ export const EFFECT_ORIGIN = {
 export const FACT_ORIGIN = {
   attempt_opened: "human",
   retry_refused: "human",
+  command_ended: "human",
   control_settled: "world",
   job_settled: "world",
   pr_observed: "world",
@@ -72,6 +73,8 @@ export function originOf(step: JobStep): Origin {
     case "collect_evidence":
       return "factory";
     case "deliver_control":
+    case "dispatch_command":
+    case "end_lost_command":
       return "human";
     case "dispatch_turn":
     case "check_run":

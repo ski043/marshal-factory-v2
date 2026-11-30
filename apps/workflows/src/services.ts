@@ -5,6 +5,8 @@ import { driverHost } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
+import type { CommandCrashHook } from "./command/crash";
+import type { CommandDeps } from "./command/run-command";
 import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
 import type { ConfigureWebhookDeps } from "./ops/configure-webhook";
@@ -162,6 +164,7 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
       llmSettleMs: LLM_SETTLE_MS,
       sandboxes,
       deliverControl: (sandboxId, turn, message) => driverHost(sandboxes, sandboxId).control(turn, message),
+      stopCommand: (sandboxId, id) => driverHost(sandboxes, sandboxId).stopCommand(id),
       async followTurn(turn) {
         const deps = await turnDepsOf(database.db, sandboxes, tasks, { crash: noCrash }, env);
         await runTurn(deps, turn, { runId: `advanceJob:${turn}`, last: false });
@@ -171,6 +174,26 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
       clock: () => new Date(),
       sleep: (ms) => sleep(ms),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reactor", msg, ...fields })),
+    });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withCommandDeps<T>(crash: CommandCrashHook, run: (deps: CommandDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "RENDER_API_KEY");
+  const apiKey = env.RENDER_API_KEY as string;
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
+  const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
+  try {
+    return await run({
+      db: database.db,
+      tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
+      exec: (sandboxId, command, onData) => driverHost(sandboxes, sandboxId).execCommand(command.id, command.workspace, command.text, onData),
+      stop: (sandboxId, id) => driverHost(sandboxes, sandboxId).stopCommand(id),
+      crash,
+      clock: () => new Date(),
+      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "command", msg, ...fields })),
     });
   } finally {
     await database.end();

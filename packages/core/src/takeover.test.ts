@@ -58,6 +58,7 @@ describe("whom a step is for", () => {
       watch_ended: { fact: { kind: "watch_ended", mergeId: `${job}#1`, state: "green", retry: false, compared: null, detail: "", revertNumber: null }, origin: "world" },
       attempt_opened: { fact: { kind: "attempt_opened", record }, origin: "human" },
       retry_refused: { fact: { kind: "retry_refused", requestId: "r1", reason: "pr_not_owned", detail: "" }, origin: "human" },
+      command_ended: { fact: { kind: "command_ended", command: CommandId.parse(`cmd_${"a".repeat(24)}`), outcome: "refused" }, origin: "human" },
     };
     const turnId = TurnId.parse("turn_1");
     const STEPS: { readonly [K in JobStep["kind"]]: { steps: Extract<JobStep, { kind: K }>[]; origins: Origin[] } } = {
@@ -67,6 +68,8 @@ describe("whom a step is for", () => {
       collect_evidence: { steps: [{ kind: "collect_evidence", need: { kind: "ci", key: "k", number: 7, head: HEAD, failed: [] } }], origins: ["factory"] },
       deliver_control: { steps: [{ kind: "deliver_control", control: { id: control, kind: "steer", text: "go", reason: "owner", requestedAt: stageAt, delivered: null, settled: null }, turn: turnId, sandboxId }], origins: ["human"] },
       dispatch_turn: { steps: [{ kind: "dispatch_turn", turn: turnId }], origins: ["world"] },
+      dispatch_command: { steps: [{ kind: "dispatch_command", command: CommandId.parse(`cmd_${"a".repeat(24)}`), sandboxId }], origins: ["human"] },
+      end_lost_command: { steps: [{ kind: "end_lost_command", command: CommandId.parse(`cmd_${"a".repeat(24)}`), sandboxId }], origins: ["human"] },
       check_run: { steps: [{ kind: "check_run", runId: "trn-1" }], origins: ["world"] },
       revive_turn: { steps: [{ kind: "revive_turn", turn: turnId, runId: "trn-1" }], origins: ["world"] },
       end_lost_turn: { steps: [{ kind: "end_lost_turn", turn: turnId }], origins: ["world"] },
@@ -105,6 +108,7 @@ describe("whom a step is for", () => {
       "decideRetry",
       "decideQuestion",
       "decideStart",
+      "decideCommand",
       "decidePr",
       "decideEffects",
       "decideWatchStep",
@@ -219,7 +223,7 @@ describe("hand back", () => {
 
     const question = { id: agentQuestionId(TurnId.parse("turn_1"), 2), source: "agent" as const, text: "Which name?", options: ["max_items", "limit"], turn: TurnId.parse("turn_1"), askedAt: stageAt };
     const waiting = (unpushed: EndedCommand[]) =>
-      progress({ job: { stage: "waiting" }, question, intents: { prRetries: [], answers: new Map([[question.id, { questionId: question.id, option: 1, text: "", by: ALICE }]]), controls: [], stop: null }, commands: { open: false, unpushed } });
+      progress({ job: { stage: "waiting" }, question, intents: { prRetries: [], answers: new Map([[question.id, { questionId: question.id, option: 1, text: "", by: ALICE }]]), controls: [], stop: null }, commands: { open: null, unpushed } });
     const step = nextJobStep(waiting(ran), fresh, now);
     expect(step).toMatchObject({ kind: "request_turn", cause: { kind: "answer" } });
     const prompt = step.kind === "request_turn" ? step.prompt : "";

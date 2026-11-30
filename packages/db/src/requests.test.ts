@@ -1,9 +1,12 @@
 import { actorOf, controlIdOf, fingerprintOf, freshRunMemory, nextJobStep, snapshotOf, type PrObservation, RepoFullName, SandboxId, SnapshotId, TurnId, untrusted } from "@factory/core";
-import { type AgentEvent, driverChanged, type ParsedLine, prPushing, turnRequested } from "@factory/events";
+import { type AgentEvent, commandRequested, driverChanged, type ParsedLine, prPushing, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
+import { loadBoardRow } from "./board";
+import { recordCommandFact } from "./commands";
+import { recordIntent } from "./intents";
 import { loadJobProgress } from "./job-progress";
 import { type Claimed, claimJob } from "./jobs";
 import { migrate } from "./migrate";
@@ -118,6 +121,64 @@ describeDb("requestTurn on Postgres", () => {
     const control = controlIdOf("steer", new Date(), randomUUID());
     const steer: TurnRequest = { kind: "steer", cause: { kind: "steer", control }, prompt: "Use the v2 API.", model: null, resume: "previous" };
     expect(await pg.db.transaction(async (tx) => requestTurn(tx, await at(c.turn), steer, NO_LIMIT))).toMatchObject({ kind: "requested", n: 2 });
+  });
+
+  describe("a command and a turn on one attempt", () => {
+    const alice = { actor: actorOf("alice"), role: "member" } as const;
+    const steerOf = (): TurnRequest => ({ kind: "steer", cause: { kind: "steer", control: controlIdOf("steer", new Date(), randomUUID()) }, prompt: "Use the v2 API.", model: null, resume: "previous" });
+    async function heldAfterTurn() {
+      const c = await claim();
+      await finish(c.turn, "sess-1");
+      await pg.db.transaction((tx) => insertEvents(tx, jobStream(c.job), [{ type: driverChanged, source: "web", payload: { attempt: 1, how: "take_over", driver: alice.actor, previous: null, note: null, by: alice.actor, request_id: randomUUID() } }]));
+      return c;
+    }
+    const runCommand = (c: Started<Claimed>) => recordIntent(pg.db, alice, c.job, { kind: "run_command", text: "bun test", requestId: randomUUID() });
+
+    test("requestTurn is busy while a command is open, and requests the turn once it ended", async () => {
+      const c = await heldAfterTurn();
+      const loaded = await at(c.turn);
+      const ran = await runCommand(c);
+      expect(ran).toMatchObject({ ok: true });
+      const opened = (await readStream(pg.db, attemptStream(c.job, c.attempt))).find((e) => e.type === commandRequested.type);
+      const command = { job: c.job, attempt: c.attempt, id: commandRequested.payload.parse(opened?.payload).id };
+      expect(await pg.db.transaction(async (tx) => requestTurn(tx, await at(c.turn), steerOf(), NO_LIMIT)), "requested, before a run").toEqual({ kind: "busy", command: command.id });
+      expect(await pg.db.transaction((tx) => requestTurn(tx, loaded, steerOf(), NO_LIMIT)), "a load from before the command is busy too, not a turn beside it").toEqual({ kind: "busy", command: command.id });
+      await recordCommandFact(pg.db, command, { kind: "started", runId: "trn-cmd" });
+      expect(await pg.db.transaction(async (tx) => requestTurn(tx, await at(c.turn), steerOf(), NO_LIMIT)), "running").toEqual({ kind: "busy", command: command.id });
+      await recordCommandFact(pg.db, command, { kind: "ended", outcome: "ok", exitCode: 0, bytes: 12, truncated: false });
+      expect(await pg.db.transaction(async (tx) => requestTurn(tx, await at(c.turn), steerOf(), NO_LIMIT))).toMatchObject({ kind: "requested", n: 2 });
+    });
+
+    test("a steer's turn and a command that race get one winner", async () => {
+      const c = await heldAfterTurn();
+      const { promise: released, resolve: release } = Promise.withResolvers<void>();
+      const { promise: inserted, resolve: turnInserted } = Promise.withResolvers<void>();
+      const turn = pg.db.transaction(async (tx) => {
+        const result = await requestTurn(tx, await at(c.turn), steerOf(), NO_LIMIT);
+        turnInserted();
+        await released;
+        return result;
+      });
+      await inserted;
+      const command = runCommand(c);
+      const waiting = async () => (await pg.db.execute<{ n: number }>(sql`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`)).rows[0]?.n ?? 0;
+      for (let polls = 0; (await waiting()) < 1; polls++) {
+        if (polls > 400) throw new Error("the command never waited on the turn's append");
+        await Bun.sleep(5);
+      }
+      release();
+      const [requested, ran] = await Promise.all([turn, command]);
+      expect(requested).toMatchObject({ kind: "requested", n: 2 });
+      expect(ran, "the command's append conflicts, and its retry sees the live turn").toEqual({ ok: false, refusal: "turn_live" });
+      const types = (await readStream(pg.db, attemptStream(c.job, c.attempt))).map((e) => e.type);
+      expect(types.filter((t) => t === commandRequested.type)).toHaveLength(0);
+
+      const d = await heldAfterTurn();
+      const stale = await at(d.turn);
+      expect(await runCommand(d)).toMatchObject({ ok: true });
+      expect(await pg.db.transaction((tx) => requestTurn(tx, stale, steerOf(), NO_LIMIT)), "a turn decided before the command lands is busy").toMatchObject({ kind: "busy" });
+      expect((await requestedTurns(d)).map((t) => t.n)).toEqual([1]);
+    });
   });
 
   test("a stale attempt version returns conflict and writes nothing", async () => {
@@ -298,7 +359,18 @@ describeDb("requestTurn on Postgres", () => {
     const handoff = await retriableFailure(c);
     await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "still not installed" }, "trn-pr-2");
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-2", generation: 2 });
+    expect((await loadBoardRow(pg.db, c.job))?.prPushing, "the board agrees: no openPr is in flight for the Command box").toBe(false);
     expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+  });
+
+  test("the board row counts an openPr in flight until its run settles", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1", { stage: "verifying", summary: "checks pass" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
+    expect((await loadBoardRow(pg.db, c.job))?.prPushing).toBe(true);
+    const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "install the App" }, "trn-pr-1");
+    expect((await loadBoardRow(pg.db, c.job))?.prPushing).toBe(false);
   });
 
   test("a retried openPr that pushes and fails before its pr.dispatched is recorded leaves the turn settled", async () => {

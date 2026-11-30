@@ -67,6 +67,8 @@ export interface BoardRow {
   driver: { by: ActorId; since: Date; activeAt: Date } | null;
   turns: number;
   commands: CommandsView;
+  sandboxLive: boolean;
+  prPushing: boolean;
 }
 
 export type CardQuestion = Pick<Question, "id" | "text" | "options">;
@@ -91,7 +93,7 @@ export type Attention =
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry" | "turns" | "commands"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry" | "turns" | "commands" | "sandboxLive" | "prPushing"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
@@ -126,10 +128,12 @@ export interface ActionState {
   dismissible: ItemKey | null;
   turns: number;
   live: boolean;
+  pushing: boolean;
   question: boolean;
   driver: ActorId | null;
   commandOpen: boolean;
   commandsUnpushed: number;
+  sandbox: "attached" | "kept" | "none";
 }
 
 export const ACTION_REFUSALS = [
@@ -142,6 +146,8 @@ export const ACTION_REFUSALS = [
   "not_driver",
   "not_held",
   "command_open",
+  "turn_live",
+  "no_sandbox",
   "not_offered",
   "not_failed",
   "too_many_attempts",
@@ -167,6 +173,7 @@ export interface JobActions {
   retryPr: true | No<"role" | "held_by">;
   retryJob: true | No<"role" | "not_failed" | "too_many_attempts" | "retry_open">;
   dismiss: ItemKey | No<"role" | "not_offered">;
+  runCommand: true | No<"role" | "terminal" | "not_held" | "held_by" | "stopping" | "turn_live" | "command_open" | "no_sandbox">;
 }
 
 const gated = <T, R extends ActionRefusal>(role: Role, action: Action, answer: () => T | No<R>): T | No<R | "role"> => (can(role, action) ? answer() : { no: "role" });
@@ -217,6 +224,20 @@ function controlAnswer(s: ActionState, me: Me, stages: ReadonlySet<Stage>): true
 
 const STOP_STAGES: ReadonlySet<Stage> = new Set([...STEER_STAGES, "waiting"]);
 
+/** A failed job does not move, so its kept sandbox takes a command from anyone with the role, with no hold. */
+function runCommandAnswer(s: ActionState, me: Me): true | No<"terminal" | "not_held" | "held_by" | "stopping" | "turn_live" | "command_open" | "no_sandbox"> {
+  if (s.stage === "merged") return { no: "terminal" };
+  if (s.stage !== "failed") {
+    if (s.driver === null) return { no: "not_held" };
+    const held = heldBy(s, me);
+    if (held) return held;
+    if (s.stopRequested) return { no: "stopping" };
+  }
+  if (s.live || s.pushing) return { no: "turn_live" };
+  if (s.commandOpen) return { no: "command_open" };
+  return s.sandbox === "none" ? { no: "no_sandbox" } : true;
+}
+
 /** The UI shows what this returns, and recordIntent refuses what it does not offer. */
 export function jobActions(s: ActionState, me: Me): JobActions {
   return {
@@ -231,6 +252,7 @@ export function jobActions(s: ActionState, me: Me): JobActions {
     retryPr: gated(me.role, "retry_pr", (): true | No<"held_by"> => heldBy(s, me) ?? true),
     retryJob: gated(me.role, "retry_job", () => retryJobAnswer(s)),
     dismiss: gated(me.role, "dismiss", (): ItemKey | No<"not_offered"> => s.dismissible ?? { no: "not_offered" }),
+    runCommand: gated(me.role, "run_command", () => runCommandAnswer(s, me)),
   };
 }
 
@@ -246,10 +268,12 @@ const actionStateOf = (row: BoardRow, dismissible: ItemKey | null): ActionState 
   dismissible,
   turns: row.turns,
   live: row.turn !== null && (row.turn.state === "pending" || row.turn.state === "running"),
+  pushing: row.prPushing,
   question: row.question !== null,
   driver: row.driver?.by ?? null,
-  commandOpen: row.commands.open,
+  commandOpen: row.commands.open !== null,
   commandsUnpushed: row.commands.unpushed.length,
+  sandbox: row.sandboxLive ? (row.stage === "failed" ? "kept" : "attached") : "none",
 });
 
 function watchAttention(watch: WatchRow, now: Date): Attention | null {
@@ -295,7 +319,7 @@ export function attentionOf(row: BoardRow, now: Date): Attention | null {
 }
 
 export function boardCard(full: BoardRow, now: Date = new Date()): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, turns: _t, commands: _c, ...row } = full;
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, turns: _t, commands: _c, sandboxLive: _l, prPushing: _pp, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
   const card = { ...row, live, attention: attentionOf(full, now), ci: ciOf(full) };
   return { ...card, acts: actionStateOf(full, dismissibleItemOf(card, now)) };

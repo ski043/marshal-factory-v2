@@ -399,6 +399,52 @@ describeDb("recordIntent answers on Postgres", () => {
       expect(await factsOf(c.job, "revert.retry_requested")).toEqual([]);
     });
   });
+
+  describe("run_command", () => {
+    const ALICE = { actor: actorOf("alice"), role: "member" } as const;
+    const BOB = { actor: actorOf("bob"), role: "member" } as const;
+    const run = (me: Actor, job: JobId, text = "bun test", requestId = randomUUID()) => recordIntent(pg.db, me, job, { kind: "run_command", text, requestId });
+    const requested = async (job: JobId) =>
+      (await readStream(pg.db, attemptStream(job, AttemptNumber.parse(1)))).filter((e) => e.type === commandRequested.type).map((e) => commandRequested.payload.parse(e.payload));
+    const fail = (job: JobId) => pg.db.transaction((tx) => moveStage(tx, job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", job, AttemptNumber.parse(1)) }));
+
+    test("is refused for a non-driver, with a live turn, with a second open command and with a secret in its text, and stores the text once", async () => {
+      const c = await waitingJob();
+      expect(await run(ALICE, c.job), "no hold").toEqual({ ok: false, refusal: "not_held" });
+      expect(await recordIntent(pg.db, ALICE, c.job, { kind: "take_over", displaces: null, requestId: randomUUID() })).toMatchObject({ ok: true });
+      expect(await run(BOB, c.job)).toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
+      expect(await run(OWNER, c.job), "an owner does not run commands in another person's hold").toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
+      const key = `sk-ant-api03-${"Q".repeat(40)}`;
+      for (const text of [`ANTHROPIC_API_KEY=${key} bun test`, "X_TOKEN=abcdefghij;cd sub && rm -rf build"]) {
+        expect(await run(ALICE, c.job, text), "redacting would change what runs, so it is refused").toEqual({ ok: false, refusal: "secret_in_command" });
+      }
+      const requestId = randomUUID();
+      const first = await run(ALICE, c.job, "bun test", requestId);
+      expect(first).toMatchObject({ ok: true });
+      expect(await run(ALICE, c.job, "bun test", requestId), "a resent press returns the first").toEqual(first);
+      expect(await run(ALICE, c.job, "git status"), "one command at a time").toEqual({ ok: false, refusal: "command_open" });
+      const stored = await requested(c.job);
+      expect(stored.map((s) => ({ text: s.text, by: s.by }))).toEqual([{ text: "bun test", by: ALICE.actor }]);
+      expect(await recordIntent(pg.db, ALICE, c.job, { kind: "hand_back", note: null, requestId: randomUUID() }), "no hand back while it runs").toEqual({ ok: false, refusal: "command_open" });
+
+      const live = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
+      expect(await recordIntent(pg.db, ALICE, live.job, { kind: "take_over", displaces: null, requestId: randomUUID() })).toMatchObject({ ok: true });
+      expect(await run(ALICE, live.job), "interrupt first").toEqual({ ok: false, refusal: "turn_live" });
+      expect(await requested(live.job)).toEqual([]);
+    });
+
+    test("is offered on a failed job's kept sandbox without a hold, and refused once the sandbox is released", async () => {
+      const c = await waitingJob();
+      await fail(c.job);
+      expect(await run(BOB, c.job, "git status")).toMatchObject({ ok: true });
+      expect((await requested(c.job)).map((r) => r.text)).toEqual(["git status"]);
+
+      const gone = await waitingJob();
+      await fail(gone.job);
+      expect(await recordJobFact(pg.db, await loadJobProgress(pg.db, gone.job, NO_LIMIT), { kind: "sandbox_released", sandboxId })).toBe("recorded");
+      expect(await run(BOB, gone.job)).toEqual({ ok: false, refusal: "no_sandbox" });
+    });
+  });
 });
 
 describeDb("recordIntent merge approvals on Postgres", () => {
@@ -499,6 +545,7 @@ describeDb("recordIntent beside the reactor on Postgres", () => {
       expect(reloaded.driver).toBeNull();
     }
   });
+
 });
 
 describeDb("submitIntent with two principals on Postgres", () => {
