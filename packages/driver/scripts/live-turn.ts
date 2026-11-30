@@ -42,7 +42,7 @@ if (!renderKey || !llmUrl || !llmToken || !args.snapshot || !args.group) {
       "The sandbox reaches the model only through a factory proxy; the token must be one that proxy admits.",
   );
 }
-const llm = { base_url: llmUrl, token: llmToken };
+const llm = { harness: "claude" as const, auth: { kind: "proxy" as const, base_url: llmUrl, token: llmToken } };
 
 const t0 = Date.now();
 const clock = () => `${((Date.now() - t0) / 1000).toFixed(1).padStart(6)}s`;
@@ -94,7 +94,7 @@ const SANDBOX_TIMEOUT_SECONDS = SWEEP.unownedGraceMs / 1000 - 60;
 async function controlledTurn(host: DriverHost, id: SandboxId) {
   const turn = TurnId.parse(`turn_ctl_${Date.now().toString(36)}`);
   const task = "First run this shell command and wait for it to finish: sleep 20. Then create a file hello.txt containing the single line hi. Report the stage implementing, then call request_pr with a short title and body.";
-  await host.putInput(turn, { turn_id: turn, input_id: turn, prompt: turnPrompt("start", task), resume: null, cwd: WORKSPACE, model: args.model ?? null, llm });
+  await host.putInput(turn, { turn_id: turn, input_id: turn, prompt: turnPrompt("start", task), resume: null, cwd: WORKSPACE, model: args.model ?? null, ...llm });
   const startedAt = Date.now();
   const start = await host.start(turn);
   check(start.kind === "started", "the controlled turn started", start);
@@ -265,7 +265,7 @@ try {
   else {
     const turn = TurnId.parse(`turn_live_${Date.now().toString(36)}`);
     const task = "Create a file hello.txt containing the single line hi. Report the stage implementing, then call request_pr with a short title and body.";
-    await host.putInput(turn, { turn_id: turn, input_id: turn, prompt: turnPrompt("start", task), resume: null, cwd: WORKSPACE, model: args.model ?? null, llm });
+    await host.putInput(turn, { turn_id: turn, input_id: turn, prompt: turnPrompt("start", task), resume: null, cwd: WORKSPACE, model: args.model ?? null, ...llm });
     const startedAt = Date.now();
     const starts = await Promise.all([host.start(turn), host.start(turn)]);
     log("two concurrent starts", { starts, ms: Date.now() - startedAt });
@@ -321,7 +321,7 @@ try {
 
     const turn2 = TurnId.parse(`turn_kill_${Date.now().toString(36)}`);
     const longTask = "First run this shell command and wait for it to finish: for i in $(seq 1 60); do echo tick $i; sleep 2; done. Then write an essay of about 1500 words on the history of version control into essay.md.";
-    await host.putInput(turn2, { turn_id: turn2, input_id: turn2, prompt: turnPrompt("start", longTask), resume: null, cwd: WORKSPACE, model: args.model ?? null, llm });
+    await host.putInput(turn2, { turn_id: turn2, input_id: turn2, prompt: turnPrompt("start", longTask), resume: null, cwd: WORKSPACE, model: args.model ?? null, ...llm });
     const start2 = await host.start(turn2);
     check(start2.kind === "started", "turn 2 started", start2);
     const pid2 = "pid" in start2 ? start2.pid : 0;

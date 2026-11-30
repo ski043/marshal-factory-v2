@@ -1,4 +1,4 @@
-import { controlIdOf, outcomeOf, steerPrompt, TurnId } from "@factory/core";
+import { controlIdOf, HARNESS_IDS, outcomeOf, steerPrompt, TurnId } from "@factory/core";
 import { type AgentEvent, parseLine, TEXT_MAX } from "@factory/events";
 import { readAcpFixture } from "@factory/testing";
 import { describe, expect, test } from "bun:test";
@@ -6,15 +6,16 @@ import { readFileSync } from "node:fs";
 import { PassThrough } from "node:stream";
 import { DRIVER_PROTOCOL, type TurnInput } from "../protocol";
 import { classify, readLines } from "./acp";
-import { CLAUDE } from "./claude";
-import { type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, lineDelta, type McpServer } from "./core";
+import { HARNESS_PROFILES, type HarnessProfile } from "./harness";
+import { ASK_QUESTION_SKIP, type DriverFinished, type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, lineDelta, type McpServer } from "./core";
 import { TURN_LIMITS } from "./limits";
 import { fileURLToPath } from "node:url";
 
+const CLAUDE = HARNESS_PROFILES.claude;
 const FIXTURES = fileURLToPath(new URL("../../../testing/fixtures/acp/", import.meta.url));
 const MCP: McpServer = { name: "factory", command: "node", args: ["/opt/factory/driver/x/report-mcp.mjs"], env: [] };
 const turn = TurnId.parse("turn_test");
-const INPUT: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "do it", resume: null, cwd: "/workspace/demo", model: null, llm: { base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` } };
+const INPUT: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "do it", resume: null, cwd: "/workspace/demo", model: null, harness: "claude", auth: { kind: "proxy", base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` } };
 
 class Harness {
   state: DriverState = initialDriverState;
@@ -44,6 +45,7 @@ class Harness {
   }
 }
 
+const acpError = (message: string, code: number | null = null, data: unknown = null) => ({ code, message, data });
 const update = (u: object, now = 0): DriverInput => ({ kind: "acp.update", update: u, now });
 const chunk = (text: string, now = 0, sessionUpdate = "agent_message_chunk") => update({ sessionUpdate, content: { type: "text", text } }, now);
 
@@ -72,7 +74,7 @@ function replay(name: string) {
     if (record.dir !== "in") continue;
     const message = classify(record.frame);
     if (message?.kind === "response") h.feed({ kind: "acp.response", request: message.id, result: message.result });
-    if (message?.kind === "error") h.feed({ kind: "acp.error", request: message.id, message: message.message });
+    if (message?.kind === "error") h.feed({ kind: "acp.error", request: message.id, error: message.error });
     if (message?.kind === "update") h.feed({ kind: "acp.update", update: message.update, now: record.t });
     if (message?.kind === "permission") h.feed({ kind: "acp.permission", request: message.id, toolCall: message.toolCall, options: message.options });
   }
@@ -160,7 +162,7 @@ describe("driverStep lifecycle", () => {
     const h = new Harness();
     h.feed({ kind: "boot", input: { ...INPUT, resume: { session_id: "old" } }, profile: CLAUDE, mcp: MCP, now: 0 });
     h.feed({ kind: "acp.response", request: 0, result: { agentCapabilities: { loadSession: true } } });
-    h.feed({ kind: "acp.error", request: 1, message: "no such session" });
+    h.feed({ kind: "acp.error", request: 1, error: acpError("no such session") });
     expect(h.events).toMatchObject([{ type: "driver.notice", payload: { level: "warn", code: "load_failed" } }]);
     expect(h.requests("session/new")).toHaveLength(1);
   });
@@ -223,7 +225,7 @@ describe("driverStep lifecycle", () => {
     h.feed({ kind: "boot", input: INPUT, profile: CLAUDE, mcp: MCP, now: 0 });
     h.feed({ kind: "acp.response", request: 0, result: {} });
     h.feed({ kind: "acp.response", request: 1, result: { sessionId: "s1" } });
-    h.feed({ kind: "acp.error", request: 2, message: "Mode bypassPermissions is not available in this session" });
+    h.feed({ kind: "acp.error", request: 2, error: acpError("Mode bypassPermissions is not available in this session") });
     expect(h.events.map((e) => [e.type, "level" in e.payload ? e.payload.level : null])).toEqual([
       ["driver.notice", "error"],
       ["driver.finished", null],
@@ -274,6 +276,158 @@ describe("driverStep lifecycle", () => {
     });
     expect(out.at(-1)).toEqual({ kind: "acp.permissionReply", request: "p1", optionId: "always" });
     expect(h.events.at(-1)).toMatchObject({ type: "permission.decided", payload: { call_id: "t9", decision: "allow" } });
+  });
+});
+
+const CODEX_INPUT: TurnInput = { ...INPUT, harness: "codex", auth: { kind: "api_key", value: "sk-proj-not-a-real-key-0000" } };
+
+function started(profile: HarnessProfile, input: TurnInput, session: object = { sessionId: "s1" }) {
+  const h = new Harness();
+  h.feed({ kind: "boot", input, profile, mcp: MCP, now: 0 });
+  h.feed({ kind: "acp.response", request: 0, result: { agentInfo: { version: "1" }, agentCapabilities: { loadSession: true } } });
+  h.feed({ kind: "acp.response", request: 1, result: session });
+  return h;
+}
+
+const retryState = (attempt: number): DriverInput => ({
+  kind: "acp.notification",
+  method: "_x.ai/session_notification",
+  params: { update: { sessionUpdate: "retry_state", type: "retrying", attempt, max_retries: 50, reason: "request error: operation timed out" } },
+  now: 0,
+});
+
+describe("driverStep across harnesses", () => {
+  test("every harness id has a driver profile, and nothing else does", () => {
+    expect(Object.keys(HARNESS_PROFILES).sort()).toEqual([...HARNESS_IDS].sort());
+    for (const id of HARNESS_IDS) expect(HARNESS_PROFILES[id].harness).toBe(id);
+  });
+
+  test("session.ready names the harness the turn runs", () => {
+    const h = started(HARNESS_PROFILES.grok, { ...INPUT, harness: "grok", auth: { kind: "api_key", value: "xai-not-a-real-key-0000" } });
+    expect(h.events[0]).toMatchObject({ type: "session.ready", payload: { harness: "grok", mode: "unknown" } });
+  });
+
+  test("a Cursor ask-question permission is answered with __ask_question_skip__", () => {
+    const h = started(HARNESS_PROFILES.cursor, { ...INPUT, harness: "cursor", auth: { kind: "api_key", value: "key_not-a-real-key-0000" } });
+    const out = h.feed({
+      kind: "acp.permission",
+      request: "q1",
+      toolCall: { toolCallId: "ask1", title: "Which database should I use?" },
+      options: [
+        { optionId: "postgres", name: "Postgres", kind: "allow_once" },
+        { optionId: "sqlite", name: "SQLite", kind: "allow_once" },
+        { optionId: ASK_QUESTION_SKIP, name: "Skip", kind: "reject_once" },
+      ],
+    });
+    expect(out.at(-1)).toEqual({ kind: "acp.permissionReply", request: "q1", optionId: ASK_QUESTION_SKIP });
+    expect(h.events.at(-1)).toMatchObject({ type: "permission.decided", payload: { call_id: "ask1", decision: "deny" } });
+  });
+
+  test("five Grok retry_state notifications end the turn failed, and an update in between starts the count again", () => {
+    const h = started(HARNESS_PROFILES.grok, { ...INPUT, harness: "grok", auth: { kind: "api_key", value: "xai-not-a-real-key-0000" } });
+    h.feed(retryState(1), retryState(2), retryState(3), retryState(4));
+    h.feed(chunk("still here"));
+    h.feed(retryState(5), retryState(6), retryState(7), retryState(8));
+    expect(h.out.some((o) => o.kind === "end")).toBe(false);
+    const out = h.feed(retryState(9));
+    expect(out).toContainEqual({ kind: "killAgent" });
+    expect(h.events.filter((e) => e.type === "driver.notice")).toMatchObject([{ payload: { level: "error", code: "model_unreachable" } }]);
+    const last = h.events.at(-1) as DriverFinished;
+    expect(last.payload).toMatchObject({ stop: "error", error: expect.stringContaining("operation timed out") });
+    expect(outcomeOf({ stop: last.payload.stop, stoppedBy: last.payload.stopped_by })).toBe("failed_agent");
+  });
+
+  test("an unknown notification method is ignored", () => {
+    const h = new Harness().prompting();
+    const before = h.out.length;
+    expect(classify({ jsonrpc: "2.0", method: "_x.ai/mcp_initialized", params: { mcpToolCount: 1 } })).toEqual({ kind: "notification", method: "_x.ai/mcp_initialized", params: { mcpToolCount: 1 } });
+    h.feed(
+      { kind: "acp.notification", method: "_x.ai/mcp_initialized", params: { mcpToolCount: 1 }, now: 0 },
+      { kind: "acp.notification", method: "auth/status_update", params: { state: "authenticated" }, now: 0 },
+      { kind: "acp.notification", method: "_auth/status_update", params: null, now: 0 },
+    );
+    expect(h.out.length).toBe(before);
+  });
+
+  test("-32000 on session/new, and Cursor's -32603 with the message Failed to initialize session services, end failed_start credential_rejected", () => {
+    const cases = [
+      { profile: HARNESS_PROFILES.codex, input: CODEX_INPUT, error: acpError("Authentication required", -32000) },
+      { profile: HARNESS_PROFILES.cursor, input: { ...INPUT, harness: "cursor" as const, auth: { kind: "api_key" as const, value: "key_not-a-real-key-0000" } }, error: acpError("Internal error", -32603, { message: "Failed to initialize session services" }) },
+    ];
+    for (const { profile, input, error } of cases) {
+      const h = new Harness();
+      h.feed({ kind: "boot", input, profile, mcp: MCP, now: 0 });
+      h.feed({ kind: "acp.response", request: 0, result: {} });
+      h.feed({ kind: "acp.error", request: 1, error });
+      expect(h.events.map((e) => e.type)).toEqual(["driver.notice", "driver.finished"]);
+      expect(h.events[0]).toMatchObject({ payload: { level: "error", code: "credential_rejected" } });
+      const last = h.events.at(-1) as DriverFinished;
+      expect(last.payload.stop).toBe("credential_rejected");
+      expect(outcomeOf({ stop: last.payload.stop, stoppedBy: last.payload.stopped_by })).toBe("failed_start");
+    }
+  });
+
+  test("a -32603 with another message is not a rejected credential", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: CODEX_INPUT, profile: HARNESS_PROFILES.codex, mcp: MCP, now: 0 });
+    h.feed({ kind: "acp.response", request: 0, result: {} });
+    h.feed({ kind: "acp.error", request: 1, error: acpError("Internal error", -32603, { message: "disk full" }) });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "error" } });
+  });
+
+  test("-32000 on session/prompt ends the turn credential_rejected too", () => {
+    const h = started(HARNESS_PROFILES.codex, CODEX_INPUT);
+    h.feed({ kind: "acp.error", request: 2, error: acpError("Authentication required", -32000) });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "credential_rejected" } });
+  });
+
+  test("the model goes through set_config_option when offered, before the prompt", () => {
+    const h = started(HARNESS_PROFILES.codex, { ...CODEX_INPUT, model: "gpt-6.2-astra" }, { sessionId: "s1", configOptions: [{ id: "mode" }, { id: "model" }] });
+    expect(h.requests("session/set_config_option")).toEqual([{ kind: "acp.request", request: 2, method: "session/set_config_option", params: { sessionId: "s1", configId: "model", value: "gpt-6.2-astra" } }]);
+    expect(h.requests("session/prompt")).toEqual([]);
+    h.feed({ kind: "acp.response", request: 2, result: {} });
+    expect(h.events.map((e) => e.type)).toEqual(["session.ready", "prompt.sent"]);
+    expect(h.requests("session/prompt")).toHaveLength(1);
+  });
+
+  test("a model the agent offers no option for is a warning, and the turn goes on with its default", () => {
+    const h = started(HARNESS_PROFILES.codex, { ...CODEX_INPUT, model: "gpt-6.2-astra" });
+    expect(h.requests("session/set_config_option")).toEqual([]);
+    expect(h.events.map((e) => e.type)).toEqual(["driver.notice", "session.ready", "prompt.sent"]);
+    expect(h.events[0]).toMatchObject({ payload: { level: "warn", code: "model_unsupported" } });
+  });
+
+  test("a failed set_config_option ends the turn before the prompt", () => {
+    const h = started(HARNESS_PROFILES.grok, { ...INPUT, harness: "grok", model: "grok-9", auth: { kind: "api_key", value: "xai-not-a-real-key-0000" } }, { sessionId: "s1", configOptions: [{ id: "model" }] });
+    h.feed({ kind: "acp.error", request: 2, error: acpError("unknown model grok-9", -32602) });
+    expect(h.events[0]).toMatchObject({ type: "driver.notice", payload: { code: "set_model_failed" } });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "error" } });
+    expect(h.requests("session/prompt")).toEqual([]);
+  });
+
+  test("Claude keeps its model in env and never sets the model option, though it offers one", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: { ...INPUT, model: "haiku" }, profile: CLAUDE, mcp: MCP, now: 0 });
+    h.feed({ kind: "acp.response", request: 0, result: {} });
+    h.feed({ kind: "acp.response", request: 1, result: { sessionId: "s1", configOptions: [{ id: "model" }] } });
+    h.feed({ kind: "acp.response", request: 2, result: {} });
+    expect(h.out.flatMap((o) => (o.kind === "acp.request" ? [o.method] : []))).toEqual(["initialize", "session/new", "session/set_mode", "session/prompt"]);
+  });
+
+  test("a resumed session sets the model after session/load", () => {
+    const h = new Harness();
+    h.feed({ kind: "boot", input: { ...CODEX_INPUT, model: "gpt-5.5", resume: { session_id: "old" } }, profile: HARNESS_PROFILES.codex, mcp: MCP, now: 0 });
+    h.feed({ kind: "acp.response", request: 0, result: { agentCapabilities: { loadSession: true } } });
+    h.feed({ kind: "acp.response", request: 1, result: { modes: { currentModeId: "agent-full-access" }, configOptions: [{ id: "model" }] } });
+    h.feed({ kind: "acp.response", request: 2, result: {} });
+    expect(h.events[0]).toMatchObject({ type: "session.ready", payload: { session_id: "old", resumed: true, mode: "agent-full-access" } });
+    expect(h.requests("session/set_config_option")).toHaveLength(1);
+  });
+
+  test("Grok's prompt tokens in _meta.usage reach driver.finished", () => {
+    const h = started(HARNESS_PROFILES.grok, { ...INPUT, harness: "grok", auth: { kind: "api_key", value: "xai-not-a-real-key-0000" } });
+    h.feed({ kind: "acp.response", request: 2, result: { stopReason: "end_turn", _meta: { totalTokens: 1500, usage: { totalTokens: 1500, inputTokens: 1200, outputTokens: 300, cachedReadTokens: 800 } } } });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn", tokens: { input: 1200, output: 300, cache_read: 800, cache_write: 0 } } });
   });
 });
 

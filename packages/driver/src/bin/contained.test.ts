@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BUILD_SCRIPT } from "../../scripts/build";
-import { DRIVER_PROTOCOL, type TurnInput, turnPaths } from "../protocol";
+import { CREDS_ROOT, DRIVER_PROTOCOL, type TurnInput, turnPaths } from "../protocol";
 import { HOSTILE_AGENT } from "./fixtures/root";
 import { TURN_LIMITS } from "./limits";
 
@@ -61,12 +61,12 @@ afterAll(() => {
 });
 
 let n = 0;
-async function runHostile(mode: string, env: string[] = [], launcher: string[] = []) {
+async function runHostile(mode: string, env: string[] = [], launcher: string[] = [], over: Partial<TurnInput> = {}, args: string[] = []) {
   const turn = TurnId.parse(`turn_contained_${n++}`);
   const paths = turnPaths(ROOT, turn);
-  const input: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null, llm: { base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` } };
+  const input: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null, harness: "claude", auth: { kind: "proxy", base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` }, ...over };
   inContainer(`install -d -m 0755 ${paths.dir} ${paths.control} && cat > ${paths.input}`, JSON.stringify(input));
-  const command = JSON.stringify(["node", `${FIXTURES}/hostile-agent.mjs`, mode]);
+  const command = JSON.stringify(["node", `${FIXTURES}/hostile-agent.mjs`, mode, ...args]);
   const started = docker(["exec", "-e", `FACTORY_AGENT_COMMAND=${command}`, ...env.flatMap((e) => ["-e", e]), container, ...launcher, "node", `${BUNDLE}/driver.mjs`, "start", turn]);
   expect(JSON.parse(started)).toMatchObject({ kind: "started" });
   return { paths, events: () => readEvents(paths.log) };
@@ -133,6 +133,17 @@ describe("the agent contained by Linux rlimits as its own user, with the driver 
     const all = await finished(events, 30_000);
     expect(all.filter((e) => e.type === "stage.reported")).toHaveLength(TURN_LIMITS.reports);
     expect(all.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "error", error: `the agent sent more than ${TURN_LIMITS.reports} reports` } });
+  }, 60_000);
+
+  test("a file credential is written 0600 as runner before spawn, in a 0700 dir of runner's, and never reaches the log", async () => {
+    const login = JSON.stringify({ tokens: { access_token: `at-${"x".repeat(40)}` } });
+    const file = `${CREDS_ROOT}/cursor/cursor/auth.json`;
+    const { events } = await runHostile("creds", [], [], { harness: "cursor", auth: { kind: "file", text: login } }, [file]);
+    const all = await finished(events, 30_000);
+    const seen = all.flatMap((e) => (e.type === "agent.message" ? [e.payload.text] : [])).join("");
+    expect(seen).toBe(`uid=${RUNNER_UID} self=${RUNNER_UID} mode=600 dir=700 dir_uid=${RUNNER_UID} anthropic=0 text={"tokens":{"access_token":"[redacted]"}}`);
+    expect(inContainer(`stat -c '%U %a' ${CREDS_ROOT}/cursor ${file}`).trim().split("\n")).toEqual(["runner 700", "runner 600"]);
+    expect(all.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn" } });
   }, 60_000);
 
   test("a fork bomb ends the turn, and none of its processes outlive it", async () => {

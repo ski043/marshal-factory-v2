@@ -6,9 +6,12 @@ import { TURN_LIMITS } from "./limits";
 /** Unknown requests (fs/*, terminal/*) are answered in this file: the driver advertises neither. */
 export type AcpIncoming =
   | { kind: "response"; id: RequestId; result: unknown }
-  | { kind: "error"; id: RequestId; message: string }
+  | { kind: "error"; id: RequestId; error: AcpError }
   | { kind: "update"; update: unknown }
+  | { kind: "notification"; method: string; params: unknown }
   | { kind: "permission"; id: RequestId; toolCall: unknown; options: unknown };
+
+export type AcpError = { code: number | null; message: string; data: unknown };
 
 export type FrameTap = (dir: "in" | "out", frame: unknown) => void;
 
@@ -18,7 +21,7 @@ const Frame = z.object({
   method: z.string().optional(),
   params: z.unknown().optional(),
   result: z.unknown().optional(),
-  error: z.object({ message: z.string().optional(), code: z.number().optional() }).optional(),
+  error: z.object({ message: z.string().optional(), code: z.number().optional(), data: z.unknown().optional() }).optional(),
 });
 
 export class AcpConnection {
@@ -96,9 +99,9 @@ export function classify(json: unknown): AcpIncoming | { kind: "unsupported"; id
   const { id, method, params, result, error } = frame.data;
   if (method === undefined) {
     if (id === undefined) return null;
-    return error ? { kind: "error", id, message: error.message ?? `error ${error.code ?? "?"}` } : { kind: "response", id, result };
+    return error ? { kind: "error", id, error: { code: error.code ?? null, message: error.message ?? `error ${error.code ?? "?"}`, data: error.data ?? null } } : { kind: "response", id, result };
   }
-  if (id === undefined) return method === "session/update" ? { kind: "update", update: (params as { update?: unknown } | undefined)?.update } : null;
+  if (id === undefined) return method === "session/update" ? { kind: "update", update: (params as { update?: unknown } | undefined)?.update } : { kind: "notification", method, params };
   if (method === "session/request_permission") {
     const p = (params ?? {}) as { toolCall?: unknown; options?: unknown };
     return { kind: "permission", id, toolCall: p.toolCall, options: p.options };

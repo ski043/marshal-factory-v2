@@ -195,7 +195,7 @@ describe("a hostile agent", () => {
 
   test("the turn's model token from input.json never reaches the log, though the driver's own env does not hold it", async () => {
     const { paths, log } = await runHostile("leak", [FIXTURE_LLM_TOKEN]);
-    expect(TurnInput.parse(JSON.parse(readFileSync(paths.input, "utf8"))).llm.token).toBe(FIXTURE_LLM_TOKEN);
+    expect(TurnInput.parse(JSON.parse(readFileSync(paths.input, "utf8"))).auth).toMatchObject({ kind: "proxy", token: FIXTURE_LLM_TOKEN });
     expect(log).not.toContain(FIXTURE_LLM_TOKEN);
     const events = logLines(paths).flatMap((l) => (l.kind === "event" ? [l.event] : []));
     expect(events.find((e) => e.type === "tool.finished")).toMatchObject({ payload: { output: "SECRET=[redacted]\n[redacted]" } });
@@ -328,6 +328,7 @@ describe("the agent's model access", () => {
     const seen = JSON.parse(readFileSync(envFile, "utf8")) as Record<string, string>;
     expect(seen.ANTHROPIC_API_KEY).toBeUndefined();
     expect(Object.values(seen)).not.toContain("sk-ant-in-the-sandbox-env");
-    expect({ base: seen.ANTHROPIC_BASE_URL, token: seen.ANTHROPIC_AUTH_TOKEN }).toEqual({ base: input.llm.base_url, token: input.llm.token });
+    expect(input.auth.kind).toBe("proxy");
+    if (input.auth.kind === "proxy") expect({ base: seen.ANTHROPIC_BASE_URL, token: seen.ANTHROPIC_AUTH_TOKEN }).toEqual({ base: input.auth.base_url, token: input.auth.token });
   });
 });

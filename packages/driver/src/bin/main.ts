@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import {
   AgentPid,
   ChangeSetRefused,
+  CREDS_ROOT,
   DRIVER_PROTOCOL,
   FOLLOW_EXIT,
   type ReapResult,
@@ -21,7 +22,7 @@ import { collectChanges, containsBase } from "./changes";
 import { execCommand, parseExecCommand, stopCommand } from "./exec-command";
 import { agentOf } from "./lens";
 import { claimTurn, ownerState, selfOwner } from "./claim";
-import { CLAUDE, type HarnessProfile } from "./claude";
+import { HARNESS_PROFILES, type HarnessProfile } from "./harness";
 import { follow } from "./follow";
 import { LogWriter } from "./log";
 import { Secrets } from "./secrets";
@@ -97,12 +98,13 @@ async function run(paths: TurnPaths): Promise<void> {
   if (claimTurn(paths, selfOwner(new Date())) === "taken") return;
   const input = readInput(paths);
   if (input === "missing" || "invalid" in input) throw new Error(`input.json is ${input === "missing" ? "missing" : "invalid"} after the claim`);
-  const profile = harnessProfile();
+  const profile = harnessProfile(input);
   await runDriver({
     paths,
     input: { ...input, cwd: workspaceOf(input) },
     log: LogWriter.open(paths.log, new Secrets(process.env, secretValuesOf(input))),
     profile,
+    credsRoot: CREDS_ROOT,
     reportMcp: `${dirname(driverPath)}/report-mcp.mjs`,
     user: agentUser(profile),
     record: process.env.FACTORY_ACP_RECORD === "1",
@@ -121,7 +123,7 @@ function changes(paths: TurnPaths, baseSha: string | undefined) {
   const input = readInput(paths);
   if (input === "missing" || "invalid" in input) throw new Error(`input.json is ${input === "missing" ? "missing" : "invalid"}`);
   const workspace = workspaceOf(input);
-  const user = agentUser(harnessProfile());
+  const user = agentUser(harnessProfile(input));
   let set: ReturnType<typeof collectChanges>;
   try {
     set = collectChanges(workspace, user, baseSha, {
@@ -140,12 +142,12 @@ function changes(paths: TurnPaths, baseSha: string | undefined) {
 }
 
 /** Test and local-sandbox overrides; production sets none. */
-function harnessProfile(): HarnessProfile {
+function harnessProfile(input: TurnInput): HarnessProfile {
   const command = process.env.FACTORY_AGENT_COMMAND;
   const user = process.env.FACTORY_AGENT_USER;
   const cancelGrace = process.env.FACTORY_CANCEL_GRACE_MS;
   return {
-    ...CLAUDE,
+    ...HARNESS_PROFILES[input.harness],
     ...(command ? { command: JSON.parse(command) as string[] } : {}),
     ...(user === undefined ? {} : { user: user === "" ? null : user }),
     ...(cancelGrace ? { cancelGraceMs: Number(cancelGrace) } : {}),

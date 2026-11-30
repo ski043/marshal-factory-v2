@@ -1,4 +1,4 @@
-import { REPORTED_STAGES, StopReason } from "@factory/core";
+import { HARNESS_IDS, REPORTED_STAGES, StopReason } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, MESSAGE_PART_MAX, PATH_MAX, PREVIEW_MAX, SUMMARY_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -32,7 +32,7 @@ export const sessionReady = defineEvent(
   "turn",
   "session.ready",
   1,
-  z.strictObject({ harness: z.literal("claude"), harness_version: id, session_id: id, resumed: z.boolean(), mode: id }),
+  z.strictObject({ harness: z.enum(HARNESS_IDS), harness_version: id, session_id: id, resumed: z.boolean(), mode: id }),
 );
 
 export const promptSent = defineEvent("turn", "prompt.sent", 1, z.strictObject({ input_id: id, source: z.enum(["turn", "steer"]), text: z.string().max(TEXT_MAX) }));

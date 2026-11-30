@@ -39,7 +39,7 @@ beforeAll(async () => {
 afterAll(() => api.dispose());
 
 const newTurn = () => TurnId.parse(`turn_host_${n++}`);
-const fields = (turn: TurnId, over: Partial<TurnInputFields> = {}): TurnInputFields => ({ turn_id: turn, input_id: turn, prompt: "Create hello.txt", resume: null, cwd: "/workspace/demo", model: null, llm: { base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` }, ...over });
+const fields = (turn: TurnId, over: Partial<TurnInputFields> = {}): TurnInputFields => ({ turn_id: turn, input_id: turn, prompt: "Create hello.txt", resume: null, cwd: "/workspace/demo", model: null, harness: "claude", auth: { kind: "proxy", base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` }, ...over });
 
 describe("DriverHost", () => {
   test("install is content-addressed: a second install uploads nothing", async () => {

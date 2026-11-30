@@ -1,4 +1,4 @@
-import { LLM_TOKEN_PATTERN, TurnId } from "@factory/core";
+import { API_KEY_LIMITS, HARNESS_IDS, type HarnessId, LLM_TOKEN_PATTERN, TurnId } from "@factory/core";
 import { ID_MAX, MODEL_MAX, PrRequest, StageReport, TEXT_MAX } from "@factory/events";
 import { dirname } from "node:path";
 import { z } from "zod";
@@ -56,19 +56,70 @@ export function turnPaths(root: string, turn: TurnId): TurnPaths {
   };
 }
 
-export const TurnInput = z.strictObject({
-  protocol: z.literal(DRIVER_PROTOCOL),
-  turn_id: TurnId,
-  input_id: z.string().min(1).max(ID_MAX),
-  prompt: z.string().min(1).max(TEXT_MAX),
-  resume: z.strictObject({ session_id: z.string().min(1).max(ID_MAX) }).nullable(),
-  cwd: z.string().regex(/^\/workspace\/[\w.-]+$/, "expected /workspace/<name>"),
-  model: z.string().min(1).max(MODEL_MAX).nullable(),
-  llm: z.strictObject({ base_url: z.url({ protocol: /^https?$/ }), token: z.string().regex(new RegExp(`^${LLM_TOKEN_PATTERN.source}$`), "expected a turn token") }),
-});
+export const CREDS_ROOT = "/factory/creds";
+
+export const TurnAuth = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("proxy"), base_url: z.url({ protocol: /^https?$/ }), token: z.string().regex(new RegExp(`^${LLM_TOKEN_PATTERN.source}$`), "expected a turn token") }),
+  z.strictObject({ kind: z.literal("api_key"), value: z.string().min(API_KEY_LIMITS.min).max(API_KEY_LIMITS.max) }),
+  z.strictObject({ kind: z.literal("file"), text: z.string().min(1).max(64 * 1024) }),
+]);
+export type TurnAuth = z.infer<typeof TurnAuth>;
+
+/** Claude reaches the model only through the factory's proxy; the others bring the owner's own credential. */
+export const AUTH_KINDS: { readonly [H in HarnessId]: readonly TurnAuth["kind"][] } = {
+  claude: ["proxy"],
+  codex: ["api_key", "file"],
+  cursor: ["api_key", "file"],
+  grok: ["api_key", "file"],
+};
+
+export const TurnInput = z
+  .strictObject({
+    protocol: z.literal(DRIVER_PROTOCOL),
+    turn_id: TurnId,
+    input_id: z.string().min(1).max(ID_MAX),
+    prompt: z.string().min(1).max(TEXT_MAX),
+    resume: z.strictObject({ session_id: z.string().min(1).max(ID_MAX) }).nullable(),
+    cwd: z.string().regex(/^\/workspace\/[\w.-]+$/, "expected /workspace/<name>"),
+    model: z.string().min(1).max(MODEL_MAX).nullable(),
+    harness: z.enum(HARNESS_IDS),
+    auth: TurnAuth,
+  })
+  .refine((input) => AUTH_KINDS[input.harness].includes(input.auth.kind), { message: "the harness does not take this kind of credential", path: ["auth", "kind"] });
 export type TurnInput = z.infer<typeof TurnInput>;
 
-export const secretValuesOf = (input: TurnInput): string[] => [input.llm.token];
+const LOGIN_SECRET_MIN = 20;
+
+export function secretValuesOf(input: TurnInput): string[] {
+  const { auth } = input;
+  switch (auth.kind) {
+    case "proxy":
+      return [auth.token];
+    case "api_key":
+      return [auth.value];
+    case "file":
+      return loginFileSecrets(auth.text);
+  }
+}
+
+/** A login file's tokens: every string of 20 or more characters in its JSON, or the whole text when it is not JSON. */
+function loginFileSecrets(text: string): string[] {
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return [text];
+  }
+  const found: string[] = [];
+  const visit = (value: unknown) => {
+    if (typeof value === "string") {
+      if (value.length >= LOGIN_SECRET_MIN) found.push(value);
+    } else if (Array.isArray(value)) value.forEach(visit);
+    else if (value !== null && typeof value === "object") Object.values(value).forEach(visit);
+  };
+  visit(json);
+  return found;
+}
 
 const controlId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/, "expected a file-name-safe control id");
 export { CHANGE_LIMITS, type ChangeLimits } from "@factory/core";

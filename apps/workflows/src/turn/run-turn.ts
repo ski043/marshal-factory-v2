@@ -84,7 +84,8 @@ const inputOf = (p: TurnProgress, cwd: string, llm: TurnDeps["llm"]): TurnInputF
   resume: p.turn.resume ? { session_id: p.turn.resume.sessionId } : null,
   cwd,
   model: p.turn.model,
-  llm: { base_url: llm.baseUrl, token: llm.tokenFor(p.turn.id) },
+  harness: "claude",
+  auth: { kind: "proxy", base_url: llm.baseUrl, token: llm.tokenFor(p.turn.id) },
 });
 
 const STREAM_OUTCOMES: { readonly [K in Exclude<StreamEnd["kind"], "finished">]: TurnOutcome } = {

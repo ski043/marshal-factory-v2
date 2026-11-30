@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { appendFileSync, chmodSync, chownSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename } from "node:path";
+import { appendFileSync, chmodSync, chownSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 import { type AgentPid, ControlMessage, REPORT_SOCKET_ENV, type ReportReply, type TurnInput, type TurnPaths } from "../protocol";
 import { AcpConnection } from "./acp";
-import type { HarnessProfile } from "./claude";
+import type { HarnessProfile } from "./harness";
 import { type DriverFinished, type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, type ReportConnectionId } from "./core";
 import type { LogWriter } from "./log";
 import { type AgentLimits, agentLimits, prlimitArgs, TURN_LIMITS } from "./limits";
@@ -22,6 +22,8 @@ export interface DriverRun {
   input: TurnInput;
   log: LogWriter;
   profile: HarnessProfile;
+  /** Each harness gets `<credsRoot>/<harness>`. */
+  credsRoot: string;
   reportMcp: string;
   user: AgentUser | null;
   /** For the reducer's fixtures. */
@@ -57,11 +59,13 @@ export async function runDriver(run: DriverRun): Promise<void> {
   chmodSync(paths.socket, user ? 0o660 : 0o600);
   if (user) chownSync(paths.socket, 0, user.gid);
 
+  const creds = `${run.credsRoot}/${profile.harness}`;
+  writeCredentials(creds, profile, input, user);
   const limits = user ? agentLimits(readFileSync("/proc/self/limits", "utf8")) : null;
   const command = limits ? withProcessLimits(profile.command, limits) : profile.command;
   const agent = spawn(command[0] as string, command.slice(1), {
     cwd: input.cwd,
-    env: agentEnv(profile, input, user),
+    env: agentEnv(profile, input, user, creds),
     detached: true,
     stdio: ["pipe", "pipe", "inherit"],
     ...(user ? { uid: user.uid, gid: user.gid } : {}),
@@ -82,9 +86,11 @@ export async function runDriver(run: DriverRun): Promise<void> {
         case "response":
           return dispatch({ kind: "acp.response", request: message.id, result: message.result });
         case "error":
-          return dispatch({ kind: "acp.error", request: message.id, message: message.message });
+          return dispatch({ kind: "acp.error", request: message.id, error: message.error });
         case "update":
           return dispatch({ kind: "acp.update", update: message.update, now: Date.now() });
+        case "notification":
+          return dispatch({ kind: "acp.notification", method: message.method, params: message.params, now: Date.now() });
         case "permission":
           return dispatch({ kind: "acp.permission", request: message.id, toolCall: message.toolCall, options: message.options });
       }
@@ -177,17 +183,42 @@ const logOverLimit = (log: LogWriter) =>
 
 const withProcessLimits = (command: readonly string[], limits: AgentLimits) => ["prlimit", ...prlimitArgs(limits), "--", ...command];
 
-function agentEnv(profile: HarnessProfile, input: TurnInput, user: AgentUser | null): Record<string, string> {
+export function agentEnv(profile: HarnessProfile, input: TurnInput, user: AgentUser | null, creds: string): Record<string, string> {
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: user?.home ?? process.env.HOME ?? "/root",
     LANG: process.env.LANG ?? "C.UTF-8",
-    ...profile.env,
+    ...profile.env(creds),
   };
   if (user) Object.assign(env, { USER: user.name, LOGNAME: user.name, SHELL: "/bin/bash" });
-  Object.assign(env, { ANTHROPIC_BASE_URL: input.llm.base_url, ANTHROPIC_AUTH_TOKEN: input.llm.token });
-  if (input.model) env.ANTHROPIC_MODEL = input.model;
+  const { auth } = input;
+  if (auth.kind === "proxy") Object.assign(env, { ANTHROPIC_BASE_URL: auth.base_url, ANTHROPIC_AUTH_TOKEN: auth.token });
+  else if (auth.kind === "api_key") Object.assign(env, ownCredentials(profile).keyEnv(auth.value));
+  if (input.model && profile.model.via === "env") env[profile.model.name] = input.model;
   return env;
+}
+
+/** Idempotent: a retried start rewrites the same file. The creds dir is the agent's and no one else's. */
+export function writeCredentials(creds: string, profile: HarnessProfile, input: TurnInput, user: AgentUser | null): void {
+  if (input.auth.kind !== "file") return;
+  const file = `${creds}/${ownCredentials(profile).loginFile}`;
+  mkdirSync(dirname(creds), { recursive: true, mode: 0o755 });
+  for (let dir = dirname(file); ; dir = dirname(dir)) {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    chmodSync(dir, 0o700);
+    if (user) chownSync(dir, user.uid, user.gid);
+    if (dir === creds) break;
+  }
+  const draft = `${file}.${process.pid}`;
+  writeFileSync(draft, input.auth.text, { mode: 0o600 });
+  chmodSync(draft, 0o600);
+  if (user) chownSync(draft, user.uid, user.gid);
+  renameSync(draft, file);
+}
+
+function ownCredentials(profile: HarnessProfile) {
+  if (profile.credentials.kind !== "own") throw new Error(`${profile.harness} takes no credential of its own`);
+  return profile.credentials;
 }
 
 /** A file that doesn't parse yet is retried until the grace runs out, then dropped. */

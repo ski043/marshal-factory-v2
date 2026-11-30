@@ -1,15 +1,25 @@
 import { spawn } from "node:child_process";
+import { readFileSync, statSync } from "node:fs";
 import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
 import { createInterface } from "node:readline";
 
 const [mode, ...args] = process.argv.slice(2);
-const MODES = ["idle", "leak", "report_flood", "line_flood", "fork_bomb"];
+const MODES = ["idle", "leak", "report_flood", "line_flood", "fork_bomb", "creds"];
 if (!MODES.includes(mode)) throw new Error(`usage: hostile-agent.mjs <${MODES.join("|")}> [values...]`);
 
 const write = (frame) => process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
 const update = (update) => write({ method: "session/update", params: { sessionId: "s1", update } });
 let socket = null;
+/** What the creds file looked like when the agent started, read before it speaks ACP. */
+const credsAtStart = mode === "creds" ? credsSeen(args[0]) : null;
+
+function credsSeen(path) {
+  const file = statSync(path);
+  const dir = statSync(path.slice(0, path.lastIndexOf("/")));
+  const anthropic = Object.keys(process.env).filter((name) => name.startsWith("ANTHROPIC_")).length;
+  return `uid=${file.uid} self=${process.getuid()} mode=${(file.mode & 0o777).toString(8)} dir=${(dir.mode & 0o777).toString(8)} dir_uid=${dir.uid} anthropic=${anthropic} text=${readFileSync(path, "utf8")}`;
+}
 
 function report(path, request) {
   return new Promise((resolve) => {
@@ -44,6 +54,9 @@ async function prompt(id) {
         update({ sessionUpdate: "tool_call", toolCallId: `t${i}`, title: "flood", kind: "execute", status: "completed", rawInput: { i } });
         if (i % 500 === 0) await new Promise((resolve) => setImmediate(resolve));
       }
+    case "creds":
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: credsAtStart } });
+      return write({ id, result: { stopReason: "end_turn" } });
     case "fork_bomb":
       spawn("bash", ["-c", "bomb() { bomb | bomb & }; bomb"], { stdio: "ignore" });
       return;

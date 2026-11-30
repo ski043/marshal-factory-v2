@@ -59,7 +59,7 @@ export const canTurnTransition = (from: TurnState, to: TurnState) => TURN_TRANSI
 
 export const isTerminalTurn = (state: TurnState) => TURN_TRANSITIONS[state].length === 0;
 
-export const StopReason = z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal", "stopped", "agent_exited", "error"]);
+export const StopReason = z.enum(["end_turn", "cancelled", "max_tokens", "max_turn_requests", "refusal", "stopped", "agent_exited", "error", "credential_rejected"]);
 export type StopReason = z.infer<typeof StopReason>;
 
 export const TurnOutcome = z.enum([
@@ -107,6 +107,8 @@ export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null
     case "agent_exited":
     case "error":
       return "failed_agent";
+    case "credential_rejected":
+      return "failed_start";
   }
 }
 
