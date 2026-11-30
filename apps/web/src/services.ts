@@ -1,8 +1,12 @@
 import { RepoFullName, type TaskStarter, usdToNanoUsd } from "@factory/core";
 import { createDatabase, type Database, type SealingKeys, sealingKeysFrom } from "@factory/db";
-import { localWorkflowsRequested, renderTasks, workflowSlug } from "@factory/sandbox";
+import { createLens, LENS_LIMITS, type Lens, loadLensScript } from "@factory/driver/lens";
+import { localWorkflowsRequested, renderSandboxApi, renderTasks, resolveWorkspaceId, workflowSlug } from "@factory/sandbox";
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type pg from "pg";
+import { lensReads, type LensReads } from "./lens/reads";
 import { createHub, type JobHub } from "./live/hub";
 import { LLM_LIMITS, type LlmProxyDeps, noOpenCalls } from "./llm/proxy";
 
@@ -39,6 +43,34 @@ export function tasks(): Promise<TaskStarter> {
     starter = undefined;
   });
   return starter;
+}
+
+let sandboxLens: Promise<Lens> | undefined;
+
+/** `next start` runs in apps/web, and a bundled module has no stable import.meta.url. */
+export function lensDist(cwd = process.cwd()): string {
+  const candidates = [join(cwd, "packages/driver/dist"), join(cwd, "../../packages/driver/dist")];
+  const found = candidates.find((dir) => existsSync(join(dir, "lens.mjs")));
+  if (!found) throw new Error(`lens.mjs is in none of ${candidates.join(", ")}; run bun run build:driver`);
+  return found;
+}
+
+export function lens(): Promise<Lens> {
+  const apiKey = env("RENDER_API_KEY");
+  sandboxLens ??= resolveWorkspaceId(apiKey, process.env.RENDER_WORKSPACE_ID).then((workspace) =>
+    createLens(renderSandboxApi(apiKey, workspace), { clock: () => new Date(), script: () => loadLensScript(lensDist()) }),
+  );
+  sandboxLens.catch(() => {
+    sandboxLens = undefined;
+  });
+  return sandboxLens;
+}
+
+const sharedReads = globalThis as typeof globalThis & { factoryLensReads?: LensReads };
+
+export function reads(): LensReads {
+  sharedReads.factoryLensReads ??= lensReads({ now: Date.now, cacheMs: LENS_LIMITS.cacheMs, concurrent: LENS_LIMITS.concurrent });
+  return sharedReads.factoryLensReads;
 }
 
 export const demoRepo = () => RepoFullName.parse(env("FACTORY_DEMO_REPO"));

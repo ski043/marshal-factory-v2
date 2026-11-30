@@ -24,6 +24,7 @@
         "@base-ui/react": "1.9.0",
         "@factory/core": "workspace:*",
         "@factory/db": "workspace:*",
+        "@factory/driver": "workspace:*",
         "@factory/events": "workspace:*",
         "@factory/github": "workspace:*",
         "@factory/sandbox": "workspace:*",
@@ -62,6 +63,7 @@
         "@factory/events": "workspace:*",
         "@factory/sandbox": "workspace:*",
         "@renderinc/sdk": "1.10.0",
+        "drizzle-orm": "0.45.4",
         "zod": "4.6.7",
       },
       "devDependencies": {

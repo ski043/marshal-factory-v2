@@ -10,6 +10,7 @@ import type { JobDeps } from "./job/deps";
 import type { ConfigureWebhookDeps } from "./ops/configure-webhook";
 import type { PrDeps } from "./pr/open-pr";
 import type { ReconcileDeps } from "./reconcile/reconcile";
+import type { SpikeLensDeps } from "./ops/spike-lens";
 import { type CrashHook, noCrash } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 import { Refused } from "./failure";
@@ -209,6 +210,18 @@ export async function withReconcileDeps<T>(run: (deps: ReconcileDeps) => Promise
       clock: () => new Date(),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reconcile", msg, ...fields })),
     });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withSpikeLensDeps<T>(run: (deps: SpikeLensDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "RENDER_API_KEY");
+  const apiKey = env.RENDER_API_KEY as string;
+  const api = renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID));
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
+  try {
+    return await run({ db: database.db, api, sandboxes: new SandboxClient(api), clock: () => new Date() });
   } finally {
     await database.end();
   }

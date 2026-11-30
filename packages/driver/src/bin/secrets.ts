@@ -1,7 +1,6 @@
-import { SECRET_ENV, scrubCredentials } from "@factory/core";
+import { SECRET_ENV, SECRET_NAME, scrubCredentials } from "@factory/core";
 import { type AgentEvent, clip, lineSpecFor } from "@factory/events";
 
-const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|AUTH|DATABASE_URL/i;
 const MIN_SECRET_LENGTH = 8;
 const REDACTED = "[redacted]";
 

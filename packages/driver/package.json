@@ -2,7 +2,7 @@
   "name": "@factory/driver",
   "private": true,
   "type": "module",
-  "exports": { "./host": "./src/host.ts" },
+  "exports": { "./host": "./src/host.ts", "./lens": "./src/lens.ts" },
   "dependencies": {
     "@factory/core": "workspace:*",
     "@factory/events": "workspace:*",

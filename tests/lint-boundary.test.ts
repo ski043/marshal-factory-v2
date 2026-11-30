@@ -74,6 +74,30 @@ describe("apps/web write boundary", () => {
     expect(await coreErrors(`import { ${name} } from "@factory/db";\nexport const x = ${name};`, "apps/web/src/jobs/probe.ts")).toEqual(["no-restricted-imports"]);
   });
 
+  test.each([
+    ['import { SandboxClient } from "@factory/sandbox";\nexport const x = SandboxClient;'],
+    ['import { driverHost } from "@factory/driver/host";\nexport const x = driverHost;'],
+    ['import { collectChanges } from "@factory/driver/src/bin/changes";\nexport const x = collectChanges;'],
+  ])("apps/web may not import SandboxClient or driverHost: %p", async (code) => {
+    expect(await coreErrors(code, "apps/web/src/lens/probe.ts")).toEqual(["no-restricted-imports"]);
+  });
+
+  test.each([
+    ['import { renderSandboxApi } from "@factory/sandbox";\nexport const x = renderSandboxApi;', "no-restricted-imports"],
+    ['import * as sandbox from "@factory/sandbox";\nexport const x = sandbox;', "no-restricted-imports"],
+    ['import { buildBaseSnapshot } from "@factory/sandbox";\nexport const x = buildBaseSnapshot;', "no-restricted-imports"],
+    ['export const x = () => import("@factory/sandbox");', "no-restricted-syntax"],
+    ['export const x = () => import("@factory/driver/host");', "no-restricted-syntax"],
+    ['import { driverHost } from "../../../../packages/driver/src/host";\nexport const x = driverHost;', "no-restricted-imports"],
+    ['import { renderSandboxApi } from "../../../packages/sandbox/src/render";\nexport const x = renderSandboxApi;', "no-restricted-imports"],
+  ])("apps/web outside services.ts holds no exec surface: %p", async (code, rule) => {
+    expect(await coreErrors(code, "apps/web/src/lens/probe.ts")).toEqual([rule]);
+  });
+
+  test("lets apps/web build a Lens from the raw sandbox API", async () => {
+    expect(await coreErrors('import { createLens } from "@factory/driver/lens";\nimport { renderSandboxApi } from "@factory/sandbox";\nexport const x = [createLens, renderSandboxApi];', "apps/web/src/services.ts")).toEqual([]);
+  });
+
   test("allows the read and dispatch paths", async () => {
     expect(await coreErrors('import { claimJob, readJobFeed, reviveTurn } from "@factory/db";\nexport const x = [claimJob, readJobFeed, reviveTurn];', "apps/web/src/jobs/probe.ts")).toEqual([]);
   });

@@ -4,6 +4,7 @@ import {
   agentUsage,
   attemptOf,
   attemptStarted,
+  baseRefreshed,
   controlRequested,
   effectFailed,
   effectFinished,
@@ -227,6 +228,8 @@ const attemptsProjection: Projection = {
         const { path, base_sha } = workspacePrepared.payload.parse(event.payload);
         return set({ workspacePath: path, baseSha: base_sha });
       }
+      case baseRefreshed.type:
+        return set({ baseSha: baseRefreshed.payload.parse(event.payload).base_sha });
       case sessionReady.type: {
         const { session_id } = sessionReady.payload.parse(event.payload);
         await tx.execute(sql`update ${attempts} set session_id = ${session_id} from ${turns}

@@ -8,7 +8,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p apps/web/tsconfig.json",
     "lint": "eslint --max-warnings 0 .",
     "test": "bun test",
-    "build:web": "bun run --cwd apps/web build",
+    "build:web": "bun run build:driver && bun run --cwd apps/web build",
     "start:web": "bun run --cwd apps/web start",
     "build:driver": "bun packages/driver/scripts/build.ts",
     "db:generate": "cd packages/db && drizzle-kit generate",

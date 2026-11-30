@@ -1,5 +1,5 @@
-import { AttemptNumber, factoryEventId, type JobId, jobId, reportMoveId, settleMoveId, type StageMove, TurnId } from "@factory/core";
-import { attemptStarted, jobClaimed, jobStageChanged, prFailed, prOpened } from "@factory/events";
+import { AttemptNumber, SandboxId, factoryEventId, type JobId, jobId, reportMoveId, settleMoveId, type StageMove, TurnId } from "@factory/core";
+import { attemptStarted, baseRefreshed, jobClaimed, jobStageChanged, prFailed, prOpened, sandboxAttached, workspacePrepared } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -9,6 +9,7 @@ import { createDatabase, type Database, type Tx } from "./pool";
 import { ATTEMPT_RESET, checkRebuild, JOB_WIDE, ProjectionError, rebuild } from "./projections";
 import { readStream } from "./read";
 import { moveStage as moveJobStage } from "./stage";
+import { lensSlotOf } from "./attempts";
 import { retryFailedJob } from "./retry-fixture";
 import { attempts, jobs } from "./schema";
 import { append, insertEvents, VersionConflict } from "./store";
@@ -95,6 +96,24 @@ describeDb("jobs projection", () => {
     const at = new Date(Date.now() + 1_000);
     expect(await moveStage(id, { stage: "failed", at, eventId: factoryEventId("turn_failed", id, 1) })).toEqual({ outcome: "apply", cause: "turn_failed" });
     expect(await row(id)).toMatchObject({ stage: "failed" });
+  });
+
+  test("base.refreshed moves attempts.base_sha", async () => {
+    const id = newJob();
+    const attempt = attemptStream(id, AttemptNumber.parse(1));
+    const turn = TurnId.parse(`turn_${"h".repeat(24)}`);
+    await pg.db.transaction(async (tx) => {
+      await claim(tx, id);
+      await startAttempt(tx, id, 1);
+      await insertEvents(tx, attempt, [{ type: workspacePrepared, source, payload: { path: "/workspace/FAC-1", base_sha: "a".repeat(40), mode: "clone" } }]);
+      await insertEvents(tx, attempt, [{ type: baseRefreshed, source, payload: { turn_id: turn, base_sha: "b".repeat(40) } }]);
+    });
+    const [kept] = await pg.db.select({ baseSha: attempts.baseSha, workspacePath: attempts.workspacePath }).from(attempts).where(eq(attempts.job, id));
+    expect(kept).toEqual({ baseSha: "b".repeat(40), workspacePath: "/workspace/FAC-1" });
+    expect(await lensSlotOf(pg.db, id), "no sandbox is attached yet").toBeNull();
+    await pg.db.transaction((tx) => insertEvents(tx, attempt, [{ type: sandboxAttached, source, payload: { name: `fx-${"a".repeat(24)}`, sandbox_id: "sbx-abc123", snapshot_id: "snp-abc123" } }]));
+    expect(await lensSlotOf(pg.db, id), "the Lens reads the refreshed base").toEqual({ attempt: AttemptNumber.parse(1), sandboxId: SandboxId.parse("sbx-abc123"), workspace: "/workspace/FAC-1", base: "b".repeat(40) });
+    expect(await lensSlotOf(pg.db, id, AttemptNumber.parse(2))).toBeNull();
   });
 
   test("a second claim of the same job loses on the stream version", async () => {

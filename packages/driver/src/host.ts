@@ -46,7 +46,9 @@ export interface DriverBundle {
   reportMcp: string;
 }
 
-export function loadDriverBundle(dir = fileURLToPath(new URL("../dist/", import.meta.url))): DriverBundle {
+export const DRIVER_DIST = fileURLToPath(new URL("../dist/", import.meta.url));
+
+export function loadDriverBundle(dir = DRIVER_DIST): DriverBundle {
   const read = (name: string) => {
     try {
       return readFileSync(`${dir}/${name}`, "utf8");
