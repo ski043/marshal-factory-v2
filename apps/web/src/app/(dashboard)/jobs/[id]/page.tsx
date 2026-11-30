@@ -4,6 +4,7 @@ import { ArrowLeftIcon } from "lucide-react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ActorNamesProvider } from "@/components/activity/actor-names";
+import { jobTabOf } from "@/components/job/job-tab";
 import { loadJobView } from "../../../../live/job-view";
 import { requirePrincipal } from "../../../../principal";
 import { db } from "../../../../services";
@@ -11,7 +12,7 @@ import { JobLive } from "./job-live";
 
 export const dynamic = "force-dynamic";
 
-export default async function JobPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function JobPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ tab?: string | string[] }> }) {
   await requirePrincipal();
   const job = JobId.safeParse(decodeURIComponent((await params).id));
   if (!job.success) notFound();
@@ -25,7 +26,7 @@ export default async function JobPage({ params }: { params: Promise<{ id: string
         Jobs
       </Link>
       <ActorNamesProvider names={names}>
-        <JobLive job={job.data} initial={view} />
+        <JobLive job={job.data} initial={view} initialTab={jobTabOf((await searchParams).tab)} />
       </ActorNamesProvider>
     </main>
   );

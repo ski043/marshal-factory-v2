@@ -225,6 +225,5 @@ export function CommandBox({ job, view }: { job: string; view: JobView }) {
     return next;
   }, { kind: "idle" });
   const offer = jobActions(actsOf(view), useMe()).runCommand;
-  if (offer !== true && offer.no === "terminal" && view.commands.length === 0) return null;
   return <CommandBoxView job={job} view={view} offer={offer} state={state} pending={pending} action={action} requestId={requestId} text={text} onText={setText} />;
 }

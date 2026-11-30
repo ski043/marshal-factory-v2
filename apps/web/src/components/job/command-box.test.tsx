@@ -114,6 +114,13 @@ describe("the Command box", () => {
     expect(text(render(released))).toContain("This attempt has no sandbox to run in.");
   });
 
+  test("a merged job's Command tab keeps the box, disabled, with the reason", () => {
+    const merged = foldFeed(EMPTY_VIEW, [...base(), at({ type: "job.stage_changed", payload: { from: "pr", to: "merged", cause: "merged", move_id: "merged:x", at: new Date().toISOString() } }, "job")]);
+    const html = render(merged);
+    expect(disabledInput(html)).toBe(true);
+    expect(text(html)).toContain("The job is merged, so its sandbox takes no more commands.");
+  });
+
   test("a press the feed has not shown yet keeps the box waiting, and a press refused in the same read frees it again", () => {
     const idle = foldFeed(EMPTY_VIEW, base());
     expect(disabledInput(render(idle, { state: { kind: "recorded", requestId: PRESSED } }))).toBe(true);
