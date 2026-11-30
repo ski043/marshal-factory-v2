@@ -10,11 +10,12 @@ import { db } from "../../services";
 
 export default async function DashboardLayout({ children }: { children: ReactNode }) {
   const me = await requirePrincipal();
-  const cards = (await listBoard(db().db)).map((row) => boardCard(row));
+  const readAt = new Date();
+  const cards = (await listBoard(db().db, undefined, readAt)).map((row) => boardCard(row, readAt));
   const drivers = await resolveActors(db().db, [...new Set(cards.flatMap((card) => (card.driver ? [card.driver.by] : [])))]);
   return (
     <div className="min-h-dvh">
-      <BoardProvider initial={cards}>
+      <BoardProvider initial={cards} readAt={readAt.getTime()}>
         <SiteHeader login={me.login} />
         <MeProvider me={{ actor: me.actor, role: me.role }}>
           <ActorNamesProvider names={{ ...drivers, [me.actor]: me.login }}>{children}</ActorNamesProvider>

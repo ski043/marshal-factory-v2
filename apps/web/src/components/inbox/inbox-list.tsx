@@ -9,9 +9,9 @@ import { useNow } from "../../live/use-now";
 import { InboxRow } from "./inbox-row";
 
 export function InboxList() {
-  const { cards, status } = useBoard();
+  const { cards, status, readAt } = useBoard();
   const now = useNow();
-  const at = new Date(now ?? 0);
+  const at = new Date(now ?? readAt);
   const items = inboxOf(cards, at);
   return (
     <section aria-label="Inbox items" className="flex flex-col gap-3">

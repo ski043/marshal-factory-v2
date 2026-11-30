@@ -5,12 +5,13 @@ import { createContext, type ReactNode, use } from "react";
 import { type BoardState, useBoardFeed } from "./use-board-feed";
 import type { FeedStatus } from "./use-event-source";
 
-type Board = BoardState & { status: FeedStatus };
+type Board = BoardState & { status: FeedStatus; readAt: number };
 
 const BoardFeed = createContext<Board | null>(null);
 
-export function BoardProvider({ initial, children }: { initial: BoardCard[]; children: ReactNode }) {
-  return <BoardFeed value={useBoardFeed(initial)}>{children}</BoardFeed>;
+/** `readAt` is the server clock of the first read. The inbox asks with it until the client clock starts, so the server HTML counts what the client will. */
+export function BoardProvider({ initial, readAt, children }: { initial: BoardCard[]; readAt: number; children: ReactNode }) {
+  return <BoardFeed value={{ ...useBoardFeed(initial), readAt }}>{children}</BoardFeed>;
 }
 
 export function useBoard(): Board {
