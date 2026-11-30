@@ -81,7 +81,7 @@ export type Attention =
   | { kind: "watching"; until: Date }
   | { kind: "reverting" }
   | { kind: "reverted"; number: number }
-  | { kind: "revert_failed"; reason: string }
+  | { kind: "revert_failed"; reason: string; retried: boolean }
   | { kind: "red_preexisting" };
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
@@ -188,7 +188,7 @@ function watchAttention(watch: WatchRow, now: Date): Attention | null {
     case "reverted":
       return watch.revertNumber ? { kind: "reverted", number: watch.revertNumber } : null;
     case "revert_failed":
-      return { kind: "revert_failed", reason: watch.detail ?? "The revert failed." };
+      return { kind: "revert_failed", reason: watch.detail ?? "The revert failed.", retried: watch.retried };
     case "red_preexisting":
       return { kind: "red_preexisting" };
     case "green":

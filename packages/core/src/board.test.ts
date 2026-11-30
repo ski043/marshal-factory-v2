@@ -141,7 +141,7 @@ describe("the board", () => {
     expect(merged(watch, new Date("2026-11-27T11:00:00Z")), "a watch that never ended shows nothing past its window").toBeNull();
     expect(merged({ ...watch, state: "reverting" })).toEqual({ kind: "reverting" });
     expect(merged({ ...watch, state: "reverted", revertNumber: 14 })).toEqual({ kind: "reverted", number: 14 });
-    expect(merged({ ...watch, state: "revert_failed", detail: "FORBIDDEN" })).toEqual({ kind: "revert_failed", reason: "FORBIDDEN" });
+    expect(merged({ ...watch, state: "revert_failed", detail: "FORBIDDEN" })).toEqual({ kind: "revert_failed", reason: "FORBIDDEN", retried: false });
     expect(merged({ ...watch, state: "retrying", retried: true })).toEqual({ kind: "reverting" });
     expect(merged({ ...watch, state: "red_preexisting" })).toEqual({ kind: "red_preexisting" });
     expect(merged({ ...watch, state: "green" })).toBeNull();

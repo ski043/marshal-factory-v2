@@ -41,7 +41,7 @@ function subjectOf(card: ItemSource): { kind: InboxKind; instance: string } | nu
     case "handover":
       return { kind: "review", instance: attention.headSha };
     case "revert_failed":
-      return { kind: "revert_failed", instance: mergeIdOf(card.id, card.attempt) };
+      return { kind: "revert_failed", instance: `${mergeIdOf(card.id, card.attempt)}${attention.retried ? ":retry" : ""}` };
     case "interrupted":
       return { kind: "idle", instance: attention.turn };
     case "stopping":

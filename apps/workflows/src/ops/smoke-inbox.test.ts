@@ -22,7 +22,7 @@ describeDb("smokeInbox", () => {
   test("the fixture is one revert_failed inbox item that the reactor leaves alone", async () => {
     const { job } = await smokeInbox(pg.db, { repo: RepoFullName.parse("acme/web"), number: 999_999 });
     const card = boardCard((await loadBoardRow(pg.db, job))!);
-    expect(card.attention).toEqual({ kind: "revert_failed", reason: FIXTURE_DETAIL });
+    expect(card.attention).toEqual({ kind: "revert_failed", reason: FIXTURE_DETAIL, retried: false });
     expect(inboxItemOf(card)?.kind).toBe("revert_failed");
 
     const before = await readStream(pg.db, jobStream(job));

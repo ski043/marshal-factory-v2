@@ -55,7 +55,7 @@ describe("the inbox", () => {
       watching: { attention: { kind: "watching", until: since }, item: null },
       reverting: { attention: { kind: "reverting" }, item: null },
       reverted: { attention: { kind: "reverted", number: 14 }, item: null },
-      revert_failed: { attention: { kind: "revert_failed", reason: "FORBIDDEN" }, item: "revert_failed" },
+      revert_failed: { attention: { kind: "revert_failed", reason: "FORBIDDEN", retried: false }, item: "revert_failed" },
       red_preexisting: { attention: { kind: "red_preexisting" }, item: null },
     };
     for (const [kind, { attention, item }] of Object.entries(ROWS)) {
@@ -101,6 +101,15 @@ describe("the inbox", () => {
     expect(moved?.key, "a new head is a new item").toBe(ItemKey.parse(`review:${JOB}#1:${"b".repeat(40)}`));
   });
 
+  test("a revert that fails again after Retry revert is a new item, even after the first was dismissed", () => {
+    const watch = { at: since, state: "revert_failed" as const, detail: "FORBIDDEN", revertNumber: null, retried: false };
+    const first = inboxItemOf(boardCard(row({ stage: "merged", watch })))!;
+    expect(inboxItemOf(boardCard(row({ stage: "merged", watch, dismissedItem: first.key }))), "dismissed").toBeNull();
+    const again = inboxItemOf(boardCard(row({ stage: "merged", watch: { ...watch, retried: true }, dismissedItem: first.key })));
+    expect(again?.kind).toBe("revert_failed");
+    expect(again?.key).not.toBe(first.key);
+  });
+
   test("inboxOf sorts by rank and then by age", () => {
     const at = (iso: string) => new Date(iso);
     const card = (id: string, attention: Attention, stageAt: Date) => withAttention(attention, { id: JobId.parse(`dashboard:00000000-0000-4000-8000-00000000000${id}`), stageAt });
@@ -110,7 +119,7 @@ describe("the inbox", () => {
       card("2", { kind: "would_merge", headSha: HEAD }, at("2026-11-26T09:00:00Z")),
       card("3", { kind: "interrupted", turn: TURN }, at("2026-11-26T08:30:00Z")),
       card("4", { kind: "question", id: agentQuestionId(TURN, 1), text: "?", options: [] }, at("2026-11-26T09:30:00Z")),
-      card("5", { kind: "revert_failed", reason: "FORBIDDEN" }, at("2026-11-26T09:10:00Z")),
+      card("5", { kind: "revert_failed", reason: "FORBIDDEN", retried: false }, at("2026-11-26T09:10:00Z")),
     ];
     expect(inboxOf(cards).map((item) => [item.kind, item.card.id.slice(-1)])).toEqual([
       ["revert_failed", "5"],

@@ -1235,6 +1235,7 @@ Before a PR closes, record each accepted deviation from the signatures above: wh
   - **The live inbox lists 184 items.** Every failed, waiting and handed-over job from earlier live checks is an item, and no item ages out. §4 has no age rule, so this PR keeps it. The operator may want an age limit, or a Dismiss on many items at once.
   - Cleanup: the question job and attempt 2 were stopped before anything could merge. #177, #179 and #180 were closed by hand. The fixture was dismissed.
 - **Screenshots and video come from a local `next dev`** against a local Postgres. The seed ran the real writers (`claimJob`, `recordTurnFact`, `appendTurnLines`, `moveStage`, `recordPrResult`, `submitIntent`) and the real reactor, `advanceJob`, over a `FakeGitHub`, for every item kind. The review, the merge, the failed revert and attempt 2 came from the reactor itself.
+- **Bugbot.** One finding is fixed. A `revert_failed` item keyed only on the merge id, so a revert that failed again after the owner's one Retry revert rebuilt the dismissed key and stayed hidden. The attention now carries `retried`, and the retried failure keys on `<merge id>:retry`, as `watch.ended` keys it. Acceptance: `core/inbox.test.ts` "a revert that fails again after Retry revert is a new item, even after the first was dismissed" (`/tmp/swarm-p3-7/red-revert-failed-again.txt`).
 
 ## Next implementation step
 
