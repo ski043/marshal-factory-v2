@@ -30,18 +30,20 @@ export function retryJobMessage(refusal: IntentRefusal): string {
   }
 }
 
-export type RetryRefusal = Pick<Extract<StoredEvent, { type: "attempt.retry_refused" }>["payload"], "reason" | "detail">;
+export type RetryClose = { number: number; merged: boolean };
 
-/** decideRetry writes pr_not_owned as a whole sentence with its next step. A close refusal carries GitHub's message as it came. */
-export function retryRefusedText(refusal: RetryRefusal, pr: { number: number } | null): string {
-  const name = pr ? `PR #${pr.number}` : "the PR";
-  const message = refusal.detail.replace(/\.$/, "");
-  switch (refusal.reason) {
+export type RetryRefusal = Pick<Extract<StoredEvent, { type: "attempt.retry_refused" }>["payload"], "reason" | "detail"> & { close: RetryClose | null };
+
+export function retryRefusedText({ reason, detail, close }: RetryRefusal): string {
+  const name = close ? `PR #${close.number}` : "the PR";
+  const message = detail.replace(/\.$/, "");
+  switch (reason) {
     case "close_refused":
-      return `GitHub would not close ${name}: ${message}. Close ${name} on GitHub, then press Retry again.`;
+      if (close?.merged) return `${name} was merged on GitHub before the factory could close it, so its work is on main. Press Retry again only to start a new attempt anyway. That attempt is not told about ${name}.`;
+      return `${close ? name : "The PR"} was not closed: ${message}. Close ${name} on GitHub, then press Retry again.`;
     case "close_failed":
       return `Closing ${name} kept failing: ${message}. Close ${name} on GitHub, then press Retry again.`;
     case "pr_not_owned":
-      return refusal.detail;
+      return detail;
   }
 }

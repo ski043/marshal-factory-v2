@@ -30,7 +30,7 @@ import {
 } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { type Activity, activityOf, clip, isRetriablePrFailure, type PrRequest, prFailureQuestion, type StageReport, type StoredPrFailure } from "@factory/events";
-import { retryRefusedText, type RetryRefusal } from "../jobs/refusals";
+import { type RetryClose, retryRefusedText, type RetryRefusal } from "../jobs/refusals";
 import { outcomeText } from "./format";
 
 export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started"; sandboxId: string } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; costUsd: number | null };
@@ -118,6 +118,7 @@ export interface JobView {
   /** The open Retry job request, until its attempt starts or the reactor refuses it. */
   retry: RetryRow | null;
   retryRefused: RetryRefusal | null;
+  closing: (RetryClose & { effectId: string }) | null;
   failedBy: FailureCause | null;
   question: OpenQuestion | null;
   /** The last waiting report, which becomes the question when its own move lands (the projection's rule). */
@@ -148,9 +149,9 @@ export interface MergeView {
 
 const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watch: null };
 
-const attemptReset = (): Partial<JobView> => ({ prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, failedBy: null });
+const attemptReset = (): Partial<JobView> => ({ prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const actsOf = (view: JobView): ActionState => ({ stage: view.stage, attempt: view.attempt, stopRequested: stopOf(view) !== null, ...view.merge, retryOpen: view.retry !== null });
 
@@ -393,12 +394,15 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       const { args, effect_id } = event.payload;
       if (args.op === "merge_pr") view.merge = { ...view.merge, merging: effect_id };
       if (args.op === "revert_pr" && view.merge.watch?.state === null) view.merge = { ...view.merge, watch: { ...view.merge.watch, state: "reverting" } };
+      if (args.op === "close_pr") view.closing = { effectId: effect_id, number: args.number, merged: false };
       return;
     }
     case "effect.finished": {
       const { effect_id, result } = event.payload;
       if (view.merge.merging === effect_id) view.merge = { ...view.merge, merging: null };
-      const text = effectText(result);
+      const closing = view.closing?.effectId === effect_id ? view.closing : null;
+      if (closing && result.kind === "already_merged") view.closing = { ...closing, merged: true };
+      const text = closing && result.kind === "refused" ? `PR #${closing.number} was not closed: ${result.reasons.join(" ")}` : effectText(result);
       return text ? add({ key, at, kind: "notice", turn: null, level: result.kind === "blocked" || result.kind === "refused" ? "warn" : "info", text }) : undefined;
     }
     case "effect.failed": {
@@ -511,13 +515,15 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       const { from, note, by, request_id } = event.payload;
       view.retry = { requestId: request_id, from, note, by };
       view.retryRefused = null;
+      view.closing = null;
       return add({ key, at, kind: "notice", turn: null, level: "info", actor: by, text: note ? `pressed Retry job: “${note}”` : "pressed Retry job." });
     }
     case "attempt.retry_refused": {
-      const refusal = { reason: event.payload.reason, detail: event.payload.detail };
+      const close = view.closing && { number: view.closing.number, merged: view.closing.merged };
+      const refusal = { reason: event.payload.reason, detail: event.payload.detail, close };
       view.retry = null;
       view.retryRefused = refusal;
-      return add({ key, at, kind: "notice", turn: null, level: "warn", text: `Retry job was refused. ${retryRefusedText(refusal, view.pr)}` });
+      return add({ key, at, kind: "notice", turn: null, level: "warn", text: `Retry job was refused. ${retryRefusedText(refusal)}` });
     }
     case "driver.changed":
     case "attention.dismissed":

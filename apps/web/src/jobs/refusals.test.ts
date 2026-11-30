@@ -20,13 +20,24 @@ describe("refusal text", () => {
     expect(new Set(texts).size).toBe(ACTION_REFUSALS.length);
   });
 
-  test("a refused retry names GitHub's message and the next step", () => {
-    const pr = { number: 12, url: "https://github.com/acme/web/pull/12" };
-    expect(retryRefusedText({ reason: "close_refused", detail: "Pull request is locked" }, pr)).toBe("GitHub would not close PR #12: Pull request is locked. Close PR #12 on GitHub, then press Retry again.");
-    expect(retryRefusedText({ reason: "close_failed", detail: "502 Bad Gateway" }, pr)).toBe("Closing PR #12 kept failing: 502 Bad Gateway. Close PR #12 on GitHub, then press Retry again.");
+  test("a refused retry names the close's message and the next step", () => {
+    const close = { number: 12, merged: false };
+    expect(retryRefusedText({ reason: "close_refused", detail: "Pull request is locked", close })).toBe("PR #12 was not closed: Pull request is locked. Close PR #12 on GitHub, then press Retry again.");
+    expect(retryRefusedText({ reason: "close_failed", detail: "502 Bad Gateway", close })).toBe("Closing PR #12 kept failing: 502 Bad Gateway. Close PR #12 on GitHub, then press Retry again.");
     const notOwned = "#174 has commits the factory did not push (head c0a34ec). Close it on GitHub, then press Retry again.";
-    expect(retryRefusedText({ reason: "pr_not_owned", detail: notOwned }, pr), "decideRetry's sentence already names the next step").toBe(notOwned);
-    expect(retryRefusedText({ reason: "close_refused", detail: "Pull request is locked." }, pr)).toBe("GitHub would not close PR #12: Pull request is locked. Close PR #12 on GitHub, then press Retry again.");
-    expect(retryRefusedText({ reason: "close_refused", detail: "Not Found" }, null)).toBe("GitHub would not close the PR: Not Found. Close the PR on GitHub, then press Retry again.");
+    expect(retryRefusedText({ reason: "pr_not_owned", detail: notOwned, close: null }), "decideRetry's sentence already names the next step").toBe(notOwned);
+    expect(retryRefusedText({ reason: "close_refused", detail: "Pull request is locked.", close })).toBe("PR #12 was not closed: Pull request is locked. Close PR #12 on GitHub, then press Retry again.");
+    expect(retryRefusedText({ reason: "close_refused", detail: "Not Found", close: null })).toBe("The PR was not closed: Not Found. Close the PR on GitHub, then press Retry again.");
+  });
+
+  test("a close the factory refused itself is not blamed on GitHub", () => {
+    const text = retryRefusedText({ reason: "close_refused", detail: "The factory has not observed its own PR's author yet.", close: { number: 31, merged: false } });
+    expect(text).toBe("PR #31 was not closed: The factory has not observed its own PR's author yet. Close PR #31 on GitHub, then press Retry again.");
+  });
+
+  test("a PR the close found merged reads as merged, with no step to close it and the fact that a new attempt is not told about it", () => {
+    const detail = "#40 was merged on GitHub before the factory could close it. Press Retry again to start a new attempt anyway.";
+    const text = retryRefusedText({ reason: "close_refused", detail, close: { number: 40, merged: true } });
+    expect(text).toBe("PR #40 was merged on GitHub before the factory could close it, so its work is on main. Press Retry again only to start a new attempt anyway. That attempt is not told about PR #40.");
   });
 });

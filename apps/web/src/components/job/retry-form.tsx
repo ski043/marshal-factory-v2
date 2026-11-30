@@ -46,7 +46,7 @@ function RetryForm({ job, view }: { job: string; view: JobView }) {
         <p role="alert" className="flex gap-2 rounded-md border border-warning/40 bg-warning/5 px-2.5 py-2 text-pretty">
           <TriangleAlertIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warning" />
           <span className="min-w-0 break-words">
-            <span className="font-medium">The last retry was refused.</span> {retryRefusedText(view.retryRefused, view.pr)}
+            <span className="font-medium">The last retry was refused.</span> {retryRefusedText(view.retryRefused)}
           </span>
         </p>
       ) : null}

@@ -1,4 +1,4 @@
-import { AttemptNumber, controlIdOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
+import { AttemptNumber, controlIdOf, EffectId, QuestionId, RepoFullName, TurnId } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
@@ -297,6 +297,9 @@ describe("attempts", () => {
   const stopId = controlIdOf("stop", new Date("2026-11-30T02:00:00Z"), crypto.randomUUID());
   const move = (from: "implementing" | "failed", to: "failed" | "queued", cause: "stop" | "retry", moveId: string) =>
     at({ type: "job.stage_changed", payload: { from, to, cause, move_id: moveId, at: new Date().toISOString() } }, "job");
+  const closeId = (number: number) => EffectId.parse(`close-pr:job:${number}:${requestId}`);
+  const closeStarted = (number: number) =>
+    at({ type: "effect.started", payload: { effect_id: closeId(number), args: { op: "close_pr", id: closeId(number), number, headSha: "d".repeat(40), reason: "superseded", byAttempt: AttemptNumber.parse(2) }, attempt: 1, run_id: "run_1", lease_until: new Date().toISOString() } }, "job");
   const attempt1Failed = () => [
     ...claimed(),
     at({ type: "turn.ended", payload: { turn_id: TURN, outcome: "cancelled", last_seq: 0, cost_usd: 0.4 } }),
@@ -364,11 +367,29 @@ describe("attempts", () => {
     expect(asked.items.at(-1)).toMatchObject({ kind: "notice", actor: "user:owner", text: "pressed Retry job: “Use the v2 API this time.”" });
 
     const refused = foldFeed(asked, [
+      closeStarted(12),
       at({ type: "attempt.retry_refused", payload: { from: ONE, request_id: requestId, reason: "close_refused", detail: "Pull request is locked" } }, "job"),
     ]);
     expect(refused.retry).toBeNull();
-    expect(refused.retryRefused).toEqual({ reason: "close_refused", detail: "Pull request is locked" });
-    expect(refused.items.at(-1)).toMatchObject({ kind: "notice", level: "warn", text: "Retry job was refused. GitHub would not close PR #12: Pull request is locked. Close PR #12 on GitHub, then press Retry again." });
+    expect(refused.retryRefused).toEqual({ reason: "close_refused", detail: "Pull request is locked", close: { number: 12, merged: false } });
+    expect(refused.items.at(-1)).toMatchObject({ kind: "notice", level: "warn", text: "Retry job was refused. PR #12 was not closed: Pull request is locked. Close PR #12 on GitHub, then press Retry again." });
     expect(actsOf(refused).retryOpen).toBe(false);
+  });
+
+  test("a close of a PR openPr never recorded names that PR, one found merged reads as merged, and a refused close is not a refused merge", () => {
+    const asked = foldFeed(EMPTY_VIEW, [...attempt1Failed().filter((e) => e.event.type !== "pr.opened"), ...retried().slice(0, 1)]);
+    expect(asked.pr, "no PR is recorded").toBeNull();
+    const effectId = closeId(40);
+    const detail = "#40 was merged on GitHub before the factory could close it. Press Retry again to start a new attempt anyway.";
+    const merged = foldFeed(asked, [
+      closeStarted(40),
+      at({ type: "effect.finished", payload: { effect_id: effectId, attempt: 1, result: { kind: "already_merged" } } }, "job"),
+      at({ type: "attempt.retry_refused", payload: { from: ONE, request_id: requestId, reason: "close_refused", detail } }, "job"),
+    ]);
+    expect(merged.retryRefused).toEqual({ reason: "close_refused", detail, close: { number: 40, merged: true } });
+    expect(merged.items.at(-1)).toMatchObject({ kind: "notice", text: expect.stringContaining("PR #40 was merged on GitHub before the factory could close it, so its work is on main.") });
+
+    const refused = foldFeed(asked, [closeStarted(40), at({ type: "effect.finished", payload: { effect_id: effectId, attempt: 1, result: { kind: "refused", reasons: ["The factory has not observed its own PR's author yet."] } } }, "job")]);
+    expect(refused.items.at(-1)).toMatchObject({ kind: "notice", level: "warn", text: "PR #40 was not closed: The factory has not observed its own PR's author yet." });
   });
 });
