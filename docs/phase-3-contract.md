@@ -1243,6 +1243,8 @@ Before a PR closes, record each accepted deviation from the signatures above: wh
 - **`ItemKey` is capped at 1000 characters, not 400.** §4 caps it at 400. A failed item at the longest job id (210 characters) embeds the job id twice, once in the key and once in the failing move's event id, which comes to about 445. One key over the cap throws in `boardCard` and fails the board read for every page. Bugbot found it. Acceptance: `core/inbox.test.ts` "every kind keys within ItemKey at the longest job id, turn id and event id" (`/tmp/swarm-p3-7-fix/red-bugbot-itemkey-max.txt`).
 - **Steer parity on the job page is P3-8's.** The job page draws its message box from `messageRoute(view)`, not from `jobActions().steer`. The two agree on the stage set and on stop today. P3-8 moves the page to `jobActions` with `takeOver`, `interrupt` and `stop`.
 
+**P3-8 (2026-11-30).** In progress. Each accepted deviation from §3 is recorded here before the PR closes.
+
 ## Next implementation step
 
 P3-1: add `attemptOf`, `stopKey`, `openAttempt`, `ATTEMPT_RESET` and `ofCurrentAttempt`, write the failing tests for attempt 2's stop, steer and late `pr.opened`, close the two `OWNERS` gaps, and ship the new strict event fields with no writer.
