@@ -15,7 +15,6 @@ import type { JobDeps } from "./job/deps";
 const PHASE_2_JOB_POINTS = ["after-dispatch", "after-revive-pr", "after-release", "after-cancel-run", "after-control-upload", "after-github-merge", "after-revert-created"] as const satisfies readonly JobCrashPoint[];
 
 type Phase3JobPoint = Exclude<JobCrashPoint, (typeof PHASE_2_JOB_POINTS)[number]>;
-/** A command point keyed by the `crashAt` spec ops pass, so `after-output-commit` names the chunk it dies after. */
 type CommandKill = Exclude<CommandCrashPoint, "after-output-commit"> | "after-output-commit@seq3";
 type Phase3CrashPoint = Phase3JobPoint | CommandKill | "between-close-and-open-attempt" | "deploy-mid-run-command";
 type Phase3Intent = Exclude<Intent["kind"], "retry_pr" | "answer" | "approve_merge" | "retry_revert" | "steer" | "interrupt" | "stop">;
@@ -31,8 +30,7 @@ class Crashed extends Error {
   override readonly name = "Crashed";
 }
 
-/** Runs `body` with the production crash hooks' SIGKILL turned into a thrown Crashed, so the real spec parsers pick the point. */
-async function killed<T>(body: () => Promise<T>): Promise<T> {
+async function sigkillThrowsCrashed<T>(body: () => Promise<T>): Promise<T> {
   const kill = spyOn(process, "kill").mockImplementation(() => {
     throw new Crashed("SIGKILL");
   });
@@ -45,7 +43,6 @@ async function killed<T>(body: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Render keyed by task key: a second start with the same key returns the same run. */
 function fakeRender() {
   const runs = new Map<string, string>();
   const starts: { task: TaskName; key: string; runId: string }[] = [];
@@ -95,7 +92,6 @@ describeDb("the Phase 3 crash suite", () => {
     { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 },
   ];
 
-  /** A job at stage pr with PR #1 open on a green head, and one reactor run behind it. */
   async function atPr(): Promise<World> {
     const c: Started<Claimed> = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of attached) expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
@@ -129,7 +125,6 @@ describeDb("the Phase 3 crash suite", () => {
     return { c, github, render, deps };
   }
 
-  /** The owner stopped the job: it is failed with PR #1 still open and its sandbox kept. */
   async function stopped(): Promise<World> {
     const world = await atPr();
     expect(await recordIntent(pg.db, OWNER, world.c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
@@ -145,7 +140,6 @@ describeDb("the Phase 3 crash suite", () => {
   const markersOf = (body: string) => body.match(/<!-- factory:[^ ]+ -->/g) ?? [];
   const countBy = (items: readonly string[]) => [...items.reduce((counts, item) => counts.set(item, (counts.get(item) ?? 0) + 1), new Map<string, number>())];
 
-  /** The one assertion every row ends in: nothing the factory did once was done twice. */
   async function expectNoDuplicates({ c, github, render }: World) {
     const { attempt } = await jobRow(c.job);
     for (let n = 1; n <= attempt; n++) expect(await facts(c.job, AttemptNumber.parse(n), "attempt.started"), `attempt ${n} started exactly once`).toHaveLength(1);
@@ -176,13 +170,12 @@ describeDb("the Phase 3 crash suite", () => {
     return { id, input: RunCommandInput.parse({ job: world.c.job, attempt: world.c.attempt, id }), runId: world.render.runOf(`runCommand:${id}:1`)! };
   }
 
-  /** Prints each line 600 ms apart, so each flush commits one chunk; `hang` holds the exit until released. */
-  function printing(hang?: Promise<void>) {
+  function printing(holdBeforeThirdLine?: Promise<void>) {
     const execs: string[] = [];
     const exec: CommandExec = async (_sandbox, command, onData) => {
       execs.push(command.text);
       for (const [i, line] of LINES.entries()) {
-        if (i === 2 && hang) await hang;
+        if (i === 2 && holdBeforeThirdLine) await holdBeforeThirdLine;
         await Bun.sleep(600);
         onData("stdout", line);
       }
@@ -196,12 +189,11 @@ describeDb("the Phase 3 crash suite", () => {
   const ended = async (world: World) => (await facts(world.c.job, world.c.attempt, "command.ended")).map((e) => e.payload);
   const chunks = async (world: World, id: CommandId) => (await readStream(pg.db, commandStream(world.c.job, world.c.attempt, id))).map((e) => (e.payload as { text: string }).text);
 
-  /** A killed runCommand is never retried: the reactor ends it lost once, and a rerun starts nothing. */
   async function killedCommand(kill: CommandKill, stored: number): Promise<World> {
     const world = await stopped();
     const { id, input, runId } = await dispatchedCommand(world);
     const { exec, execs } = printing();
-    await expect(killed(() => runCommand(commandDeps(world, exec, commandKillAt(parseCommandKill(kill))), input))).rejects.toBeInstanceOf(Crashed);
+    await expect(sigkillThrowsCrashed(() => runCommand(commandDeps(world, exec, commandKillAt(parseCommandKill(kill))), input))).rejects.toBeInstanceOf(Crashed);
     expect(execs, "the exec ran only if the kill came after it").toHaveLength(kill === "before-exec" ? 0 : 1);
     expect(await ended(world), "the dead run wrote no end").toEqual([]);
 
@@ -219,7 +211,7 @@ describeDb("the Phase 3 crash suite", () => {
       const world = await stopped();
       const { c, github, deps } = world;
       expect(await retry(c.job)).toMatchObject({ ok: true });
-      await expect(killed(() => advanceJob({ ...deps, crash: jobCrashAt("after-close-comment") }, { job: c.job }))).rejects.toBeInstanceOf(Crashed);
+      await expect(sigkillThrowsCrashed(() => advanceJob({ ...deps, crash: jobCrashAt("after-close-comment") }, { job: c.job }))).rejects.toBeInstanceOf(Crashed);
       expect(github.comments.filter((cm) => cm.body.includes(supersededMarker(c.job))), "the superseded comment is posted").toHaveLength(1);
       expect(github.pulls[0]?.state, "the PR is still open").toBe("open");
       await advanceJob(later(deps), { job: c.job });
@@ -252,7 +244,7 @@ describeDb("the Phase 3 crash suite", () => {
       const world = await atPr();
       const { c, github, deps } = world;
       expect(await recordIntent(pg.db, OWNER, c.job, { kind: "approve_merge", headSha: HEAD, requestId: randomUUID() })).toMatchObject({ ok: true });
-      await expect(killed(() => advanceJob({ ...deps, crash: jobCrashAt("before-github-merge") }, { job: c.job }))).rejects.toBeInstanceOf(Crashed);
+      await expect(sigkillThrowsCrashed(() => advanceJob({ ...deps, crash: jobCrashAt("before-github-merge") }, { job: c.job }))).rejects.toBeInstanceOf(Crashed);
       expect(github.merges, "no PUT reached GitHub").toHaveLength(0);
       expect((await facts(c.job, "job", "effect.started")).filter((e) => (e.payload as { args: { op: string } }).args.op === "merge_pr"), "the merge effect started").toHaveLength(1);
       expect(await recordIntent(pg.db, ALICE, c.job, { kind: "take_over", displaces: null, requestId: randomUUID() }), "a take over is refused while merging").toEqual({ ok: false, refusal: "merging" });
@@ -290,9 +282,7 @@ describeDb("the Phase 3 crash suite", () => {
     me: Actor;
     prepare: () => Promise<World>;
     intent: (world: World) => Promise<Intent>;
-    /** The browser's second press: the same requestId, or for dismiss the same item key. */
     again?: (intent: Intent) => Intent;
-    /** The one fact the press records, and the reactor's convergence after its kick. */
     settled: (world: World, intent: Intent) => Promise<void>;
   }
 
@@ -360,7 +350,6 @@ describeDb("the Phase 3 crash suite", () => {
     },
   };
 
-  /** Runs one reactor per distinct kick key, as Render would. */
   async function kicked(world: World, from: number) {
     const keys = new Set(world.render.starts.slice(from).filter((s) => s.task === "advanceJob").map((s) => s.key));
     for (const _ of keys) await advanceJob(world.deps, { job: world.c.job });

@@ -3,6 +3,7 @@ import { type Db, schema, submitIntent } from "@factory/db";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+import type { AdvanceInput } from "../job/advance-job";
 import { JOB_CRASH_POINTS } from "../job/crash";
 import { opsPrincipal } from "./question";
 
@@ -23,7 +24,7 @@ export async function smokeRetry(db: Db, tasks: TaskStarter, input: z.output<typ
   return { job: input.job, from, requestId: input.requestId, ...result };
 }
 
-/** The intent's kick carries the crash point under the kick's own key, so the reactor run it starts is the one that dies. Render's retries die there too, and the next wake converges. */
 function withCrashAt(tasks: TaskStarter, crashAt: string): TaskStarter {
-  return { ...tasks, start: (task, args, key) => tasks.start(task, task === "advanceJob" ? [{ ...(args[0] as object), ops: { crashAt } }, ...args.slice(1)] : args, key) };
+  const crashing = ([input]: unknown[]): [z.input<typeof AdvanceInput>] => [{ ...(input as z.input<typeof AdvanceInput>), ops: { crashAt } }];
+  return { ...tasks, start: (task, args, key) => tasks.start(task, task === "advanceJob" ? crashing(args) : args, key) };
 }
