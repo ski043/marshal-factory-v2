@@ -433,7 +433,7 @@ describeDb("recordIntent beside the reactor on Postgres", () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
     await pg.db.execute(sql`create function delay_merge_decided() returns trigger language plpgsql as $$
-      begin if new.type = 'merge.decided' then perform pg_sleep(0.5); end if; return new; end $$`);
+      begin if new.type in ('merge.decided', 'effect.started') then perform pg_sleep(0.5); end if; return new; end $$`);
     await pg.db.execute(sql`create trigger delay_merge_decided after insert on events for each row execute function delay_merge_decided()`);
   });
   afterAll(async () => {
@@ -454,6 +454,29 @@ describeDb("recordIntent beside the reactor on Postgres", () => {
     const types = (await readStream(pg.db, jobStream(c.job))).map((e) => e.type);
     expect(types.filter((t) => t === "control.requested")).toHaveLength(1);
     expect(types.filter((t) => t === "merge.decided")).toHaveLength(decided === "recorded" ? 1 : 0);
+  });
+
+  test("a take over racing the reactor's merge effect.started both finish, and exactly one of them wins", async () => {
+    const ALICE = { actor: actorOf("alice"), role: "member" } as const;
+    const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
+    const head = "a".repeat(40);
+    const effect: Effect = { op: "merge_pr", id: mergeEffectId(c.job, head, "auto"), number: 1, headSha: head, method: "squash", via: "auto", approval: null };
+    const start = startEffect(pg.db, await loadJobProgress(pg.db, c.job, NO_LIMIT), effect, 1, "trn-merge", new Date());
+    await Bun.sleep(150);
+    const takeOver = recordIntent(pg.db, ALICE, c.job, { kind: "take_over", force: false, requestId: randomUUID() });
+    const [effectStarted, tookOver] = await Promise.all([start, takeOver]);
+    const types = (await readStream(pg.db, jobStream(c.job))).map((e) => e.type);
+    const reloaded = await loadJobProgress(pg.db, c.job, NO_LIMIT);
+    if (tookOver.ok) {
+      expect(effectStarted, "the take over committed first, so the fenced effect.started conflicts").toBe("conflict");
+      expect(types.filter((t) => t === "effect.started")).toEqual([]);
+      expect(reloaded.driver?.by, "the reactor's reload sees the driver").toBe(ALICE.actor);
+    } else {
+      expect(tookOver, "the effect committed first, so the take over reads merging").toEqual({ ok: false, refusal: "merging" });
+      expect(effectStarted).toBe("recorded");
+      expect(types.filter((t) => t === "driver.changed")).toEqual([]);
+      expect(reloaded.driver).toBeNull();
+    }
   });
 });
 
