@@ -43,6 +43,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   turns: 1,
   commands: NO_COMMANDS,
   sandboxLive: true,
+  prPushing: false,
   ...over,
 });
 

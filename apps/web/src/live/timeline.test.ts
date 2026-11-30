@@ -145,12 +145,14 @@ describe("foldTimeline", () => {
     const failed = (reason: "not_installed" | "github_files" | "no_changes") => at({ type: "pr.failed", payload: { turn_id: TURN, reason, detail: "d" } }, "attempt");
 
     test("a done turn whose PR failed not_installed keeps Retry PR while generation 2 runs, so a run that dies without a result can be replaced", () => {
+      expect(actsOf(foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched()])).pushing, "an openPr in flight holds the Command box").toBe(true);
       const view = foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("not_installed")]);
+      expect(actsOf(view).pushing).toBe(false);
       expect(retriablePrTurn(view)).toBe(TURN);
-      expect(latestTurn(view)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: false });
+      expect(latestTurn(view)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: false, pushing: false });
       const retrying = foldFeed(view, [dispatched(2)]);
       expect(retriablePrTurn(retrying)).toBe(TURN);
-      expect(latestTurn(retrying)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: true });
+      expect(latestTurn(retrying)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: true, pushing: true });
       expect(retrying.items.at(-1)).toMatchObject({ kind: "notice", level: "info", text: "Retrying the PR." });
       expect(latestTurn(foldFeed(retrying, [failed("not_installed")]))?.pr?.retrying).toBe(false);
     });

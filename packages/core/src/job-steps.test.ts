@@ -1008,6 +1008,15 @@ describe("commands in nextJobStep", () => {
     expect(nextJobStep(progress({ ...queued, commands: { open: running, unpushed: [] } }), withRun("running"), now)).toEqual({ kind: "wait", until: poll, on: "command" });
   });
 
+  test("a command waits for an openPr in flight, a PR dispatch waits for a running command, and neither waits on the other", () => {
+    const pushing: Over = { attempt: { turns: [turn({ pr: "dispatched" })] } };
+    expect(steps.decideCommand(held(requested, pushing), fresh, now)).toEqual({ kind: "wait", until: poll, on: "turn" });
+    const done: Over = { attempt: { turns: [turn({ pr: "none" })] } };
+    expect(nextJobStep(progress(done), fresh, now), "the backstop alone dispatches the PR").toEqual({ kind: "dispatch_pr", turn: turnId });
+    expect(nextJobStep(held(running, done), withRun("running"), now)).toEqual({ kind: "wait", until: poll, on: "command" });
+    expect(nextJobStep(held(requested, done), fresh, now), "a command not yet started lets the PR go first").toEqual({ kind: "dispatch_pr", turn: turnId });
+  });
+
   test("decideRelease and decideRetry wait for an open command", () => {
     const failed = (open: OpenCommand | null) => progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { turns: [turn({ state: "cancelled", outcome: "cancelled", pr: "none" })] }, pr: null, commands: { open, unpushed: [] } });
     const late = after(JOB_LIMITS.keptSandboxMs + 60_000);

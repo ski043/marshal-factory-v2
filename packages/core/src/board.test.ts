@@ -36,6 +36,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   turns: 1,
   commands: NO_COMMANDS,
   sandboxLive: true,
+  prPushing: false,
   ...over,
 });
 
@@ -53,6 +54,7 @@ const state = (over: Partial<ActionState> = {}): ActionState => ({
   dismissible: null,
   turns: 1,
   live: false,
+  pushing: false,
   question: false,
   driver: null,
   commandOpen: false,
@@ -187,7 +189,7 @@ describe("the board", () => {
     const card = boardCard(row({ stage: "queued", attempt: 2, costUsd: 1.75, stopRequested: true, retry: null, turn: null }));
     expect(card.attempt).toBe(2);
     expect(card.costUsd, "the cost of every attempt's turns").toBe(1.75);
-    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0, sandbox: "attached" });
+    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, pushing: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0, sandbox: "attached" });
     const open = boardCard(row({ stage: "failed", retry: { requestId: crypto.randomUUID(), from: 1, note: "use the v2 API", by: "user:owner" } }));
     expect(open.acts.retryOpen).toBe(true);
     expect(jobActions(open.acts, OWNER).retryJob).toEqual({ no: "retry_open" });
@@ -282,6 +284,7 @@ describe("runCommand in jobActions", () => {
     expect(jobActions(held(), OWNER).runCommand, "an owner does not run commands in someone else's hold").toEqual({ no: "held_by", by: ALICE.actor });
     expect(jobActions(state({ stage: "implementing" }), ALICE).runCommand, "no hold").toEqual({ no: "not_held" });
     expect(jobActions(held({ live: true }), ALICE).runCommand).toEqual({ no: "turn_live" });
+    expect(jobActions(held({ pushing: true }), ALICE).runCommand, "openPr is pushing the checkout").toEqual({ no: "turn_live" });
     expect(jobActions(held({ commandOpen: true }), ALICE).runCommand).toEqual({ no: "command_open" });
     expect(jobActions(held({ stopRequested: true }), ALICE).runCommand).toEqual({ no: "stopping" });
     expect(jobActions(held({ sandbox: "none" }), ALICE).runCommand).toEqual({ no: "no_sandbox" });

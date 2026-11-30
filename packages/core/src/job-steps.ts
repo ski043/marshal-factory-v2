@@ -1,5 +1,5 @@
 import type { MergeAssessment } from "./assessment";
-import { COMMAND_POLL_MS, type CommandId, type CommandsView } from "./commands";
+import { COMMAND_POLL_MS, type CommandId, type CommandsView, type OpenCommand } from "./commands";
 import type { ControlId, ControlKind } from "./controls";
 import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, revertEffectId, revertMergeEffectId } from "./effects";
 import { AttemptNumber, type JobId, type RepoFullName, type SandboxId, type TurnId } from "./ids";
@@ -891,12 +891,18 @@ function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now
   });
 }
 
+/** openPr collects and pushes the checkout, so a command waits for it as for a turn. */
+const pushingPr = (p: JobProgress) => p.attempt.turns.at(-1)?.pr === "dispatched";
+
+/** A PR waits only for a running command: a requested one waits for the PR (decideCommand row 1), and the two must not wait on each other. */
+const waitsForCommand = (step: JobStep, command: OpenCommand) => step.kind === "request_turn" || (command.runId !== null && (step.kind === "dispatch_pr" || step.kind === "revive_pr"));
+
 /** A command runs at most once: a run that is over without its command.ended is lost, never started again. */
 export function decideCommand(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const command = p.commands.open;
   if (!command) return null;
   if (command.runId === null) {
-    if (p.live) return wait(later(now, COMMAND_POLL_MS), "turn");
+    if (p.live || pushingPr(p)) return wait(later(now, COMMAND_POLL_MS), "turn");
     const { sandbox, released } = p.attempt;
     if (sandbox.state !== "attached" || released) return { kind: "record", fact: { kind: "command_ended", command: command.id, outcome: "refused" } };
     return { kind: "dispatch_command", command: command.id, sandboxId: sandbox.sandboxId };
@@ -945,7 +951,7 @@ export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobSte
       waits.push(wait(null, "driver"));
       continue;
     }
-    if (step.kind === "request_turn" && p.commands.open) {
+    if (p.commands.open && waitsForCommand(step, p.commands.open)) {
       waits.push(wait(later(now, COMMAND_POLL_MS), "command"));
       continue;
     }

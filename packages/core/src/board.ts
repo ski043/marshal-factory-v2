@@ -68,6 +68,7 @@ export interface BoardRow {
   turns: number;
   commands: CommandsView;
   sandboxLive: boolean;
+  prPushing: boolean;
 }
 
 export type CardQuestion = Pick<Question, "id" | "text" | "options">;
@@ -92,7 +93,7 @@ export type Attention =
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry" | "turns" | "commands" | "sandboxLive"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry" | "turns" | "commands" | "sandboxLive" | "prPushing"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
@@ -127,6 +128,7 @@ export interface ActionState {
   dismissible: ItemKey | null;
   turns: number;
   live: boolean;
+  pushing: boolean;
   question: boolean;
   driver: ActorId | null;
   commandOpen: boolean;
@@ -231,7 +233,7 @@ function runCommandAnswer(s: ActionState, me: Me): true | No<"terminal" | "not_h
     if (held) return held;
     if (s.stopRequested) return { no: "stopping" };
   }
-  if (s.live) return { no: "turn_live" };
+  if (s.live || s.pushing) return { no: "turn_live" };
   if (s.commandOpen) return { no: "command_open" };
   return s.sandbox === "none" ? { no: "no_sandbox" } : true;
 }
@@ -266,6 +268,7 @@ const actionStateOf = (row: BoardRow, dismissible: ItemKey | null): ActionState 
   dismissible,
   turns: row.turns,
   live: row.turn !== null && (row.turn.state === "pending" || row.turn.state === "running"),
+  pushing: row.prPushing,
   question: row.question !== null,
   driver: row.driver?.by ?? null,
   commandOpen: row.commands.open !== null,
@@ -316,7 +319,7 @@ export function attentionOf(row: BoardRow, now: Date): Attention | null {
 }
 
 export function boardCard(full: BoardRow, now: Date = new Date()): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, turns: _t, commands: _c, sandboxLive: _l, ...row } = full;
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, turns: _t, commands: _c, sandboxLive: _l, prPushing: _pp, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
   const card = { ...row, live, attention: attentionOf(full, now), ci: ciOf(full) };
   return { ...card, acts: actionStateOf(full, dismissibleItemOf(card, now)) };
