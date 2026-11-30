@@ -9,6 +9,7 @@ const Press = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("steer"), job: JobId, text: z.string().min(1) }),
   z.strictObject({ kind: z.literal("interrupt"), job: JobId }),
   z.strictObject({ kind: z.literal("stop"), job: JobId }),
+  z.strictObject({ kind: z.literal("merge"), job: JobId, headSha: z.string().regex(/^[0-9a-f]{40}$/) }),
 ]);
 
 const me = await ownerPrincipal(db().db);
@@ -50,6 +51,8 @@ for (const arg of presses) {
         return { kind: "interrupt", requestId };
       case "stop":
         return { kind: "stop", requestId, reason: "owner" };
+      case "merge":
+        return { kind: "approve_merge", headSha: press.headSha, requestId };
     }
   })();
   console.log(JSON.stringify({ press, result: await submitIntent(db().db, tasks, me, press.job, intent) }));
