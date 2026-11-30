@@ -213,9 +213,9 @@ Two bundles, `driver.mjs` and `report-mcp.mjs`, built by `bun run build:driver` 
 | Harness | ACP entrypoint | Known quirks ([spike 01](spikes/01-desk-research.md#r3-the-four-agents-over-acp)) |
 |---|---|---|
 | Claude Code | `@agentclientprotocol/claude-agent-acp` | Default mode is `auto`. Under root, `bypassPermissions` exists only with `IS_SANDBOX=1` and `set_mode` errors otherwise, so the driver sets `IS_SANDBOX=1` and switches mode after `session/new`. Cost is USD and cumulative per session, including across `session/load`. A cancelled turn reports 0 tokens in `usage`; the real counts are in `_meta.quota.model_usage`. The agent finds MCP tools via `ToolSearch`, so `report-mcp` tool descriptions must be clear. Runtime egress: the factory's model proxy only (§8), never `api.anthropic.com`. pstack via `_meta.claudeCode.options.plugins` or `~/.claude` in the image |
-| Codex | `@agentclientprotocol/codex-acp` | `INITIAL_AGENT_MODE=agent-full-access`. Tokens only, so we compute cost |
-| Cursor | `agent acp` | Some tools always prompt, so the driver must answer `request_permission`. No usage reporting. API key auth only |
-| Grok Build | `grok agent --always-approve stdio` | Reports cost. Sessions in `~/.grok/sessions` |
+| Codex | `codex-acp` from `@agentclientprotocol/codex-acp` 2.12.1 ([spike 03](spikes/03-codex.md)) | `INITIAL_AGENT_MODE=agent-full-access`, which also survives `session/load`. Tokens only, no cost. Ignores stdin EOF |
+| Cursor | `agent --force --approve-mcps acp` ([spike 04](spikes/04-cursor.md)) | Its ask-question tool arrives as `request_permission` with one allow option per answer, so the driver picks `__ask_question_skip__`. No usage reporting. API key or a browser-link subscription login |
+| Grok Build | `grok agent --always-approve stdio` ([spike 05](spikes/05-grok.md)) | Retries an unreachable model host up to 50 times without failing the prompt, so the driver ends the turn after 5 `retry_state` notifications. Never call ACP `authenticate`. Sessions in `~/.grok/sessions` |
 
 The driver speaks ACP protocol v1 and always answers permission requests itself. After `session/load` it ignores `session/update` notifications until the load response resolves (that's the replayed history) and only then sends the new prompt. Measured for Claude: `session/cancel` stops a turn in under 0.1 s and the session accepts the next prompt ([spike 02](spikes/02-live-results.md#s3-r3--r8-claude-code-over-acp-in-an-allow-list-sandbox)).
 
@@ -263,7 +263,7 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
   4. These tokens refresh, so `finishJob` downloads the file again and stores the newer version.
 
   Codex device auth is beta and must be enabled in the user's ChatGPT security settings. The dashboard says so.
-- **Cursor:** API key only (no headless login is documented).
+- **Browser link: Cursor.** `agent login` with `NO_OPEN_BROWSER=1` prints a `cursor.com/loginDeepControl` link and polls for about 24 minutes. There is no code to type. The file is `$XDG_CONFIG_HOME/cursor/auth.json` ([spike 04](spikes/04-cursor.md)).
 
 **The model proxy.** The agent never holds the Anthropic key. Each turn's `input.json` carries `llm: { base_url, token }`. The driver sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` from it, so Claude Code sends `Authorization: Bearer <token>` to `https://<web>/api/llm/...`. The route (`apps/web/src/llm/proxy.ts`) admits the call, forwards it to `api.anthropic.com` with the real key, meters the usage, and records it.
 
@@ -447,8 +447,8 @@ Two API facts from that research shape the tasks:
 |---|---|---|
 | R1 | Can a Workflow task hold an `exec` for a 2 h turn, and can a retried task reattach by following the log? | **Sandbox side confirmed** (540/540 lines across 3 cuts, no gap or duplicate). The Workflow-task kill test runs in Phase 1 |
 | R2 | Snapshot build and restore: time, size, and does the network policy stick? | **Confirmed.** Capture about 8 s for 381 MB (n=1). Restore to first exec 1.39 / 1.40 / 1.59 s min/median/max (n=5, bound by API round trips from Europe). A restore can override the policy |
-| R3 | Each ACP adapter headless in a sandbox: new/load/cancel, MCP injection, usage | **Claude confirmed.** Codex, Cursor and Grok in Phase 4 |
-| R4 | Subscription login without stdin, per provider | A working flow, or a documented paste-token fallback, per provider |
+| R3 | Each ACP adapter headless in a sandbox: new/load/cancel, MCP injection, usage | **Claude confirmed.** Codex, Cursor and Grok confirmed up to the model call ([spikes 03 to 05](spikes/03-codex.md)). The model-calling checks run as P4-5's live turns ([Phase 4 contract](phase-4-contract.md)) |
+| R4 | Subscription login without stdin, per provider | **Start confirmed for all three:** Codex and Grok device codes, Cursor a browser link. Approval runs in P4-3 |
 | R5 | Bun on Render web + workflow (+ cron); `@renderinc/sdk` under Bun | **Confirmed for Workflows:** `bun index.ts` starts the service and runs tasks on Bun 1.4.5 ([spike 02](spikes/02-live-results.md#s4-r5--r6-workflow-service-under-bun)). Web and Cron are still checked on first deploy |
 | R6 | Workflows: trigger, status and cancel from web; idempotency keys on trigger | **Confirmed:** an idempotency key dedupes, `DELETE /task-runs/{id}` cancels, and `startTask` from inside a task starts an independent root run |
-| R8 | Egress hosts per harness | **Claude: `api.anthropic.com` only at runtime**, now reached through the factory's proxy, so job sandboxes list the proxy host instead. Snapshot builds add npm and GitHub hosts (builder vs job policy) |
+| R8 | Egress hosts per harness | **Claude: `api.anthropic.com` only at runtime**, now reached through the factory's proxy, so job sandboxes list the proxy host instead. Snapshot builds add npm and GitHub hosts (builder vs job policy). Codex, Cursor and Grok up to the model call: see the table in the [Phase 4 contract](phase-4-contract.md#what-the-spikes-settled) |
