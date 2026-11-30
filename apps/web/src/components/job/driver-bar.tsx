@@ -62,7 +62,7 @@ function TakeOverButton({ job, offer, holder }: { job: string; offer: JobActions
   const fields = (
     <>
       <input type="hidden" name="job" value={job} />
-      <input type="hidden" name="force" value={offer === "force" ? "true" : "false"} />
+      <input type="hidden" name="displaces" value={holder?.by ?? ""} />
       <input type="hidden" name="requestId" value={requestId} />
     </>
   );

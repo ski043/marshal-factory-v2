@@ -400,7 +400,7 @@ describeDb("the merge, revert and comment effects", () => {
 
   describe("takeover beside the reactor", () => {
     const ALICE = { actor: actorOf("alice"), role: "member" } as const;
-    const takeOver = (job: Started<Claimed>["job"]) => recordIntent(pg.db, ALICE, job, { kind: "take_over", force: false, requestId: randomUUID() });
+    const takeOver = (job: Started<Claimed>["job"]) => recordIntent(pg.db, ALICE, job, { kind: "take_over", displaces: null, requestId: randomUUID() });
     const turnsOf = async (c: Started<Claimed>) => (await readStream(pg.db, `attempt:${c.job}#1`)).filter((e) => e.type === "turn.requested").map((e) => e.payload as { cause?: { kind: string } });
 
     test("a crash before the GitHub merge leaves the merge effect started, no PUT, and jobs.merging set, so a take over is refused merging", async () => {

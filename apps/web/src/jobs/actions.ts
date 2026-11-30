@@ -1,6 +1,6 @@
 "use server";
 
-import { ANSWER_TEXT_MAX, type Answer, AttemptNumber, ControlRequest, ItemKey, JobId, maxRunningJobs, MESSAGE_TEXT_MAX, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
+import { ActorId, ANSWER_TEXT_MAX, type Answer, AttemptNumber, ControlRequest, ItemKey, JobId, maxRunningJobs, MESSAGE_TEXT_MAX, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
 import { controlIntent, type IntentRefusal, resolveActors, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
@@ -112,15 +112,15 @@ async function driverName(refusal: IntentRefusal): Promise<string | null> {
 
 export type DriverFormState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
 
-const TakeOverForm = z.strictObject({ job: JobId, force: z.enum(["true", "false"]).transform((v) => v === "true"), requestId: z.uuid() });
+const TakeOverForm = z.strictObject({ job: JobId, displaces: z.union([z.literal("").transform(() => null), ActorId]), requestId: z.uuid() });
 
 export async function takeOver(_previous: DriverFormState, form: FormData): Promise<DriverFormState> {
   const me = await requirePrincipal();
-  const input = TakeOverForm.safeParse({ job: form.get("job"), force: form.get("force") ?? "false", requestId: form.get("requestId") });
+  const input = TakeOverForm.safeParse({ job: form.get("job"), displaces: form.get("displaces") ?? "", requestId: form.get("requestId") });
   if (!input.success) return { kind: "error", message: "The take over request is incomplete." };
-  const { job, force, requestId } = input.data;
+  const { job, displaces, requestId } = input.data;
   try {
-    const result = await submitIntent(db().db, tasks, me, job, { kind: "take_over", force, requestId });
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "take_over", displaces, requestId });
     return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: driverMessage(result, await driverName(result)) };
   } catch (error) {
     log("takeOver failed", { job, error: error instanceof Error ? error.message : String(error) });
@@ -144,7 +144,7 @@ export async function handBack(_previous: DriverFormState, form: FormData): Prom
   }
 }
 
-export type ControlFormState ={ kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
+export type ControlFormState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
 
 const NO_CONTROL_TEXT: Partial<Record<Stage, string>> = {
   waiting: "The job is waiting on its question. Answer it instead.",

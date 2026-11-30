@@ -1,10 +1,10 @@
-import { boardCard, inboxOf, type JobActions, JobId, jobActions } from "@factory/core";
+import { ActorId, boardCard, inboxOf, type JobActions, JobId, jobActions } from "@factory/core";
 import { type Intent, listBoard, ownerPrincipal, submitIntent } from "@factory/db";
 import { z } from "zod";
 import { db, tasks } from "../src/services";
 
 const Press = z.discriminatedUnion("kind", [
-  z.strictObject({ kind: z.literal("take_over"), job: JobId, force: z.boolean().default(false) }),
+  z.strictObject({ kind: z.literal("take_over"), job: JobId, displaces: ActorId.nullable().default(null) }),
   z.strictObject({ kind: z.literal("hand_back"), job: JobId, note: z.string().nullable().default(null) }),
   z.strictObject({ kind: z.literal("steer"), job: JobId, text: z.string().min(1) }),
   z.strictObject({ kind: z.literal("interrupt"), job: JobId }),
@@ -42,7 +42,7 @@ for (const arg of presses) {
   const intent: Intent = (() => {
     switch (press.kind) {
       case "take_over":
-        return { kind: "take_over", force: press.force, requestId };
+        return { kind: "take_over", displaces: press.displaces, requestId };
       case "hand_back":
         return { kind: "hand_back", note: press.note, requestId };
       case "steer":

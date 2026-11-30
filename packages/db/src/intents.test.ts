@@ -1,4 +1,4 @@
-import { type Actor, actorOf, agentQuestionId, AttemptNumber, boardCard, CommandId, COMMANDS_PARAGRAPH, type Effect, factoryEventId, freshRunMemory, inboxItemOf, ItemKey, jobActions, factoryQuestionId, type JobId, mergeEffectId, nextJobStep, principalOf, RepoFullName, reportMoveId, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
+import { type Actor, type ActorId, actorOf, agentQuestionId, AttemptNumber, boardCard, CommandId, COMMANDS_PARAGRAPH, type Effect, factoryEventId, freshRunMemory, inboxItemOf, ItemKey, jobActions, factoryQuestionId, type JobId, mergeEffectId, nextJobStep, principalOf, RepoFullName, reportMoveId, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
 import { commandEnded, commandRequested, driverChanged, mergeApproved, type ParsedLine, prFailed, turnEnded, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -206,7 +206,8 @@ describeDb("recordIntent answers on Postgres", () => {
     const BOB = { actor: actorOf("bob"), role: "member" } as const;
     const HEAD = "a".repeat(40);
     const claim = async () => started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
-    const takeOver = (me: Actor, job: JobId, force = false, requestId = randomUUID()) => recordIntent(pg.db, me, job, { kind: "take_over", force, requestId });
+    const OTHER_OWNER = { actor: actorOf("owner-2"), role: "owner" } as const;
+    const takeOver = (me: Actor, job: JobId, displaces: ActorId | null = null, requestId = randomUUID()) => recordIntent(pg.db, me, job, { kind: "take_over", displaces, requestId });
     const handBack = (me: Actor, job: JobId, note: string | null = null, requestId = randomUUID()) => recordIntent(pg.db, me, job, { kind: "hand_back", note, requestId });
     const factsOf = async (job: JobId, type: string) => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === type);
     const held = async (job: JobId) => (await pg.db.select({ driver: jobs.driver, since: jobs.driverSince, activeAt: jobs.driverActiveAt }).from(jobs).where(eq(jobs.id, job)))[0];
@@ -228,13 +229,13 @@ describeDb("recordIntent answers on Postgres", () => {
       expect(await held(c.job)).toEqual({ driver: winner.actor, since: changed!.createdAt, activeAt: changed!.createdAt });
 
       const requestId = randomUUID();
-      const again = await takeOver(winner, c.job, false, requestId);
+      const again = await takeOver(winner, c.job, null, requestId);
       expect(again, "the driver's own press keeps the standing hold").toMatchObject({ ok: true });
       expect(await factsOf(c.job, "driver.changed")).toHaveLength(1);
       const d = await claim();
-      const first = await takeOver(ALICE, d.job, false, requestId);
+      const first = await takeOver(ALICE, d.job, null, requestId);
       expect(first).toEqual({ ok: true, intent: `driver:${d.job}#1:${requestId}` });
-      expect(await takeOver(ALICE, d.job, false, requestId), "a double press").toEqual(first);
+      expect(await takeOver(ALICE, d.job, null, requestId), "a double press").toEqual(first);
       expect(await factsOf(d.job, "driver.changed")).toHaveLength(1);
     });
 
@@ -344,10 +345,30 @@ describeDb("recordIntent answers on Postgres", () => {
       const d = await claim();
       await takeOver(ALICE, d.job);
       expect(await takeOver(OWNER, d.job), "an owner who did not ask to force").toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
-      expect(await takeOver(BOB, d.job, true), "a member cannot force").toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
-      expect(await takeOver(OWNER, d.job, true)).toMatchObject({ ok: true });
+      expect(await takeOver(BOB, d.job, ALICE.actor), "a member cannot force").toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
+      expect(await takeOver(OWNER, d.job, ALICE.actor)).toMatchObject({ ok: true });
       expect((await factsOf(d.job, "driver.changed")).at(-1)?.payload).toMatchObject({ how: "force", driver: OWNER.actor, previous: ALICE.actor, by: OWNER.actor });
       expect((await held(d.job))?.driver).toBe(OWNER.actor);
+    });
+
+    test("a forced take over displaces only the driver its dialog named: two owners forcing at once give one winner and one held_by, and a hold handed back meanwhile is taken plainly", async () => {
+      const c = await claim();
+      await takeOver(ALICE, c.job);
+      const results = await Promise.all([takeOver(OWNER, c.job, ALICE.actor), takeOver(OTHER_OWNER, c.job, ALICE.actor)]);
+      const winner = results[0]!.ok ? OWNER : OTHER_OWNER;
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      expect(results.find((r) => !r.ok)).toEqual({ ok: false, refusal: "held_by", by: winner.actor });
+      expect((await factsOf(c.job, "driver.changed")).map((e) => e.payload)).toEqual([
+        expect.objectContaining({ how: "take_over", driver: ALICE.actor, previous: null }),
+        expect.objectContaining({ how: "force", driver: winner.actor, previous: ALICE.actor, by: winner.actor }),
+      ]);
+      expect((await held(c.job))?.driver).toBe(winner.actor);
+
+      const d = await claim();
+      await takeOver(ALICE, d.job);
+      await handBack(ALICE, d.job);
+      expect(await takeOver(OWNER, d.job, ALICE.actor)).toMatchObject({ ok: true });
+      expect((await factsOf(d.job, "driver.changed")).at(-1)?.payload).toMatchObject({ how: "take_over", driver: OWNER.actor, previous: null });
     });
 
     test("while held another person's steer, interrupt and Retry PR are refused held_by, and anyone's stop is recorded", async () => {
@@ -463,7 +484,7 @@ describeDb("recordIntent beside the reactor on Postgres", () => {
     const effect: Effect = { op: "merge_pr", id: mergeEffectId(c.job, head, "auto"), number: 1, headSha: head, method: "squash", via: "auto", approval: null };
     const start = startEffect(pg.db, await loadJobProgress(pg.db, c.job, NO_LIMIT), effect, 1, "trn-merge", new Date());
     await Bun.sleep(150);
-    const takeOver = recordIntent(pg.db, ALICE, c.job, { kind: "take_over", force: false, requestId: randomUUID() });
+    const takeOver = recordIntent(pg.db, ALICE, c.job, { kind: "take_over", displaces: null, requestId: randomUUID() });
     const [effectStarted, tookOver] = await Promise.all([start, takeOver]);
     const types = (await readStream(pg.db, jobStream(c.job))).map((e) => e.type);
     const reloaded = await loadJobProgress(pg.db, c.job, NO_LIMIT);

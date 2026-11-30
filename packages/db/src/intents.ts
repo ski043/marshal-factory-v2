@@ -34,7 +34,7 @@ export type Intent =
   | { kind: "retry_revert"; requestId: string }
   | { kind: "retry_job"; from: AttemptNumber; note: string | null; requestId: string }
   | { kind: "dismiss"; itemKey: ItemKey; requestId: string }
-  | { kind: "take_over"; force: boolean; requestId: string }
+  | { kind: "take_over"; displaces: ActorId | null; requestId: string }
   | { kind: "hand_back"; note: string | null; requestId: string }
   | ControlIntent;
 
@@ -180,7 +180,7 @@ async function recordDriver(db: Db, me: Actor, job: JobId, intent: Extract<Inten
       if (intent.kind === "take_over") {
         const offer = can.takeOver;
         if (offer === true && previous === me.actor) return { ok: true, intent: key };
-        if (offer === "force" && !intent.force) return { ok: false, refusal: "held_by", by: previous };
+        if (offer === "force" && intent.displaces !== previous) return { ok: false, refusal: "held_by", by: previous };
         if (offer !== true && offer !== "force") return refusalOf(offer, row);
         change = { how: offer === "force" ? "force" : "take_over", driver: me.actor, note: null };
       } else {
