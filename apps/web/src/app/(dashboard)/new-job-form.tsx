@@ -82,7 +82,7 @@ export function NewJobForm({ submissionId: rendered, repo, connected }: { submis
                 </NativeSelect>
               </Field>
             </div>
-            <Field orientation="horizontal">
+            <Field orientation="horizontal" className="flex-wrap">
               <FieldLabel className="w-auto shrink-0">Repository</FieldLabel>
               <Badge variant="outline" className="font-mono">
                 <GitBranchIcon data-icon="inline-start" />
