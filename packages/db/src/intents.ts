@@ -1,11 +1,12 @@
-import { type ActorId, type Answer, AttemptNumber, MAX_ATTEMPTS, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, stopKey, type Principal, type TaskStarter, type TurnId } from "@factory/core";
+import { actionStateOf, type Actor, type ActorId, type Answer, AttemptNumber, type BoardRow, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, type JobActions, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, stopKey, type TaskStarter, type TurnId } from "@factory/core";
 import { answerRecorded, attemptIfLater, attemptRetryRequested, controlRequested, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
+import { loadBoardRow } from "./board";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
-import type { Db } from "./pool";
+import type { Db, Tx } from "./pool";
 import { stopRequested } from "./pr";
 import { questionOf } from "./question";
-import { events, jobs, merges } from "./schema";
+import { events, jobs } from "./schema";
 import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
 import { jobStream } from "./streams";
 import { turnHome, UnknownTurn } from "./turns";
@@ -38,6 +39,7 @@ export type Intent =
 
 export type IntentRefusal =
   | { refusal: "job_unknown" }
+  | { refusal: "role" }
   | { refusal: "not_allowed"; block: PrRetryBlock }
   | { refusal: "not_allowed"; merge: "not_offered" | "head_moved" }
   | { refusal: "not_allowed"; revert: "not_offered" | "already_retried" }
@@ -57,23 +59,30 @@ export type IntentState = { ok: true; intent: string; kicked: boolean } | ({ ok:
 
 const MAX_TRIES = 3;
 
-export function recordIntent(db: Db, by: ActorId, job: JobId, intent: Intent): Promise<IntentResult> {
+export function recordIntent(db: Db, me: Actor, job: JobId, intent: Intent): Promise<IntentResult> {
   switch (intent.kind) {
     case "answer":
-      return recordAnswer(db, by, job, intent);
+      return recordAnswer(db, me.actor, job, intent);
     case "retry_pr":
-      return recordPrRetry(db, by, job, intent);
+      return recordPrRetry(db, me.actor, job, intent);
     case "approve_merge":
-      return recordApproval(db, by, job, intent);
+      return recordApproval(db, me, job, intent);
     case "retry_revert":
-      return recordRevertRetry(db, by, job, intent);
+      return recordRevertRetry(db, me, job, intent);
     case "retry_job":
-      return recordJobRetry(db, by, job, intent);
+      return recordJobRetry(db, me, job, intent);
     case "steer":
     case "interrupt":
     case "stop":
-      return recordControl(db, by, job, intent);
+      return recordControl(db, me.actor, job, intent);
   }
+}
+
+/** Locks the jobs row, then asks jobActions over the row the board shows, so a refused intent names the reason the page shows. */
+async function gate(tx: Tx, job: JobId, me: Actor): Promise<{ row: BoardRow; can: JobActions } | null> {
+  const [locked] = await tx.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, job)).for("update");
+  const row = locked ? await loadBoardRow(tx, job) : null;
+  return row ? { row, can: jobActions(actionStateOf(row), me) } : null;
 }
 
 /** A waiting job is answered through its question, and a terminal one has nothing to steer or stop. */
@@ -123,23 +132,21 @@ async function recordControl(db: Db, by: ActorId, job: JobId, intent: ControlInt
   );
 }
 
-async function recordApproval(db: Db, by: ActorId, job: JobId, intent: Extract<Intent, { kind: "approve_merge" }>): Promise<IntentResult> {
+async function recordApproval(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "approve_merge" }>): Promise<IntentResult> {
   const key = `approve:${job}:${intent.requestId}`;
   return withRetries(() =>
     db.transaction(async (tx): Promise<IntentResult> => {
-      const [row] = await tx
-        .select({ stage: jobs.stage, attempt: jobs.attempt, prState: jobs.prState, decision: jobs.decision, merging: jobs.merging, stopped: jobs.stopRequestedAt })
-        .from(jobs)
-        .where(eq(jobs.id, job))
-        .for("update");
-      if (!row) return { ok: false, refusal: "job_unknown" };
+      const gated = await gate(tx, job, me);
+      if (!gated) return { ok: false, refusal: "job_unknown" };
       const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
       if (first) return { ok: true, intent: key };
-      if (row.stopped) return { ok: false, refusal: "already_stopped" };
-      const offer = jobActions({ stage: row.stage, stopRequested: false, prState: row.prState, decision: row.decision, merging: row.merging, watch: null }).merge;
-      if (!offer) return { ok: false, refusal: "not_allowed", merge: "not_offered" };
+      const offer = gated.can.merge;
+      if ("no" in offer) {
+        if (offer.no === "role") return { ok: false, refusal: "role" };
+        return offer.no === "stopping" ? { ok: false, refusal: "already_stopped" } : { ok: false, refusal: "not_allowed", merge: "not_offered" };
+      }
       if (offer.headSha !== intent.headSha) return { ok: false, refusal: "not_allowed", merge: "head_moved" };
-      const event: NewEvent = { type: mergeApproved, source: "web", payload: { attempt: row.attempt, head_sha: intent.headSha, by, request_id: intent.requestId }, idempotencyKey: key };
+      const event: NewEvent = { type: mergeApproved, source: "web", payload: { attempt: gated.row.attempt, head_sha: intent.headSha, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
       // A hint, not a wake: a run that read the PR before the press reads it again, so the PUT follows a read taken after it.
       await hintJob(tx, job);
@@ -148,18 +155,18 @@ async function recordApproval(db: Db, by: ActorId, job: JobId, intent: Extract<I
   );
 }
 
-async function recordRevertRetry(db: Db, by: ActorId, job: JobId, intent: Extract<Intent, { kind: "retry_revert" }>): Promise<IntentResult> {
+async function recordRevertRetry(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "retry_revert" }>): Promise<IntentResult> {
   return withRetries(() =>
     db.transaction(async (tx): Promise<IntentResult> => {
-      const [row] = await tx.select({ attempt: jobs.attempt }).from(jobs).where(eq(jobs.id, job)).for("update");
-      if (!row) return { ok: false, refusal: "job_unknown" };
-      const mergeId = mergeIdOf(job, row.attempt);
+      const gated = await gate(tx, job, me);
+      if (!gated) return { ok: false, refusal: "job_unknown" };
+      const mergeId = mergeIdOf(job, gated.row.attempt);
       const key = `revert-retry:${mergeId}`;
       const [first] = await tx.select({ requestId: sql<string>`${events.payload}->>'request_id'` }).from(events).where(eq(events.idempotencyKey, key));
       if (first) return first.requestId === intent.requestId ? { ok: true, intent: key } : { ok: false, refusal: "not_allowed", revert: "already_retried" };
-      const [merge] = await tx.select({ state: merges.watchState, via: merges.via }).from(merges).where(and(eq(merges.job, job), eq(merges.attempt, row.attempt)));
-      if (merge?.via !== "factory" || merge.state !== "revert_failed") return { ok: false, refusal: "not_allowed", revert: "not_offered" };
-      const event: NewEvent = { type: revertRetryRequested, source: "web", payload: { merge_id: mergeId, by, request_id: intent.requestId }, idempotencyKey: key };
+      const offer = gated.can.retryRevert;
+      if (offer !== true) return offer.no === "role" ? { ok: false, refusal: "role" } : { ok: false, refusal: "not_allowed", revert: "not_offered" };
+      const event: NewEvent = { type: revertRetryRequested, source: "web", payload: { merge_id: mergeId, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
       await wakeJob(tx, job);
       return { ok: true, intent: key };
@@ -167,24 +174,36 @@ async function recordRevertRetry(db: Db, by: ActorId, job: JobId, intent: Extrac
   );
 }
 
-async function recordJobRetry(db: Db, by: ActorId, job: JobId, intent: Extract<Intent, { kind: "retry_job" }>): Promise<IntentResult> {
+async function recordJobRetry(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "retry_job" }>): Promise<IntentResult> {
   const key = `retry-job:${job}#${intent.from}:${intent.requestId}`;
   return withRetries(() =>
     db.transaction(async (tx): Promise<IntentResult> => {
-      const [row] = await tx.select({ stage: jobs.stage, attempt: jobs.attempt, retry: jobs.retry }).from(jobs).where(eq(jobs.id, job)).for("update");
-      if (!row) return { ok: false, refusal: "job_unknown" };
+      const gated = await gate(tx, job, me);
+      if (!gated) return { ok: false, refusal: "job_unknown" };
+      const { row, can } = gated;
       const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
       if (first) return { ok: true, intent: key };
       if (row.attempt !== intent.from) return { ok: false, refusal: "stale_attempt", attempt: row.attempt };
-      if (row.stage !== "failed") return { ok: false, refusal: "not_failed", stage: row.stage };
-      if (row.attempt >= MAX_ATTEMPTS) return { ok: false, refusal: "too_many_attempts" };
-      if (row.retry) return { ok: false, refusal: "retry_open", note: row.retry.note };
-      const event: NewEvent = { type: attemptRetryRequested, source: "web", payload: { from: intent.from, note: intent.note, by, request_id: intent.requestId }, idempotencyKey: key };
+      if (can.retryJob !== true) return retryJobRefusal(can.retryJob.no, row);
+      const event: NewEvent = { type: attemptRetryRequested, source: "web", payload: { from: intent.from, note: intent.note, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
       await wakeJob(tx, job);
       return { ok: true, intent: key };
     }),
   );
+}
+
+function retryJobRefusal(no: Exclude<JobActions["retryJob"], true>["no"], row: BoardRow): IntentResult {
+  switch (no) {
+    case "role":
+      return { ok: false, refusal: "role" };
+    case "not_failed":
+      return { ok: false, refusal: "not_failed", stage: row.stage };
+    case "too_many_attempts":
+      return { ok: false, refusal: "too_many_attempts" };
+    case "retry_open":
+      return { ok: false, refusal: "retry_open", note: row.retry?.note ?? null };
+  }
 }
 
 async function recordPrRetry(db: Db, by: ActorId, job: JobId, intent: Extract<Intent, { kind: "retry_pr" }>): Promise<IntentResult> {
@@ -242,8 +261,8 @@ async function withRetries(attempt: () => Promise<IntentResult>): Promise<Intent
   }
 }
 
-export async function submitIntent(db: Db, tasks: () => Promise<TaskStarter>, me: Principal, job: JobId, intent: Intent): Promise<IntentState> {
-  const recorded = await recordIntent(db, me.actor, job, intent);
+export async function submitIntent(db: Db, tasks: () => Promise<TaskStarter>, me: Actor, job: JobId, intent: Intent): Promise<IntentState> {
+  const recorded = await recordIntent(db, me, job, intent);
   if (!recorded.ok) return recorded;
   const starter = await Promise.resolve().then(tasks).catch(() => null);
   const kicked = starter ? await kickJob(starter, job, { cause: "intent", id: intent.requestId ?? recorded.intent }) : null;

@@ -20,6 +20,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   prFailure: null,
   question: null,
   stopRequested: false,
+  prState: null,
   observed: null,
   decision: null,
   merging: null,
@@ -73,8 +74,8 @@ describe("the board", () => {
     expect(boardCard(row({ stage: "waiting", turn: done })).attention).toBeNull();
   });
 
-  test("the card carries no turn row, only live, attention and CI", () => {
-    expect(Object.keys(boardCard(row())).sort()).toEqual(["attempt", "attention", "ci", "costUsd", "id", "key", "live", "pr", "repo", "stage", "stageAt", "title"]);
+  test("the card carries no turn row, only live, attention, CI and the state jobActions reads", () => {
+    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "costUsd", "id", "key", "live", "pr", "repo", "stage", "stageAt", "title"]);
   });
 
   test("a queued job with no turn is waiting for a slot; once it has a turn it is not", () => {

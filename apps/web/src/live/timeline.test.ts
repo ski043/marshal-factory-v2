@@ -1,4 +1,4 @@
-import { controlIdOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
+import { AttemptNumber, controlIdOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
@@ -292,21 +292,22 @@ describe("the job's activity", () => {
 
 describe("attempts", () => {
   const TURN2 = TurnId.parse("turn_b");
+  const ONE = AttemptNumber.parse(1);
   const requestId = crypto.randomUUID();
   const stopId = controlIdOf("stop", new Date("2026-11-30T02:00:00Z"), crypto.randomUUID());
   const move = (from: "implementing" | "failed", to: "failed" | "queued", cause: "stop" | "retry", moveId: string) =>
     at({ type: "job.stage_changed", payload: { from, to, cause, move_id: moveId, at: new Date().toISOString() } }, "job");
   const attempt1Failed = () => [
     ...claimed(),
-    at({ type: "turn.ended", payload: { turn_id: TURN, outcome: "cancelled", cost_usd: 0.4 } }),
+    at({ type: "turn.ended", payload: { turn_id: TURN, outcome: "cancelled", last_seq: 0, cost_usd: 0.4 } }),
     at({ type: "pr.opened", payload: { turn_id: TURN, number: 12, url: "https://github.com/acme/web/pull/12", head_sha: "a".repeat(40) } }, "attempt"),
     at({ type: "control.requested", payload: { control_id: stopId, kind: "stop", text: null, reason: "owner", by: "user:owner", request_id: crypto.randomUUID() } }, "job"),
     move("implementing", "failed", "stop", "stop:j"),
   ];
   const retried = () => [
-    at({ type: "attempt.retry_requested", payload: { from: 1, note: "Use the v2 API this time.", by: "user:owner", request_id: requestId } }, "job"),
+    at({ type: "attempt.retry_requested", payload: { from: ONE, note: "Use the v2 API this time.", by: "user:owner", request_id: requestId } }, "job"),
     at({ type: "attempt.started", payload: { retry: {
-      of: 1, by: "user:owner", request_id: requestId, note: "Use the v2 API this time.",
+      of: ONE, by: "user:owner", request_id: requestId, note: "Use the v2 API this time.",
       failure: { cause: "stop", outcome: "cancelled", at: "2026-11-30T02:00:00.000Z" },
       pr: { number: 12, url: "https://github.com/acme/web/pull/12", closedBy: "factory" },
       spendUsd: 0.4, keepSandboxUntil: "2026-12-03T02:00:00.000Z",
@@ -337,7 +338,7 @@ describe("attempts", () => {
 
   test("the Attempts list shows each earlier attempt's cause, PR, cost and sandbox window, and the job total counts every attempt", () => {
     const view = foldFeed(foldFeed(EMPTY_VIEW, attempt1Failed()), retried());
-    const late = foldFeed(view, [{ ...at({ type: "turn.ended", payload: { turn_id: TURN2, outcome: "done", cost_usd: 0.25 } }), turn: TURN2 }]);
+    const late = foldFeed(view, [{ ...at({ type: "turn.ended", payload: { turn_id: TURN2, outcome: "done", last_seq: 0, cost_usd: 0.25 } }), turn: TURN2 }]);
     expect(attemptsOf(late)).toEqual([
       { n: 1, cause: "stop", outcome: "cancelled", pr: { number: 12, url: "https://github.com/acme/web/pull/12", closedBy: "factory" }, costUsd: 0.4, keepSandboxUntil: "2026-12-03T02:00:00.000Z" },
       { n: 2, cause: null, outcome: null, pr: null, costUsd: 0.25, keepSandboxUntil: null },
@@ -355,7 +356,7 @@ describe("attempts", () => {
     expect(asked.items.at(-1)).toMatchObject({ kind: "notice", actor: "user:owner", text: "pressed Retry job: “Use the v2 API this time.”" });
 
     const refused = foldFeed(asked, [
-      at({ type: "attempt.retry_refused", payload: { from: 1, request_id: requestId, reason: "close_refused", detail: "Pull request is locked" } }, "job"),
+      at({ type: "attempt.retry_refused", payload: { from: ONE, request_id: requestId, reason: "close_refused", detail: "Pull request is locked" } }, "job"),
     ]);
     expect(refused.retry).toBeNull();
     expect(refused.retryRefused).toEqual({ reason: "close_refused", detail: "Pull request is locked" });

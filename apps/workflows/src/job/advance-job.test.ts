@@ -12,7 +12,7 @@ import { advanceJob } from "./advance-job";
 import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
 
-const OWNER = actorOf("owner");
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 const sandboxId = SandboxId.parse("sbx-reactor1");
 

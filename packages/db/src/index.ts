@@ -8,7 +8,7 @@ export { type JobFact, loadJobProgress, recordJobFact } from "./job-progress";
 export { recordDelivery, type RecentDelivery, recentDeliveries } from "./deliveries";
 export { dueWakes, hintJob, kickJob, kickJobs, scheduleWake, wakeJob } from "./wakes";
 export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
-export { BOARD_LIMIT, listBoard } from "./board";
+export { BOARD_LIMIT, listBoard, loadBoardRow } from "./board";
 export { claimJob, type Claimed, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";
 export { migrationCount } from "./migrations";
 export { createDatabase, type Database, type Db, type Queryable, type Tx } from "./pool";

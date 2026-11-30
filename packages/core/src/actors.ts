@@ -58,4 +58,9 @@ export interface Principal {
   role: Role;
 }
 
+/** Who records an intent, and with which rights. A person is a Principal; the reactor's stop of a closed PR acts as the factory. */
+export type Actor = Pick<Principal, "actor" | "role">;
+
+export const AS_FACTORY: Actor = { actor: FACTORY_ACTOR, role: "owner" };
+
 export const principalOf = (user: { id: string; githubLogin: string }, role: Role): Principal => ({ id: user.id, actor: actorOf(user.id), login: user.githubLogin, role });

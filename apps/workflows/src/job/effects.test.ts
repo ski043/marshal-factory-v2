@@ -12,7 +12,7 @@ import type { JobDeps } from "./deps";
 import { EFFECTS } from "./effects";
 import { observePr } from "./observe";
 
-const OWNER = actorOf("owner");
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 const HEAD = "d".repeat(40);
 const sandboxId = SandboxId.parse("sbx-effects1");

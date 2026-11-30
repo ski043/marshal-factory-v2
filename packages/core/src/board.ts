@@ -1,6 +1,8 @@
+import { type Action, can, type Role } from "./actors";
 import type { JobId, RepoFullName } from "./ids";
 import type { DecisionOutcome } from "./merge-decision";
 import type { ChecksAtHead, Readable } from "./pr-view";
+import { MAX_ATTEMPTS, type RetryRow } from "./retry";
 import { type Stage, STAGES, type StoredCause } from "./stages";
 import { OUTCOMES, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
 import { type WatchEnd, watchUntil } from "./watch";
@@ -49,10 +51,13 @@ export interface BoardRow {
   prFailure: string | null;
   question: string | null;
   stopRequested: boolean;
+  /** jobs.pr_state as stored. `observed` is null until a read also stored the checks. */
+  prState: "open" | "closed" | "merged" | null;
   observed: { state: "open" | "closed" | "merged"; checks: Readable<ChecksAtHead>; headOwned: boolean; mergeable: "mergeable" | "conflicting" | "unknown" } | null;
   decision: DecisionRow | null;
   merging: string | null;
   watch: WatchRow | null;
+  retry: RetryRow | null;
 }
 
 export type Attention =
@@ -74,10 +79,11 @@ export type Attention =
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "observed" | "stageCause" | "decision" | "merging" | "watch"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "stageCause" | "decision" | "merging" | "watch" | "retry"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
+  acts: ActionState;
 }
 
 export function ciOf(row: Pick<BoardRow, "stage" | "observed">): CardCi | null {
@@ -95,19 +101,66 @@ export function ciOf(row: Pick<BoardRow, "stage" | "observed">): CardCi | null {
   }
 }
 
-export interface MergeOffer {
+/** What jobActions reads. The card, the job page's view and recordIntent's loadBoardRow each build one. */
+export interface ActionState {
   stage: Stage;
+  attempt: number;
   stopRequested: boolean;
   prState: "open" | "closed" | "merged" | null;
   decision: Pick<DecisionRow, "headSha" | "blockers"> | null;
   merging: string | null;
   watch: Pick<WatchRow, "state" | "retried"> | null;
+  retryOpen: boolean;
 }
 
-export function jobActions(s: MergeOffer): { merge: { headSha: string } | null; retryRevert: boolean } {
-  const offered = s.stage === "pr" && !s.stopRequested && s.prState === "open" && s.decision !== null && s.decision.blockers.length === 0 && s.merging === null;
-  return { merge: offered && s.decision ? { headSha: s.decision.headSha } : null, retryRevert: s.stage === "merged" && s.watch?.state === "revert_failed" && !s.watch.retried };
+export const ACTION_REFUSALS = ["role", "stopping", "merging", "not_offered", "not_failed", "too_many_attempts", "retry_open"] as const;
+export type ActionRefusal = (typeof ACTION_REFUSALS)[number];
+
+/** The reason a control is disabled, and the refusal recordIntent returns for it. */
+export interface No<R extends ActionRefusal = ActionRefusal> {
+  no: R;
 }
+
+export interface JobActions {
+  merge: { headSha: string } | No<"role" | "stopping" | "merging" | "not_offered">;
+  retryRevert: true | No<"role" | "not_offered">;
+  retryJob: true | No<"role" | "not_failed" | "too_many_attempts" | "retry_open">;
+}
+
+const gated = <T, R extends ActionRefusal>(role: Role, action: Action, answer: () => T | No<R>): T | No<R | "role"> => (can(role, action) ? answer() : { no: "role" });
+
+function mergeAnswer(s: ActionState): { headSha: string } | No<"stopping" | "merging" | "not_offered"> {
+  if (s.stopRequested) return { no: "stopping" };
+  if (s.merging !== null) return { no: "merging" };
+  const offered = s.stage === "pr" && s.prState === "open" && s.decision !== null && s.decision.blockers.length === 0;
+  return offered && s.decision ? { headSha: s.decision.headSha } : { no: "not_offered" };
+}
+
+function retryJobAnswer(s: ActionState): true | No<"not_failed" | "too_many_attempts" | "retry_open"> {
+  if (s.stage !== "failed") return { no: "not_failed" };
+  if (s.attempt >= MAX_ATTEMPTS) return { no: "too_many_attempts" };
+  return s.retryOpen ? { no: "retry_open" } : true;
+}
+
+/** The UI shows what this returns, and recordIntent refuses what it does not offer. */
+export function jobActions(s: ActionState, me: { role: Role }): JobActions {
+  return {
+    merge: gated(me.role, "approve_merge", () => mergeAnswer(s)),
+    retryRevert: gated(me.role, "retry_revert", (): true | No<"not_offered"> => (s.stage === "merged" && s.watch?.state === "revert_failed" && !s.watch.retried ? true : { no: "not_offered" })),
+    retryJob: gated(me.role, "retry_job", () => retryJobAnswer(s)),
+  };
+}
+
+export const actionStateOf = (row: BoardRow): ActionState => ({
+  stage: row.stage,
+  attempt: row.attempt,
+  stopRequested: row.stopRequested,
+  prState: row.prState,
+  decision: row.decision && { headSha: row.decision.headSha, blockers: row.decision.blockers },
+  merging: row.merging,
+  watch: row.watch && { state: row.watch.state, retried: row.watch.retried },
+  retryOpen: row.retry !== null,
+});
 
 function watchAttention(watch: WatchRow, now: Date): Attention | null {
   switch (watch.state) {
@@ -150,7 +203,7 @@ export function attentionOf(row: BoardRow, now: Date): Attention | null {
 }
 
 export function boardCard(full: BoardRow, now: Date = new Date()): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, observed: _o, stageCause: _c, decision: _d, merging: _m, watch: _w, ...row } = full;
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, stageCause: _c, decision: _d, merging: _m, watch: _w, retry: _r, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
-  return { ...row, live, attention: attentionOf(full, now), ci: ciOf(full) };
+  return { ...row, live, attention: attentionOf(full, now), ci: ciOf(full), acts: actionStateOf(full) };
 }

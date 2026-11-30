@@ -1,10 +1,11 @@
 "use server";
 
-import { ANSWER_TEXT_MAX, type Answer, ControlRequest, JobId, maxRunningJobs, QuestionId, type Stage, TurnId } from "@factory/core";
+import { ANSWER_TEXT_MAX, type Answer, AttemptNumber, ControlRequest, JobId, maxRunningJobs, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
 import { controlIntent, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { jobPath } from "./paths";
+import { NO_TEXT, retryJobMessage } from "./refusals";
 import { retryPr as retry } from "./retry-pr";
 import { NewJobForm, startJob } from "./start-job";
 import { requirePrincipal } from "../principal";
@@ -75,6 +76,8 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
         return { kind: "closed" };
       case "not_an_option":
         return { kind: "error", message: "The question did not offer that option." };
+      case "role":
+        return { kind: "error", message: NO_TEXT.role };
       case "job_unknown":
       case "not_allowed":
       case "no_control":
@@ -159,6 +162,30 @@ export async function retryRevert(_previous: RevertFormState, form: FormData): P
     return { kind: "error", message: "Retry revert is offered only after a revert failed." };
   } catch (error) {
     log("retryRevert failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The retry could not reach the database. Try again in a minute." };
+  }
+}
+
+export type RetryJobState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
+
+const RetryForm = z.strictObject({
+  job: JobId,
+  from: z.coerce.number().pipe(AttemptNumber),
+  note: z.string().max(NOTE_MAX, `Keep the note under ${NOTE_MAX} characters.`),
+  requestId: z.uuid(),
+});
+
+/** `from` is the failed attempt the person saw, so a stale tab gets stale_attempt instead of retrying a later attempt. */
+export async function retryJob(_previous: RetryJobState, form: FormData): Promise<RetryJobState> {
+  const me = await requirePrincipal();
+  const input = RetryForm.safeParse({ job: form.get("job"), from: form.get("from"), note: String(form.get("note") ?? ""), requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: input.error.issues[0]?.message ?? "The retry request is incomplete." };
+  const { job, from, note, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "retry_job", from, note: note.trim() || null, requestId });
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: retryJobMessage(result) };
+  } catch (error) {
+    log("retryJob failed", { job, error: error instanceof Error ? error.message : String(error) });
     return { kind: "error", message: "The retry could not reach the database. Try again in a minute." };
   }
 }

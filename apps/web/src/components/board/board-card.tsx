@@ -159,7 +159,10 @@ export function BoardCard({ card, now, movedAt }: { card: Card; now: number | nu
       ) : null}
       <Link href={jobPath(card.id)} aria-label={`Open ${card.title}`} className="absolute inset-0 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2" />
       <p className="line-clamp-2 font-medium leading-snug text-pretty">{card.title}</p>
-      <p className="truncate font-mono text-xs text-muted-foreground">{card.repo}</p>
+      <p className="flex items-center gap-2 text-xs text-muted-foreground">
+        <span className="truncate font-mono">{card.repo}</span>
+        {card.attempt > 1 ? <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px font-medium text-foreground">Attempt {card.attempt}</span> : null}
+      </p>
       <Attention card={card} />
       <Ci ci={card.ci} />
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -169,7 +172,9 @@ export function BoardCard({ card, now, movedAt }: { card: Card; now: number | nu
           {now === null ? "" : formatElapsed(now - card.stageAt.getTime())}
         </span>
         <span className="ms-auto flex shrink-0 items-center gap-2">
-          <span className="tabular-nums">{card.costUsd === null ? "No cost yet" : formatUsd(card.costUsd)}</span>
+          <span className="tabular-nums" title={card.attempt > 1 ? "Every attempt's turns" : undefined}>
+            {card.costUsd === null ? "No cost yet" : `${formatUsd(card.costUsd)}${card.attempt > 1 ? " total" : ""}`}
+          </span>
           {card.pr ? (
             <a
               href={card.pr.url}

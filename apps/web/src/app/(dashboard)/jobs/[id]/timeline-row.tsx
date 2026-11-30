@@ -32,13 +32,13 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { PR_FAILURE_HINTS, PR_FAILURE_TEXT } from "@factory/events";
-import { formatUsd } from "../../../../live/format";
+import { FAILURE_TEXT, formatUsd, outcomeText } from "../../../../live/format";
 import type { ControlPhase, TimelineItem } from "../../../../live/timeline";
 import { useNow } from "../../../../live/use-now";
 
 type Of<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
 
-const CAUSE_TEXT: Record<string, string> = { report: "reported by the agent", turn_failed: "the turn failed", pr_result: "set by the PR result" };
+const CAUSE_TEXT: Record<string, string> = { report: "reported by the agent", turn_failed: "the turn failed", pr_result: "set by the PR result", retry: "a new attempt" };
 
 function Row({ icon: Icon, tone, at, children }: { icon: LucideIcon; tone?: "muted" | "success" | "warning" | "destructive" | undefined; at: string; children: ReactNode }) {
   return (
@@ -224,8 +224,42 @@ function Turn({ item }: { item: Of<"turn"> }) {
   }
 }
 
+function AttemptDivider({ item }: { item: Of<"attempt"> }) {
+  const ended = item.failure === "turn_failed" && item.outcome ? `${FAILURE_TEXT.turn_failed}: ${outcomeText(item.outcome, null)}` : FAILURE_TEXT[item.failure];
+  return (
+    <section aria-label={`Attempt ${item.n}`} className="flex flex-col gap-2 pt-6 pb-2">
+      <div className="flex items-center gap-3">
+        <span aria-hidden className="h-px flex-1 bg-border" />
+        <h2 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-foreground uppercase">
+          <RotateCcwIcon aria-hidden className="size-3.5 text-muted-foreground" />
+          Attempt {item.n}
+        </h2>
+        <span aria-hidden className="h-px flex-1 bg-border" />
+      </div>
+      <div className="flex flex-col gap-1.5 rounded-lg border bg-muted/40 px-3 py-2.5 text-sm">
+        <p className="text-pretty text-muted-foreground">
+          <Who actor={item.by} /> retried the job after attempt {item.n - 1} ended: {ended.toLowerCase()}.
+          {item.pr ? (
+            <>
+              {" "}
+              <a href={item.pr.url} target="_blank" rel="noreferrer" className="font-medium text-foreground underline-offset-4 hover:underline">
+                PR #{item.pr.number}
+              </a>{" "}
+              {item.pr.closedBy === "factory" ? "was closed as superseded." : "was closed on GitHub."}
+            </>
+          ) : null}{" "}
+          The new attempt starts from main on a fresh branch.
+        </p>
+        {item.note ? <blockquote className="border-l-2 border-foreground/20 pl-3 whitespace-pre-wrap break-words text-foreground">{item.note}</blockquote> : null}
+      </div>
+    </section>
+  );
+}
+
 export function TimelineRow({ item }: { item: TimelineItem }) {
   switch (item.kind) {
+    case "attempt":
+      return <AttemptDivider item={item} />;
     case "queued":
       return (
         <Row icon={CircleDotIcon} at={item.at}>

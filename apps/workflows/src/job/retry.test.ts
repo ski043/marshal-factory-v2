@@ -10,7 +10,7 @@ import { advanceJob } from "./advance-job";
 import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
 
-const OWNER = actorOf("owner");
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 const HEAD = "d".repeat(40);
 const sandboxId = SandboxId.parse("sbx-retry1");
 const repo = RepoFullName.parse("acme/web");

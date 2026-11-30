@@ -1,4 +1,4 @@
-import type { TurnOutcome, TurnState } from "@factory/core";
+import type { FailureCause, TurnOutcome, TurnState } from "@factory/core";
 
 export const formatUsd = (usd: number) => (usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`);
 
@@ -33,3 +33,13 @@ export function formatElapsed(ms: number): string {
   if (h < 24) return `${h}h ${m % 60}m`;
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
+
+/** Why an attempt ended, for the Attempts list and the attempt divider. */
+export const FAILURE_TEXT: Readonly<Record<FailureCause, string>> = {
+  stop: "Stopped",
+  closed: "PR closed on GitHub",
+  turn_failed: "A turn failed",
+  report: "The agent could not do the task",
+  watchdog: "Given up by an older factory",
+  reclaim: "Given up by an older factory",
+};

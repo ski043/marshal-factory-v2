@@ -1,6 +1,6 @@
-import { type BoardRow, causeOf, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
+import { type BoardRow, causeOf, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
 import { prDispatched, prFailed, prOpened, StoredPrFailure } from "@factory/events";
-import { sql } from "drizzle-orm";
+import { type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 
 export const BOARD_LIMIT = 200;
@@ -35,11 +35,22 @@ interface Raw extends Record<string, unknown> {
   watch_detail: string | null;
   revert_number: number | null;
   revert_retried: boolean | null;
+  retry: RetryRow | null;
 }
 
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
+  return readRows(db, sql`true`, limit);
+}
+
+/** One job's board row. recordIntent reads it under the jobs row lock to ask jobActions, so the page and the intent agree. */
+export async function loadBoardRow(db: Queryable, job: JobId): Promise<BoardRow | null> {
+  const [row] = await readRows(db, sql`j.id = ${job}`, 1);
+  return row ?? null;
+}
+
+async function readRows(db: Queryable, where: SQL, limit: number): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
-    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging,
+    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry,
       cost.usd as cost_usd, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
       j.question->>'text' as question, j.stop_requested_at is not null as stop_requested,
@@ -53,6 +64,7 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
       where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${prDispatched.type}, ${prFailed.type}, ${prOpened.type}) and e.payload->>'turn_id' = t.id
       order by e.stream_version desc limit 1
     ) pr on true
+    where ${where}
     order by j.stage_at desc, j.id
     limit ${limit}`);
   return result.rows.map((r) => ({
@@ -70,9 +82,11 @@ export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<Boa
     prFailure: r.pr_failure === null ? null : StoredPrFailure.parse(r.pr_failure),
     question: r.question,
     stopRequested: r.stop_requested,
+    prState: r.pr_state,
     observed: r.pr_state && r.checks ? { state: r.pr_state, checks: r.checks, headOwned: r.pr_head_owned ?? true, mergeable: r.pr_mergeable ?? "unknown" } : null,
     decision: r.decision,
     merging: r.merging,
     watch: r.merged_at === null ? null : { at: new Date(r.merged_at), state: r.watch_state, detail: r.watch_detail, revertNumber: r.revert_number, retried: r.revert_retried ?? false },
+    retry: r.retry,
   }));
 }
