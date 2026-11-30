@@ -10,7 +10,7 @@ import { z } from "zod";
 
 export const SpikeLensInput = z.strictObject({
   job: JobId,
-  phase: z.enum(["live", "resume", "check", "during"]),
+  phase: z.enum(["live", "resume", "check", "during", "hostile"]),
   waitMinutes: z.number().int().min(0).max(35).default(25),
   suspendedForMinutes: z.number().int().min(0).max(30).default(0),
   reads: z.number().int().min(1).max(20).default(10),
@@ -119,6 +119,39 @@ async function check(deps: SpikeLensDeps, slot: LensSlot, lens: ReturnType<typeo
   return { equal: JSON.stringify(rendered) === JSON.stringify(expected), files: diff.value.files.map((file) => [file.path, file.status, file.additions, file.deletions]), planted, handRaw: hunkLinesOf(hand.stdout).filter((line) => line.includes("gnp.exe")) };
 }
 
+const PEM = ["-----BEGIN OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU=", "LENSSPIKENOTAREALKEY", "-----END OPENSSH PRIVATE KEY-----"];
+const HOSTILE = ["LENS_PEM.txt", "LENS_LOCKED.txt", "lens-nested/"];
+
+async function hostile(deps: SpikeLensDeps, slot: LensSlot, lens: ReturnType<typeof createLens>) {
+  const ws = q(slot.workspace);
+  const marker = `/tmp/lens-spike-marker-${randomBytes(4).toString("hex")}`;
+  await deps.sandboxes.execOrThrow(
+    slot.sandboxId,
+    [
+      `cd ${ws}`,
+      `printf '%s\\n' ${PEM.map(q).join(" ")} > LENS_PEM.txt`,
+      "printf 'locked\\n' > LENS_LOCKED.txt && chmod 000 LENS_LOCKED.txt",
+      "mkdir -p lens-nested && git -C lens-nested init -q && printf 'x\\n' > lens-nested/x.txt",
+      "chown -R runner:runner LENS_PEM.txt LENS_LOCKED.txt lens-nested",
+      `touch ${q(marker)} && sleep 1.1`,
+    ].join(" && "),
+  );
+  const gitBefore = await gitState(deps.sandboxes, slot, marker);
+  const diff = await lens.diff(slot);
+  const tree = await lens.tree(slot, "work");
+  const gitAfter = await gitState(deps.sandboxes, slot, marker);
+  const left = await deps.sandboxes.exec(slot.sandboxId, `ls -d /tmp/factory-lens-* 2>/dev/null | wc -l; cd ${ws} && rm -rf ${HOSTILE.map(q).join(" ")} ${q(marker)}`);
+  const planted = diff.ok ? diff.value.files.filter((file) => HOSTILE.includes(file.path)) : [];
+  return {
+    diffOk: diff.ok,
+    planted: planted.map((file) => ({ path: file.path, notices: file.notices, lines: file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.text)) })),
+    others: diff.ok ? diff.value.files.length - planted.length : null,
+    nestedInTree: tree.ok ? (tree.value.entries.find((entry) => entry.path === "lens-nested/") ?? null) : tree,
+    git: { before: gitBefore.fingerprint, after: gitAfter.fingerprint, unchanged: gitBefore.fingerprint === gitAfter.fingerprint && gitAfter.newer.length === 0, newer: gitAfter.newer },
+    scratchDirsLeft: Number(left.stdout.trim()),
+  };
+}
+
 const turnStateOf = async (db: Db, job: JobId) =>
   (
     await db
@@ -179,6 +212,7 @@ export async function spikeLens(deps: SpikeLensDeps, input: z.output<typeof Spik
   };
 
   if (input.phase === "check") return { outcome: "checked" as const, slot, check: await check(deps, slot, createLens(deps.api, { clock: deps.clock, script: () => script })) };
+  if (input.phase === "hostile") return { outcome: "hostile" as const, slot, script: script.sha12, hostile: await hostile(deps, slot, createLens(deps.api, { clock: deps.clock, script: () => script })) };
 
   const before = await deps.sandboxes.get(slot.sandboxId);
   const suspend = input.phase === "resume" ? await waitSuspended(deps.sandboxes, slot, input.waitMinutes, input.suspendedForMinutes) : null;
