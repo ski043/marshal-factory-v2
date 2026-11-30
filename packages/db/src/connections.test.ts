@@ -1,4 +1,4 @@
-import { actorOf, LOGIN_TIMINGS } from "@factory/core";
+import { actorOf, LOGIN_TIMINGS, isLiveLogin } from "@factory/core";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -99,6 +99,19 @@ describeDb("connections on Postgres", () => {
     const late = await openLogin(pg.db, "codex", randomUUID(), new Date(expiresAt.getTime() + LOGIN_TIMINGS.exitGraceMs));
     expect(late.created).toBe(true);
     expect(await getLogin(pg.db, login.id)).toMatchObject({ state: "expired", error: "The sign-in link expired." });
+  });
+
+  test("a press after a starting login's start window closes it as failed and opens a new one, and the card reads it the same way", async () => {
+    const start = new Date();
+    const { login } = await openLogin(pg.db, "grok", randomUUID(), start);
+    const early = await openLogin(pg.db, "grok", randomUUID(), new Date(start.getTime() + LOGIN_TIMINGS.startingMs - 1));
+    expect(early).toMatchObject({ created: false, login: { id: login.id } });
+    expect(isLiveLogin(login, new Date(start.getTime() + LOGIN_TIMINGS.startingMs - 1))).toBe(true);
+
+    const late = await openLogin(pg.db, "grok", randomUUID(), new Date(start.getTime() + LOGIN_TIMINGS.startingMs));
+    expect(late.created).toBe(true);
+    expect(isLiveLogin(login, new Date(start.getTime() + LOGIN_TIMINGS.startingMs))).toBe(false);
+    expect(await getLogin(pg.db, login.id)).toMatchObject({ state: "failed" });
   });
 
   test("db:reseal re-seals a connection under the new key", async () => {

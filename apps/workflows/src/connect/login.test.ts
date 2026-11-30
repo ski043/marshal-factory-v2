@@ -24,6 +24,7 @@ function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; 
   const files = { ...opts.files };
   let cliRunning = true;
   let sandboxDown = false;
+  let renderFlaky = false;
   const created: CreateSandbox[] = [];
   const terminated: string[] = [];
   let aborted = false;
@@ -60,20 +61,24 @@ function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; 
       return null;
     },
     async exec() {
-      if (sandboxDown) throw Object.assign(new Error("Render answered 409"), { statusCode: 409 });
+      if (sandboxDown || renderFlaky) throw Object.assign(new Error("Render answered 409"), { statusCode: 409 });
       return { exitCode: cliRunning ? 0 : 1, stdout: "", stderr: "" };
     },
     async get(id) {
+      if (renderFlaky) throw Object.assign(new Error("Render answered 502"), { statusCode: 502 });
       return { id, name: null, groupId: group, status: sandboxDown ? "terminated" : "running", networkPolicy: { type: "deny-all" }, createdAt: new Date() };
     },
   };
   const sandboxDies = () => {
     sandboxDown = true;
   };
+  const renderFlakes = (flaky: boolean) => {
+    renderFlaky = flaky;
+  };
   const cliExits = () => {
     cliRunning = false;
   };
-  return { sandboxes, created, terminated, exit, drop, files, cliExits, sandboxDies, aborted: () => aborted };
+  return { sandboxes, created, terminated, exit, drop, files, cliExits, sandboxDies, renderFlakes, aborted: () => aborted };
 }
 
 const until = async (check: () => Promise<boolean>) => {
@@ -230,6 +235,19 @@ describeDb("connectLogin", () => {
     fake.sandboxDies();
     expect(await login.run).toBe("failed");
     expect(await getLogin(database.db, login.id)).toMatchObject({ state: "failed" });
+  });
+
+  test("after the exec stream drops, a Render error that says nothing about the sandbox keeps the login waiting", async () => {
+    const fake = fakeSandboxes();
+    const login = await start(fake);
+    await waiting(login.id);
+    fake.renderFlakes(true);
+    fake.drop(new Error("read ECONNRESET"));
+    await Bun.sleep(100);
+    expect(await getLogin(database.db, login.id)).toMatchObject({ state: "waiting" });
+    fake.renderFlakes(false);
+    fake.files[LOGIN_SPECS.grok.loginFile] = AUTH_FILE;
+    expect(await login.run).toBe("approved");
   });
 
   test("a login that is no longer open starts no sandbox", async () => {

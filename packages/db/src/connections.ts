@@ -1,5 +1,5 @@
-import { type ActorId, apiKeyHint, type ConnectionMethod, LOGIN_TIMINGS, type LoginState, OPEN_LOGIN_STATES, type OpenLoginState, type ProviderId, SWEEP } from "@factory/core";
-import { and, asc, desc, eq, inArray, lt, lte, sql } from "drizzle-orm";
+import { type ActorId, apiKeyHint, type ConnectionMethod, LOGIN_TIMINGS, type LoginState, OPEN_LOGIN_STATES, type OpenLoginState, type ProviderId } from "@factory/core";
+import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db, Queryable } from "./pool";
 import { connectionLogins, connections } from "./schema";
@@ -118,7 +118,7 @@ export async function openLogin(db: Db, provider: ProviderId, id: string, now: D
     await tx
       .update(connectionLogins)
       .set({ state: "failed", error: STALE_LOGIN, updatedAt: now })
-      .where(and(eq(connectionLogins.provider, provider), isOpen, lt(connectionLogins.createdAt, new Date(now.getTime() - SWEEP.loginKeepMs))));
+      .where(and(eq(connectionLogins.provider, provider), isOpen, isNull(connectionLogins.expiresAt), lte(connectionLogins.createdAt, new Date(now.getTime() - LOGIN_TIMINGS.startingMs))));
     const [open] = await tx.select(loginColumns).from(connectionLogins).where(and(eq(connectionLogins.provider, provider), isOpen)).orderBy(desc(connectionLogins.createdAt)).limit(1);
     if (open) return { login: open, created: false };
     const [login] = await tx.insert(connectionLogins).values({ id, provider, state: "starting", createdAt: now, updatedAt: now }).returning(loginColumns);

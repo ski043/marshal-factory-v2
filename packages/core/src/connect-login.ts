@@ -103,7 +103,7 @@ export const LOGIN_SPECS: Record<ProviderId, LoginSpec> = {
 
 export const LOGIN_TIMINGS = {
   promptWithinMs: 60_000,
-  startingMs: 5 * 60_000,
+  startingMs: 10 * 60_000,
   exitGraceMs: 60_000,
   expiredExitWindowMs: 120_000,
 } as const;
