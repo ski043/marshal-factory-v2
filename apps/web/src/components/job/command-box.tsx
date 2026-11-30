@@ -62,13 +62,13 @@ function endNotes(phase: CommandPhase): string[] {
   return notes;
 }
 
-function useFollow(length: number) {
+function useFollow(length: number, live: boolean) {
   const ref = useRef<HTMLPreElement>(null);
   const following = useRef(true);
   useLayoutEffect(() => {
     const pre = ref.current;
-    if (pre && following.current) pre.scrollTop = pre.scrollHeight;
-  }, [length]);
+    if (pre && live && following.current) pre.scrollTop = pre.scrollHeight;
+  }, [length, live]);
   const onScroll = () => {
     const pre = ref.current;
     if (pre) following.current = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24;
@@ -76,10 +76,10 @@ function useFollow(length: number) {
   return { ref, onScroll };
 }
 
-function Output({ run }: { run: CommandRun }) {
+function Output({ run, newest }: { run: CommandRun; newest: boolean }) {
   const size = run.output.reduce((n, chunk) => n + chunk.text.length, 0);
-  const follow = useFollow(size);
   const live = run.phase.kind !== "ended";
+  const follow = useFollow(size, live);
   if (run.output.length === 0 && !live) return null;
   return (
     <div className="flex flex-col gap-1.5">
@@ -92,7 +92,7 @@ function Output({ run }: { run: CommandRun }) {
         onScroll={follow.onScroll}
         tabIndex={0}
         aria-label={`Output of ${run.text}`}
-        className="max-h-80 overflow-auto rounded-md bg-muted/70 px-3 py-2.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground/90"
+        className={cn("overflow-auto rounded-md bg-muted/70 px-3 py-2.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground/90", newest ? "max-h-80" : "max-h-40")}
       >
         {run.output.length === 0 ? (
           <span className="text-muted-foreground">{run.phase.kind === "requested" ? "Waiting for the sandbox." : "No output yet."}</span>
@@ -108,7 +108,7 @@ function Output({ run }: { run: CommandRun }) {
   );
 }
 
-function RunCard({ run }: { run: CommandRun }) {
+function RunCard({ run, newest }: { run: CommandRun; newest: boolean }) {
   const notes = endNotes(run.phase);
   const bytes = run.phase.kind === "ended" ? run.phase.bytes : null;
   return (
@@ -126,7 +126,7 @@ function RunCard({ run }: { run: CommandRun }) {
         <Who actor={run.by} className="" /> · <LocalTime iso={run.at} className="tabular-nums" />
         {bytes !== null && bytes > 0 ? <span className="tabular-nums"> · {sizeText(bytes)} of output</span> : null}
       </p>
-      <Output run={run} />
+      <Output run={run} newest={newest} />
       {notes.map((note) => (
         <p key={note} className="text-xs text-pretty text-muted-foreground">
           {note}
@@ -183,7 +183,7 @@ export function CommandBoxView({ job, view, offer, state, pending, action, reque
             disabled={blocked}
             spellCheck={false}
             autoComplete="off"
-            placeholder="bun test"
+            placeholder={blocked ? "" : "Type a command, such as git status"}
             className="min-h-9 font-mono md:text-sm"
           />
           <Button type="submit" size="sm" disabled={blocked || text.trim() === ""} className="press h-9">
@@ -203,8 +203,8 @@ export function CommandBoxView({ job, view, offer, state, pending, action, reque
       </form>
       {runs.length > 0 ? (
         <ol aria-label="Commands of this attempt" aria-live="polite" className="flex flex-col gap-2">
-          {runs.map((run) => (
-            <RunCard key={run.id} run={run} />
+          {runs.map((run, i) => (
+            <RunCard key={run.id} run={run} newest={i === 0} />
           ))}
         </ol>
       ) : null}
