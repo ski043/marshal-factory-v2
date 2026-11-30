@@ -171,7 +171,7 @@ Metrics are a filter: a feature request that moves none of these waits.
 1. A member opens a running job. The timeline is live, and the Diff tab shows the agent's edits on Refresh.
 2. **Steer:** they type "use the existing `formatPrice` helper instead". The agent's current turn is cancelled, and the message is delivered in the same session.
 3. **Take over:** the job is marked taken over by that member. Auto-merge and the automatic CI-fix, conflict and review turns pause for it. The member steers turn by turn, browses the Diff and Files tabs, and runs `bun test` in the Command box.
-4. **Hand back:** the factory continues the pipeline from the current stage. A hand back with a note, or after commands that changed files, starts one steer turn that pushes the edits, and nothing merges before that turn's PR settles.
+4. **Hand back:** the factory continues the pipeline from the current stage. A hand back with a note, or after any command no turn has pushed yet (even one that changed nothing, such as `bun test`), starts one steer turn that pushes any edits, and nothing merges before that turn's PR settles.
 
 ### 5.5 Failure and retry
 

@@ -165,7 +165,7 @@ Every external side effect is a row in `outbox` with an id derived from its caus
 - **Takeover is a filter, not a state change.** No stage moves and no turn is cancelled. While a job is held, `nextJobStep` returns no step whose `originOf` is `factory` (loop turns, the automatic merge, status comments), and `requestTurn` refuses a factory turn. Steps the world or a human caused still run: a stop, PR settlement, liveness revival and a finished turn's PR.
 - **A take over waits for an open merge.** While `jobs.merging` is set, a take over is refused `merging`, and Stop is offered.
 - **The Command box.** The driver, or anyone on a failed attempt's kept sandbox, runs one command at a time through the `runCommand` task. A command never runs beside a live turn or an `openPr` run, and runs at most once.
-- **Hand back.** A hand back with a note, or after commands that left edits, writes one steer in the same transaction. Its turn pushes the edits through the usual `openPr`, and the automatic merge waits until that turn's PR settled.
+- **Hand back.** A hand back with a note, or after any command no turn has pushed yet (`commandsUnpushed > 0`, whether or not it changed files), writes one steer in the same transaction. Its turn pushes any edits through the usual `openPr`, and the automatic merge waits until that turn's PR settled.
 
 ### 5.6 Retry job
 
