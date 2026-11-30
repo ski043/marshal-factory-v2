@@ -46,7 +46,6 @@ const CHECKS_AT_COMMIT = 2;
 const REREAD_AFTER_REFUSED_PUT = 1;
 const LIST_PULLS = 1;
 const HEAD_COMMIT = 1;
-const PULL_READ = 1;
 const COMMENT_LIST = 1;
 
 export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = {
@@ -54,7 +53,7 @@ export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = {
   revert_pr: LIST_PULLS + HEAD_COMMIT,
   merge_revert: MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_FILE_PAGES + REREAD_AFTER_REFUSED_PUT,
   pr_comment: COMMENT_LIST,
-  close_pr: PULL_READ + COMMENT_LIST,
+  close_pr: COMMENT_LIST,
 };
 
 const PARENT_READ = 1;
@@ -309,7 +308,8 @@ export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null 
 /**
  * Retry job (contract §2): attempt n + 1 never starts beside an open PR of attempt n, so the reactor closes that PR
  * first, and a close it cannot make spends the request, not the job. Runs after decideSettle, which reads the PR and
- * records a human merge before this decides anything.
+ * records a human merge before this decides anything. The close is read-first on the run's own read, as the merge is,
+ * so it alone performs its effect: decideEffects would perform it without one.
  */
 export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const request = p.retry;
@@ -319,28 +319,37 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
   if (pushing) return pushing;
   const refuse = (reason: RetryRefusal, detail: string): JobStep => ({ kind: "record", fact: { kind: "retry_refused", requestId: request.requestId, reason, detail: clipText(detail, RETRY_DETAIL_MAX) } });
   const open = (closedBy: "factory" | "human" | null): JobStep => ({ kind: "record", fact: { kind: "attempt_opened", record: retryRecordOf(p, closedBy) } });
-  const close = [...p.effects.values()].find((v) => v.effect.op === "close_pr" && v.effect.id === closeEffectId(p.job.id, v.effect.number, request.requestId));
+  const close = closeOf(p, request.requestId);
+  let next: { attempt: number; fresh: boolean } = { attempt: 1, fresh: true };
   if (close) {
     if (close.state.state === "gave_up") return refuse("close_failed", close.state.error);
-    if (close.state.state !== "done") return wait(close.state.state === "retry" ? close.state.nextAt : close.state.leaseUntil, "effect");
-    const result = close.state.result;
-    if (result.kind === "closed") return open("factory");
-    if (result.kind === "already_closed") return open("human");
-    if (result.kind === "refused") return refuse("close_refused", result.reasons.join(" "));
-    return null;
-  }
-  if ([...p.effects.values()].some(isOpenEffect)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
+    if (close.state.state === "done") {
+      const result = close.state.result;
+      if (result.kind === "closed") return open("factory");
+      if (result.kind === "already_closed") return open("human");
+      if (result.kind === "refused") return refuse("close_refused", result.reasons.join(" "));
+      return null;
+    }
+    const due = nextEffectAttempt(close.state, reads.runId, now);
+    if (due.kind === "wait") return wait(due.until, "effect");
+    if (due.kind === "settled") return null;
+    next = due;
+  } else if ([...p.effects.values()].some(isOpenEffect)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
   if (!p.pr) return open(null);
   if (reads.prUnreadable) return wait(later(now, reads.prUnreadable.retryMs), "pr");
   const read = currentRead(p, reads);
-  if (!read || read.number !== p.pr.number || read.state === "merged") return null;
-  if (read.state === "closed") return open("human");
-  if (!p.pr.ownedHeads.has(read.headSha)) return refuse("pr_not_owned", `#${read.number} has commits the factory did not push (head ${read.headSha.slice(0, 7)}). Close it on GitHub, then press Retry again.`);
+  if (!read || read.number !== p.pr.number) return null;
+  if (!close) {
+    if (read.state === "merged") return null;
+    if (read.state === "closed") return open("human");
+    if (!p.pr.ownedHeads.has(read.headSha)) return refuse("pr_not_owned", `#${read.number} has commits the factory did not push (head ${read.headSha.slice(0, 7)}). Close it on GitHub, then press Retry again.`);
+  }
   if (!affordableGets(reads, EFFECT_GETS.close_pr)) return wait(later(now, JOB_LIMITS.busyPrPollMs), "effect");
-  const n = AttemptNumber.parse(p.attempt.n + 1);
-  const effect: EffectOf<"close_pr"> = { op: "close_pr", id: closeEffectId(p.job.id, read.number, request.requestId), number: read.number, headSha: read.headSha, reason: "superseded", byAttempt: n };
-  return { kind: "perform_effect", effect, attempt: 1, fresh: true, gate: null };
+  const effect: EffectOf<"close_pr"> = close?.effect.op === "close_pr" ? close.effect : { op: "close_pr", id: closeEffectId(p.job.id, read.number, request.requestId), number: read.number, headSha: read.headSha, reason: "superseded", byAttempt: AttemptNumber.parse(p.attempt.n + 1) };
+  return { kind: "perform_effect", effect, attempt: next.attempt, fresh: next.fresh, gate: null };
 }
+
+const closeOf = (p: JobProgress, requestId: string) => [...p.effects.values()].find((v) => v.effect.op === "close_pr" && v.effect.id === closeEffectId(p.job.id, v.effect.number, requestId));
 
 const RETRY_DETAIL_MAX = 500;
 
@@ -558,7 +567,7 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
     if (!read || read.number !== effect.number) return null;
     return { kind: "perform_effect", effect, attempt, fresh, gate: { ...mergeInputOf(p, read, now), observed: read } };
   };
-  const open = [...p.effects.values()].filter((v) => isOpenEffect(v) && !(v.effect.op === "merge_pr" && p.merge));
+  const open = [...p.effects.values()].filter((v) => isOpenEffect(v) && v.effect.op !== "close_pr" && !(v.effect.op === "merge_pr" && p.merge));
   for (const v of open.sort((a, b) => Number(b.effect.op === "merge_pr") - Number(a.effect.op === "merge_pr"))) {
     const next = nextEffectAttempt(v.state, reads.runId, now);
     // No new merge attempt after a stop (contract §3.4); a replay of this run's own attempt still completes.

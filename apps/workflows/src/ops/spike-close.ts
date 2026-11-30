@@ -19,17 +19,17 @@ export async function spikeClose(credentials: AppCredentials, input: z.output<ty
   const bot = await gitHubApp(credentials, { fetch: fetchFn }).botLogin();
   const { repo, number } = input;
   const before = await reader.pull(repo, number);
-  const stale = await reader.close(repo, { number, headSha: "0".repeat(40) }, { marker: spikeCloseMarker(repo, number), body: "unused" }, bot);
+  const stale = await reader.close(repo, { number, headSha: "0".repeat(40) }, before, { marker: spikeCloseMarker(repo, number), body: "unused" }, bot);
   let answer: CloseAnswer | Refused;
   try {
     const body = `Close spike: proves an installation token with the comment grant can close a PR. Nothing reopens it.\n\n${spikeCloseMarker(repo, number)}`;
-    answer = await reader.close(repo, { number, headSha: before.headSha }, { marker: spikeCloseMarker(repo, number), body }, bot);
+    answer = await reader.close(repo, { number, headSha: before.headSha }, before, { marker: spikeCloseMarker(repo, number), body }, bot);
   } catch (error) {
     if (readFailureOf(error) !== "refused") throw error;
     answer = { outcome: "refused", status: error instanceof GitHubError ? error.status : null, message: error instanceof GitHubError ? (error.githubMessage ?? error.message) : String(error) };
   }
   const after = await reader.pull(repo, number);
-  const replay = await reader.close(repo, { number, headSha: before.headSha }, { marker: spikeCloseMarker(repo, number), body: "unused" }, bot);
+  const replay = await reader.close(repo, { number, headSha: before.headSha }, after, { marker: spikeCloseMarker(repo, number), body: "unused" }, bot);
   return {
     repo,
     number,

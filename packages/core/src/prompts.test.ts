@@ -109,4 +109,11 @@ describe("composeStartPrompt", () => {
     expect(composeTurnPrompt({ kind: "steer", message: "go on", job })).toContain("> Use the v2 API.");
     expect(composeTurnPrompt({ kind: "conflict", loop: { pr: 13, round: 1, of: 3 }, job })).toContain("This is attempt 2 of this job.");
   });
+
+  test("a newline-heavy note at its limit still fits a steer turn at its limits", () => {
+    const lines = (n: number) => "a\n".repeat(n / 2);
+    const full = { n: two, branch: "factory/d-abc-a2", retry: briefOf({ ...record, note: lines(4_000) }, two, "d-abc") };
+    const prompt = composeTurnPrompt({ kind: "steer", message: lines(MESSAGE_TEXT_MAX), job: { task: lines(ORIGIN_TASK_MAX), branch: full.branch, attempt: full } });
+    expect(turnPrompt("steer", prompt).length).toBeLessThan(15_000);
+  });
 });

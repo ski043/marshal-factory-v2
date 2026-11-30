@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { REPORTED_STAGES } from "@factory/core";
+import { REPORTED_STAGES, START_PROMPT_MAX } from "@factory/core";
 import * as agent from "./agent";
 import type { EventSpec } from "./define";
 import * as factory from "./factory";
@@ -111,4 +111,8 @@ describe("pr.opened", () => {
   test.each(["javascript:alert(1)", "data:text/html,hi", "http://github.com/o/r/pull/7", "vbscript:x"])("refuses %p, which the dashboard would render as a link", (url) => {
     expect(opened(url).success).toBe(false);
   });
+});
+
+test("a retried attempt's start prompt fits a start turn: START_PROMPT_MAX is at most TASK_MAX", () => {
+  expect(START_PROMPT_MAX).toBeLessThanOrEqual(factory.TASK_MAX);
 });

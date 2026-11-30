@@ -38,7 +38,7 @@ export interface PrReader {
   jobLogTail(repo: RepoFullName, jobId: number, lines: number): Promise<Readable<string>>;
   merge(repo: RepoFullName, number: number, pin: MergePin): Promise<MergeAnswer>;
   upsertComment(repo: RepoFullName, number: number, marker: string, body: string, botLogin: string): Promise<{ commentId: number; action: "created" | "edited" }>;
-  close(repo: RepoFullName, pr: { number: number; headSha: string }, comment: { marker: string; body: string }, botLogin: string, hooks?: CloseHooks): Promise<CloseAnswer>;
+  close(repo: RepoFullName, pr: { number: number; headSha: string }, read: { state: "open" | "closed" | "merged"; headSha: string }, comment: { marker: string; body: string }, botLogin: string, hooks?: CloseHooks): Promise<CloseAnswer>;
   /** Changed files' paths, page after page up to `maxPages`; `complete` says whether that read them all. */
   allFiles(repo: RepoFullName, number: number, maxPages?: number): Promise<{ paths: string[]; complete: boolean }>;
   commit(repo: RepoFullName, sha: string): Promise<CommitRead>;
@@ -251,7 +251,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
       }),
     merge: (repo, number, pin) => mergePull(call, repo, number, pin),
     upsertComment: (repo, number, marker, body, botLogin) => upsertComment(call, repo, number, marker, body, botLogin),
-    close: (repo, pr, comment, botLogin, hooks) => closePull(call, repo, pr, comment, botLogin, hooks),
+    close: (repo, pr, read, comment, botLogin, hooks) => closePull(call, repo, pr, read, comment, botLogin, hooks),
     async allFiles(repo, number, maxPages = FILE_PAGES_MAX) {
       const paths: string[] = [];
       for (let page = 1; page <= Math.min(maxPages, FILE_PAGES_MAX); page++) {

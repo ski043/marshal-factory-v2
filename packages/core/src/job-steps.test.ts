@@ -890,6 +890,14 @@ describe("decideRetry", () => {
     expect(nextJobStep(stopped({ pr: prView(recorded(shut)) }), read(shut), now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record({ closedBy: "human" }) } });
   });
 
+  test("a close whose run died is performed again only by decideRetry, on this run's read, never by decideEffects", () => {
+    const dead = stopped(withClose({ state: "in_flight", attempt: 1, runId: "trn-dead", leaseUntil: after(60_000) }));
+    expect(decideEffects(dead, read(open), now)).toBeNull();
+    expect(decideRetry(dead, fresh, now), "no read yet: decideSettle reads first").toBeNull();
+    expect(nextJobStep(dead, read(open), now)).toEqual({ kind: "perform_effect", effect: closeEffect, attempt: 2, fresh: true, gate: null });
+    expect(nextJobStep(dead, read(open), after(30_000)), "inside the dead run's lease it waits").toMatchObject({ kind: "wait", until: after(60_000), on: "effect" });
+  });
+
   test("a close that found the PR merged is left to decideSettle, which reads it again", () => {
     expect(decideRetry(stopped(done({ kind: "already_merged" })), fresh, now)).toBeNull();
   });
