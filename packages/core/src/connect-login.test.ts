@@ -118,7 +118,13 @@ describe("connect-login", () => {
     expect(isLiveLogin(row, after(deadline - 1))).toBe(true);
     expect(isLiveLogin(row, after(deadline))).toBe(false);
     expect(loginStateAt(row, after(deadline))).toBe("expired");
-    expect(loginStateAt({ state: "starting", createdAt: t0, expiresAt: null }, after(deadline)), "a starting row has no link to expire").toBe("starting");
+  });
+
+  test("a starting row whose task died reads as failed after the start window, not after the 40-minute sweep", () => {
+    const row = { state: "starting" as const, createdAt: t0, expiresAt: null };
+    expect(loginStateAt(row, after(LOGIN_TIMINGS.startingMs - 1))).toBe("starting");
+    expect(loginStateAt(row, after(LOGIN_TIMINGS.startingMs))).toBe("failed");
+    expect(isLiveLogin(row, after(LOGIN_TIMINGS.startingMs))).toBe(false);
   });
 
   test("scrubLine keeps one short line", () => {

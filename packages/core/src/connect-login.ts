@@ -1,5 +1,4 @@
 import type { ProviderId } from "./harness";
-import { SWEEP } from "./sweep";
 
 export const LOGIN_STATES = ["starting", "waiting", "approved", "failed", "expired", "cancelled"] as const;
 export type LoginState = (typeof LOGIN_STATES)[number];
@@ -11,7 +10,7 @@ export const isOpenLoginState = (state: LoginState): state is OpenLoginState => 
 type LoginTimes = { state: LoginState; createdAt: Date; expiresAt: Date | null };
 
 export const loginDeadline = (login: LoginTimes): Date =>
-  login.expiresAt ? new Date(login.expiresAt.getTime() + LOGIN_TIMINGS.exitGraceMs) : new Date(login.createdAt.getTime() + SWEEP.loginKeepMs);
+  login.expiresAt ? new Date(login.expiresAt.getTime() + LOGIN_TIMINGS.exitGraceMs) : new Date(login.createdAt.getTime() + LOGIN_TIMINGS.startingMs);
 
 export const loginStateAt = (login: LoginTimes, now: Date): LoginState => {
   if (!isOpenLoginState(login.state) || now < loginDeadline(login)) return login.state;
@@ -104,6 +103,7 @@ export const LOGIN_SPECS: Record<ProviderId, LoginSpec> = {
 
 export const LOGIN_TIMINGS = {
   promptWithinMs: 60_000,
+  startingMs: 5 * 60_000,
   exitGraceMs: 60_000,
   expiredExitWindowMs: 120_000,
 } as const;
