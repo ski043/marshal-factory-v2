@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type ActionState, BOARD_COLUMNS, boardCard, type BoardRow, type DecisionRow, jobActions } from "./board";
-import { ROLES } from "./actors";
+import { ActorId, ROLES } from "./actors";
+import { NO_COMMANDS } from "./commands";
 import { MAX_ATTEMPTS } from "./retry";
 import { JobId, RepoFullName, TurnId } from "./ids";
 import { agentQuestionId } from "./questions";
@@ -31,10 +32,13 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   watch: null,
   retry: null,
   dismissedItem: null,
+  driver: null,
+  turns: 1,
+  commands: NO_COMMANDS,
   ...over,
 });
 
-const OWNER = { role: "owner" } as const;
+const OWNER = { actor: ActorId.parse("user:owner"), role: "owner" } as const;
 
 const state = (over: Partial<ActionState> = {}): ActionState => ({
   stage: "pr",
@@ -46,6 +50,13 @@ const state = (over: Partial<ActionState> = {}): ActionState => ({
   watch: null,
   retryOpen: false,
   dismissible: null,
+  turns: 1,
+  live: false,
+  question: false,
+  driver: null,
+  commandOpen: false,
+  commandsSinceTurn: 0,
+  commandsUnpushed: 0,
   ...over,
 });
 
@@ -79,7 +90,7 @@ describe("the board", () => {
   });
 
   test("the card carries no turn row, only live, attention, CI and the state jobActions reads", () => {
-    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "costUsd", "id", "key", "live", "dismissedItem", "pr", "repo", "stage", "stageAt", "stageCause", "stageEventId", "title"].sort());
+    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "costUsd", "id", "key", "live", "dismissedItem", "driver", "pr", "repo", "stage", "stageAt", "stageCause", "stageEventId", "title"].sort());
   });
 
   test("a queued job with no turn is waiting for a slot; once it has a turn it is not", () => {
@@ -166,8 +177,8 @@ describe("the board", () => {
 
   test("every role the contract lets act is offered the same answers, so no role refusal hides a state refusal", () => {
     for (const role of ROLES) {
-      expect(jobActions(state({ stage: "failed" }), { role }).retryJob, role).toBe(true);
-      expect(jobActions(state({ decision: { headSha: "b".repeat(40), blockers: [] } }), { role }).merge, role).toEqual({ headSha: "b".repeat(40) });
+      expect(jobActions(state({ stage: "failed" }), { actor: ActorId.parse(`user:${role}`), role }).retryJob, role).toBe(true);
+      expect(jobActions(state({ decision: { headSha: "b".repeat(40), blockers: [] } }), { actor: ActorId.parse(`user:${role}`), role }).merge, role).toEqual({ headSha: "b".repeat(40) });
     }
   });
 
@@ -175,9 +186,85 @@ describe("the board", () => {
     const card = boardCard(row({ stage: "queued", attempt: 2, costUsd: 1.75, stopRequested: true, retry: null, turn: null }));
     expect(card.attempt).toBe(2);
     expect(card.costUsd, "the cost of every attempt's turns").toBe(1.75);
-    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null });
+    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, question: false, driver: null, commandOpen: false, commandsSinceTurn: 0, commandsUnpushed: 0 });
     const open = boardCard(row({ stage: "failed", retry: { requestId: crypto.randomUUID(), from: 1, note: "use the v2 API", by: "user:owner" } }));
     expect(open.acts.retryOpen).toBe(true);
     expect(jobActions(open.acts, OWNER).retryJob).toEqual({ no: "retry_open" });
+  });
+});
+
+describe("takeover in jobActions", () => {
+  const ALICE = { actor: ActorId.parse("user:alice"), role: "member" } as const;
+  const BOB = { actor: ActorId.parse("user:bob"), role: "member" } as const;
+  const BOSS = { actor: ActorId.parse("user:boss"), role: "owner" } as const;
+  const heldBy = (over: Partial<ActionState> = {}) => state({ stage: "implementing", prState: null, driver: ALICE.actor, ...over });
+
+  test("jobActions for a member, for the driver and for an owner", () => {
+    const free = state({ stage: "implementing", prState: null });
+    for (const me of [ALICE, BOB, BOSS]) {
+      const can = jobActions(free, me);
+      expect(can.takeOver, me.actor).toBe(true);
+      expect(can.handBack, me.actor).toEqual({ no: "not_held" });
+      expect([can.steer, can.interrupt, can.stop, can.retryPr], me.actor).toEqual([true, true, true, true]);
+    }
+
+    const driver = jobActions(heldBy(), ALICE);
+    expect([driver.takeOver, driver.handBack, driver.steer, driver.interrupt, driver.stop, driver.retryPr], "the driver keeps every control").toEqual([true, true, true, true, true, true]);
+
+    const member = jobActions(heldBy(), BOB);
+    expect(member.takeOver).toEqual({ no: "held_by", by: ALICE.actor });
+    expect(member.handBack).toEqual({ no: "not_driver" });
+    for (const name of ["steer", "interrupt", "retryPr"] as const) expect(member[name], name).toEqual({ no: "held_by", by: ALICE.actor });
+    expect(member.stop, "Stop stays open to every role while held").toBe(true);
+
+    const owner = jobActions(heldBy(), BOSS);
+    expect(owner.takeOver, "an owner may force a take over").toBe("force");
+    expect(owner.handBack, "an owner may force a hand back").toBe("force");
+    expect(owner.steer, "an owner is not the driver either").toEqual({ no: "held_by", by: ALICE.actor });
+    expect(owner.stop).toBe(true);
+
+    const waiting = (over: Partial<ActionState>) => state({ stage: "waiting", prState: null, question: true, ...over });
+    expect(jobActions(waiting({}), BOB).answer).toBe(true);
+    expect(jobActions(waiting({ driver: ALICE.actor }), BOB).answer).toEqual({ no: "held_by", by: ALICE.actor });
+    expect(jobActions(waiting({ driver: ALICE.actor }), ALICE).answer).toBe(true);
+    expect(jobActions(waiting({ question: false }), BOB).answer).toEqual({ no: "not_offered" });
+    expect(jobActions(state({ stage: "implementing", question: true }), BOB).answer, "an answer needs stage waiting").toEqual({ no: "not_offered" });
+    expect(jobActions(waiting({}), BOB).stop, "a waiting job can be stopped").toBe(true);
+    expect(jobActions(waiting({}), BOB).interrupt).toEqual({ no: "no_control" });
+
+    const pr = state({ decision: { headSha: "b".repeat(40), blockers: [] }, driver: ALICE.actor });
+    expect(jobActions(pr, ALICE).merge, "Merge is the driver's while held").toEqual({ headSha: "b".repeat(40) });
+    expect(jobActions(pr, BOB).merge).toEqual({ no: "held_by", by: ALICE.actor });
+    expect(jobActions(pr, BOSS).merge).toEqual({ no: "held_by", by: ALICE.actor });
+  });
+
+  test("a take over is refused on a terminal job, while stopping or merging, and on an attempt with no turn", () => {
+    for (const stage of ["failed", "merged"] as const) expect(jobActions(state({ stage }), ALICE).takeOver, stage).toEqual({ no: "terminal" });
+    expect(jobActions(state({ stopRequested: true }), ALICE).takeOver).toEqual({ no: "stopping" });
+    expect(jobActions(state({ merging: "merge:x" }), ALICE).takeOver).toEqual({ no: "merging" });
+    expect(jobActions(state({ stage: "queued", turns: 0 }), ALICE).takeOver).toEqual({ no: "not_started" });
+    expect(jobActions(heldBy({ stopRequested: true }), ALICE).takeOver, "the driver's own standing hold").toBe(true);
+  });
+
+  test("a hand back is refused while a command is open, and stop, interrupt and steer keep their Phase 2 answers", () => {
+    expect(jobActions(heldBy({ commandOpen: true }), ALICE).handBack).toEqual({ no: "command_open" });
+    expect(jobActions(heldBy({ commandOpen: true }), BOSS).handBack).toEqual({ no: "command_open" });
+    expect(jobActions(state({ stopRequested: true }), BOB).stop).toEqual({ no: "stopping" });
+    expect(jobActions(state({ stopRequested: true }), BOB).interrupt).toEqual({ no: "stopping" });
+    for (const stage of ["failed", "merged"] as const) {
+      expect(jobActions(state({ stage }), BOB).stop, stage).toEqual({ no: "no_control" });
+      expect(jobActions(state({ stage }), BOB).interrupt, stage).toEqual({ no: "no_control" });
+    }
+  });
+
+  test("a held card says who holds it, after stopping, closed and failed and before a question", () => {
+    const driver = { by: ActorId.parse("user:alice"), since, activeAt: since };
+    expect(boardCard(row({ driver })).attention).toEqual({ kind: "taken_over", ...driver });
+    expect(boardCard(row({ driver, stage: "waiting", question: { id: agentQuestionId(TURN, 2), text: "Which?", options: ["a", "b"] } })).attention).toMatchObject({ kind: "taken_over" });
+    expect(boardCard(row({ driver, stopRequested: true })).attention).toEqual({ kind: "stopping" });
+    expect(boardCard(row({ driver, stage: "pr", observed: { state: "open", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true, mergeable: "mergeable" }, decision: { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] } })).attention).toMatchObject({ kind: "taken_over" });
+    const card = boardCard(row({ driver, turns: 2, commands: { open: true, sinceTurn: [], unpushed: 3 } }));
+    expect(card.driver).toEqual(driver);
+    expect(card.acts).toMatchObject({ driver: driver.by, turns: 2, commandOpen: true, commandsSinceTurn: 0, commandsUnpushed: 3 });
   });
 });

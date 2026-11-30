@@ -46,4 +46,17 @@ describe("activityOf", () => {
     const types = new Set<string>(FACTORY_SPECS.map((spec) => spec.type));
     for (const type of HUMAN_TYPES) expect(types.has(type)).toBe(true);
   });
+
+  test("a forced take over reads took_over, and a forced hand back reads forced_hand_back", () => {
+    const changed = (how: "take_over" | "hand_back" | "force", driver: string | null): StoredEvent => ({
+      type: "driver.changed",
+      payload: { attempt: 1 as never, how, driver, previous: "user:u2", note: null, by: "user:u1", request_id: "6f1c1c7e-1b9a-4d0e-9d5e-2f0c4f3e9a15" },
+    });
+    expect(activityOf([fact(changed("take_over", "user:u1")), fact(changed("force", "user:u1")), fact(changed("hand_back", null)), fact(changed("force", null))]).map((a) => a.action)).toEqual([
+      "took_over",
+      "took_over",
+      "handed_back",
+      "forced_hand_back",
+    ]);
+  });
 });
