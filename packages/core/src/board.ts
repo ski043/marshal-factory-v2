@@ -1,5 +1,6 @@
 import { type Action, type ActorId, can, type Principal, type Role } from "./actors";
 import type { CommandsView } from "./commands";
+import type { HarnessId } from "./harness";
 import type { JobId, RepoFullName, TurnId } from "./ids";
 import { type ItemKey, dismissibleItemOf } from "./inbox";
 import { STEER_STAGES } from "./job-steps";
@@ -50,6 +51,7 @@ export interface BoardRow {
   stageCause: StoredCause | null;
   stageEventId: string | null;
   attempt: number;
+  harness: HarnessId;
   costUsd: number | null;
   pr: { number: number; url: string } | null;
   turn: { id: TurnId; kind: TurnKind; state: TurnState; outcome: TurnOutcome | null; since: Date } | null;

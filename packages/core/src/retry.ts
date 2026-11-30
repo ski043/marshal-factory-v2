@@ -58,6 +58,7 @@ const OUTCOME_TEXT: Readonly<Record<TurnOutcome, string>> = {
   stopped_deadline: "the turn ran past its deadline",
   failed_no_github_app: "no GitHub App was set up",
   failed_github_not_installed: "the GitHub App was not installed on the repository",
+  failed_not_connected: "the job's harness was not connected",
 };
 
 function failureText(failure: RetryRecord["failure"]): string {

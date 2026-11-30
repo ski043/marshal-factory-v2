@@ -10,7 +10,7 @@ type Over = { sandbox?: TurnProgress["sandbox"]; workspace?: TurnProgress["works
 
 function progress(over: Over = {}): TurnProgress {
   return {
-    job: { id: JobId.parse("dashboard:j1"), key: "D1", repo: RepoFullName.parse("acme/web") },
+    job: { id: JobId.parse("dashboard:j1"), key: "D1", repo: RepoFullName.parse("acme/web"), harness: "claude", model: null },
     attempt: AttemptNumber.parse(1),
     attemptVersion: 3,
     sandbox: over.sandbox ?? { state: "attached", name: "fx-a", sandboxId },

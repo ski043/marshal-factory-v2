@@ -57,6 +57,20 @@ export async function unsealConnection(db: Queryable, keys: SealingKeys, provide
   return { secret, updatedAt: row.updatedAt };
 }
 
+export async function connectionMethod(db: Queryable, provider: ProviderId): Promise<ConnectionMethod | null> {
+  const [row] = await db.select({ method: connections.method }).from(connections).where(eq(connections.provider, provider));
+  return row?.method ?? null;
+}
+
+export async function writeBackLogin(db: Queryable, keys: SealingKeys, provider: ProviderId, authFile: string, readAt: Date): Promise<"written" | "stale"> {
+  const written = await db
+    .update(connections)
+    .set({ secret: seal(keys, providerBoundPurpose(provider), JSON.stringify({ auth_file: authFile })), updatedAt: new Date() })
+    .where(and(eq(connections.provider, provider), eq(connections.method, "subscription"), eq(connections.updatedAt, readAt)))
+    .returning({ provider: connections.provider });
+  return written.length === 1 ? "written" : "stale";
+}
+
 export async function resealConnections(db: Queryable, keys: SealingKeys): Promise<Partial<Record<ProviderId, "resealed" | "current">>> {
   const rows = await db.select({ provider: connections.provider, secret: connections.secret }).from(connections);
   const result: Partial<Record<ProviderId, "resealed" | "current">> = {};

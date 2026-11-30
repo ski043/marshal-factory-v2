@@ -13,6 +13,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   id: JobId.parse("dashboard:00000000-0000-4000-8000-000000000000"),
   key: "d-abcdefgh",
   title: "Create hello.txt",
+  harness: "claude",
   repo: RepoFullName.parse("acme/web"),
   stage: "implementing",
   stageAt: new Date("2026-11-26T10:00:00Z"),
@@ -93,7 +94,7 @@ describe("the board", () => {
   });
 
   test("the card carries no turn row, only live, attention, CI and the state jobActions reads", () => {
-    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "costUsd", "id", "key", "live", "dismissedItem", "driver", "pr", "repo", "stage", "stageAt", "stageCause", "stageEventId", "title"].sort());
+    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "costUsd", "id", "key", "live", "dismissedItem", "driver", "harness", "pr", "repo", "stage", "stageAt", "stageCause", "stageEventId", "title"].sort());
   });
 
   test("a queued job with no turn is waiting for a slot; once it has a turn it is not", () => {

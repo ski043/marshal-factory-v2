@@ -65,6 +65,20 @@ export const HARNESSES: Record<HarnessId, HarnessSpec> = {
 
 export const isProviderId = (value: unknown): value is ProviderId => PROVIDER_IDS.some((id) => id === value);
 
+export interface JobHarness {
+  harness: HarnessId;
+  model: string | null;
+}
+
+export const DEFAULT_JOB_HARNESS: JobHarness = { harness: "claude", model: null };
+
+export const offersModel = (harness: HarnessId, model: string | null) => model === null || HARNESSES[harness].models.some((m) => m.id === model);
+
+export const harnessLine = ({ harness, model }: JobHarness): string => {
+  const spec = HARNESSES[harness];
+  return `${spec.label} · ${model === null ? "Default" : (spec.models.find((m) => m.id === model)?.label ?? model)}`;
+};
+
 export const API_KEY_LIMITS = { min: 8, max: 512 } as const;
 
 export type ApiKeyCheck = { kind: "ok"; key: string } | { kind: "refused"; reason: string };

@@ -18,7 +18,7 @@ export { type LogEvent, readJob, readStream, streamHead } from "./read";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
 export { type AttemptAt, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";
-export { endLostTurn, endPendingTurn, endTurnUnlessDecided, loadTurnProgress, recordTurnFact, type TurnFact, turnHome, UnknownTurn } from "./turns";
+export { endLostTurn, endPendingTurn, endTurnUnlessDecided, harnessOfTurn, loadTurnProgress, recordTurnFact, turnCostUsd, type TurnFact, turnHome, UnknownTurn } from "./turns";
 export * as schema from "./schema";
 export * from "./streams";
 export { append, type Appended, type AppendOptions, insertEvents, MAX_PAYLOAD_BYTES, type NewEvent, PayloadTooLarge, VersionConflict } from "./store";
@@ -28,6 +28,7 @@ export {
   cancelLogin,
   type ConnectionCredential,
   type ConnectionInfo,
+  connectionMethod,
   type ConnectionSecret,
   deleteConnection,
   endLogin,
@@ -41,6 +42,7 @@ export {
   resealConnections,
   saveConnection,
   unsealConnection,
+  writeBackLogin,
 } from "./connections";
 export { BASE_BRANCH, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, type PrState, prStateOf, recordPrHead, recordPrResult, stopRequested, Superseded } from "./pr";
 export { questionOf } from "./question";

@@ -3,6 +3,7 @@ import { ControlId, controlKindOf } from "./controls";
 import { type AttemptNumber, type JobId, type RepoFullName, type SandboxId, TurnId } from "./ids";
 import { QuestionId } from "./questions";
 import type { FactoryCause, Stage } from "./stages";
+import type { JobHarness } from "./harness";
 
 export const TURN_KINDS = ["start", "answer", "steer", "ci_fix", "conflict", "changes"] as const;
 export const TurnKind = z.enum(TURN_KINDS);
@@ -73,6 +74,7 @@ export const TurnOutcome = z.enum([
   "stopped_deadline",
   "failed_no_github_app",
   "failed_github_not_installed",
+  "failed_not_connected",
   "interrupted",
 ]);
 export type TurnOutcome = z.infer<typeof TurnOutcome>;
@@ -88,6 +90,7 @@ export const OUTCOMES = {
   stopped_deadline: { state: "failed", failsJobWith: "turn_failed" },
   failed_no_github_app: { state: "failed", failsJobWith: "turn_failed" },
   failed_github_not_installed: { state: "failed", failsJobWith: "turn_failed" },
+  failed_not_connected: { state: "failed", failsJobWith: "turn_failed" },
   interrupted: { state: "cancelled", failsJobWith: null },
 } as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJobWith: Extract<FactoryCause, "turn_failed" | "stop"> | null } };
 
@@ -122,7 +125,7 @@ export type TurnLife = { phase: "pending" } | { phase: "running"; deadline: Date
 export const turnStateOf = (life: TurnLife): TurnState => (life.phase === "ended" ? OUTCOMES[life.outcome].state : life.phase);
 
 export interface TurnProgress {
-  job: { id: JobId; key: string; repo: RepoFullName };
+  job: { id: JobId; key: string; repo: RepoFullName } & JobHarness;
   attempt: AttemptNumber;
   attemptVersion: number;
   sandbox: SandboxSlot;

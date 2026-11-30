@@ -18,7 +18,7 @@ describe("activityOf", () => {
   });
 
   test("job.claimed's actor is the event's source", () => {
-    const claimed: StoredEvent = { type: "job.claimed", payload: { key: "d-abc", title: "Fix the footer", repo: "acme/web" as never } };
+    const claimed: StoredEvent = { type: "job.claimed", payload: { key: "d-abc", title: "Fix the footer", repo: "acme/web" as never, harness: "claude", model: null } };
     expect(activityOf([fact(claimed, "octocat")])).toEqual([
       { key: expect.any(String), at: expect.any(String), actor: "octocat", action: "filed", attempt: 1 as never, detail: "Fix the footer" },
     ]);

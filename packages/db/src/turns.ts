@@ -2,6 +2,7 @@ import {
   AttemptNumber,
   attemptBranch,
   factoryEventId,
+  type HarnessId,
   JobId,
   OUTCOMES,
   outcomeOf,
@@ -65,11 +66,17 @@ export async function turnHome(db: Queryable, turn: TurnId): Promise<{ job: JobI
   return { job: JobId.parse(row.job), attempt: AttemptNumber.parse(row.attempt) };
 }
 
+export async function harnessOfTurn(db: Queryable, turn: TurnId): Promise<HarnessId> {
+  const [row] = await db.select({ harness: jobs.harness }).from(turns).innerJoin(jobs, eq(jobs.id, turns.job)).where(eq(turns.id, turn));
+  if (!row) throw new UnknownTurn(turn);
+  return row.harness;
+}
+
 export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
   return db.transaction(
     async (tx) => {
       const { job, attempt } = await turnHome(tx, turn);
-      const [jobRow] = await tx.select({ key: jobs.key, repo: jobs.repo }).from(jobs).where(eq(jobs.id, job));
+      const [jobRow] = await tx.select({ key: jobs.key, repo: jobs.repo, harness: jobs.harness, model: jobs.model }).from(jobs).where(eq(jobs.id, job));
       if (!jobRow) throw new Error(`job ${job} of turn ${turn} has no row`);
 
       let attemptVersion = 0;
@@ -144,7 +151,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
       }
 
       return {
-        job: { id: job, key: jobRow.key, repo: RepoFullName.parse(jobRow.repo) },
+        job: { id: job, key: jobRow.key, repo: RepoFullName.parse(jobRow.repo), harness: jobRow.harness, model: jobRow.model },
         attempt,
         attemptVersion,
         sandbox,
@@ -152,6 +159,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
         turn: {
           id: turn,
           ...requested,
+          model: requested.model ?? jobRow.model,
           life,
           ingestedSeq: await turnHead(tx, turn),
           finished,
@@ -221,9 +229,13 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
   }
 }
 
+export async function turnCostUsd(db: Db, p: TurnProgress, settleMs: number): Promise<number | null> {
+  if (p.turn.life.phase === "pending") return null;
+  return p.job.harness === "claude" ? closeLlmAccess(db, p.turn.id, { settleMs }) : p.turn.sessionCostUsd;
+}
+
 async function recordEnd(db: Db, p: TurnProgress, outcome: TurnOutcome, settleMs: number): Promise<void> {
-  const costUsd = p.turn.life.phase === "pending" ? null : await closeLlmAccess(db, p.turn.id, { settleMs });
-  await recordTurnFact(db, p, { kind: "turn_ended", outcome, lastSeq: p.turn.ingestedSeq, costUsd });
+  await recordTurnFact(db, p, { kind: "turn_ended", outcome, lastSeq: p.turn.ingestedSeq, costUsd: await turnCostUsd(db, p, settleMs) });
 }
 
 export async function endTurnUnlessDecided(db: Db, turn: TurnId, outcome: TurnOutcome, { settleMs }: { settleMs: number }): Promise<void> {
