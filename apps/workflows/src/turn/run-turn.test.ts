@@ -1133,5 +1133,28 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       },
       TIMEOUT,
     );
+
+    test(
+      "a turn that ends lost while the sandbox is attached still seals the refreshed login file back",
+      async () => {
+        const refreshed = `${api.root}/refreshed-${randomUUID()}.json`;
+        const copied = `${refreshed}.copied`;
+        writeFileSync(refreshed, JSON.stringify({ tokens: { refresh_token: `rt-refreshed-${randomUUID()}` } }));
+        await signIn(JSON.stringify({ tokens: { refresh_token: "rt-original-lost-00000000" } }));
+        let killed = false;
+        const killDriver: CrashHook = async (at) => {
+          if (at !== "ingest-after-commit" || killed) return;
+          killed = true;
+          while (!existsSync(copied)) await Bun.sleep(10);
+          const owner = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/owner.json`, "utf8")) as { pid: number };
+          process.kill(owner.pid, "SIGKILL");
+        };
+        const s = await scenario({ sandboxEnv: codexAgent(`cp '${refreshed}' "$CODEX_HOME/auth.json" && touch '${copied}'`), crash: killDriver }, { claim: { harness: "codex" } });
+        expect(await runTurn(s.deps, s.claimed.turn, run("trn-wb-lost"))).toEqual({ turnId: s.claimed.turn, outcome: "failed_lost" });
+        expect(killed).toBe(true);
+        expect((await unsealConnection(pg.db, LLM_KEY, "codex"))?.secret, "the refreshed file is sealed back").toEqual({ method: "subscription", authFile: readFileSync(refreshed, "utf8") });
+      },
+      TIMEOUT,
+    );
   });
 });

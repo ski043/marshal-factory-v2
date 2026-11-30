@@ -69,7 +69,7 @@ async function afterStepFailed(deps: TurnDeps, p: TurnProgress, step: ActiveStep
     case "rethrow":
       throw error;
     case "end_turn":
-      return endTurnUnlessDecided(deps, p.turn.id, giveUp.outcome);
+      return endTurnUnlessDecided(deps, p, giveUp.outcome);
     case "fail_pr": {
       const handoff = await loadPrHandoff(deps.db, { job: p.job.id, attempt: p.attempt, turn: p.turn.id, requestSeq: p.turn.prRequestSeq });
       await recordPrResult(deps.db, handoff, { kind: "failed", reason: "open_failed", detail: `the openPr task could not be started: ${failure.detail}` }, null);
@@ -108,33 +108,33 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
       const egress = await jobPolicy(deps, p);
       if (egress.kind === "not_connected") {
         deps.log("the job's harness is not connected", { turn: p.turn.id, harness: p.job.harness });
-        return endTurnUnlessDecided(deps, p.turn.id, "failed_not_connected");
+        return endTurnUnlessDecided(deps, p, "failed_not_connected");
       }
       if (deps.source.mode === "clone") {
         const access = await deps.source.access(p.job.repo);
         if (access.kind === "blocked") {
           deps.log("the job's repo is out of the GitHub App's reach", { turn: p.turn.id, repo: p.job.repo, outcome: access.outcome });
-          return endTurnUnlessDecided(deps, p.turn.id, access.outcome);
+          return endTurnUnlessDecided(deps, p, access.outcome);
         }
       }
       const attached = await attachSandbox(deps, p, step.name, egress.policy);
       if (attached.kind === "no_snapshot") {
         deps.log("no base snapshot; run buildBaseSnapshot", { turn: p.turn.id, provisionHash: deps.provisionHash, groupId: deps.groupId });
-        return endTurnUnlessDecided(deps, p.turn.id, "failed_start");
+        return endTurnUnlessDecided(deps, p, "failed_start");
       }
       await crash("after-attach");
       return;
     }
     case "prepare_workspace": {
       const prepared = await prepareWorkspace(deps, p, step.sandboxId);
-      if (prepared.kind === "blocked") return endTurnUnlessDecided(deps, p.turn.id, prepared.outcome);
+      if (prepared.kind === "blocked") return endTurnUnlessDecided(deps, p, prepared.outcome);
       await crash("after-prepare");
       await recordTurnFact(db, p, { kind: "workspace_prepared", path: prepared.path, baseSha: prepared.baseSha, mode: prepared.mode });
       return;
     }
     case "refresh_base": {
       const refreshed = await refreshBase(deps, p, step.sandboxId);
-      if (refreshed.kind === "blocked") return endTurnUnlessDecided(deps, p.turn.id, refreshed.outcome);
+      if (refreshed.kind === "blocked") return endTurnUnlessDecided(deps, p, refreshed.outcome);
       await crash("after-refresh-fetch");
       await recordTurnFact(db, p, { kind: "base_refreshed", baseSha: refreshed.baseSha });
       deps.log("base refreshed", { turn: p.turn.id, run: runId, baseSha: refreshed.baseSha });
@@ -146,13 +146,13 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
       const credential = await turnCredential(deps, p);
       if (credential.kind === "not_connected") {
         deps.log("the job's harness was disconnected before its turn started", { turn: p.turn.id, harness: p.job.harness });
-        return endTurnUnlessDecided(deps, p.turn.id, "failed_not_connected");
+        return endTurnUnlessDecided(deps, p, "failed_not_connected");
       }
       const input = inputOf(p, workspace.path, credential.auth);
       const issue = turnInputIssue(input);
       if (issue) {
         deps.log("the driver would refuse this turn's input", { turn: p.turn.id, issue });
-        return endTurnUnlessDecided(deps, p.turn.id, "failed_start");
+        return endTurnUnlessDecided(deps, p, "failed_start");
       }
       const { sha256 } = await driverHost(deps.sandboxes, step.sandboxId, deps.driver).putInput(p.turn.id, input);
       if (credential.kind === "file") await recordSignIn(deps, p, step.sandboxId, credential.signedInAt);
@@ -167,7 +167,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
       if (end.kind === "finished") return;
       deps.log("the turn ended in the sandbox", { turn: p.turn.id, end });
       if (end.kind !== "sandbox_gone") await reapQuietly(deps, p, step.sandboxId);
-      return endTurnUnlessDecided(deps, p.turn.id, STREAM_OUTCOMES[end.kind]);
+      return endTurnUnlessDecided(deps, p, STREAM_OUTCOMES[end.kind]);
     }
     case "end_turn":
       await crash("after-finished-ingested");
@@ -200,4 +200,8 @@ const ended = async (deps: TurnDeps, p: TurnProgress, outcome: TurnOutcome) =>
     costUsd: await turnCostUsd(deps.db, p, deps.llm.openCallWaitMs),
   }) as const;
 
-const endTurnUnlessDecided = (deps: TurnDeps, turn: TurnId, outcome: TurnOutcome) => endTurn(deps.db, turn, outcome, { settleMs: deps.llm.openCallWaitMs });
+/** A turn can end before driver.finished with the agent's refreshed login still in the sandbox, so every end tries the write-back. */
+async function endTurnUnlessDecided(deps: TurnDeps, p: TurnProgress, outcome: TurnOutcome): Promise<void> {
+  if (outcome !== "failed_sandbox") await writeBackLogin(deps, p);
+  await endTurn(deps.db, p.turn.id, outcome, { settleMs: deps.llm.openCallWaitMs });
+}
