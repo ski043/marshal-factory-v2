@@ -5,9 +5,11 @@ import { usePathname } from "next/navigation";
 import { buttonVariants } from "@/components/ui/button";
 import { useBoard } from "../../live/board-provider";
 import { badgeOf } from "../../live/use-board-feed";
+import { useNow } from "../../live/use-now";
 
 export function InboxLink() {
-  const count = badgeOf(useBoard());
+  const now = useNow();
+  const count = badgeOf(useBoard(), new Date(now ?? 0));
   const here = usePathname() === "/inbox";
   return (
     <Link href="/inbox" aria-current={here ? "page" : undefined} aria-label={count > 0 ? `Inbox, ${count} need you` : "Inbox"} className={buttonVariants({ variant: here ? "secondary" : "ghost", size: "sm" })}>

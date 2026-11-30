@@ -1,4 +1,4 @@
-import { AttemptNumber, controlIdOf, EffectId, QuestionId, RepoFullName, TurnId } from "@factory/core";
+import { ActorId, AttemptNumber, CommandId, controlIdOf, EffectId, jobActions, QuestionId, RepoFullName, TurnId } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
@@ -145,12 +145,15 @@ describe("foldTimeline", () => {
     const failed = (reason: "not_installed" | "github_files" | "no_changes") => at({ type: "pr.failed", payload: { turn_id: TURN, reason, detail: "d" } }, "attempt");
 
     test("a done turn whose PR failed not_installed keeps Retry PR while generation 2 runs, so a run that dies without a result can be replaced", () => {
+      expect(actsOf(foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched()])).pushing, "an openPr in flight holds the Command box").toBe(true);
       const view = foldFeed(EMPTY_VIEW, [...claimed(), ended(), dispatched(), failed("not_installed")]);
+      expect(actsOf(view).pushing).toBe(false);
+      expect(actsOf(foldFeed(EMPTY_VIEW, [...claimed(), ended(), failed("not_installed"), dispatched()])).pushing, "a run that settled before its dispatch was recorded is not in flight").toBe(false);
       expect(retriablePrTurn(view)).toBe(TURN);
-      expect(latestTurn(view)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: false });
+      expect(latestTurn(view)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: false, dispatches: 1, failures: 1 });
       const retrying = foldFeed(view, [dispatched(2)]);
       expect(retriablePrTurn(retrying)).toBe(TURN);
-      expect(latestTurn(retrying)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: true });
+      expect(latestTurn(retrying)?.pr).toEqual({ result: { kind: "failed", reason: "not_installed" }, retrying: true, dispatches: 2, failures: 1 });
       expect(retrying.items.at(-1)).toMatchObject({ kind: "notice", level: "info", text: "Retrying the PR." });
       expect(latestTurn(foldFeed(retrying, [failed("not_installed")]))?.pr?.retrying).toBe(false);
     });
@@ -400,5 +403,156 @@ describe("attempts", () => {
     expect(both.retry, "the request never shows as under way").toBeNull();
     expect(retryAnswered(both, requestId), "the form stops waiting on this request").toBe(true);
     expect(retryAnswered(both, crypto.randomUUID()), "a later press waits on its own request").toBe(false);
+  });
+});
+
+describe("takeover", () => {
+  const ME = ActorId.parse("user:me");
+  const OTHER = ActorId.parse("user:other");
+  const ONE = AttemptNumber.parse(1);
+  const changed = (how: "take_over" | "hand_back" | "force", driver: string | null, previous: string | null, by: string, note: string | null = null, attempt = ONE) =>
+    at({ type: "driver.changed", payload: { attempt, how, driver, previous, note, by, request_id: crypto.randomUUID() } }, "job");
+  const started = () => at({ type: "turn.started", payload: { turn_id: TURN, run_id: "trn-1", sandbox_id: "sbx-1" as never, deadline: new Date().toISOString() } }, "attempt");
+  const owner = { actor: ME, role: "owner" } as const;
+
+  test("a take over holds the job for its driver, and a hand back with a note releases it and leaves the note on its row", () => {
+    const start = [...claimed(), started()];
+    const taken = changed("take_over", ME, null, ME);
+    const held = foldFeed(EMPTY_VIEW, [...start, taken]);
+    expect(held.driver).toEqual({ by: ME, since: taken.at, how: "take_over" });
+    expect(actsOf(held).driver).toBe(ME);
+    expect(held.items.at(-1)).toMatchObject({ kind: "driver", how: "take_over", by: ME, driver: ME, previous: null, note: null });
+
+    const back = foldFeed(held, [changed("hand_back", null, ME, ME, "Use the v2 API.")]);
+    expect(back.driver).toBeNull();
+    expect(actsOf(back).driver).toBeNull();
+    expect(back.items.at(-1)).toMatchObject({ kind: "driver", how: "hand_back", by: ME, driver: null, previous: ME, note: "Use the v2 API." });
+  });
+
+  test("an owner's forced take over names the person it took the hold from, and a forced hand back ends the hold", () => {
+    const forced = foldFeed(EMPTY_VIEW, [...claimed(), started(), changed("take_over", OTHER, null, OTHER), changed("force", ME, OTHER, ME)]);
+    expect(forced.driver).toMatchObject({ by: ME, how: "force" });
+    expect(forced.items.at(-1)).toMatchObject({ kind: "driver", how: "force", driver: ME, previous: OTHER });
+    expect(foldFeed(forced, [changed("force", null, ME, OTHER)]).driver).toBeNull();
+  });
+
+  test("while another person holds the job, the page refuses steer, interrupt and Retry PR with held_by naming them, and offers an owner a forced take over and hand back", () => {
+    const view = foldFeed(EMPTY_VIEW, [...claimed(), started(), changed("take_over", OTHER, null, OTHER)]);
+    const can = jobActions(actsOf(view), owner);
+    expect([can.steer, can.interrupt, can.retryPr]).toEqual([{ no: "held_by", by: OTHER }, { no: "held_by", by: OTHER }, { no: "held_by", by: OTHER }]);
+    expect([can.takeOver, can.handBack, can.stop]).toEqual(["force", "force", true]);
+    expect(jobActions(actsOf(view), { actor: OTHER, role: "owner" }).steer, "the driver may steer").toBe(true);
+  });
+
+  test("a hold never outlives the attempt: a failed job has no driver, and attempt 2 starts with none", () => {
+    const held = foldFeed(EMPTY_VIEW, [...claimed(), started(), changed("take_over", ME, null, ME)]);
+    const failed = foldFeed(held, [at({ type: "job.stage_changed", payload: { from: "implementing", to: "failed", cause: "stop", move_id: "stop:x", at: new Date().toISOString() } }, "job")]);
+    expect(actsOf(failed).driver).toBeNull();
+    const retry = foldFeed(failed, [
+      at({ type: "attempt.started", payload: { retry: {
+        of: ONE, by: ME, request_id: crypto.randomUUID(), note: null,
+        failure: { cause: "stop", outcome: "cancelled", at: "2026-11-30T02:00:00.000Z" },
+        pr: null, spendUsd: 0, keepSandboxUntil: "2026-12-03T02:00:00.000Z",
+      } } }, "attempt"),
+      at({ type: "job.stage_changed", payload: { from: "failed", to: "queued", cause: "retry", move_id: "retry:x#2", at: new Date().toISOString() } }, "job"),
+    ]);
+    expect([retry.attempt, retry.driver, actsOf(retry).driver]).toEqual([2, null, null]);
+    expect(foldFeed(retry, [changed("take_over", OTHER, null, OTHER, null, ONE)]).driver, "a late attempt-1 change does not hold attempt 2").toBeNull();
+  });
+
+  test("commands count since the latest turn request and until a later turn's PR settles, and an unended command is open", () => {
+    const C1 = CommandId.parse(`cmd_${"a".repeat(24)}`);
+    const TURN2 = TurnId.parse("turn_b");
+    const base = foldFeed(EMPTY_VIEW, [...claimed(), changed("take_over", ME, null, ME)]);
+    const asked = foldFeed(base, [at({ type: "command.requested", payload: { id: C1, text: "bun test", by: ME, request_id: crypto.randomUUID() } }, "attempt")]);
+    expect(actsOf(asked)).toMatchObject({ commandOpen: true, commandsUnpushed: 0 });
+    const ended = foldFeed(asked, [at({ type: "command.ended", payload: { id: C1, outcome: "ok", exit_code: 0, bytes: 10, truncated: false } }, "attempt")]);
+    expect(actsOf(ended)).toMatchObject({ commandOpen: false, commandsUnpushed: 1 });
+    const turn = foldFeed(ended, [{ ...at({ type: "turn.requested", payload: { turn_id: TURN2, n: 2, kind: "steer", prompt: "push it", model: null } }, "attempt"), turn: TURN2 }]);
+    expect(actsOf(turn), "requesting a turn does not push the edits").toMatchObject({ commandsUnpushed: 1 });
+    const pushed = foldFeed(turn, [at({ type: "pr.opened", payload: { turn_id: TURN2, number: 7, url: "https://github.com/acme/web/pull/7", head_sha: "e".repeat(40) } }, "attempt")]);
+    expect(actsOf(pushed)).toMatchObject({ commandsUnpushed: 0 });
+  });
+});
+
+describe("commands", () => {
+  const ME = ActorId.parse("user:me");
+  const ONE = AttemptNumber.parse(1);
+  const C1 = CommandId.parse(`cmd_${"a".repeat(24)}`);
+  const C2 = CommandId.parse(`cmd_${"b".repeat(24)}`);
+  const owner = { actor: ME, role: "owner" } as const;
+  const requested = (id: CommandId, text: string, requestId: string = crypto.randomUUID()) => at({ type: "command.requested", payload: { id, text, by: ME, request_id: requestId } }, "attempt");
+  const startedCmd = (id: CommandId) => at({ type: "command.started", payload: { id, run_id: `trn-${id.slice(-3)}` } }, "attempt");
+  const output = (id: CommandId, seq: number, text: string, stream: "out" | "err" = "out"): FeedEvent => ({ ...at({ type: "command.output", payload: { id, seq, stream, text } }, "command"), turn: null });
+  const ended = (id: CommandId, outcome: "ok" | "exit_nonzero" | "timeout" | "lost" | "refused", exitCode: number | null, truncated = false) =>
+    at({ type: "command.ended", payload: { id, outcome, exit_code: exitCode, bytes: 42, truncated } }, "attempt");
+  const attached = () => at({ type: "sandbox.attached", payload: { name: "factory-abc", sandbox_id: "sbx-1" as never, snapshot_id: "snp-1" as never } }, "attempt");
+  const prepared = () => at({ type: "workspace.prepared", payload: { path: "/workspace/acme-web", base_sha: "a".repeat(40), mode: "clone" } }, "attempt");
+  const released = (attempt = ONE) => at({ type: "sandbox.released", payload: { attempt, sandbox_id: "sbx-1" as never } }, "job");
+  const held = () => at({ type: "driver.changed", payload: { attempt: ONE, how: "take_over", driver: ME, previous: null, note: null, by: ME, request_id: crypto.randomUUID() } }, "job");
+  const fail = (moveId: string) => at({ type: "job.stage_changed", payload: { from: "implementing", to: "failed", cause: "stop", move_id: moveId, at: new Date().toISOString() } }, "job");
+  const turnEnded = () => at({ type: "turn.ended", payload: { turn_id: TURN, outcome: "done", last_seq: 0, cost_usd: null } }, "attempt");
+  const ready = () => foldFeed(EMPTY_VIEW, [...claimed(), attached(), prepared(), turnEnded(), held()]);
+
+  test("a command folds from requested to running to ended, with its output in seq order whatever order the chunks arrive in", () => {
+    const pressed = crypto.randomUUID();
+    const asked = foldFeed(ready(), [requested(C1, "bun test", pressed)]);
+    expect(asked.commands).toEqual([expect.objectContaining({ id: C1, text: "bun test", by: ME, requestId: pressed, phase: { kind: "requested" }, output: [] })]);
+    const running = foldFeed(asked, [startedCmd(C1), output(C1, 2, "2 pass\n"), output(C1, 1, "bun test v1.3\n"), output(C1, 3, "oops\n", "err")]);
+    expect(running.commands[0]!.phase).toEqual({ kind: "running", runId: "trn-aaa" });
+    expect(running.commands[0]!.output).toEqual([
+      { seq: 1, stream: "out", text: "bun test v1.3\n" },
+      { seq: 2, stream: "out", text: "2 pass\n" },
+      { seq: 3, stream: "err", text: "oops\n" },
+    ]);
+    const done = foldFeed(running, [ended(C1, "exit_nonzero", 1, true)]);
+    expect(done.commands[0]!.phase).toEqual({ kind: "ended", outcome: "exit_nonzero", exitCode: 1, bytes: 42, truncated: true });
+    expect(asked.commands[0]!.phase, "the fold never mutates an earlier view").toEqual({ kind: "requested" });
+    expect(running.commands[0]!.phase.kind).toBe("running");
+  });
+
+  test("a command's text is display-sanitized, so a bidi override reads as a marker", () => {
+    const asked = foldFeed(ready(), [requested(C1, "rm -rf build ‮# gnp")]);
+    expect(asked.commands[0]!.text).toBe("rm -rf build ⟦U+202E⟧# gnp");
+  });
+
+  test("a chunk whose seq repeats under a new cursor is not doubled, and a chunk for a command the attempt never requested is dropped", () => {
+    const running = foldFeed(ready(), [requested(C1, "ls"), startedCmd(C1), output(C1, 1, "a\n")]);
+    const again = foldFeed(running, [output(C1, 1, "a\n"), output(C2, 1, "stray\n")]);
+    expect(again.commands.map((c) => c.output)).toEqual([[{ seq: 1, stream: "out", text: "a\n" }]]);
+  });
+
+  test("earlier commands of the attempt stay in request order, and attempt 2 starts with none", () => {
+    const two = foldFeed(ready(), [requested(C1, "ls"), ended(C1, "ok", 0), requested(C2, "git status")]);
+    expect(two.commands.map((c) => [c.text, c.phase.kind])).toEqual([["ls", "ended"], ["git status", "requested"]]);
+    const retried = foldFeed(two, [
+      ended(C2, "lost", null),
+      fail("stop:x"),
+      at({ type: "attempt.started", payload: { retry: { of: ONE, by: ME, request_id: crypto.randomUUID(), note: null, failure: { cause: "stop", outcome: "cancelled", at: "2026-11-30T02:00:00.000Z" }, pr: null, spendUsd: 0, keepSandboxUntil: "2026-12-03T02:00:00.000Z" } } }, "attempt"),
+    ]);
+    expect(retried.commands).toEqual([]);
+    expect(actsOf(retried)).toMatchObject({ commandOpen: false, sandbox: "none" });
+    expect(foldFeed(retried, [output(C1, 2, "late\n")]).commands, "a late chunk of attempt 1's command is not attempt 2's").toEqual([]);
+  });
+
+  test("actsOf reads the sandbox as the board does: attached once it is attached and its workspace prepared, kept when the job failed, none once the attempt's sandbox is released", () => {
+    expect(actsOf(foldFeed(EMPTY_VIEW, [...claimed(), attached()])).sandbox, "a workspace is not prepared yet").toBe("none");
+    const live = ready();
+    expect(actsOf(live).sandbox).toBe("attached");
+    const failed = foldFeed(live, [fail("stop:y")]);
+    expect(actsOf(failed).sandbox).toBe("kept");
+    expect(actsOf(foldFeed(failed, [released(AttemptNumber.parse(2))])).sandbox, "another attempt's release").toBe("kept");
+    expect(actsOf(foldFeed(failed, [released()])).sandbox).toBe("none");
+  });
+
+  test("an open command refuses another with command_open, a live turn refuses it with turn_live, and an ended one frees the box", () => {
+    const idle = ready();
+    expect(jobActions(actsOf(idle), owner).runCommand).toBe(true);
+    const open = foldFeed(idle, [requested(C1, "sleep 5")]);
+    expect(actsOf(open).commandOpen).toBe(true);
+    expect(jobActions(actsOf(open), owner).runCommand).toEqual({ no: "command_open" });
+    expect(jobActions(actsOf(foldFeed(open, [ended(C1, "timeout", 124)])), owner).runCommand).toBe(true);
+    const turn = foldFeed(EMPTY_VIEW, [...claimed(), attached(), prepared(), held()]);
+    expect(jobActions(actsOf(turn), owner).runCommand, "the first turn is still pending").toEqual({ no: "turn_live" });
   });
 });

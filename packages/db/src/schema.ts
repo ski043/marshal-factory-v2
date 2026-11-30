@@ -61,6 +61,9 @@ export const jobs = pgTable("jobs", {
   merging: text("merging"),
   retry: jsonb("retry").$type<RetryRow>(),
   dismissedItem: text("dismissed_item").$type<ItemKey>(),
+  driver: text("driver"),
+  driverSince: timestamp("driver_since", { withTimezone: true }),
+  driverActiveAt: timestamp("driver_active_at", { withTimezone: true }),
 });
 
 export const merges = pgTable(

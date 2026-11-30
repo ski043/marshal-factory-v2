@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { ActorId } from "./actors";
+import { NO_COMMANDS } from "./commands";
+import { DRIVER_IDLE_MS } from "./takeover";
 import { type Attention, boardCard, type BoardCard, type BoardRow, jobActions } from "./board";
 import { EXTERNAL_ID_MAX, JobId, RepoFullName, TurnId } from "./ids";
-import { INBOX_ACTIONS, inboxItemOf, inboxOf, type InboxKind, ItemKey } from "./inbox";
+import { INBOX_ACTIONS, INBOX_RANK, inboxItemOf, inboxOf, type InboxKind, ItemKey } from "./inbox";
 import { agentQuestionId } from "./questions";
 import { MAX_ATTEMPTS } from "./retry";
 import { factoryEventId, FACTORY_CAUSES, reportMoveId } from "./stages";
@@ -9,7 +12,8 @@ import { factoryEventId, FACTORY_CAUSES, reportMoveId } from "./stages";
 const JOB = JobId.parse("dashboard:00000000-0000-4000-8000-000000000007");
 const TURN = TurnId.parse("t-0000000000000007");
 const HEAD = "a".repeat(40);
-const OWNER = { role: "owner" } as const;
+const OWNER = { actor: ActorId.parse("user:owner"), role: "owner" } as const;
+const NOW = new Date("2026-11-26T10:00:00Z");
 const since = new Date("2026-11-26T09:59:00Z");
 
 const row = (over: Partial<BoardRow> = {}): BoardRow => ({
@@ -35,8 +39,15 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   watch: null,
   retry: null,
   dismissedItem: null,
+  driver: null,
+  turns: 1,
+  commands: NO_COMMANDS,
+  sandboxLive: true,
+  prPushing: false,
   ...over,
 });
+
+const itemAt = (card: BoardCard, now = NOW) => inboxItemOf(card, now);
 
 const withAttention = (attention: Attention, over: Partial<BoardCard> = {}): BoardCard => ({ ...boardCard(row()), attention, ...over });
 
@@ -59,16 +70,17 @@ describe("the inbox", () => {
       reverted: { attention: { kind: "reverted", number: 14 }, item: null },
       revert_failed: { attention: { kind: "revert_failed", reason: "FORBIDDEN", retried: false }, item: "revert_failed" },
       red_preexisting: { attention: { kind: "red_preexisting" }, item: null },
+      taken_over: { attention: { kind: "taken_over", by: ActorId.parse("user:alice"), since: NOW, activeAt: NOW }, item: null },
     };
     for (const [kind, { attention, item }] of Object.entries(ROWS)) {
-      expect(inboxItemOf(withAttention(attention))?.kind ?? null, kind).toBe(item);
+      expect(itemAt(withAttention(attention))?.kind ?? null, kind).toBe(item);
     }
   });
 
   test("a job stopped after a done turn is a failed item", () => {
     const stopped = boardCard(row({ stage: "failed", stageCause: "stop", stageEventId: `stop:${JOB}#1`, turn: { id: TURN, kind: "start", state: "done", outcome: "done", since } }));
     expect(stopped.attention, "attentionOf has nothing to say about it").toBeNull();
-    const item = inboxItemOf(stopped);
+    const item = itemAt(stopped);
     expect(item?.kind).toBe("failed");
     expect(item?.key).toBe(ItemKey.parse(`failed:${JOB}#1:stop:${JOB}#1`));
     expect(jobActions(stopped.acts, OWNER).retryJob).toBe(true);
@@ -78,7 +90,7 @@ describe("the inbox", () => {
   test("a question item's key holds the question id and its only action is answer", () => {
     const id = agentQuestionId(TURN, 2);
     const card = boardCard(row({ stage: "waiting", question: { id, text: "Which name?", options: ["max_items", "limit"] }, turn: { id: TURN, kind: "start", state: "done", outcome: "done", since } }));
-    const item = inboxItemOf(card)!;
+    const item = itemAt(card)!;
     expect(item.kind).toBe("question");
     expect(item.key).toBe(ItemKey.parse(`question:${JOB}#1:${id}`));
     expect(INBOX_ACTIONS.question).toEqual(["answer"]);
@@ -95,19 +107,19 @@ describe("the inbox", () => {
         decision: { headSha, outcome: "would_merge", blockers: [], reasons: [] },
         dismissedItem,
       }));
-    const first = inboxItemOf(review(HEAD))!;
+    const first = itemAt(review(HEAD))!;
     expect(first.key).toBe(ItemKey.parse(`review:${JOB}#1:${HEAD}`));
-    expect(inboxItemOf(review(HEAD, first.key)), "the dismissed item is hidden").toBeNull();
+    expect(itemAt(review(HEAD, first.key)), "the dismissed item is hidden").toBeNull();
     expect(jobActions(review(HEAD, first.key).acts, OWNER).dismiss, "and offers no second dismiss").toEqual({ no: "not_offered" });
-    const moved = inboxItemOf(review("b".repeat(40), first.key));
+    const moved = itemAt(review("b".repeat(40), first.key));
     expect(moved?.key, "a new head is a new item").toBe(ItemKey.parse(`review:${JOB}#1:${"b".repeat(40)}`));
   });
 
   test("a revert that fails again after Retry revert is a new item, even after the first was dismissed", () => {
     const watch = { at: since, state: "revert_failed" as const, detail: "FORBIDDEN", revertNumber: null, retried: false };
-    const first = inboxItemOf(boardCard(row({ stage: "merged", watch })))!;
-    expect(inboxItemOf(boardCard(row({ stage: "merged", watch, dismissedItem: first.key }))), "dismissed").toBeNull();
-    const again = inboxItemOf(boardCard(row({ stage: "merged", watch: { ...watch, retried: true }, dismissedItem: first.key })));
+    const first = itemAt(boardCard(row({ stage: "merged", watch })))!;
+    expect(itemAt(boardCard(row({ stage: "merged", watch, dismissedItem: first.key }))), "dismissed").toBeNull();
+    const again = itemAt(boardCard(row({ stage: "merged", watch: { ...watch, retried: true }, dismissedItem: first.key })));
     expect(again?.kind).toBe("revert_failed");
     expect(again?.key).not.toBe(first.key);
   });
@@ -115,10 +127,10 @@ describe("the inbox", () => {
   test("an idle and a pr_failed item key on the turn, a revert_failed item on the merge id, so a new instance after a dismiss is a new item", () => {
     const LATER = TurnId.parse("t-0000000000000008");
     const ended = (id: TurnId, outcome: "interrupted" | "done") => ({ id, kind: "steer" as const, state: "done" as const, outcome, since });
-    const idle = (id: TurnId, dismissedItem: ItemKey | null = null) => inboxItemOf(boardCard(row({ turn: ended(id, "interrupted"), dismissedItem })));
-    const prFailed = (id: TurnId, dismissedItem: ItemKey | null = null) => inboxItemOf(boardCard(row({ stage: "waiting", prFailure: "not_installed", turn: ended(id, "done"), dismissedItem })));
+    const idle = (id: TurnId, dismissedItem: ItemKey | null = null) => itemAt(boardCard(row({ turn: ended(id, "interrupted"), dismissedItem })));
+    const prFailed = (id: TurnId, dismissedItem: ItemKey | null = null) => itemAt(boardCard(row({ stage: "waiting", prFailure: "not_installed", turn: ended(id, "done"), dismissedItem })));
     const watch = { at: since, state: "revert_failed" as const, detail: "FORBIDDEN", revertNumber: null, retried: false };
-    const revert = (attempt: number) => inboxItemOf(boardCard(row({ stage: "merged", attempt, watch })));
+    const revert = (attempt: number) => itemAt(boardCard(row({ stage: "merged", attempt, watch })));
 
     expect([idle(TURN)?.key, prFailed(TURN)?.key, revert(1)?.key, revert(2)?.key]).toEqual([
       ItemKey.parse(`idle:${JOB}#1:${TURN}`),
@@ -136,7 +148,7 @@ describe("the inbox", () => {
     const turn = TurnId.parse(`t${"y".repeat(199)}`);
     const longestCause = [...FACTORY_CAUSES].sort((a, b) => b.length - a.length)[0]!;
     const ended = { id: turn, kind: "steer" as const, state: "done" as const, outcome: "interrupted" as const, since };
-    const at = (over: Partial<BoardRow>) => () => inboxItemOf(boardCard(row({ id, attempt: MAX_ATTEMPTS, ...over })))?.kind;
+    const at = (over: Partial<BoardRow>) => () => itemAt(boardCard(row({ id, attempt: MAX_ATTEMPTS, ...over })))?.kind;
     const cases = {
       "failed by a factory move": at({ stage: "failed", stageEventId: factoryEventId(longestCause, `${id}#${MAX_ATTEMPTS}`) }),
       "failed by a report": at({ stage: "failed", stageEventId: reportMoveId(turn, Number.MAX_SAFE_INTEGER) }),
@@ -159,12 +171,31 @@ describe("the inbox", () => {
       card("4", { kind: "question", id: agentQuestionId(TURN, 1), text: "?", options: [] }, at("2026-11-26T09:30:00Z")),
       card("5", { kind: "revert_failed", reason: "FORBIDDEN", retried: false }, at("2026-11-26T09:10:00Z")),
     ];
-    expect(inboxOf(cards).map((item) => [item.kind, item.card.id.slice(-1)])).toEqual([
+    expect(inboxOf(cards, NOW).map((item) => [item.kind, item.card.id.slice(-1)])).toEqual([
       ["revert_failed", "5"],
       ["question", "4"],
       ["idle", "3"],
       ["review", "2"],
       ["failed", "1"],
     ]);
+  });
+
+  test("a held job is no item while its driver acts, and held_idle once the driver has not acted for DRIVER_IDLE_MS", () => {
+    const ALICE = ActorId.parse("user:alice");
+    const takeOver = new Date("2026-11-26T06:00:00Z");
+    const activeAt = new Date("2026-11-26T07:00:00Z");
+    const card = boardCard(row({ driver: { by: ALICE, since: takeOver, activeAt } }), NOW);
+    expect(card.attention).toEqual({ kind: "taken_over", by: ALICE, since: takeOver, activeAt });
+    expect(itemAt(card, new Date(activeAt.getTime() + DRIVER_IDLE_MS - 1)), "the driver acted within the window").toBeNull();
+    const idle = itemAt(card, new Date(activeAt.getTime() + DRIVER_IDLE_MS))!;
+    expect(idle.kind).toBe("held_idle");
+    expect(idle.key, "the instance is the driver's since").toBe(ItemKey.parse(`held_idle:${JOB}#1:${takeOver.toISOString()}`));
+    expect(INBOX_ACTIONS.held_idle).toEqual(["hand_back", "dismiss"]);
+    expect(INBOX_RANK.held_idle).toBe(1);
+    expect(INBOX_ACTIONS.idle).toEqual(["steer", "stop", "dismiss"]);
+    const late = new Date(activeAt.getTime() + DRIVER_IDLE_MS);
+    expect(jobActions(boardCard(row({ driver: { by: ALICE, since: takeOver, activeAt } }), late).acts, OWNER).dismiss, "a held_idle item can be dismissed").toBe(idle.key);
+    expect(inboxOf([card], late).map((item) => item.kind)).toEqual(["held_idle"]);
+    expect(inboxOf([card], NOW), "the badge does not count a held job that is not idle").toEqual([]);
   });
 });

@@ -41,6 +41,7 @@ describeDb("smokeInbox", () => {
         llmSettleMs: 0,
         sandboxes: { terminate: outside("terminate") },
         deliverControl: outside("deliverControl"),
+        stopCommand: outside("stopCommand"),
         followTurn: outside("followTurn"),
         prReader: outside("prReader"),
         crash: noJobCrash,
@@ -55,7 +56,7 @@ describeDb("smokeInbox", () => {
     const { job } = await smokeInbox(pg.db, { repo: RepoFullName.parse("acme/web"), number: 999_999 });
     const card = boardCard((await loadBoardRow(pg.db, job))!);
     expect(card.attention).toEqual({ kind: "revert_failed", reason: FIXTURE_DETAIL, retried: false });
-    expect(inboxItemOf(card)?.kind).toBe("revert_failed");
+    expect(inboxItemOf(card, new Date())?.kind).toBe("revert_failed");
 
     const before = await readStream(pg.db, jobStream(job));
     expect(await advance(job)).toMatchObject({ waiting: "settled" });

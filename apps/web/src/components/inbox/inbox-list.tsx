@@ -11,7 +11,8 @@ import { InboxRow } from "./inbox-row";
 export function InboxList() {
   const { cards, status } = useBoard();
   const now = useNow();
-  const items = inboxOf(cards);
+  const at = new Date(now ?? 0);
+  const items = inboxOf(cards, at);
   return (
     <section aria-label="Inbox items" className="flex flex-col gap-3">
       {items.length === 0 ? (
@@ -27,7 +28,7 @@ export function InboxList() {
       ) : (
         <ol className="flex flex-col gap-3">
           {items.map((item) => (
-            <InboxRow key={item.key} item={item} now={now} />
+            <InboxRow key={item.key} item={item} now={now} at={at} />
           ))}
         </ol>
       )}

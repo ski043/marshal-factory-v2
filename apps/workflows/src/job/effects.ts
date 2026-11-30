@@ -51,6 +51,7 @@ async function mergePr(ctx: EffectContext, e: EffectOf<"merge_pr">): Promise<Eff
       ? `Merged by Marshal Factory after ${checks.join(", ")} passed at ${short(e.headSha)}.`
       : `Merged by Marshal Factory at ${short(e.headSha)} on the owner's approval; no CI ran on this repo.`;
   const mainBefore = e.method === "rebase" ? await reader.branchHead(repo, ctx.gate.pr.baseRef) : null;
+  await deps.crash("before-github-merge");
   const answer = await reader.merge(repo, e.number, { sha: e.headSha, method: e.method, message });
   await deps.crash("after-github-merge");
   switch (answer.kind) {

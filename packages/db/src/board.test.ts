@@ -1,10 +1,11 @@
-import { AttemptNumber, boardCard, inboxOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
-import { prDispatched, prFailed } from "@factory/events";
+import { AttemptNumber, boardCard, CommandId, inboxOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
+import { commandEnded, commandRequested, prDispatched, prFailed, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { BOARD_LIMIT, listBoard } from "./board";
+import { BOARD_LIMIT, listBoard, loadBoardRow } from "./board";
+import { loadJobProgress } from "./job-progress";
 import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
@@ -59,6 +60,30 @@ describeDb("the board read", () => {
     await pg.db.insert(turns).values({ id: second, job: a.job, attempt: 1, n: 2, kind: "answer", prompt: "go on", state: "pending", requestedAt: new Date() });
     expect(await prFailureOf(), "an earlier turn's failure").toBeNull();
   });
+
+  test("a command stays unpushed on the board row after a later turn's open_failed, and is pushed by a settled empty diff", async () => {
+    const a = await claim("Run the fixer");
+    const stream = attemptStream(a.job, AttemptNumber.parse(1));
+    const record = (facts: NewEvent[]) => pg.db.transaction(async (tx) => insertEvents(tx, stream, facts, { expectedVersion: await streamHead(tx, stream) }));
+    const id = CommandId.parse(`cmd_${"e".repeat(24)}`);
+    const requested = (turn: TurnId, n: number): NewEvent => ({ type: turnRequested, source: "factory", payload: { turn_id: turn, n, kind: "steer", prompt: "push it", model: null } });
+    const failed = (turn: TurnId, reason: "open_failed" | "no_changes"): NewEvent => ({ type: prFailed, source: "workflows", payload: { turn_id: turn, reason, detail: reason } });
+    const unpushed = async () => {
+      const row = (await loadBoardRow(pg.db, a.job))!;
+      return { row: row.commands.unpushed.length, acts: boardCard(row).acts.commandsUnpushed, progress: (await loadJobProgress(pg.db, a.job, NO_LIMIT)).commands.unpushed.length };
+    };
+    const T2 = TurnId.parse(`${a.turn}-2`);
+    const T3 = TurnId.parse(`${a.turn}-3`);
+    await record([
+      { type: commandRequested, source: "web", payload: { id, text: "npm run fix", by: "user:owner", request_id: randomUUID() } },
+      { type: commandEnded, source: "workflows", payload: { id, outcome: "ok", exit_code: 0, bytes: 0, truncated: false } },
+      requested(T2, 2),
+      failed(T2, "open_failed"),
+    ]);
+    expect(await unpushed(), "a retriable failure pushed nothing").toEqual({ row: 1, acts: 1, progress: 1 });
+    await record([requested(T3, 3), failed(T3, "no_changes")]);
+    expect(await unpushed(), "the tree had nothing left to push").toEqual({ row: 0, acts: 0, progress: 0 });
+  });
 });
 
 describeDb("the board read past its limit", () => {
@@ -75,11 +100,12 @@ describeDb("the board read past its limit", () => {
   });
 
   const claim = (task: string) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: RepoFullName.parse("acme/web"), claimedBy: "test" }, NO_LIMIT).then(started);
-  const inboxJobs = async (limit?: number) => inboxOf((await listBoard(pg.db, limit)).map((row) => boardCard(row))).map((item) => item.card.id).sort();
+  const inboxJobs = async (limit?: number) => inboxOf((await listBoard(pg.db, limit)).map((row) => boardCard(row)), new Date()).map((item) => item.card.id).sort();
 
   test("listBoard holds every job with an inbox item however old, so the inbox and its badge never undercount", async () => {
     const old = new Date("2020-01-01T00:00:00Z");
     const [failed, asked, review, idle, revert, quiet] = [await claim("Old failure"), await claim("Old question"), await claim("Old review"), await claim("Old interruption"), await claim("Old failed revert"), await claim("Old and quiet")];
+    const [held, busy] = [await claim("Old hold, idle past DRIVER_IDLE_MS"), await claim("Old hold, its driver just acted")];
     for (let i = 0; i < BOARD_LIMIT; i++) await claim(`Recent ${i}`);
     const set = (job: string, values: Partial<typeof jobs.$inferInsert>) => pg.db.update(jobs).set({ stageAt: old, ...values }).where(eq(jobs.id, job));
     await set(failed.job, { stage: "failed", stageEventId: "turn_failed:old" });
@@ -90,12 +116,15 @@ describeDb("the board read past its limit", () => {
     await set(revert.job, { stage: "merged" });
     await pg.db.insert(merges).values({ job: revert.job, attempt: 1, number: 7, sha: "b".repeat(40), via: "factory", at: old, watchState: "revert_failed", watchDetail: "conflict" });
     await set(quiet.job, { stage: "merged" });
+    await set(held.job, { stage: "implementing", driver: "user:alice", driverSince: old, driverActiveAt: old });
+    await set(busy.job, { stage: "implementing", driver: "user:alice", driverSince: old, driverActiveAt: new Date() });
 
-    const expected = [failed, asked, review, idle, revert].map((c) => c.job).sort();
+    const expected = [failed, asked, review, idle, revert, held].map((c) => c.job).sort();
     expect(await inboxJobs(10_000), "every old item, read without a limit").toEqual(expected);
     expect(await inboxJobs(), "the same items under the board limit").toEqual(expected);
     const board = await listBoard(pg.db);
     expect(board.length, "the newest rows plus the older rows with an item").toBe(BOARD_LIMIT + expected.length);
     expect(board.some((row) => row.id === quiet.job), "an old job with nothing for a person stays off").toBe(false);
+    expect(board.some((row) => row.id === busy.job), "a hold whose driver is active is not an item").toBe(false);
   }, 60_000);
 });

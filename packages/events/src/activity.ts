@@ -1,4 +1,4 @@
-import { type AttemptNumber, attemptOfMergeId } from "@factory/core";
+import { type AttemptNumber, attemptOfMergeId, sanitizeDisplay } from "@factory/core";
 import { attemptOf } from "./factory";
 import { clip } from "./limits";
 import type { StoredEvent } from "./registry";
@@ -53,7 +53,7 @@ export const ACTIVITY = {
   "pr_retry.requested": (p) => ({ actor: p.by, action: "retried_pr", attempt: null, detail: "" }),
   "revert.retry_requested": (p) => ({ actor: p.by, action: "retried_revert", attempt: attemptOfMergeId(p.merge_id) as AttemptNumber, detail: "" }),
   "attempt.retry_requested": (p) => ({ actor: p.by, action: "retried_job", attempt: p.from, detail: p.note ?? "" }),
-  "driver.changed": (p) => ({ actor: p.by, action: DRIVER_ACTION[p.how], attempt: p.attempt, detail: p.note ?? "" }),
+  "driver.changed": (p) => ({ actor: p.by, action: p.how === "force" && p.driver !== null ? "took_over" : DRIVER_ACTION[p.how], attempt: p.attempt, detail: p.note ?? "" }),
   "attention.dismissed": (p) => ({ actor: p.by, action: "dismissed", attempt: p.attempt, detail: p.item_key }),
   "command.requested": (p) => ({ actor: p.by, action: "ran_command", attempt: null, detail: p.text }),
 } satisfies { [T in StoredEvent["type"]]?: (payload: PayloadOf<T>, source: string) => Described | null };
@@ -68,6 +68,6 @@ export function activityOf(facts: readonly LoggedFact[]): Activity[] {
   return facts.flatMap(({ key, at, source, event }) => {
     if (!isHuman(event.type)) return [];
     const row = (ACTIVITY[event.type] as (payload: unknown, source: string) => Described | null)(event.payload, source);
-    return row ? [{ key, at, ...row, detail: clip(row.detail, DETAIL_MAX) }] : [];
+    return row ? [{ key, at, ...row, detail: clip(sanitizeDisplay(row.detail), DETAIL_MAX) }] : [];
   });
 }

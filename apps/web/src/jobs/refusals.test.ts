@@ -1,6 +1,6 @@
 import { ACTION_REFUSALS, MAX_ATTEMPTS } from "@factory/core";
 import { describe, expect, test } from "bun:test";
-import { NO_TEXT, retryJobMessage, retryRefusedText } from "./refusals";
+import { commandMessage, commandNoText, driverMessage, NO_TEXT, noText, retryJobMessage, retryRefusedText } from "./refusals";
 
 describe("refusal text", () => {
   test("retryJob maps each refusal to a message, and a refused intent reads as the disabled control does", () => {
@@ -18,6 +18,33 @@ describe("refusal text", () => {
     const texts = ACTION_REFUSALS.map((no) => NO_TEXT[no]);
     expect(texts.every((t) => t.length > 0)).toBe(true);
     expect(new Set(texts).size).toBe(ACTION_REFUSALS.length);
+  });
+
+  test("a refused take over or hand back reads as its disabled control does, and held_by names the driver", () => {
+    const refusals = ["role", "not_driver", "not_held", "terminal", "not_started", "merging", "command_open"] as const;
+    for (const refusal of refusals) expect(driverMessage({ refusal }, null), refusal).toBe(NO_TEXT[refusal]);
+    expect(driverMessage({ refusal: "already_stopped" }, null)).toBe(NO_TEXT.stopping);
+    expect(driverMessage({ refusal: "held_by", by: null }, null)).toBe(NO_TEXT.held_by);
+    expect(driverMessage({ refusal: "held_by", by: null }, "octocat")).toBe(noText({ no: "held_by" }, "octocat"));
+    expect(noText({ no: "held_by" }, "octocat")).toBe("octocat has taken over this job. Only they can do this until they hand it back.");
+    expect(noText({ no: "not_driver" }, "octocat")).toBe("Only octocat, who took over, can hand it back.");
+    expect(noText({ no: "merging" }, "octocat"), "a name changes only the driver's refusals").toBe(NO_TEXT.merging);
+    expect(driverMessage({ refusal: "no_control", stage: "waiting" }, null), "a note at waiting points at the question").toContain("Answer the question");
+  });
+
+  test("a refused command reads as the disabled Command box does: take over first, interrupt a live turn, wait for the open command, and held_by names the driver", () => {
+    expect(commandNoText({ no: "not_held" }, null)).toBe("Take over to run commands.");
+    expect(commandNoText({ no: "turn_live" }, null)).toBe("A turn is running. Interrupt it first.");
+    for (const refusal of ["role", "not_held", "terminal", "turn_live", "command_open", "no_sandbox"] as const) expect(commandMessage({ refusal }, null), refusal).toBe(commandNoText({ no: refusal }, null));
+    expect(commandMessage({ refusal: "already_stopped" }, null)).toBe(commandNoText({ no: "stopping" }, null));
+    expect(commandMessage({ refusal: "held_by", by: null }, "octocat")).toBe("octocat has taken over this job. Only they can do this until they hand it back.");
+    expect(commandNoText({ no: "held_by" }, "octocat")).toBe(commandMessage({ refusal: "held_by", by: null }, "octocat"));
+    expect(commandMessage({ refusal: "secret_in_command" }, null), "a refused secret says why, not that the job is in the wrong state").toContain("looks like a secret");
+    expect(commandMessage({ refusal: "job_unknown" }, null)).toBe("This job does not exist.");
+  });
+
+  test("a take over refused for an open merge tells the person how to get the job", () => {
+    expect(NO_TEXT.merging).toBe("A merge is in progress. Press Stop to cancel it, or take over when it has its result.");
   });
 
   test("a refused retry names the close's message and the next step", () => {

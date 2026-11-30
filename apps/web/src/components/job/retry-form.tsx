@@ -1,6 +1,6 @@
 "use client";
 
-import { jobActions, NOTE_MAX } from "@factory/core";
+import { type JobActions, jobActions, NOTE_MAX } from "@factory/core";
 import { RotateCcwIcon, TriangleAlertIcon } from "lucide-react";
 import { useActionState, useState } from "react";
 import { Who } from "@/components/activity/actor-names";
@@ -38,6 +38,20 @@ function RetryForm({ job, view }: { job: string; view: JobView }) {
     return next;
   }, { kind: "idle" });
   const offer = jobActions(actsOf(view), useMe()).retryJob;
+  return <RetryFormView job={job} view={view} state={state} pending={pending} offer={offer} action={action} requestId={requestId} />;
+}
+
+interface RetryFormViewProps {
+  job: string;
+  view: JobView;
+  state: RetryJobState;
+  pending: boolean;
+  offer: JobActions["retryJob"];
+  action: (form: FormData) => void;
+  requestId: string;
+}
+
+export function RetryFormView({ job, view, state, pending, offer, action, requestId }: RetryFormViewProps) {
   const waiting = pending || (state.kind === "recorded" && !retryAnswered(view, state.requestId));
   const next = view.attempt + 1;
   return (

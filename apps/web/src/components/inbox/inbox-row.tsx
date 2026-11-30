@@ -1,11 +1,14 @@
 "use client";
 
-import { type BoardCard, FAILURE_CAUSES, type FailureCause, INBOX_ACTIONS, type InboxItem, type InboxKind, type JobActions, jobActions, MESSAGE_TEXT_MAX, NOTE_MAX } from "@factory/core";
+import { type BoardCard, dismissibleItemOf, FAILURE_CAUSES, type FailureCause, INBOX_ACTIONS, type InboxItem, type InboxKind, type JobActions, jobActions, MESSAGE_TEXT_MAX, NOTE_MAX } from "@factory/core";
 import { PR_FAILURE_HINTS, StoredPrFailure } from "@factory/events";
-import { CircleAlertIcon, EyeOffIcon, GitPullRequestIcon, type LucideIcon, MessageCircleQuestionIcon, PauseIcon, RotateCcwIcon, SendIcon, TriangleAlertIcon } from "lucide-react";
+import { CircleAlertIcon, EyeOffIcon, GitPullRequestIcon, HandIcon, type LucideIcon, MessageCircleQuestionIcon, PauseIcon, RotateCcwIcon, SendIcon, TriangleAlertIcon } from "lucide-react";
 import Link from "next/link";
 import { useActionState, useId, useState } from "react";
-import { MergeButton, QuestionCard, RetryRevertButton } from "@/app/(dashboard)/jobs/[id]/controls";
+import { MergeButton, QuestionCard, RetryRevertButton, StopButton } from "@/app/(dashboard)/jobs/[id]/controls";
+import { Who } from "@/components/activity/actor-names";
+import { HandBackButton } from "@/components/job/driver-bar";
+import { LocalTime } from "@/components/local-time";
 import { useMe } from "@/components/me";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -22,6 +25,7 @@ const KIND: Record<InboxKind, { label: string; icon: LucideIcon; tone: string }>
   failed: { label: "Failed", icon: CircleAlertIcon, tone: "text-destructive" },
   revert_failed: { label: "Revert failed", icon: TriangleAlertIcon, tone: "text-destructive" },
   idle: { label: "Interrupted", icon: PauseIcon, tone: "text-muted-foreground" },
+  held_idle: { label: "Held and idle", icon: HandIcon, tone: "text-warning" },
 };
 
 const isFailureCause = (cause: string | null): cause is FailureCause => (FAILURE_CAUSES as readonly string[]).includes(cause ?? "");
@@ -36,8 +40,16 @@ function failedDetail(card: BoardCard): string {
 }
 
 function Detail({ item }: { item: InboxItem }) {
+  const me = useMe();
   const { card } = item;
   const attention = card.attention;
+  if (item.kind === "held_idle" && attention?.kind === "taken_over") {
+    return (
+      <p className="text-pretty text-muted-foreground">
+        Taken over by {attention.by === me.actor ? "you" : <Who actor={attention.by} />}, idle since <LocalTime iso={attention.activeAt.toISOString()} className="tabular-nums" />. The factory starts nothing on its own until the job is handed back.
+      </p>
+    );
+  }
   if (item.kind === "failed") return <p className="text-pretty text-muted-foreground">{failedDetail(card)}</p>;
   if (attention?.kind === "pr_failed") {
     const reason = StoredPrFailure.safeParse(attention.reason);
@@ -171,9 +183,9 @@ function Merge({ card, offer }: { card: BoardCard; offer: JobActions["merge"] })
   return <MergeButton key={offer.headSha} job={card.id} headSha={offer.headSha} />;
 }
 
-export function InboxRow({ item, now }: { item: InboxItem; now: number | null }) {
-  const can = jobActions(item.card.acts, useMe());
+export function InboxRow({ item, now, at }: { item: InboxItem; now: number | null; at: Date }) {
   const { card } = item;
+  const can = jobActions({ ...card.acts, dismissible: dismissibleItemOf(card, at) }, useMe());
   const actions = INBOX_ACTIONS[item.kind];
   const { label, icon: Icon, tone } = KIND[item.kind];
   const question = card.attention?.kind === "question" ? card.attention : null;
@@ -208,14 +220,20 @@ export function InboxRow({ item, now }: { item: InboxItem; now: number | null })
       </div>
       <Detail item={item} />
       {question ? <QuestionCard job={card.id} question={question} answered={undefined} /> : null}
-      {actions.includes("approve_merge") || actions.includes("retry_revert") ? (
+      {actions.includes("approve_merge") || actions.includes("retry_revert") || actions.includes("hand_back") ? (
         <div className="flex flex-wrap items-start justify-end gap-2">
           {actions.includes("approve_merge") ? <Merge card={card} offer={can.merge} /> : null}
           {actions.includes("retry_revert") && can.retryRevert === true ? <RetryRevertButton job={card.id} /> : null}
+          {actions.includes("hand_back") && card.driver && (can.handBack === true || can.handBack === "force") ? <HandBackButton job={card.id} acts={card.acts} holder={card.driver.by} forced={can.handBack === "force"} /> : null}
         </div>
       ) : null}
       {actions.includes("request_changes") ? <Message job={card.id} offer={can.steer} label="Request changes" placeholder="Tell the agent what to change in the PR" button="Request changes" /> : null}
       {actions.includes("steer") ? <Message job={card.id} offer={can.steer} label="Send a message" placeholder="Tell the agent how to continue" button="Send" /> : null}
+      {actions.includes("stop") && can.stop === true ? (
+        <div className="flex justify-end">
+          <StopButton job={card.id} />
+        </div>
+      ) : null}
       {actions.includes("retry_job") ? <Retry card={card} offer={can.retryJob} /> : null}
     </li>
   );
