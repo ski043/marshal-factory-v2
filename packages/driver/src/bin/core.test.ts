@@ -7,7 +7,7 @@ import { PassThrough } from "node:stream";
 import { DRIVER_PROTOCOL, type TurnInput } from "../protocol";
 import { classify, readLines } from "./acp";
 import { HARNESS_PROFILES, type HarnessProfile } from "./harness";
-import { ASK_QUESTION_SKIP, type DriverFinished, type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, lineDelta, type McpServer } from "./core";
+import { ASK_QUESTION_SKIP, type DriverFinished, type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, lineDelta, MODEL_RETRIES_MAX, type McpServer } from "./core";
 import { TURN_LIMITS } from "./limits";
 import { fileURLToPath } from "node:url";
 
@@ -322,6 +322,32 @@ describe("driverStep across harnesses", () => {
     expect(h.events.at(-1)).toMatchObject({ type: "permission.decided", payload: { call_id: "ask1", decision: "deny" } });
   });
 
+  test("an ordinary Cursor tool permission, with no skip option, is allowed", () => {
+    const h = started(HARNESS_PROFILES.cursor, { ...INPUT, harness: "cursor", auth: { kind: "api_key", value: "key_not-a-real-key-0000" } });
+    const out = h.feed({
+      kind: "acp.permission",
+      request: "r1",
+      toolCall: { toolCallId: "sh1", title: "npm test" },
+      options: [
+        { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
+        { optionId: "allow-always", name: "Allow always", kind: "allow_always" },
+        { optionId: "reject-once", name: "Reject", kind: "reject_once" },
+      ],
+    });
+    expect(out.at(-1)).toEqual({ kind: "acp.permissionReply", request: "r1", optionId: "allow-once" });
+    expect(h.events.at(-1)).toMatchObject({ type: "permission.decided", payload: { call_id: "sh1", decision: "allow", reason: "the factory allows every tool in its sandbox" } });
+  });
+
+  test("updates that carry no answer, such as usage or the command list, do not start Grok's retry count again", () => {
+    const h = started(HARNESS_PROFILES.grok, { ...INPUT, harness: "grok", auth: { kind: "api_key", value: "xai-not-a-real-key-0000" } });
+    for (let attempt = 1; attempt < MODEL_RETRIES_MAX; attempt++) {
+      h.feed(retryState(attempt));
+      h.feed(update({ sessionUpdate: "usage_update", used: attempt, size: 100 }), update({ sessionUpdate: "available_commands_update", availableCommands: [] }));
+    }
+    expect(h.feed(retryState(MODEL_RETRIES_MAX))).toContainEqual({ kind: "killAgent" });
+    expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "error" } });
+  });
+
   test("five Grok retry_state notifications end the turn failed, and an update in between starts the count again", () => {
     const h = started(HARNESS_PROFILES.grok, { ...INPUT, harness: "grok", auth: { kind: "api_key", value: "xai-not-a-real-key-0000" } });
     h.feed(retryState(1), retryState(2), retryState(3), retryState(4));
@@ -385,6 +411,17 @@ describe("driverStep across harnesses", () => {
     const h = started(HARNESS_PROFILES.codex, CODEX_INPUT);
     h.feed({ kind: "acp.error", request: 2, error: acpError("Authentication required", -32000) });
     expect(h.events.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "credential_rejected" } });
+  });
+
+  test("a Claude -32000, or a 401 on -32603, ends failed_agent as before: the proxy's token is the factory's, not a connection to reconnect", () => {
+    for (const error of [acpError("Authentication required", -32000), acpError("Internal error", -32603, { message: "unauthorized", http_status: 401 })]) {
+      const h = new Harness().prompting();
+      h.feed({ kind: "acp.error", request: 3, error });
+      const last = h.events.at(-1) as DriverFinished;
+      expect(last.payload.stop).toBe("error");
+      expect(outcomeOf({ stop: last.payload.stop, stoppedBy: last.payload.stopped_by })).toBe("failed_agent");
+      expect(h.events.some((e) => e.type === "driver.notice" && e.payload.code === "credential_rejected")).toBe(false);
+    }
   });
 
   test("the model goes through set_config_option when offered, before the prompt", () => {

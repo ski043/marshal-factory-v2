@@ -28,6 +28,7 @@ function docker(args: string[], input?: string): string {
 }
 
 const inContainer = (script: string, input?: string) => docker(["exec", "-i", container, "bash", "-c", script], input);
+const asRunner = (script: string) => docker(["exec", "-u", "runner", container, "bash", "-c", script]);
 
 beforeAll(() => {
   dist = mkdtempSync(`${tmpdir()}/driver-contained-`);
@@ -144,6 +145,38 @@ describe("the agent contained by Linux rlimits as its own user, with the driver 
     expect(seen).toBe(`uid=${RUNNER_UID} self=${RUNNER_UID} mode=600 dir=700 dir_uid=${RUNNER_UID} anthropic=0 text={"tokens":{"access_token":"[redacted]"}}`);
     expect(inContainer(`stat -c '%U %a' ${CREDS_ROOT}/cursor ${file}`).trim().split("\n")).toEqual(["runner 700", "runner 600"]);
     expect(all.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn" } });
+  }, 60_000);
+
+  test("a symlink the agent plants in its creds dir is removed, never followed: root neither chmods, chowns nor writes through it", async () => {
+    inContainer("install -d -m 0755 /opt/target && echo root > /opt/target/keep && echo root > /opt/target-file");
+    const before = inContainer("stat -c '%U %a %s' /opt/target /opt/target/keep /opt/target-file");
+    const login = JSON.stringify({ tokens: { access_token: `at-${"y".repeat(40)}` } });
+    const cursorFile = `${CREDS_ROOT}/cursor/cursor/auth.json`;
+    const cursor = () => runHostile("creds", [], [], { harness: "cursor", auth: { kind: "file", text: login } }, [cursorFile]);
+    await finished((await cursor()).events, 30_000);
+    asRunner(`rm -rf ${CREDS_ROOT}/cursor/cursor && ln -s /opt/target ${CREDS_ROOT}/cursor/cursor`);
+    const dirTurn = await finished((await cursor()).events, 30_000);
+
+    const codexFile = `${CREDS_ROOT}/codex/auth.json`;
+    const codex = () => runHostile("creds", [], [], { harness: "codex", auth: { kind: "file", text: login } }, [codexFile]);
+    await finished((await codex()).events, 30_000);
+    asRunner(`ln -sf /opt/target-file ${codexFile} && node -e 'for (let i = 1; i < 32768; i++) require("fs").symlinkSync("/opt/target-file", "${codexFile}." + i)'`);
+    const fileTurn = await finished((await codex()).events, 30_000);
+
+    expect(inContainer("stat -c '%U %a %s' /opt/target /opt/target/keep /opt/target-file")).toBe(before);
+    expect(inContainer("ls /opt/target && cat /opt/target-file")).toBe("keep\nroot\n");
+    for (const all of [dirTurn, fileTurn]) expect(all.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn" } });
+    expect(inContainer(`find ${CREDS_ROOT}/cursor ${CREDS_ROOT}/codex -type l | wc -l`).trim()).toBe("0");
+    expect(inContainer(`stat -c '%U %a %F' ${cursorFile} ${codexFile}`).trim().split("\n")).toEqual(["runner 600 regular file", "runner 600 regular file"]);
+  }, 120_000);
+
+  test("an api_key turn after a file turn finds no login file left from the file turn", async () => {
+    const file = `${CREDS_ROOT}/grok/auth.json`;
+    await finished((await runHostile("creds", [], [], { harness: "grok", auth: { kind: "file", text: JSON.stringify({ key: "k".repeat(40) }) } }, [file])).events, 30_000);
+    expect(inContainer(`test -f ${file} && echo there`).trim()).toBe("there");
+    const keyed = await finished((await runHostile("leak", [], [], { harness: "grok", auth: { kind: "api_key", value: "xai-not-a-real-key-0000" } })).events, 30_000);
+    expect(keyed.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn" } });
+    expect(inContainer(`ls -A ${CREDS_ROOT}/grok`)).toBe("");
   }, 60_000);
 
   test("a fork bomb ends the turn, and none of its processes outlive it", async () => {

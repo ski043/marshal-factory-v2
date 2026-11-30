@@ -1,6 +1,6 @@
 import { parseLine } from "@factory/events";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -86,6 +86,20 @@ describe("the claim", () => {
     expect(JSON.parse((await runDriverCommand(root, ["start", turn])).stdout)).toEqual({ kind: "no_input" });
     expect(await Bun.file(paths.owner).exists()).toBe(false);
   });
+
+  test("driver.err is root's alone at 0600, and a start_failed detail read from it holds no secret of the turn", async () => {
+    const { turn, paths } = root.turn(true);
+    writeFileSync(paths.err, `agent said ${FIXTURE_LLM_TOKEN}\n`, { mode: 0o644 });
+    chmodSync(paths.dir, 0o555);
+    try {
+      const started = StartResult.parse(JSON.parse((await runDriverCommand(root, ["start", turn])).stdout));
+      expect(started).toMatchObject({ kind: "start_failed", detail: expect.stringContaining("agent said [redacted]") });
+      expect(JSON.stringify(started)).not.toContain(FIXTURE_LLM_TOKEN);
+      expect(statSync(paths.err).mode & 0o777).toBe(0o600);
+    } finally {
+      chmodSync(paths.dir, 0o755);
+    }
+  }, 30_000);
 });
 
 describe("stop", () => {
