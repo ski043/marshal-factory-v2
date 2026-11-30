@@ -174,11 +174,11 @@ describeDb("recordIntent answers on Postgres", () => {
     test("dismiss with a stale item key returns item_changed", async () => {
       const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
       await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", c.job, 1) }));
-      const first = (await card(c.job)).acts.item!;
+      const first = (await card(c.job)).acts.dismissible!;
       expect(first).toBe(ItemKey.parse(`failed:${c.job}#1:stop:${c.job}#1`));
       await retryFailedJob(pg.db, c.job);
       await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", c.job, 2) }));
-      const second = (await card(c.job)).acts.item!;
+      const second = (await card(c.job)).acts.dismissible!;
 
       expect(await recordIntent(pg.db, OWNER, c.job, dismiss(first)), "attempt 1's item is gone").toEqual({ ok: false, refusal: "item_changed" });
       expect(await dismissals(c.job)).toEqual([]);

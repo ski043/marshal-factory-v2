@@ -29,7 +29,6 @@ export interface InboxItem {
 type ItemSource = Omit<BoardCard, "acts">;
 
 function subjectOf(card: ItemSource): { kind: InboxKind; instance: string } | null {
-  // On the stage, not the attention: a job stopped after a done turn has no attention and still offers Retry.
   if (card.stage === "failed") return card.stageEventId === null ? null : { kind: "failed", instance: card.stageEventId };
   const attention = card.attention;
   if (attention === null) return null;
@@ -65,13 +64,11 @@ function itemOf(card: ItemSource): { key: ItemKey; kind: InboxKind } | null {
   return key === card.dismissedItem ? null : { key, kind: subject.kind };
 }
 
-/** The key Dismiss names, or null when the card shows no item a person may dismiss. */
 export function dismissibleItemOf(card: ItemSource): ItemKey | null {
   const item = itemOf(card);
   return item && INBOX_ACTIONS[item.kind].includes("dismiss") ? item.key : null;
 }
 
-/** Pure. At most one item per card. */
 export function inboxItemOf(card: BoardCard): InboxItem | null {
   const item = itemOf(card);
   return item && { ...item, since: card.stageAt, card };

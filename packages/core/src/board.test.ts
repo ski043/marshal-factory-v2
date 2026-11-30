@@ -45,7 +45,7 @@ const state = (over: Partial<ActionState> = {}): ActionState => ({
   merging: null,
   watch: null,
   retryOpen: false,
-  item: null,
+  dismissible: null,
   ...over,
 });
 
@@ -175,7 +175,7 @@ describe("the board", () => {
     const card = boardCard(row({ stage: "queued", attempt: 2, costUsd: 1.75, stopRequested: true, retry: null, turn: null }));
     expect(card.attempt).toBe(2);
     expect(card.costUsd, "the cost of every attempt's turns").toBe(1.75);
-    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, item: null });
+    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null });
     const open = boardCard(row({ stage: "failed", retry: { requestId: crypto.randomUUID(), from: 1, note: "use the v2 API", by: "user:owner" } }));
     expect(open.acts.retryOpen).toBe(true);
     expect(jobActions(open.acts, OWNER).retryJob).toEqual({ no: "retry_open" });

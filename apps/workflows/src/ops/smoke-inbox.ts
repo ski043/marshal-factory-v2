@@ -8,11 +8,6 @@ export const SmokeInboxInput = z.strictObject({ repo: RepoFullName, number: z.nu
 
 export const FIXTURE_DETAIL = "Fixture from smokeInbox: no merge happened and main is not red. Do not press Retry revert.";
 
-/**
- * Dev only. A failed revert cannot be produced on demand, so this writes a merged job whose watch ended revert_failed, in one
- * transaction: the reactor never sees it half written. It has no turn and no sandbox, so the reactor has nothing to do for it.
- * `number` names no real PR, so a Retry revert pressed by mistake fails at GitHub.
- */
 export async function smokeInbox(db: Db, input: z.output<typeof SmokeInboxInput>) {
   const job = jobId("dashboard", randomUUID());
   const source = "smokeInbox";

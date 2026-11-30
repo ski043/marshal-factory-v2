@@ -19,7 +19,6 @@ const revive = (card: BoardCard): BoardCard => ({
   attention: card.attention?.kind === "watching" ? { ...card.attention, until: new Date(card.attention.until) } : card.attention,
 });
 
-/** The nav badge. The inbox page lists inboxOf over the same cards. */
 export const badgeOf = (state: Pick<BoardState, "cards">): number => inboxOf(state.cards).length;
 
 const byStageAt =(a: BoardCard, b: BoardCard) => b.stageAt.getTime() - a.stageAt.getTime() || a.id.localeCompare(b.id);

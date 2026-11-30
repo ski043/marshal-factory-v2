@@ -47,7 +47,6 @@ export interface BoardRow {
   stage: Stage;
   stageAt: Date;
   stageCause: StoredCause | null;
-  /** The move that put the job in its stage. A failed job's inbox item keys on it. */
   stageEventId: string | null;
   attempt: number;
   costUsd: number | null;
@@ -68,7 +67,6 @@ export interface BoardRow {
 
 export type CardQuestion = Pick<Question, "id" | "text" | "options">;
 
-/** Each kind a person acts on carries the fact that made it, so its inbox item has a key. */
 export type Attention =
   | { kind: "stopping" }
   | { kind: "failed"; outcome: TurnOutcome }
@@ -120,8 +118,7 @@ export interface ActionState {
   merging: string | null;
   watch: Pick<WatchRow, "state" | "retried"> | null;
   retryOpen: boolean;
-  /** The card's inbox item, when its kind can be dismissed. */
-  item: ItemKey | null;
+  dismissible: ItemKey | null;
 }
 
 export const ACTION_REFUSALS = ["role", "stopping", "merging", "not_offered", "not_failed", "too_many_attempts", "retry_open", "no_control"] as const;
@@ -136,7 +133,6 @@ export interface JobActions {
   merge: { headSha: string } | No<"role" | "stopping" | "merging" | "not_offered">;
   retryRevert: true | No<"role" | "not_offered">;
   retryJob: true | No<"role" | "not_failed" | "too_many_attempts" | "retry_open">;
-  /** A message to the agent. At stage pr it asks for changes. */
   steer: true | No<"role" | "stopping" | "no_control">;
   dismiss: ItemKey | No<"role" | "not_offered">;
 }
@@ -164,11 +160,11 @@ export function jobActions(s: ActionState, me: { role: Role }): JobActions {
     retryRevert: gated(me.role, "retry_revert", (): true | No<"not_offered"> => (s.stage === "merged" && s.watch?.state === "revert_failed" && !s.watch.retried ? true : { no: "not_offered" })),
     retryJob: gated(me.role, "retry_job", () => retryJobAnswer(s)),
     steer: gated(me.role, "steer", (): true | No<"stopping" | "no_control"> => (s.stopRequested ? { no: "stopping" } : STEER_STAGES.has(s.stage) ? true : { no: "no_control" })),
-    dismiss: gated(me.role, "dismiss", (): ItemKey | No<"not_offered"> => s.item ?? { no: "not_offered" }),
+    dismiss: gated(me.role, "dismiss", (): ItemKey | No<"not_offered"> => s.dismissible ?? { no: "not_offered" }),
   };
 }
 
-const actionStateOf = (row: BoardRow, item: ItemKey | null): ActionState => ({
+const actionStateOf = (row: BoardRow, dismissible: ItemKey | null): ActionState => ({
   stage: row.stage,
   attempt: row.attempt,
   stopRequested: row.stopRequested,
@@ -177,7 +173,7 @@ const actionStateOf = (row: BoardRow, item: ItemKey | null): ActionState => ({
   merging: row.merging,
   watch: row.watch && { state: row.watch.state, retried: row.watch.retried },
   retryOpen: row.retry !== null,
-  item,
+  dismissible,
 });
 
 function watchAttention(watch: WatchRow, now: Date): Attention | null {

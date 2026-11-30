@@ -168,7 +168,6 @@ function Merge({ card, offer }: { card: BoardCard; offer: JobActions["merge"] })
   return <MergeButton key={offer.headSha} job={card.id} headSha={offer.headSha} />;
 }
 
-/** One item: what needs a person, and the controls INBOX_ACTIONS gives its kind. Each control asks jobActions, as the job page does. */
 export function InboxRow({ item, now }: { item: InboxItem; now: number | null }) {
   const can = jobActions(item.card.acts, useMe());
   const { card } = item;

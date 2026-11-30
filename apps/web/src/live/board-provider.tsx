@@ -9,7 +9,6 @@ type Board = BoardState & { status: FeedStatus };
 
 const BoardFeed = createContext<Board | null>(null);
 
-/** The dashboard's one board stream: the board, the inbox and the nav badge read it. */
 export function BoardProvider({ initial, children }: { initial: BoardCard[]; children: ReactNode }) {
   return <BoardFeed value={useBoardFeed(initial)}>{children}</BoardFeed>;
 }

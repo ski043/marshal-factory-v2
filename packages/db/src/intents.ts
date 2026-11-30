@@ -83,14 +83,12 @@ export function recordIntent(db: Db, me: Actor, job: JobId, intent: Intent): Pro
   }
 }
 
-/** Locks the jobs row, then asks jobActions over the card the board shows, so a refused intent names the reason the page shows. */
 async function gate(tx: Tx, job: JobId, me: Actor): Promise<{ row: BoardRow; can: JobActions } | null> {
   const [locked] = await tx.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, job)).for("update");
   const row = locked ? await loadBoardRow(tx, job) : null;
   return row ? { row, can: jobActions(boardCard(row).acts, me) } : null;
 }
 
-/** A waiting job is answered through its question, and a terminal one has nothing to interrupt or stop. Steer asks jobActions. */
 const CONTROLLABLE: { readonly [K in Exclude<ControlIntent["kind"], "steer">]: ReadonlySet<Stage> } = {
   interrupt: STEER_STAGES,
   stop: new Set([...STEER_STAGES, "waiting"]),
@@ -211,7 +209,6 @@ async function recordJobRetry(db: Db, me: Actor, job: JobId, intent: Extract<Int
   );
 }
 
-/** A key that is not the card's current item was read off an item that has since changed, so it hides nothing. */
 async function recordDismiss(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "dismiss" }>): Promise<IntentResult> {
   const key = `dismiss:${job}:${intent.itemKey}`;
   return withRetries(() =>
