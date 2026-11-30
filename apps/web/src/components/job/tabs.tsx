@@ -1,6 +1,6 @@
 "use client";
 
-import { FileDiffIcon, FolderTreeIcon, ListIcon, type LucideIcon } from "lucide-react";
+import { FileDiffIcon, FolderTreeIcon, HistoryIcon, ListIcon, type LucideIcon, TerminalIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { DiffTab } from "./diff";
@@ -12,9 +12,21 @@ const TAB: Record<JobTab, { label: string; icon: LucideIcon }> = {
   timeline: { label: "Timeline", icon: ListIcon },
   diff: { label: "Diff", icon: FileDiffIcon },
   files: { label: "Files", icon: FolderTreeIcon },
+  command: { label: "Command", icon: TerminalIcon },
+  activity: { label: "Activity", icon: HistoryIcon },
 };
 
-export function JobTabs({ job, pr, tab, onTab, timeline }: { job: string; pr: PrLink | null; tab: JobTab; onTab: (tab: JobTab) => void; timeline: ReactNode }) {
+interface JobTabsProps {
+  job: string;
+  pr: PrLink | null;
+  tab: JobTab;
+  onTab: (tab: JobTab) => void;
+  timeline: ReactNode;
+  command: ReactNode;
+  activity: ReactNode;
+}
+
+export function JobTabs({ job, pr, tab, onTab, timeline, command, activity }: JobTabsProps) {
   return (
     <Tabs value={tab} onValueChange={(value) => onTab(jobTabOf(value))} className="gap-6">
       <TabsList variant="line" className="w-full justify-start border-b pb-1">
@@ -23,7 +35,7 @@ export function JobTabs({ job, pr, tab, onTab, timeline }: { job: string; pr: Pr
           return (
             <TabsTrigger key={value} value={value} className="flex-none px-2.5">
               <Icon aria-hidden />
-              {label}
+              <span className="sr-only sm:not-sr-only">{label}</span>
             </TabsTrigger>
           );
         })}
@@ -37,6 +49,10 @@ export function JobTabs({ job, pr, tab, onTab, timeline }: { job: string; pr: Pr
       <TabsContent value="files">
         {tab === "files" ? <FilesTab job={job} /> : null}
       </TabsContent>
+      <TabsContent value="command" keepMounted>
+        {command}
+      </TabsContent>
+      <TabsContent value="activity">{activity}</TabsContent>
     </Tabs>
   );
 }

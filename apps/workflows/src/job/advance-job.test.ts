@@ -1,5 +1,5 @@
-import { agentQuestionId, GITHUB_READS, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { actorOf, agentQuestionId, GITHUB_READS, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
+import { appendTurnLines, type Claimed, claimJob, commandIdOf, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
 import { type ParsedLine, prOpened, turnRequested } from "@factory/events";
@@ -11,6 +11,8 @@ import { randomUUID } from "node:crypto";
 import { advanceJob } from "./advance-job";
 import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
+
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 const sandboxId = SandboxId.parse("sbx-reactor1");
 
@@ -54,9 +56,11 @@ describeDb("advanceJob against Postgres", () => {
       tasks,
       maxRunning: NO_LIMIT,
       spendCapUsd: 60,
+      keptSandboxMs: 0,
       llmSettleMs: 0,
       sandboxes: { terminate: async (id) => void terminated.push(id) },
       deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),
+      stopCommand: async () => {},
       followTurn: async () => {},
       prReader,
       crash: noJobCrash,
@@ -94,10 +98,11 @@ describeDb("advanceJob against Postgres", () => {
     expect(wake?.wakeAt).toBeNull();
   });
 
-  test("a turn_failed job keeps its sandbox and schedules its release at stage_at + 3 days", async () => {
+  test.each(["failed_agent", "cancelled"] as const)("a job whose turn ended %s keeps its sandbox and schedules its release at stage_at + 3 days", async (outcome) => {
     const c = await claim();
-    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
-    const { deps: d, terminated } = deps();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome, lastSeq: 0, costUsd: null }]);
+    const { deps: base, terminated } = deps();
+    const d = { ...base, keptSandboxMs: JOB_LIMITS.keptSandboxMs };
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "kept_sandbox" });
     expect(terminated).toEqual([]);
     const [job] = await pg.db.select({ stageAt: schema.jobs.stageAt }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
@@ -117,7 +122,7 @@ describeDb("advanceJob against Postgres", () => {
     const c = await claim();
     await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
     await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "failed", reason: "not_installed", detail: "install" }, "trn-pr-1");
-    for (const requestId of ["r1", "r2"]) expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId })).toMatchObject({ ok: true });
+    for (const requestId of ["r1", "r2"]) expect(await recordIntent(pg.db, OWNER, c.job, { kind: "retry_pr", turn: c.turn, requestId })).toMatchObject({ ok: true });
 
     const { deps: d, tasks } = deps();
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled" });
@@ -152,7 +157,7 @@ describeDb("advanceJob against Postgres", () => {
     const { deps: d, tasks } = deps(fakeRender((runId) => (cancelled.has(runId) ? "canceled" : "running")));
     await dispatchTurn(pg.db, tasks, c.turn);
     await record(c.turn, attached);
-    const later = { ...d, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) };
+    const later = { ...d, keptSandboxMs: JOB_LIMITS.keptSandboxMs, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) };
 
     expect(await advanceJob(d, { job: c.job }), "a turn that just spoke is left alone").toMatchObject({ waiting: "turn", steps: 0 });
     expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "turn" });
@@ -205,6 +210,31 @@ describeDb("advanceJob against Postgres", () => {
     expect(await attemptFacts(c, "pr.dispatched")).toHaveLength(1);
   });
 
+  test("a dispatched command whose run is over ends lost and is never dispatched again", async () => {
+    const c = await claim();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
+    await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: reportMoveId(c.turn, 1) }));
+    const requestId = randomUUID();
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "run_command", text: "git status", requestId })).toMatchObject({ ok: true });
+    const id = commandIdOf(c.job, c.attempt, requestId);
+    const over = new Set<string>();
+    const { deps: base, tasks } = deps(fakeRender((runId) => (over.has(runId) ? "failed" : "running")));
+    const d = { ...base, keptSandboxMs: JOB_LIMITS.keptSandboxMs };
+
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "command" });
+    const [run] = tasks.starts.filter((s) => s.task === "runCommand");
+    expect(run?.key).toBe(`runCommand:${id}:1`);
+    expect((await attemptFacts(c, "command.started")).map((e) => e.payload)).toEqual([{ id, run_id: "trn-1" }]);
+    expect(await advanceJob(d, { job: c.job }), "a running command is waited on").toMatchObject({ waiting: "command" });
+
+    over.add("trn-1");
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "kept_sandbox" });
+    expect((await attemptFacts(c, "command.ended")).map((e) => e.payload)).toEqual([{ id, outcome: "lost", exit_code: null, bytes: 0, truncated: false }]);
+    await advanceJob(d, { job: c.job });
+    expect(tasks.starts.filter((s) => s.task === "runCommand").map((s) => s.key)).toEqual([`runCommand:${id}:1`]);
+    expect(await attemptFacts(c, "command.ended")).toHaveLength(1);
+  });
+
   test("a job the agent reported failed while its turn ran frees its slot once the run is over", async () => {
     const c = await claim();
     const { deps: d, tasks } = deps(fakeRender(() => "canceled"));
@@ -232,7 +262,7 @@ describeDb("advanceJob against Postgres", () => {
     });
     await record(c.turn, [{ kind: "turn_ended", outcome: "done", lastSeq: 2, costUsd: null }]);
     const question = agentQuestionId(c.turn, 2);
-    expect(await recordIntent(pg.db, c.job, { kind: "answer", questionId: question, option: 1, text: "", by: "owner", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "answer", questionId: question, option: 1, text: "", requestId: randomUUID() })).toMatchObject({ ok: true });
     return { ...c, question };
   }
 
@@ -264,7 +294,7 @@ describeDb("advanceJob against Postgres", () => {
       const [row] = await appendTurnLines(tx, { job: c.job, turn: c.turn }, [report]);
       await moveStage(tx, c.job, { stage: "waiting", at: row!.createdAt, eventId: reportMoveId(c.turn, 1) });
     });
-    expect(await recordIntent(pg.db, c.job, { kind: "answer", questionId: agentQuestionId(c.turn, 1), option: 0, text: "", by: "owner", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "answer", questionId: agentQuestionId(c.turn, 1), option: 0, text: "", requestId: randomUUID() })).toMatchObject({ ok: true });
     expect(await jobsWaitingForSlot(pg.db, Number.MAX_SAFE_INTEGER)).not.toContain(c.job);
   });
 
@@ -320,10 +350,10 @@ describeDb("advanceJob against Postgres", () => {
   async function retryingPr(c: Started<Claimed>) {
     await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
     await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "failed", reason: "not_installed", detail: "install" }, "trn-pr-1");
-    expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: "r0" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "retry_pr", turn: c.turn, requestId: "r0" })).toMatchObject({ ok: true });
     const tasks = fakeRender((runId) => (runId === "trn-1" ? "running" : "failed"));
     expect(await advanceJob(deps(tasks).deps, { job: c.job })).toMatchObject({ waiting: "settled" });
-    for (let i = 1; i <= 20; i++) expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: `r${i}` })).toMatchObject({ ok: true });
+    for (let i = 1; i <= 20; i++) expect(await recordIntent(pg.db, OWNER, c.job, { kind: "retry_pr", turn: c.turn, requestId: `r${i}` })).toMatchObject({ ok: true });
     return tasks;
   }
 
@@ -343,8 +373,8 @@ describeDb("advanceJob against Postgres", () => {
     expect(await attemptFacts(c, "pr.dispatched")).toHaveLength(2);
   });
 
-  const steerOf = (text: string) => ({ kind: "steer" as const, text, by: "owner", requestId: randomUUID() });
-  const ownerStop = () => ({ kind: "stop" as const, by: "owner", requestId: randomUUID(), reason: "owner" as const });
+  const steerOf = (text: string) => ({ kind: "steer" as const, text, requestId: randomUUID() });
+  const ownerStop = () => ({ kind: "stop" as const, requestId: randomUUID(), reason: "owner" as const });
   const controlIdOfJob = async (c: Started<Claimed>, kind: string) =>
     (await jobFacts(c, "control.requested")).map((e) => e.payload as { control_id: string; kind: string }).find((p) => p.kind === kind)!.control_id;
   const driverLines = (c: Started<Claimed>, lines: ParsedLine[]) => pg.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, lines));
@@ -354,7 +384,7 @@ describeDb("advanceJob against Postgres", () => {
     const { deps: d, tasks, terminated, delivered } = deps(fakeRender(() => "running"));
     const { runId } = await dispatchTurn(pg.db, tasks, c.turn);
     await record(c.turn, attached);
-    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, ownerStop())).toMatchObject({ ok: true });
     const stopId = await controlIdOfJob(c, "stop");
     const order: string[] = [];
     const followed = {
@@ -387,7 +417,7 @@ describeDb("advanceJob against Postgres", () => {
     const max = await otherLiveJobs(pg.db, null);
     const queued = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max);
     expect(queued.turn).toBeNull();
-    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, ownerStop())).toMatchObject({ ok: true });
 
     expect(await advanceJob({ ...d, maxRunning: max }, { job: c.job })).toMatchObject({ waiting: "settled" });
     expect(tasks.cancels).toEqual([runId]);
@@ -402,7 +432,7 @@ describeDb("advanceJob against Postgres", () => {
     const holder = await claim();
     const max = await otherLiveJobs(pg.db, null);
     const queued = started({ ...(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Never runs", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max)), turn: holder.turn });
-    expect(await recordIntent(pg.db, queued.job, ownerStop())).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, queued.job, ownerStop())).toMatchObject({ ok: true });
     const { deps: d, tasks, terminated } = deps();
     expect(await advanceJob({ ...d, maxRunning: max }, { job: queued.job })).toMatchObject({ waiting: "settled" });
     expect((await jobFacts(queued, "job.stage_changed")).map((e) => (e.payload as { move_id: string }).move_id)).toEqual([`stop:${queued.job}#1`]);
@@ -417,7 +447,7 @@ describeDb("advanceJob against Postgres", () => {
     const { deps: d, tasks, delivered } = deps(fakeRender(() => "running"));
     await dispatchTurn(pg.db, tasks, c.turn);
     await record(c.turn, attached);
-    expect(await recordIntent(pg.db, c.job, steerOf("Use two spaces."))).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, steerOf("Use two spaces."))).toMatchObject({ ok: true });
     const steerId = await controlIdOfJob(c, "steer");
 
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "turn" });
@@ -436,13 +466,16 @@ describeDb("advanceJob against Postgres", () => {
     expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage, "a steer turn moves no stage").toBe("queued");
   });
 
-  test("a stop whose sandbox is gone ends the turn cancelled instead of retrying the upload forever", async () => {
+  test.each([
+    ["a 404", { statusCode: 404 }],
+    ["the SDK's SandboxEndedError for a swept sandbox", { statusCode: 409, code: "sandbox_not_running", sandboxStatus: "terminated" }],
+  ])("a stop whose sandbox is gone (%s) ends the turn cancelled instead of retrying the upload forever", async (_, answer) => {
     const c = await claim();
     const { deps: d, tasks } = deps(fakeRender(() => "running"));
     await dispatchTurn(pg.db, tasks, c.turn);
     await record(c.turn, attached);
-    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
-    const gone = { ...d, deliverControl: async () => Promise.reject(Object.assign(new Error("sandbox not found"), { statusCode: 404 })) };
+    expect(await recordIntent(pg.db, OWNER, c.job, ownerStop())).toMatchObject({ ok: true });
+    const gone = { ...d, deliverControl: async () => Promise.reject(Object.assign(new Error("sandbox not found"), answer)) };
     expect(await advanceJob(gone, { job: c.job })).toMatchObject({ waiting: "settled" });
     expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["cancelled"]);
     expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
@@ -453,7 +486,7 @@ describeDb("advanceJob against Postgres", () => {
     const { deps: d, tasks, delivered } = deps(fakeRender(() => "running"));
     await dispatchTurn(pg.db, tasks, c.turn);
     await record(c.turn, attached);
-    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, ownerStop())).toMatchObject({ ok: true });
     let follows = 0;
     const down = { ...d, tasks: { ...tasks, cancel: async () => Promise.reject(Object.assign(new Error("Service Unavailable"), { statusCode: 503 })) }, followTurn: async () => void follows++ };
     await advanceJob(down, { job: c.job });
@@ -465,9 +498,9 @@ describeDb("advanceJob against Postgres", () => {
     const c = await claim();
     await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
     await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "failed", reason: "not_installed", detail: "install" }, "trn-pr-1");
-    expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: "before-stop" })).toMatchObject({ ok: true });
-    expect(await recordIntent(pg.db, c.job, ownerStop())).toMatchObject({ ok: true });
-    expect(await recordIntent(pg.db, c.job, { kind: "retry_pr", turn: c.turn, by: "owner", requestId: "after-stop" })).toEqual({ ok: false, refusal: "already_stopped" });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "retry_pr", turn: c.turn, requestId: "before-stop" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, ownerStop())).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "retry_pr", turn: c.turn, requestId: "after-stop" })).toEqual({ ok: false, refusal: "already_stopped" });
     const { deps: d, tasks } = deps();
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "settled" });
     expect(tasks.starts.filter((s) => s.task === "openPr"), "no new effect after a stop").toEqual([]);
@@ -564,7 +597,7 @@ describeDb("advanceJob against Postgres", () => {
 
   test("a stopped job whose installation is suspended waits instead of throwing, and stops polling after its 30 days", async () => {
     const { c, github, deps: d } = await withPr();
-    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "pr" });
     const refused = { ...d, prReader: suspended(github) };
     const now = new Date();
@@ -627,7 +660,7 @@ describeDb("advanceJob against Postgres", () => {
 
   test("a stopped job's open PR merged by hand moves the job from failed to merged once", async () => {
     const { c, github, deps: d } = await withPr();
-    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "pr" });
     expect((await jobRow(c))?.stage).toBe("failed");
 

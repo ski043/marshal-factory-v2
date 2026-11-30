@@ -1,4 +1,4 @@
-import { JobId, sanitizeDisplay, scrubText } from "@factory/core";
+import { cleanText, JobId } from "@factory/core";
 import { type Db, lensSlotOf, schema } from "@factory/db";
 import { and, desc, eq } from "drizzle-orm";
 import { DRIVER_DIST } from "@factory/driver/host";
@@ -114,7 +114,7 @@ async function check(deps: SpikeLensDeps, slot: LensSlot, lens: ReturnType<typeo
   const diff = await lens.diff(slot);
   if (!diff.ok) return { equal: false, diff, hand: hand.stdout };
   const rendered = diff.value.files.flatMap((file) => file.hunks.flatMap((hunk) => [hunk.header, ...hunk.lines.map((line) => `${{ add: "+", del: "-", ctx: " " }[line.kind]}${line.text}`)]));
-  const expected = hunkLinesOf(hand.stdout).map((line) => scrubText(sanitizeDisplay(line)));
+  const expected = hunkLinesOf(hand.stdout).map(cleanText);
   const planted = diff.value.files.find((file) => file.path === "LENS_PLANTED.txt");
   return { equal: JSON.stringify(rendered) === JSON.stringify(expected), files: diff.value.files.map((file) => [file.path, file.status, file.additions, file.deletions]), planted, handRaw: hunkLinesOf(hand.stdout).filter((line) => line.includes("gnp.exe")) };
 }
@@ -184,7 +184,7 @@ async function during(deps: SpikeLensDeps, input: z.output<typeof SpikeLensInput
       const handAt = new Date().toISOString();
       const hand = await handDiff(deps.sandboxes, slot);
       const diff = await lens.diff(slot);
-      const expected = hunkLinesOf(hand.stdout).map((line) => scrubText(sanitizeDisplay(line)));
+      const expected = hunkLinesOf(hand.stdout).map(cleanText);
       pairs.push({ handAt, lensAt: new Date().toISOString(), equal: diff.ok && JSON.stringify(render(diff.value.files)) === JSON.stringify(expected), files: diff.ok ? diff.value.files.map((file) => [file.path, file.status, file.additions, file.deletions]) : diff });
     }
     const { ms, value } = await timed(() => lens.diff(slot));

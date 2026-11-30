@@ -1,4 +1,4 @@
-import { BaseSnapshotBuildId, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
+import { actorOf, BaseSnapshotBuildId, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
 import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recordIntent, recordPrResult, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
@@ -16,6 +16,8 @@ import { CRASH_POINTS, type CrashHook, type CrashPoint, noCrash } from "./crash"
 import type { TurnDeps } from "./deps";
 import { runTurn, type TurnResult } from "./run-turn";
 import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
+
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
@@ -415,7 +417,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     async () => {
       const s = await scenario({
         crash: async (point) => {
-          if (point === "after-turn-ended") await recordIntent(pg.db, s.claimed.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" });
+          if (point === "after-turn-ended") await recordIntent(pg.db, OWNER, s.claimed.job, { kind: "stop", requestId: randomUUID(), reason: "owner" });
         },
       });
       expect(await runTurn(s.deps, s.claimed.turn, run("trn-stopped"))).toEqual({ turnId: s.claimed.turn, outcome: "done" });

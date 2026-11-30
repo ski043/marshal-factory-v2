@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { REPORTED_STAGES } from "@factory/core";
+import { ANSWER_TEXT_MAX, AttemptNumber, briefOf, composeTurnPrompt, NOTE_MAX, ORIGIN_TASK_MAX, REPORTED_STAGES, PROMPT_MAX } from "@factory/core";
 import * as agent from "./agent";
 import type { EventSpec } from "./define";
 import * as factory from "./factory";
@@ -110,5 +110,45 @@ describe("pr.opened", () => {
 
   test.each(["javascript:alert(1)", "data:text/html,hi", "http://github.com/o/r/pull/7", "vbscript:x"])("refuses %p, which the dashboard would render as a link", (url) => {
     expect(opened(url).success).toBe(false);
+  });
+});
+
+test("TASK_MAX does not move when TURN_KINDS loses nudge and handback: conflict's opener is the longest", () => {
+  expect(factory.TASK_MAX).toBe(15_426);
+});
+
+test("a retried attempt's start prompt fits a start turn: PROMPT_MAX is at most TASK_MAX", () => {
+  expect(PROMPT_MAX).toBeLessThanOrEqual(factory.TASK_MAX);
+});
+
+describe("an answer prompt at the schema maxima fits a turn", () => {
+  const lines = (n: number) => "a\n".repeat(n / 2);
+  const two = AttemptNumber.parse(2);
+  const record = {
+    of: AttemptNumber.parse(1),
+    by: "user:u1",
+    request_id: "11111111-1111-4111-8111-111111111111",
+    note: lines(NOTE_MAX),
+    failure: { cause: "stop", outcome: "cancelled", at: "2026-11-26T10:00:00.000Z" },
+    pr: { number: 12, url: `https://github.com/acme/web/pull/${"9".repeat(250)}`, closedBy: "factory" },
+    spendUsd: 3.5,
+    keepSandboxUntil: "2026-11-29T10:00:00.000Z",
+  } as const;
+  const first = { n: AttemptNumber.parse(1), branch: "factory/d-abc", retry: null };
+  const retried = { n: two, branch: "factory/d-abc-a2", retry: briefOf(record, two, "d-abc") };
+  const agentAsked = { source: "agent", text: lines(SUMMARY_MAX), options: [lines(TITLE_MAX), lines(TITLE_MAX), lines(TITLE_MAX)] } as const;
+  const factoryAsked = { source: "factory", text: lines(SUMMARY_MAX), options: [] } as const;
+
+  test.each([
+    ["attempt 1", "agent", first, agentAsked],
+    ["attempt 1", "factory", first, factoryAsked],
+    ["a retried attempt", "agent", retried, agentAsked],
+    ["a retried attempt", "factory", retried, factoryAsked],
+  ] as const)("%s, %s question", (_, __, attempt, question) => {
+    const job = { task: lines(ORIGIN_TASK_MAX * 2), branch: attempt.branch, attempt };
+    const prompt = composeTurnPrompt({ kind: "answer", question, answer: { option: question.source === "agent" ? 2 : null, text: lines(ANSWER_TEXT_MAX) }, job });
+    expect(prompt.length, "TASK_MAX is turn.requested's prompt limit less the answer wrapper").toBeLessThanOrEqual(factory.TASK_MAX);
+    expect(prompt).toContain("git status and git log first");
+    expect(prompt).toEndWith("report waiting with one more concrete question.");
   });
 });

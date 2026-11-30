@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { classify, Refused } from "./failure";
 
 const render = (statusCode: number) => Object.assign(new Error(`Render ${statusCode}`), { statusCode });
+const ended = (sandboxStatus: string) => Object.assign(new Error("Failed to get connect token: sandbox sbx-1 was terminated"), { statusCode: 409, code: "sandbox_not_running", sandboxStatus });
 
 test.each([
   [render(503), "transient"],
@@ -11,6 +12,9 @@ test.each([
   [render(408), "transient"],
   [render(404), "gone"],
   [render(410), "gone"],
+  [ended("terminated"), "gone"],
+  [ended("errored"), "gone"],
+  [render(409), "repeatable"],
   [render(400), "repeatable"],
   [render(402), "repeatable"],
   [new GitHubError(422, "POST", "/repos/a/b/pulls", ""), "transient"],

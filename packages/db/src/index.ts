@@ -1,3 +1,5 @@
+export { type ActivityPage, type JobActivity, listActivity, newestActivity } from "./activity";
+export { ownerPrincipal, resolveActors } from "./actors";
 export * from "./base-snapshots";
 export { dispatchFirstPr, dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";
 export { controlIntent, type ControlIntent, type Intent, type IntentRefusal, type IntentResult, type IntentState, recordIntent, submitIntent } from "./intents";
@@ -6,8 +8,8 @@ export { type JobFact, loadJobProgress, recordJobFact } from "./job-progress";
 export { recordDelivery, type RecentDelivery, recentDeliveries } from "./deliveries";
 export { dueWakes, hintJob, kickJob, kickJobs, scheduleWake, wakeJob } from "./wakes";
 export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
-export { BOARD_LIMIT, listBoard } from "./board";
-export { claimJob, type Claimed, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";
+export { BOARD_LIMIT, listBoard, loadBoardRow } from "./board";
+export { claimJob, type Claimed, commandIdOf, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";
 export { migrationCount } from "./migrations";
 export { createDatabase, type Database, type Db, type Queryable, type Tx } from "./pool";
 export { type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projections";
@@ -27,3 +29,4 @@ export { needsReseal, type SealingKeys, sealingKeysFrom, seal, unseal } from "./
 export { type AttemptSandbox, lensSlotOf } from "./attempts";
 export { beginTaskAttempt, pruneTaskAttempts } from "./task-attempts";
 export { sandboxOwners } from "./sweep";
+export { appendCommandOutput, type CommandChunk, type CommandLifecycle, type CommandRef, type CommandRun, loadCommandRun, recordCommandFact } from "./commands";

@@ -1,0 +1,1 @@
+CREATE INDEX "events_activity" ON "events" USING btree ("seq") WHERE "events"."type" in ('job.claimed', 'answer.recorded', 'control.requested', 'merge.approved', 'pr_retry.requested', 'revert.retry_requested', 'attempt.retry_requested', 'driver.changed', 'attention.dismissed', 'command.requested');

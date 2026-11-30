@@ -1,0 +1,78 @@
+"use client";
+
+import type { Activity, ActivityAction } from "@factory/events";
+import {
+  CircleStopIcon,
+  EyeOffIcon,
+  FilePlusIcon,
+  GitMergeIcon,
+  HandIcon,
+  type LucideIcon,
+  MessageCircleReplyIcon,
+  MessageSquareIcon,
+  PauseIcon,
+  RotateCcwIcon,
+  TerminalIcon,
+  Undo2Icon,
+} from "lucide-react";
+import Link from "next/link";
+import { LocalTime } from "@/components/local-time";
+import { jobPath } from "../../jobs/paths";
+import { Who } from "./actor-names";
+
+const ACTION: Record<ActivityAction, { verb: string; icon: LucideIcon }> = {
+  filed: { verb: "filed", icon: FilePlusIcon },
+  answered: { verb: "answered", icon: MessageCircleReplyIcon },
+  steered: { verb: "sent a message to", icon: MessageSquareIcon },
+  interrupted: { verb: "interrupted", icon: PauseIcon },
+  stopped: { verb: "stopped", icon: CircleStopIcon },
+  took_over: { verb: "took over", icon: HandIcon },
+  handed_back: { verb: "handed back", icon: Undo2Icon },
+  forced_hand_back: { verb: "forced a hand back of", icon: Undo2Icon },
+  approved_merge: { verb: "pressed Merge on", icon: GitMergeIcon },
+  retried_job: { verb: "retried", icon: RotateCcwIcon },
+  retried_pr: { verb: "retried the PR of", icon: RotateCcwIcon },
+  retried_revert: { verb: "retried the revert of", icon: RotateCcwIcon },
+  dismissed: { verb: "dismissed an inbox item of", icon: EyeOffIcon },
+  ran_command: { verb: "ran a command in", icon: TerminalIcon },
+};
+
+export type ActivityEntry = Activity & { job?: string; title?: string | null };
+
+function Row({ entry }: { entry: ActivityEntry }) {
+  const { verb, icon: Icon } = ACTION[entry.action];
+  const subject =
+    entry.job === undefined ? (
+      "this job"
+    ) : (
+      <Link href={jobPath(entry.job)} className="font-medium text-foreground underline-offset-4 hover:underline">
+        {entry.title ?? entry.job}
+      </Link>
+    );
+  const detail = entry.action === "filed" && entry.job !== undefined ? "" : entry.detail;
+  return (
+    <li className="flex gap-3 py-2.5" data-key={entry.key}>
+      <span aria-hidden className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+        <Icon className="size-3.5" />
+      </span>
+      <div className="flex min-w-0 flex-1 flex-col gap-1">
+        <p className="text-sm text-muted-foreground">
+          <Who actor={entry.actor} /> {verb} {subject}
+          {entry.attempt !== null && entry.attempt > 1 ? <span> (attempt {entry.attempt})</span> : null}
+        </p>
+        {detail ? <p className="line-clamp-2 text-xs break-words whitespace-pre-wrap text-muted-foreground">{detail}</p> : null}
+      </div>
+      <LocalTime iso={entry.at} className="shrink-0 pt-0.5 text-xs text-muted-foreground tabular-nums" />
+    </li>
+  );
+}
+
+export function ActivityList({ entries, label }: { entries: readonly ActivityEntry[]; label: string }) {
+  return (
+    <ol aria-label={label} className="flex flex-col divide-y">
+      {entries.map((entry) => (
+        <Row key={entry.key} entry={entry} />
+      ))}
+    </ol>
+  );
+}

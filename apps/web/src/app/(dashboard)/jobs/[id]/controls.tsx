@@ -1,6 +1,6 @@
 "use client";
 
-import { ANSWER_TEXT_MAX, answerText, MESSAGE_TEXT_MAX, watchUntil } from "@factory/core";
+import { ANSWER_TEXT_MAX, answerText, type CardQuestion, jobActions, MESSAGE_TEXT_MAX, type No, watchUntil } from "@factory/core";
 import { PR_FAILURE_HINTS } from "@factory/events";
 import { CircleDotIcon, GitMergeIcon, MessageCircleQuestionIcon, RotateCcwIcon, SendIcon, SquareIcon, Undo2Icon } from "lucide-react";
 import { useActionState, useState } from "react";
@@ -14,11 +14,14 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { Who } from "@/components/activity/actor-names";
+import { Reason } from "@/components/job/reason";
+import { useMe } from "@/components/me";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { type AnswerState, answerQuestion, approveMerge, type ControlFormState, controlJob, type MergeFormState, type RevertFormState, retryPr, retryRevert } from "../../../../jobs/actions";
-import { canInterrupt, type GivenAnswer, isStopping, type JobView, latestTurn, mergeOffer, type MessageRoute, messageRoute, type OpenQuestion, retriablePrTurn, revertRetryOffered, stopOf } from "../../../../live/timeline";
+import { actsOf, canInterrupt, type GivenAnswer, isStopping, type JobView, latestTurn, type MessageRoute, messageRoute, retriablePrTurn } from "../../../../live/timeline";
 
 function RetryPr({ turn }: { turn: string }) {
   const [state, action, pending] = useActionState(retryPr, { error: null });
@@ -35,6 +38,7 @@ function RetryPr({ turn }: { turn: string }) {
 }
 
 export function PrControls({ view }: { view: JobView }) {
+  const offer = jobActions(actsOf(view), useMe()).retryPr;
   const pr = latestTurn(view)?.pr;
   if (pr?.result?.kind !== "failed") return null;
   const retriable = retriablePrTurn(view);
@@ -48,25 +52,25 @@ export function PrControls({ view }: { view: JobView }) {
       ) : (
         <p className="text-pretty">{PR_FAILURE_HINTS[pr.result.reason]}</p>
       )}
-      {retriable ? <RetryPr key={retriable} turn={retriable} /> : null}
+      {retriable ? offer === true ? <RetryPr key={retriable} turn={retriable} /> : <Reason no={offer} className="sm:max-w-64 sm:text-right" /> : null}
     </div>
   );
 }
 
-function AnswerStatus({ question, state, recorded }: { question: OpenQuestion; state: AnswerState; recorded: GivenAnswer | undefined }) {
+function AnswerStatus({ question, state, recorded }: { question: CardQuestion; state: AnswerState; recorded: GivenAnswer | undefined }) {
   if (recorded) {
     return (
       <p className="flex items-center gap-2 text-muted-foreground" aria-live="polite">
         <Spinner className="size-3.5 shrink-0" />
         <span className="min-w-0 break-words">
-          {recorded.by} answered: {answerText(question, recorded)}. Starting the answer turn.
+          <Who actor={recorded.by} className="" /> answered: {answerText(question, recorded)}. Starting the answer turn.
         </span>
       </p>
     );
   }
   switch (state.kind) {
     case "already_answered":
-      return <p className="text-muted-foreground" aria-live="polite">Already answered by {state.answer.by}: {answerText(question, state.answer)}</p>;
+      return <p className="text-muted-foreground" aria-live="polite">Already answered by <Who actor={state.answer.by} className="" />: {answerText(question, state.answer)}</p>;
     case "closed":
       return <p className="text-destructive" aria-live="polite">This question is closed. The job moved on, so no turn was started.</p>;
     case "error":
@@ -77,11 +81,11 @@ function AnswerStatus({ question, state, recorded }: { question: OpenQuestion; s
   }
 }
 
-export function QuestionCard({ job, question, answered }: { job: string; question: OpenQuestion; answered: GivenAnswer | undefined }) {
+export function QuestionCard({ job, question, answered, blocked = null }: { job: string; question: CardQuestion; answered: GivenAnswer | undefined; blocked?: No | null }) {
   const [requestId] = useState(() => crypto.randomUUID());
   const [state, action, pending] = useActionState(answerQuestion, { kind: "idle" });
   const done = answered !== undefined || state.kind === "recorded" || state.kind === "already_answered" || state.kind === "closed";
-  const locked = pending || done;
+  const locked = pending || done || blocked !== null;
   return (
     <section aria-label="Question" className="flex flex-col gap-3 rounded-lg border border-warning/40 bg-warning/5 px-3 py-3 text-sm">
       <p className="flex gap-2 font-medium text-pretty">
@@ -110,7 +114,7 @@ export function QuestionCard({ job, question, answered }: { job: string; questio
           placeholder={question.options.length > 0 ? "Add a note, or answer in your own words" : "Tell the agent how to proceed"}
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <AnswerStatus question={question} state={state} recorded={answered} />
+          {blocked && !answered ? <Reason no={blocked} /> : <AnswerStatus question={question} state={state} recorded={answered} />}
           <Button type="submit" size="sm" disabled={locked} className="press ms-auto">
             {pending ? <Spinner data-icon="inline-start" /> : <SendIcon data-icon="inline-start" />}
             Send answer
@@ -135,7 +139,7 @@ function ControlError({ state }: { state: ControlFormState }) {
   ) : null;
 }
 
-function MessageBox({ job, route }: { job: string; route: MessageRoute }) {
+function MessageBox({ job, route, blocked }: { job: string; route: MessageRoute; blocked: No | null }) {
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [text, setText] = useState("");
   const [state, action, pending] = useActionState(async (previous: ControlFormState, form: FormData) => {
@@ -156,10 +160,10 @@ function MessageBox({ job, route }: { job: string; route: MessageRoute }) {
         {label}
         <span className="text-xs font-normal text-muted-foreground">{hint}</span>
       </label>
-      <Textarea id="control-message" name="text" rows={2} maxLength={MESSAGE_TEXT_MAX} value={text} onChange={(e) => setText(e.target.value)} disabled={pending} placeholder="Tell the agent what to do" />
+      <Textarea id="control-message" name="text" rows={2} maxLength={MESSAGE_TEXT_MAX} value={text} onChange={(e) => setText(e.target.value)} disabled={pending || blocked !== null} placeholder="Tell the agent what to do" />
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <ControlError state={state} />
-        <Button type="submit" size="sm" disabled={pending || text.trim() === ""} className="press ms-auto">
+        {blocked ? <Reason no={blocked} /> : <ControlError state={state} />}
+        <Button type="submit" size="sm" disabled={pending || blocked !== null || text.trim() === ""} className="press ms-auto">
           {pending ? <Spinner data-icon="inline-start" /> : <SendIcon data-icon="inline-start" />}
           {button}
         </Button>
@@ -181,21 +185,21 @@ function useControl(job: string, action: "interrupt" | "stop") {
   return { state, formAction, pending, fields };
 }
 
-function InterruptButton({ job }: { job: string }) {
+function InterruptButton({ job, blocked }: { job: string; blocked: No | null }) {
   const { state, formAction, pending, fields } = useControl(job, "interrupt");
   return (
     <form action={formAction} className="flex flex-col items-end gap-1">
       {fields}
-      <Button type="submit" variant="outline" size="sm" disabled={pending} className="press">
+      <Button type="submit" variant="outline" size="sm" disabled={pending || blocked !== null} className="press">
         {pending ? <Spinner data-icon="inline-start" /> : <CircleDotIcon data-icon="inline-start" />}
         Interrupt
       </Button>
-      <ControlError state={state} />
+      {blocked ? <Reason no={blocked} className="max-w-56 text-right" /> : <ControlError state={state} />}
     </form>
   );
 }
 
-function StopButton({ job }: { job: string }) {
+export function StopButton({ job }: { job: string }) {
   const { state, formAction, pending, fields } = useControl(job, "stop");
   return (
     <div className="flex flex-col items-end gap-1">
@@ -225,8 +229,15 @@ function StopButton({ job }: { job: string }) {
   );
 }
 
+function heldOr(offer: true | No, shown: boolean): No | null | "hidden" {
+  if (!shown) return "hidden";
+  if (offer === true) return null;
+  return offer.no === "held_by" ? offer : "hidden";
+}
+
 /** The message box, Interrupt and Stop. Their states come from the facts in the view, never from an action's return value. */
 export function JobControls({ job, view }: { job: string; view: JobView }) {
+  const can = jobActions(actsOf(view), useMe());
   if (isStopping(view)) {
     return (
       <p className="flex items-center gap-2 rounded-lg border px-3 py-2.5 text-sm text-muted-foreground" aria-live="polite">
@@ -236,20 +247,22 @@ export function JobControls({ job, view }: { job: string; view: JobView }) {
     );
   }
   const route = messageRoute(view);
-  const stoppable = stopOf(view) === null && view.stage !== "failed" && view.stage !== "merged";
-  if (!route && !stoppable) return null;
+  const steer = heldOr(can.steer, route !== null);
+  const interrupt = heldOr(can.interrupt, canInterrupt(view));
+  const stoppable = can.stop === true;
+  if ((!route || steer === "hidden") && !stoppable) return null;
   return (
     <section aria-label="Controls" className="flex flex-col gap-3 rounded-lg border px-3 py-3">
-      {route ? <MessageBox job={job} route={route} /> : null}
+      {route && steer !== "hidden" ? <MessageBox job={job} route={route} blocked={steer} /> : null}
       <div className="flex flex-wrap items-start justify-end gap-2">
-        {canInterrupt(view) ? <InterruptButton key={latestTurn(view)?.id} job={job} /> : null}
+        {interrupt !== "hidden" ? <InterruptButton key={latestTurn(view)?.id} job={job} blocked={interrupt} /> : null}
         {stoppable ? <StopButton job={job} /> : null}
       </div>
     </section>
   );
 }
 
-function MergeButton({ job, headSha }: { job: string; headSha: string }) {
+export function MergeButton({ job, headSha }: { job: string; headSha: string }) {
   const [requestId] = useState(() => crypto.randomUUID());
   const [state, action, pending] = useActionState<MergeFormState, FormData>(approveMerge, { kind: "idle" });
   return (
@@ -272,7 +285,7 @@ function MergeButton({ job, headSha }: { job: string; headSha: string }) {
 
 const OUTCOME_TITLE = { merge: "Merging", would_merge: "Would merge", pending: "Waiting", handover: "Handed over" } as const;
 
-function RetryRevertButton({ job }: { job: string }) {
+export function RetryRevertButton({ job }: { job: string }) {
   const [requestId] = useState(() => crypto.randomUUID());
   const [state, action, pending] = useActionState<RevertFormState, FormData>(retryRevert, { kind: "idle" });
   return (
@@ -305,6 +318,7 @@ const WATCH_TITLE = {
 } as const;
 
 function WatchPanel({ job, view }: { job: string; view: JobView }) {
+  const can = jobActions(actsOf(view), useMe());
   const watch = view.merge.watch;
   if (view.stage !== "merged" || !watch) return null;
   const failed = watch.state === "revert_failed";
@@ -320,7 +334,7 @@ function WatchPanel({ job, view }: { job: string; view: JobView }) {
           {WATCH_TITLE[title]}
           {watch.state === "reverted" && watch.revertNumber ? <span className="font-normal text-muted-foreground">#{watch.revertNumber}</span> : null}
         </p>
-        {revertRetryOffered(view) ? <RetryRevertButton job={job} /> : null}
+        {can.retryRevert === true ? <RetryRevertButton job={job} /> : null}
       </div>
       {detail ? <p className="break-words text-pretty text-muted-foreground">{detail}</p> : null}
       {failed && watch.retried ? <p className="text-pretty text-xs text-destructive">The retry failed too. Restore main by hand.</p> : null}
@@ -329,10 +343,11 @@ function WatchPanel({ job, view }: { job: string; view: JobView }) {
 }
 
 export function MergePanel({ job, view }: { job: string; view: JobView }) {
+  const merge = jobActions(actsOf(view), useMe()).merge;
   if (view.stage === "merged") return <WatchPanel job={job} view={view} />;
   const { decision, merging, prState } = view.merge;
   if (view.stage !== "pr" || prState !== "open" || !decision) return null;
-  const offer = mergeOffer(view);
+  const offer = "no" in merge ? null : merge;
   const handover = decision.outcome === "handover";
   return (
     <section aria-label="Merge" className={`flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-sm ${handover ? "border-warning/40 bg-warning/5" : ""}`}>
@@ -343,7 +358,7 @@ export function MergePanel({ job, view }: { job: string; view: JobView }) {
           </p>
           {decision.outcome === "would_merge" && !merging ? <p className="text-pretty text-muted-foreground">Nothing blocks this merge. Autonomy is trial, so the factory waits for you.</p> : null}
         </div>
-        {offer ? <MergeButton key={`${offer.headSha}:${merging ?? ""}`} job={job} headSha={offer.headSha} /> : null}
+        {offer ? <MergeButton key={`${offer.headSha}:${merging ?? ""}`} job={job} headSha={offer.headSha} /> : "no" in merge && merge.no === "held_by" ? <Reason no={merge} className="max-w-64 text-right" /> : null}
       </div>
       {decision.blockers.length > 0 ? <ReasonList title="Blocks any merge" items={decision.blockers} tone="text-destructive" /> : null}
       {decision.reasons.length > 0 ? <ReasonList title={offer ? "Your Merge overrules" : "The factory does not merge on its own"} items={decision.reasons} tone="text-warning" /> : null}

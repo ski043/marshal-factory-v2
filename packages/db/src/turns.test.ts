@@ -1,4 +1,4 @@
-import { attemptBranch, factoryEventId, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, TURN_KINDS, type TurnId, type TurnProgress, turnPrompt } from "@factory/core";
+import { actorOf, attemptBranch, factoryEventId, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, TURN_KINDS, type TurnId, type TurnProgress, turnPrompt } from "@factory/core";
 import { type AgentEvent, MODEL_MAX, type ParsedLine, TASK_MAX, TEXT_MAX } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -23,6 +23,8 @@ import { requestTurn } from "./requests";
 import { recordIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
+
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 const repo = RepoFullName.parse("acme/web");
 const usage = (cost: number): AgentEvent => ({ type: "agent.usage", payload: { session_cost_usd: cost, context_used: 1, context_size: 2 } });
@@ -349,7 +351,7 @@ describeDb("turn storage on Postgres", () => {
     test("a PR result that lands after a stop failed the job is recorded and moves no stage, so no job.stage_refused", async () => {
       const c = await doneTurn();
       const h = await handoff(c);
-      expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+      expect(await recordIntent(pg.db, OWNER, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
       await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: `stop:${c.job}#${c.attempt}` }));
       await recordPrResult(pg.db, h, { kind: "opened", number: 9, url: "https://github.com/acme/web/pull/9", headSha: "d".repeat(40) }, "trn-pr-1");
       expect(await prFacts(c)).toEqual([{ type: "pr.opened", reason: undefined }]);

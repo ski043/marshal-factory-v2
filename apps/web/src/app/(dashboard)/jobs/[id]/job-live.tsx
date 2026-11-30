@@ -1,10 +1,16 @@
 "use client";
 
-import { isAfter, isTerminalTurn, JOB_START, parseCursor } from "@factory/core";
+import { isAfter, isTerminalTurn, JOB_START, jobActions, parseCursor } from "@factory/core";
 import { ChevronUpIcon, GitPullRequestIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
+import { JobActivity } from "@/components/activity/job-activity";
+import { Attempts } from "@/components/job/attempts";
+import { CommandBox } from "@/components/job/command-box";
+import { DriverBar } from "@/components/job/driver-bar";
 import type { JobTab } from "@/components/job/job-tab";
+import { RetryPanel } from "@/components/job/retry-form";
 import { JobTabs } from "@/components/job/tabs";
+import { useMe } from "@/components/me";
 import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -12,7 +18,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { cn } from "@/lib/utils";
 import { formatUsd, outcomeText, STATE_TEXT } from "../../../../live/format";
-import { jobCost, type JobView, latestTurn, openQuestion, type TurnSummary } from "../../../../live/timeline";
+import { actsOf, jobCost, jobTotal, type JobView, latestTurn, openQuestion, type TurnSummary } from "../../../../live/timeline";
 import type { FeedStatus } from "../../../../live/use-event-source";
 import { useJobFeed } from "../../../../live/use-job-feed";
 import { JobControls, MergePanel, PrControls, QuestionCard } from "./controls";
@@ -45,13 +51,19 @@ function Header({ job, view, status }: { job: string; view: JobView; status: Fee
   const turn = latestTurn(view);
   const question = openQuestion(view);
   const cost = jobCost(view);
+  const total = jobTotal(view);
+  const answer = jobActions(actsOf(view), useMe()).answer;
   return (
     <header className="flex flex-col gap-4">
       <h1 className="text-xl font-semibold tracking-tight text-balance">{view.title}</h1>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
         <StageBadge stage={view.stage} />
+        {view.attempt > 1 ? <span className="font-medium text-foreground">Attempt {view.attempt}</span> : null}
         {!turn && view.stage === "queued" ? <WaitingForSlot /> : <TurnStatus turn={turn} repo={view.repo} />}
-        <span className="tabular-nums">{cost === null ? "No cost yet" : formatUsd(cost)}</span>
+        <span className="tabular-nums">
+          {cost === null ? "No cost yet" : formatUsd(cost)}
+          {view.attempt > 1 && total !== null ? <span title="Every attempt's turns"> · {formatUsd(total)} in total</span> : null}
+        </span>
         {view.repo ? (
           <Badge variant="outline" className="font-mono">
             {view.repo}
@@ -67,9 +79,12 @@ function Header({ job, view, status }: { job: string; view: JobView; status: Fee
           <Connection status={status} />
         </span>
       </div>
+      <DriverBar job={job} view={view} />
       {view.prompt && view.prompt !== view.title ? <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm whitespace-pre-wrap text-muted-foreground">{view.prompt}</p> : null}
-      {question ? <QuestionCard key={question.id} job={job} question={question} answered={view.answers[question.id]} /> : <PrControls view={view} />}
+      {question ? <QuestionCard key={question.id} job={job} question={question} answered={view.answers[question.id]} blocked={answer !== true && answer.no === "held_by" ? answer : null} /> : <PrControls view={view} />}
       <MergePanel job={job} view={view} />
+      <RetryPanel job={job} view={view} />
+      <Attempts view={view} />
       <JobControls job={job} view={view} />
     </header>
   );
@@ -147,6 +162,8 @@ export function JobLive({ job, initial, initialTab }: { job: string; initial: Jo
             </ol>
           </>
         }
+        command={<CommandBox job={job} view={view} />}
+        activity={<JobActivity activity={view.activity} />}
       />
     </div>
   );

@@ -1,4 +1,4 @@
-import type { RepoFullName, TaskStarter } from "@factory/core";
+import type { Principal, RepoFullName, TaskStarter } from "@factory/core";
 import { type Claimed, claimJob, type Db, kickJob, kickWaitingJobs, reviveTurn } from "@factory/db";
 import { TASK_MAX } from "@factory/events";
 import { createHash } from "node:crypto";
@@ -23,9 +23,9 @@ function externalIdOf(submissionId: string, task: string): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
 }
 
-export async function startJob(deps: StartJobDeps, owner: { githubLogin: string }, form: NewJobForm): Promise<Claimed> {
+export async function startJob(deps: StartJobDeps, me: Principal, form: NewJobForm): Promise<Claimed> {
   const externalId = externalIdOf(form.submissionId, form.task);
-  const claimed = await claimJob(deps.db, { source: "dashboard", externalId, task: form.task, repo: deps.repo, claimedBy: owner.githubLogin }, deps.maxRunning);
+  const claimed = await claimJob(deps.db, { source: "dashboard", externalId, task: form.task, repo: deps.repo, claimedBy: me.actor }, deps.maxRunning);
   try {
     const tasks = await deps.tasks();
     if (claimed.turn) await reviveTurn(deps.db, tasks, claimed.turn);

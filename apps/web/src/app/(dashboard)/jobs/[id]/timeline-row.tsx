@@ -11,6 +11,7 @@ import {
   FilePenIcon,
   FlagIcon,
   GitPullRequestIcon,
+  HandIcon,
   InfoIcon,
   ListChecksIcon,
   type LucideIcon,
@@ -20,10 +21,12 @@ import {
   SearchIcon,
   SquareIcon,
   TerminalIcon,
+  UndoDotIcon,
   WrenchIcon,
   XCircleIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { Who } from "@/components/activity/actor-names";
 import { LocalTime } from "@/components/local-time";
 import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
@@ -31,13 +34,13 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { PR_FAILURE_HINTS, PR_FAILURE_TEXT } from "@factory/events";
-import { formatUsd } from "../../../../live/format";
+import { FAILURE_TEXT, formatUsd, outcomeText } from "../../../../live/format";
 import type { ControlPhase, TimelineItem } from "../../../../live/timeline";
 import { useNow } from "../../../../live/use-now";
 
 type Of<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
 
-const CAUSE_TEXT: Record<string, string> = { report: "reported by the agent", turn_failed: "the turn failed", pr_result: "set by the PR result" };
+const CAUSE_TEXT: Record<string, string> = { report: "reported by the agent", turn_failed: "the turn failed", pr_result: "set by the PR result", retry: "a new attempt" };
 
 function Row({ icon: Icon, tone, at, children }: { icon: LucideIcon; tone?: "muted" | "success" | "warning" | "destructive" | undefined; at: string; children: ReactNode }) {
   return (
@@ -101,7 +104,14 @@ function Control({ item }: { item: Of<"control"> }) {
   const { control } = item;
   const phases: ControlPhase[] = SETTLED.has(control.phase) ? ["recorded", control.phase] : ["recorded", "delivered", "applied"];
   const reached = phases.indexOf(control.phase);
-  const who = control.reason === "pr_closed" ? "The PR was closed on GitHub, so the factory stopped the job" : `${control.by} ${CONTROL_TEXT[control.kind]}`;
+  const who =
+    control.reason === "pr_closed" ? (
+      "The PR was closed on GitHub, so the factory stopped the job"
+    ) : (
+      <>
+        <Who actor={control.by} className="text-muted-foreground" /> {CONTROL_TEXT[control.kind]}
+      </>
+    );
   return (
     <Row icon={control.kind === "stop" ? SquareIcon : control.kind === "interrupt" ? CircleDotIcon : MessageSquareIcon} tone={control.phase === "applied" ? "success" : "muted"} at={item.at}>
       <span className="text-muted-foreground">{who}</span>
@@ -115,6 +125,33 @@ function Control({ item }: { item: Of<"control"> }) {
         ))}
       </ol>
       {control.phase === "recorded" ? <StillWaiting since={item.at} /> : null}
+    </Row>
+  );
+}
+
+function DriverChange({ item }: { item: Of<"driver"> }) {
+  const who = <Who actor={item.by} className="text-muted-foreground" />;
+  const text =
+    item.driver !== null ? (
+      item.previous && item.previous !== item.by ? (
+        <>
+          {who} took over from <Who actor={item.previous} className="text-muted-foreground" />. The factory starts nothing on its own.
+        </>
+      ) : (
+        <>{who} took over. The factory starts nothing on its own.</>
+      )
+    ) : item.previous && item.previous !== item.by ? (
+      <>
+        {who} handed back <Who actor={item.previous} className="text-muted-foreground" />
+        &rsquo;s hold. The factory picks the job up from here.
+      </>
+    ) : (
+      <>{who} handed back. The factory picks the job up from here.</>
+    );
+  return (
+    <Row icon={item.driver !== null ? HandIcon : UndoDotIcon} tone="muted" at={item.at}>
+      <span className="text-muted-foreground">{text}</span>
+      {item.note ? <blockquote className="border-l-2 border-foreground/20 pl-3 leading-relaxed break-words whitespace-pre-wrap">{item.note}</blockquote> : null}
     </Row>
   );
 }
@@ -216,8 +253,42 @@ function Turn({ item }: { item: Of<"turn"> }) {
   }
 }
 
+function AttemptDivider({ item }: { item: Of<"attempt"> }) {
+  const ended = item.failure === "turn_failed" && item.outcome ? `${FAILURE_TEXT.turn_failed}: ${outcomeText(item.outcome, null)}` : FAILURE_TEXT[item.failure];
+  return (
+    <section aria-label={`Attempt ${item.n}`} className="flex flex-col gap-2 pt-6 pb-2">
+      <div className="flex items-center gap-3">
+        <span aria-hidden className="h-px flex-1 bg-border" />
+        <h2 className="flex items-center gap-1.5 text-xs font-medium tracking-wide text-foreground uppercase">
+          <RotateCcwIcon aria-hidden className="size-3.5 text-muted-foreground" />
+          Attempt {item.n}
+        </h2>
+        <span aria-hidden className="h-px flex-1 bg-border" />
+      </div>
+      <div className="flex flex-col gap-1.5 rounded-lg border bg-muted/40 px-3 py-2.5 text-sm">
+        <p className="text-pretty text-muted-foreground">
+          <Who actor={item.by} /> retried the job after attempt {item.n - 1} ended: {ended.toLowerCase()}.
+          {item.pr ? (
+            <>
+              {" "}
+              <a href={item.pr.url} target="_blank" rel="noreferrer" className="font-medium text-foreground underline-offset-4 hover:underline">
+                PR #{item.pr.number}
+              </a>{" "}
+              {item.pr.closedBy === "factory" ? "was closed as superseded." : "was closed on GitHub."}
+            </>
+          ) : null}{" "}
+          The new attempt starts from main on a fresh branch.
+        </p>
+        {item.note ? <blockquote className="border-l-2 border-foreground/20 pl-3 whitespace-pre-wrap break-words text-foreground">{item.note}</blockquote> : null}
+      </div>
+    </section>
+  );
+}
+
 export function TimelineRow({ item }: { item: TimelineItem }) {
   switch (item.kind) {
+    case "attempt":
+      return <AttemptDivider item={item} />;
     case "queued":
       return (
         <Row icon={CircleDotIcon} at={item.at}>
@@ -330,17 +401,28 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
       return (
         <Row icon={MessageSquareIcon} tone="success" at={item.at}>
           <span>
-            <span className="text-muted-foreground">{item.by} answered: </span>
+            <span className="text-muted-foreground">
+              <Who actor={item.by} className="text-muted-foreground" /> answered:{" "}
+            </span>
             <span className="whitespace-pre-wrap">{item.text}</span>
           </span>
         </Row>
       );
     case "control":
       return <Control item={item} />;
+    case "driver":
+      return <DriverChange item={item} />;
     case "notice":
       return (
         <Row icon={item.level === "error" ? XCircleIcon : item.level === "warn" ? AlertTriangleIcon : InfoIcon} tone={item.level === "error" ? "destructive" : item.level === "warn" ? "warning" : "muted"} at={item.at}>
-          <span className={cn(item.level === "error" ? "text-destructive" : "text-muted-foreground")}>{item.text}</span>
+          <span className={cn(item.level === "error" ? "text-destructive" : "text-muted-foreground")}>
+            {item.actor ? (
+              <>
+                <Who actor={item.actor} className="text-muted-foreground" />{" "}
+              </>
+            ) : null}
+            {item.text}
+          </span>
         </Row>
       );
   }

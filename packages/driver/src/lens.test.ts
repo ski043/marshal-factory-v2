@@ -96,6 +96,10 @@ describe("the Lens", () => {
       throw Object.assign(new Error("not found"), { statusCode: 404 });
     });
     expect(await createLens(gone, { clock, script: () => script }).diff(slot)).toMatchObject({ ok: false, refusal: "expired" });
+    const terminated = fakeExec(async () => {
+      throw Object.assign(new Error(`Failed to get connect token: sandbox ${sandboxId} was terminated at 2026-11-30T03:10:16Z`), { statusCode: 409, code: "sandbox_not_running", sandboxStatus: "terminated" });
+    });
+    expect(await createLens(terminated, { clock, script: () => script }).diff(slot), "the SDK's SandboxEndedError for a swept sandbox, as the P3-5 live check saw it").toMatchObject({ ok: false, refusal: "expired" });
     const hanging = fakeExec(async (_id, _command, _owner, signal) =>
       (async function* () {
         await new Promise((_, reject) => signal?.addEventListener("abort", () => reject(new Error("aborted"))));

@@ -47,6 +47,19 @@ describe("scrubText", () => {
     expect(scrubLines(lines)).toEqual(['key = "[redacted]', "[redacted]", "", '[redacted]"', "after"]);
   });
 
+  test("a zero-width or bidi character inside a token or a PEM header does not split it", () => {
+    const key = `sk-ant-api03-${"z".repeat(40)}`;
+    expect(scrubText(`key ${key.slice(0, 15)}​${key.slice(15)} end`)).toBe("key [redacted] end");
+    expect(scrubText(`DB_PASSWORD=hun‮ter2 next`)).toBe("DB_PASSWORD=[redacted] next");
+    expect(scrubText("-----BEGIN RSA PRI​VATE KEY-----\nAAAA\n-----END RSA PRIVATE KEY-----")).toBe("[redacted]\n[redacted]\n[redacted]");
+    expect(scrubLines([`a ${key.slice(0, 15)}⁦${key.slice(15)}`, "b​c"])).toEqual(["a [redacted]", "b⟦U+200B⟧c"]);
+  });
+
+  test("scrubLines redacts a PEM block whose BEGIN sits past the display cut", () => {
+    const lines = [`${"x".repeat(DISPLAY_LINE_MAX + 500)}-----BEGIN RSA PRIVATE KEY-----`, "MIIEow", "-----END RSA PRIVATE KEY-----", "after"];
+    expect(scrubLines(lines)).toEqual([`${"x".repeat(DISPLAY_LINE_MAX)}…`, "[redacted]", "[redacted]", "after"]);
+  });
+
   test("ordinary code and names are left alone", () => {
     const code = "const apiKey = getKey();\nPATH=/usr/bin\nMODE=fast\nkeyboard = 1";
     expect(scrubText(code)).toBe(code);

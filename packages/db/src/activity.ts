@@ -1,0 +1,49 @@
+import type { JobId } from "@factory/core";
+import { type Activity, activityOf, type LoggedFact } from "@factory/events";
+import { type SQL, sql } from "drizzle-orm";
+import { feedEventOf } from "./feed";
+import type { Queryable } from "./pool";
+import type { LogEvent } from "./read";
+import { HUMAN_TYPE_LIST } from "./schema";
+
+export type JobActivity = Activity & { job: JobId; title: string | null };
+
+export interface ActivityPage {
+  entries: JobActivity[];
+  actors: string[];
+  next: number | null;
+}
+
+/** ACTIVITY's row for control.requested returns null for the factory's stop of a closed PR, so the page never counts one. */
+const HUMAN = sql`e.type in (${HUMAN_TYPE_LIST}) and e.job is not null and not (e.type = 'control.requested' and e.payload->>'reason' = 'pr_closed')`;
+
+export const activityQuery = ({ before, limit }: { before?: number | undefined; limit: number }): SQL => sql`
+  select e.seq, e.tx::text as tx, e.stream, e.stream_version as "streamVersion", e.job, e.type, e.version, e.source,
+         e.idempotency_key as "idempotencyKey", e.payload, e.created_at as "createdAt", j.title
+  from events e left join jobs j on j.id = e.job
+  where ${HUMAN} ${before === undefined ? sql`` : sql`and e.seq < ${before}`}
+  order by e.seq desc
+  limit ${limit + 1}`;
+
+export async function newestActivity(db: Queryable): Promise<number> {
+  const { rows } = await db.execute<{ seq: string | null }>(sql`select max(e.seq) as seq from events e where ${HUMAN}`);
+  return Number(rows[0]?.seq ?? 0);
+}
+
+type Row =Omit<LogEvent, "seq" | "createdAt"> & { seq: string; createdAt: string; title: string | null };
+
+export async function listActivity(db: Queryable, page: { before?: number | undefined; limit: number }): Promise<ActivityPage> {
+  const { rows } = await db.execute<Row>(activityQuery(page));
+  const shown = rows.slice(0, page.limit);
+  const facts = shown.flatMap((raw): LoggedFact[] => {
+    const { event } = feedEventOf({ ...raw, seq: Number(raw.seq), createdAt: new Date(raw.createdAt) });
+    return event.type === "feed.unreadable" ? [] : [{ key: raw.seq, at: new Date(raw.createdAt).toISOString(), source: raw.source, event }];
+  });
+  const rowOf = new Map(shown.map((raw) => [raw.seq, raw]));
+  const entries = activityOf(facts).map((a) => {
+    const { job, title } = rowOf.get(a.key)!;
+    return { ...a, job: job as JobId, title };
+  });
+  const last = rows.length > page.limit ? shown.at(-1) : undefined;
+  return { entries, actors: [...new Set(entries.map((e) => e.actor))], next: last ? Number(last.seq) : null };
+}

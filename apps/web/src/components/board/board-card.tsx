@@ -1,9 +1,11 @@
 "use client";
 
 import type { BoardCard as Card } from "@factory/core";
-import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, EyeIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestIcon, MessageCircleQuestionIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
+import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, EyeIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestIcon, HandIcon, MessageCircleQuestionIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
+import { Who } from "@/components/activity/actor-names";
+import { useMe } from "@/components/me";
 import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { jobPath } from "../../jobs/paths";
@@ -14,6 +16,16 @@ import { formatElapsed, formatUsd, outcomeText } from "../../live/format";
 const ARRIVAL_MS = 2_400;
 
 const CARD_MOVE = { type: "spring", stiffness: 500, damping: 40 } as const;
+
+function TakenOver({ by }: { by: string }) {
+  const mine = useMe().actor === by;
+  return (
+    <p className="flex w-fit max-w-full items-center gap-1 rounded-sm bg-muted px-1.5 py-px text-xs font-medium text-foreground">
+      <HandIcon aria-hidden className="size-3 shrink-0" />
+      <span className="truncate">Taken over by {mine ? "you" : <Who actor={by} className="" />}</span>
+    </p>
+  );
+}
 
 function Attention({ card }: { card: Card }) {
   const attention = card.attention;
@@ -95,6 +107,7 @@ function Attention({ card }: { card: Card }) {
       </p>
     );
   }
+  if (attention.kind === "taken_over") return <TakenOver by={attention.by} />;
   const reason = StoredPrFailure.safeParse(attention.reason);
   return <p className="line-clamp-2 text-xs text-warning">{reason.success ? PR_FAILURE_HINTS[reason.data] : "The PR could not be opened."}</p>;
 }
@@ -159,7 +172,10 @@ export function BoardCard({ card, now, movedAt }: { card: Card; now: number | nu
       ) : null}
       <Link href={jobPath(card.id)} aria-label={`Open ${card.title}`} className="absolute inset-0 rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2" />
       <p className="line-clamp-2 font-medium leading-snug text-pretty">{card.title}</p>
-      <p className="truncate font-mono text-xs text-muted-foreground">{card.repo}</p>
+      <p className="flex items-center gap-2 text-xs text-muted-foreground">
+        <span className="truncate font-mono">{card.repo}</span>
+        {card.attempt > 1 ? <span className="shrink-0 rounded-sm bg-muted px-1.5 py-px font-medium text-foreground">Attempt {card.attempt}</span> : null}
+      </p>
       <Attention card={card} />
       <Ci ci={card.ci} />
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -169,7 +185,9 @@ export function BoardCard({ card, now, movedAt }: { card: Card; now: number | nu
           {now === null ? "" : formatElapsed(now - card.stageAt.getTime())}
         </span>
         <span className="ms-auto flex shrink-0 items-center gap-2">
-          <span className="tabular-nums">{card.costUsd === null ? "No cost yet" : formatUsd(card.costUsd)}</span>
+          <span className="tabular-nums" title={card.attempt > 1 ? "Every attempt's turns" : undefined}>
+            {card.costUsd === null ? "No cost yet" : `${formatUsd(card.costUsd)}${card.attempt > 1 ? " total" : ""}`}
+          </span>
           {card.pr ? (
             <a
               href={card.pr.url}
