@@ -1,8 +1,9 @@
-import { actorOf, AttemptNumber, type JobId, RepoFullName, retryRecordOf, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
+import { actionStateOf, actorOf, AttemptNumber, jobActions, type JobId, RepoFullName, retryRecordOf, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
+import { listBoard, loadBoardRow } from "./board";
 import { recordIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { claimJob } from "./jobs";
@@ -17,7 +18,7 @@ import { moveStage } from "./stage";
 import { attemptStream, jobStream } from "./streams";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
-const OWNER = actorOf("owner");
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 describeDb("Retry job on Postgres", () => {
   let database: TestDatabase;
@@ -146,5 +147,34 @@ describeDb("Retry job on Postgres", () => {
     expect((await jobRow(c.job)).stage).toBe("queued");
     expect(await jobsWaitingForSlot(pg.db, 100)).toContain(c.job);
     expect(busy.job).not.toBe(c.job);
+  });
+
+  test("loadBoardRow reads the row listBoard shows, with the open retry request", async () => {
+    const c = await stopped();
+    const request = retry(1, "Use the v2 API.");
+    await recordIntent(pg.db, OWNER, c.job, request);
+    const row = await loadBoardRow(pg.db, c.job);
+    expect(row).toEqual((await listBoard(pg.db)).find((r) => r.id === c.job)!);
+    expect(row?.retry).toEqual({ requestId: request.requestId, from: 1, note: "Use the v2 API.", by: "user:owner" });
+    expect(await loadBoardRow(pg.db, "dashboard:00000000-0000-4000-8000-00000000dead" as JobId)).toBeNull();
+  });
+
+  test("recordIntent refuses retry_job exactly when jobActions over loadBoardRow does not offer it", async () => {
+    const queued = await claim();
+    const open = await stopped();
+    await recordIntent(pg.db, OWNER, open.job, retry(1));
+    const last = await stopped();
+    for (let n = 1; n < 5; n++) {
+      await retryFailedJob(pg.db, last.job);
+      await fail(last.job, n + 1);
+    }
+    const free = await stopped();
+    for (const c of [queued, open, last, free]) {
+      const row = (await loadBoardRow(pg.db, c.job))!;
+      const offer = jobActions(actionStateOf(row), OWNER).retryJob;
+      const result = await recordIntent(pg.db, OWNER, c.job, retry(row.attempt));
+      expect(result.ok, `${row.stage} attempt ${row.attempt}`).toBe(offer === true);
+      if (offer !== true) expect(result).toMatchObject({ ok: false, refusal: offer.no });
+    }
   });
 });

@@ -4,7 +4,7 @@ import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { canInterrupt, EMPTY_VIEW, foldFeed, isStopping, jobCost, latestTurn, messageRoute, MESSAGE_TEXT_MAX, type OlderRows, openQuestion, retriablePrTurn, withOlder } from "./timeline";
+import { actsOf, attemptsOf, canInterrupt, EMPTY_VIEW, foldFeed, isStopping, jobCost, jobTotal, latestTurn, messageRoute, MESSAGE_TEXT_MAX, type OlderRows, openQuestion, retriablePrTurn, withOlder } from "./timeline";
 
 const TURN = TurnId.parse("turn_a");
 const FIXTURE = fileURLToPath(new URL("../../../../packages/testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
@@ -287,5 +287,79 @@ describe("the job's activity", () => {
       [steer.cursor, "user:u1", "steered", "Use tabs."],
     ]);
     expect(foldFeed(view, [steer]).activity, "a replayed event adds no row").toHaveLength(2);
+  });
+});
+
+describe("attempts", () => {
+  const TURN2 = TurnId.parse("turn_b");
+  const requestId = crypto.randomUUID();
+  const stopId = controlIdOf("stop", new Date("2026-11-30T02:00:00Z"), crypto.randomUUID());
+  const move = (from: "implementing" | "failed", to: "failed" | "queued", cause: "stop" | "retry", moveId: string) =>
+    at({ type: "job.stage_changed", payload: { from, to, cause, move_id: moveId, at: new Date().toISOString() } }, "job");
+  const attempt1Failed = () => [
+    ...claimed(),
+    at({ type: "turn.ended", payload: { turn_id: TURN, outcome: "cancelled", cost_usd: 0.4 } }),
+    at({ type: "pr.opened", payload: { turn_id: TURN, number: 12, url: "https://github.com/acme/web/pull/12", head_sha: "a".repeat(40) } }, "attempt"),
+    at({ type: "control.requested", payload: { control_id: stopId, kind: "stop", text: null, reason: "owner", by: "user:owner", request_id: crypto.randomUUID() } }, "job"),
+    move("implementing", "failed", "stop", "stop:j"),
+  ];
+  const retried = () => [
+    at({ type: "attempt.retry_requested", payload: { from: 1, note: "Use the v2 API this time.", by: "user:owner", request_id: requestId } }, "job"),
+    at({ type: "attempt.started", payload: { retry: {
+      of: 1, by: "user:owner", request_id: requestId, note: "Use the v2 API this time.",
+      failure: { cause: "stop", outcome: "cancelled", at: "2026-11-30T02:00:00.000Z" },
+      pr: { number: 12, url: "https://github.com/acme/web/pull/12", closedBy: "factory" },
+      spendUsd: 0.4, keepSandboxUntil: "2026-12-03T02:00:00.000Z",
+    } } }, "attempt"),
+    move("failed", "queued", "retry", "retry:j#2"),
+    { ...at({ type: "turn.requested", payload: { turn_id: TURN2, n: 1, kind: "start", prompt: "Create hello.txt\n\nThis is attempt 2 of this job.", model: null } }, "attempt"), turn: TURN2 },
+  ];
+
+  test("attempt.started starts a new attempt view: the note shows, the old stop does not read as stopping, Turn 1 appears once per attempt, and view.pr is the new attempt's", () => {
+    const before = foldFeed(EMPTY_VIEW, attempt1Failed());
+    expect(before.pr).toEqual({ number: 12, url: "https://github.com/acme/web/pull/12" });
+    const view = foldFeed(before, retried());
+    expect(view.attempt).toBe(2);
+    expect(view.pr, "attempt 1's PR is not attempt 2's").toBeNull();
+    expect(isStopping(view), "attempt 1's stop does not read as stopping").toBe(false);
+    expect(messageRoute(view)).toBe("steer");
+    expect(view.turns.map((t) => t.n)).toEqual([1]);
+    expect(view.items.filter((i) => i.kind === "turn" && i.mark.phase === "requested").map((i) => i.kind === "turn" && i.n)).toEqual([1, 1]);
+    const divider = view.items.find((i) => i.kind === "attempt");
+    expect(divider).toMatchObject({ kind: "attempt", n: 2, note: "Use the v2 API this time.", by: "user:owner", failure: "stop", pr: { number: 12, closedBy: "factory" } });
+    expect(view.items.findIndex((i) => i.kind === "attempt"), "the divider sits before attempt 2's first turn").toBeLessThan(view.items.findLastIndex((i) => i.kind === "turn"));
+    expect(view.prompt, "the header shows the current attempt's prompt").toContain("This is attempt 2");
+    expect(view.retry, "the request is spent").toBeNull();
+
+    const opened = foldFeed(view, [at({ type: "pr.opened", payload: { turn_id: TURN2, number: 14, url: "https://github.com/acme/web/pull/14", head_sha: "c".repeat(40) } }, "attempt")]);
+    expect(opened.pr).toEqual({ number: 14, url: "https://github.com/acme/web/pull/14" });
+  });
+
+  test("the Attempts list shows each earlier attempt's cause, PR, cost and sandbox window, and the job total counts every attempt", () => {
+    const view = foldFeed(foldFeed(EMPTY_VIEW, attempt1Failed()), retried());
+    const late = foldFeed(view, [{ ...at({ type: "turn.ended", payload: { turn_id: TURN2, outcome: "done", cost_usd: 0.25 } }), turn: TURN2 }]);
+    expect(attemptsOf(late)).toEqual([
+      { n: 1, cause: "stop", outcome: "cancelled", pr: { number: 12, url: "https://github.com/acme/web/pull/12", closedBy: "factory" }, costUsd: 0.4, keepSandboxUntil: "2026-12-03T02:00:00.000Z" },
+      { n: 2, cause: null, outcome: null, pr: null, costUsd: 0.25, keepSandboxUntil: null },
+    ]);
+    expect(jobCost(late), "the current attempt").toBe(0.25);
+    expect(jobTotal(late), "every attempt").toBe(0.65);
+  });
+
+  test("a retry request shows until the attempt starts, and a refusal shows GitHub's message and frees Retry again", () => {
+    const failed = foldFeed(EMPTY_VIEW, attempt1Failed());
+    expect(actsOf(failed)).toMatchObject({ stage: "failed", attempt: 1, retryOpen: false });
+    const asked = foldFeed(failed, retried().slice(0, 1));
+    expect(asked.retry).toEqual({ requestId, from: 1, note: "Use the v2 API this time.", by: "user:owner" });
+    expect(actsOf(asked).retryOpen).toBe(true);
+    expect(asked.items.at(-1)).toMatchObject({ kind: "notice", actor: "user:owner", text: "pressed Retry job: “Use the v2 API this time.”" });
+
+    const refused = foldFeed(asked, [
+      at({ type: "attempt.retry_refused", payload: { from: 1, request_id: requestId, reason: "close_refused", detail: "Pull request is locked" } }, "job"),
+    ]);
+    expect(refused.retry).toBeNull();
+    expect(refused.retryRefused).toEqual({ reason: "close_refused", detail: "Pull request is locked" });
+    expect(refused.items.at(-1)).toMatchObject({ kind: "notice", level: "warn", text: "Retry job was refused. GitHub would not close PR #12: Pull request is locked. Close PR #12 on GitHub, then press Retry again." });
+    expect(actsOf(refused).retryOpen).toBe(false);
   });
 });

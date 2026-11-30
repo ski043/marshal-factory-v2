@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { BOARD_COLUMNS, boardCard, type BoardRow, type DecisionRow, jobActions, type MergeOffer } from "./board";
+import { type ActionState, BOARD_COLUMNS, boardCard, type BoardRow, type DecisionRow, jobActions } from "./board";
+import { ROLES } from "./actors";
+import { MAX_ATTEMPTS } from "./retry";
 import { JobId, RepoFullName } from "./ids";
 import { STAGES } from "./stages";
 
@@ -22,6 +24,21 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   decision: null,
   merging: null,
   watch: null,
+  retry: null,
+  ...over,
+});
+
+const OWNER = { role: "owner" } as const;
+
+const state = (over: Partial<ActionState> = {}): ActionState => ({
+  stage: "pr",
+  attempt: 1,
+  stopRequested: false,
+  prState: "open",
+  decision: null,
+  merging: null,
+  watch: null,
+  retryOpen: false,
   ...over,
 });
 
@@ -93,17 +110,16 @@ describe("the board", () => {
     expect(boardCard(row({ stage: "implementing", pr, observed: observed(green), decision: handover })).attention, "a loop turn at work shows no handover").toBeNull();
   });
 
-  test("jobActions offers Merge only when the decision has no fact blockers and no approval or merge effect for the head is open", () => {
+  test("jobActions keeps Phase 2's Merge answer for every Phase 2 fixture, and names the reason it is not offered", () => {
     const head = "a".repeat(40);
-    const offer = (over: Partial<MergeOffer> = {}) =>
-      jobActions({ stage: "pr", stopRequested: false, prState: "open", decision: { headSha: head, blockers: [] }, merging: null, watch: null, ...over }).merge;
+    const offer = (over: Partial<ActionState> = {}) => jobActions(state({ decision: { headSha: head, blockers: [] }, ...over }), OWNER).merge;
     expect(offer()).toEqual({ headSha: head });
-    expect(offer({ decision: { headSha: head, blockers: ["Checks are still running on the latest commit."] } })).toBeNull();
-    expect(offer({ merging: `merge:dashboard:j1:${head}:r1` }), "an open approval or merge effect").toBeNull();
-    expect(offer({ decision: null })).toBeNull();
-    expect(offer({ prState: "merged" })).toBeNull();
-    expect(offer({ stage: "implementing" })).toBeNull();
-    expect(offer({ stopRequested: true })).toBeNull();
+    expect(offer({ decision: { headSha: head, blockers: ["Checks are still running on the latest commit."] } })).toEqual({ no: "not_offered" });
+    expect(offer({ merging: `merge:dashboard:j1:${head}:r1` }), "an open approval or merge effect").toEqual({ no: "merging" });
+    expect(offer({ decision: null })).toEqual({ no: "not_offered" });
+    expect(offer({ prState: "merged" })).toEqual({ no: "not_offered" });
+    expect(offer({ stage: "implementing" })).toEqual({ no: "not_offered" });
+    expect(offer({ stopRequested: true })).toEqual({ no: "stopping" });
   });
 
   test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {
@@ -126,10 +142,37 @@ describe("the board", () => {
     expect(merged({ ...watch, state: "green" })).toBeNull();
     expect(merged(null), "a human merge has no watch").toBeNull();
 
-    const retry = (over: Partial<MergeOffer>) => jobActions({ stage: "merged", stopRequested: false, prState: "merged", decision: null, merging: null, watch: { state: "revert_failed", retried: false }, ...over }).retryRevert;
+    const retry = (over: Partial<ActionState>) => jobActions(state({ stage: "merged", prState: "merged", watch: { state: "revert_failed", retried: false }, ...over }), OWNER).retryRevert;
     expect(retry({})).toBe(true);
-    expect(retry({ watch: { state: "revert_failed", retried: true } })).toBe(false);
-    expect(retry({ watch: { state: "reverted", retried: false } })).toBe(false);
-    expect(retry({ watch: null })).toBe(false);
+    expect(retry({ watch: { state: "revert_failed", retried: true } })).toEqual({ no: "not_offered" });
+    expect(retry({ watch: { state: "reverted", retried: false } })).toEqual({ no: "not_offered" });
+    expect(retry({ watch: null })).toEqual({ no: "not_offered" });
+  });
+
+  test("retryJob is offered only on a failed job with no open request, and each refusal names its reason", () => {
+    const retry = (over: Partial<ActionState>) => jobActions(state({ stage: "failed", prState: "closed", ...over }), OWNER).retryJob;
+    expect(retry({})).toBe(true);
+    expect(retry({ attempt: MAX_ATTEMPTS - 1 })).toBe(true);
+    for (const stage of ["queued", "triage", "implementing", "waiting", "pr", "merged"] as const) expect(retry({ stage }), stage).toEqual({ no: "not_failed" });
+    expect(retry({ attempt: MAX_ATTEMPTS })).toEqual({ no: "too_many_attempts" });
+    expect(retry({ retryOpen: true })).toEqual({ no: "retry_open" });
+    expect(retry({ stage: "merged", retryOpen: true }), "a merged job's open request is void").toEqual({ no: "not_failed" });
+  });
+
+  test("every role the contract lets act is offered the same answers, so no role refusal hides a state refusal", () => {
+    for (const role of ROLES) {
+      expect(jobActions(state({ stage: "failed" }), { role }).retryJob, role).toBe(true);
+      expect(jobActions(state({ decision: { headSha: "b".repeat(40), blockers: [] } }), { role }).merge, role).toEqual({ headSha: "b".repeat(40) });
+    }
+  });
+
+  test("the card of a retried job shows attempt 2 and the job total, and carries the state jobActions reads", () => {
+    const card = boardCard(row({ stage: "queued", attempt: 2, costUsd: 1.75, stopRequested: true, retry: null, turn: null }));
+    expect(card.attempt).toBe(2);
+    expect(card.costUsd, "the cost of every attempt's turns").toBe(1.75);
+    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false });
+    const open = boardCard(row({ stage: "failed", retry: { requestId: crypto.randomUUID(), from: 1, note: "use the v2 API", by: "user:owner" } }));
+    expect(open.acts.retryOpen).toBe(true);
+    expect(jobActions(open.acts, OWNER).retryJob).toEqual({ no: "retry_open" });
   });
 });
