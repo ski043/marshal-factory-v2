@@ -1,11 +1,11 @@
 "use server";
 
-import { ANSWER_TEXT_MAX, type Answer, AttemptNumber, ControlRequest, ItemKey, JobId, maxRunningJobs, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
-import { controlIntent, submitIntent } from "@factory/db";
+import { ANSWER_TEXT_MAX, type Answer, AttemptNumber, ControlRequest, ItemKey, JobId, maxRunningJobs, MESSAGE_TEXT_MAX, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
+import { controlIntent, type IntentRefusal, resolveActors, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { jobPath } from "./paths";
-import { dismissMessage, NO_TEXT, retryJobMessage } from "./refusals";
+import { dismissMessage, driverMessage, NO_TEXT, retryJobMessage } from "./refusals";
 import { retryPr as retry } from "./retry-pr";
 import { NewJobForm, startJob } from "./start-job";
 import { requirePrincipal } from "../principal";
@@ -94,7 +94,7 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
       case "command_open":
         return { kind: "error", message: "This job has no open question." };
       case "held_by":
-        return { kind: "error", message: NO_TEXT.held_by };
+        return { kind: "error", message: driverMessage(result, await driverName(result)) };
       case "already_stopped":
         return { kind: "error", message: "This job is being stopped." };
     }
@@ -104,7 +104,50 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
   }
 }
 
-export type ControlFormState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
+/** The held_by driver's login, so a refusal names who holds the job. Null when the refusal names nobody the users table knows. */
+async function driverName(refusal: IntentRefusal): Promise<string | null> {
+  if (refusal.refusal !== "held_by" || refusal.by === null) return null;
+  const name = (await resolveActors(db().db, [refusal.by]))[refusal.by];
+  return name && name !== refusal.by ? name : null;
+}
+
+export type DriverFormState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
+
+const TakeOverForm = z.strictObject({ job: JobId, force: z.enum(["true", "false"]).transform((v) => v === "true"), requestId: z.uuid() });
+
+/** `force` is the owner's confirmed take over of another person's hold. Without it, a held job answers held_by. */
+export async function takeOver(_previous: DriverFormState, form: FormData): Promise<DriverFormState> {
+  const me = await requirePrincipal();
+  const input = TakeOverForm.safeParse({ job: form.get("job"), force: form.get("force") ?? "false", requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: "The take over request is incomplete." };
+  const { job, force, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "take_over", force, requestId });
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: driverMessage(result, await driverName(result)) };
+  } catch (error) {
+    log("takeOver failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The take over could not reach the database. Try again in a minute." };
+  }
+}
+
+const HandBackForm = z.strictObject({ job: JobId, note: z.string().max(MESSAGE_TEXT_MAX, `Keep the note under ${MESSAGE_TEXT_MAX} characters.`), requestId: z.uuid() });
+
+/** A note becomes a steer in the same transaction (contract §3.4). */
+export async function handBack(_previous: DriverFormState, form: FormData): Promise<DriverFormState> {
+  const me = await requirePrincipal();
+  const input = HandBackForm.safeParse({ job: form.get("job"), note: String(form.get("note") ?? ""), requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: input.error.issues[0]?.message ?? "The hand back request is incomplete." };
+  const { job, note, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "hand_back", note: note.trim() || null, requestId });
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: driverMessage(result, await driverName(result)) };
+  } catch (error) {
+    log("handBack failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The hand back could not reach the database. Try again in a minute." };
+  }
+}
+
+export type ControlFormState ={ kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
 
 const NO_CONTROL_TEXT: Partial<Record<Stage, string>> = {
   waiting: "The job is waiting on its question. Answer it instead.",
@@ -125,6 +168,9 @@ export async function controlJob(_previous: ControlFormState, form: FormData): P
         return { kind: "error", message: "The job is being stopped, so it takes no more messages." };
       case "no_control":
         return { kind: "error", message: NO_CONTROL_TEXT[result.stage] ?? "The job cannot take that now." };
+      case "held_by":
+      case "role":
+        return { kind: "error", message: driverMessage(result, await driverName(result)) };
       default:
         return { kind: "error", message: "The job cannot take that now." };
     }
@@ -147,6 +193,7 @@ export async function approveMerge(_previous: MergeFormState, form: FormData): P
     const result = await submitIntent(db().db, tasks, me, job, { kind: "approve_merge", headSha, requestId });
     if (result.ok) return { kind: "recorded" };
     if (result.refusal === "already_stopped") return { kind: "error", message: "The job is being stopped." };
+    if (result.refusal === "held_by") return { kind: "error", message: driverMessage(result, await driverName(result)) };
     if (result.refusal === "not_allowed" && "merge" in result && result.merge === "head_moved") return { kind: "error", message: "The PR's head moved. Merge is offered again once the factory decides at the new head." };
     return { kind: "error", message: "Merge is not offered now: something blocks it, or a merge is already under way." };
   } catch (error) {

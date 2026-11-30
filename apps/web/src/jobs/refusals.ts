@@ -1,4 +1,4 @@
-import { type ActionRefusal, MAX_ATTEMPTS } from "@factory/core";
+import { type ActionRefusal, MAX_ATTEMPTS, type No } from "@factory/core";
 import type { IntentRefusal } from "@factory/db";
 import type { StoredEvent } from "@factory/events";
 
@@ -6,7 +6,7 @@ import type { StoredEvent } from "@factory/events";
 export const NO_TEXT: Readonly<Record<ActionRefusal, string>> = {
   role: "Your role does not allow this.",
   stopping: "The job is being stopped.",
-  merging: "A merge is already under way.",
+  merging: "A merge is in progress. Press Stop to cancel it, or take over when it has its result.",
   not_offered: "This is not offered in the job's current state.",
   not_failed: "Only a failed job can be retried.",
   too_many_attempts: `This job has had ${MAX_ATTEMPTS} attempts, the most the factory starts for one job. File a new job instead.`,
@@ -19,6 +19,38 @@ export const NO_TEXT: Readonly<Record<ActionRefusal, string>> = {
   not_held: "Nobody has taken over this job.",
   command_open: "A command is still running.",
 };
+
+/** NO_TEXT, with the driver's name for held_by and not_driver when the page knows it. */
+export function noText(no: No, driver: string | null = null): string {
+  if (driver === null) return NO_TEXT[no.no];
+  if (no.no === "held_by") return `${driver} has taken over this job. Only they can do this until they hand it back.`;
+  if (no.no === "not_driver") return `Only ${driver}, who took over, can hand it back.`;
+  return NO_TEXT[no.no];
+}
+
+/** A refused take over, hand back, control or merge. `driver` is the held_by driver's name, when it resolved. */
+export function driverMessage(refusal: IntentRefusal, driver: string | null): string {
+  switch (refusal.refusal) {
+    case "held_by":
+      return noText({ no: "held_by" }, driver);
+    case "already_stopped":
+      return NO_TEXT.stopping;
+    case "no_control":
+      return refusal.stage === "waiting" ? "The job is waiting on its question, so it takes no message. Answer the question instead." : NO_TEXT.no_control;
+    case "role":
+    case "not_driver":
+    case "not_held":
+    case "terminal":
+    case "not_started":
+    case "merging":
+    case "command_open":
+      return NO_TEXT[refusal.refusal];
+    case "job_unknown":
+      return "This job does not exist.";
+    default:
+      return NO_TEXT.not_offered;
+  }
+}
 
 export function retryJobMessage(refusal: IntentRefusal): string {
   switch (refusal.refusal) {
