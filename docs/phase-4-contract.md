@@ -117,7 +117,7 @@ create table connection_logins (
 
 An owner-gated page with four cards, linked from the site header. Each card shows the provider, its state (`Not connected`, `API key · key ending 4f2a`, `Subscription · signed in <date>`, or `Server key` for Claude), and the actions its `methods` allow.
 
-- **API key.** A password input and Save. The server action trims, checks a provider-shaped prefix and length, seals, and writes. The key never returns to the browser.
+- **API key.** A password input and Save. The server action trims the key and checks its length and its provider's prefix (`sk-` for Codex, `xai-` for Grok; Cursor's key shape is not documented, so it has none). It then seals and writes. The key never returns to the browser.
 - **Subscription.** "Sign in with ChatGPT" / "Sign in with Cursor" / "Sign in with Grok" starts `connectLogin`. The card polls the login row every 2 s and shows the link, the user code when the provider has one, and a countdown to `expires_at`. Codex also shows that device login must be enabled in ChatGPT's security settings. Cancel ends it.
 - **Disconnect.** Deletes the row after a confirm dialog.
 - **Claude.** No action. It says the factory's server key reaches Claude through the model proxy. A pasted `claude setup-token` would bypass the proxy and its spend cap, so it is not offered in this phase.
