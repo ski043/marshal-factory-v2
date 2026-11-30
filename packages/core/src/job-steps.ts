@@ -612,12 +612,14 @@ function effectStep(p: JobProgress, reads: RunMemory, now: Date, scope: EffectSc
     if (!read || read.number !== effect.number) return null;
     return { kind: "perform_effect", effect, attempt, fresh, gate: { ...mergeInputOf(p, read, now), observed: read } };
   };
+  // No new merge attempt after a stop (contract §3.4); a replay of this run's own attempt still completes.
+  const haltedMerge = (v: EffectView) => v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
+  const skipped = (v: EffectView) => scope === "human" && !haltedMerge(v) && !ownerMerge(v.effect);
   const open = [...p.effects.values()].filter((v) => isOpenEffect(v) && v.effect.op !== "close_pr" && !(v.effect.op === "merge_pr" && p.merge));
   for (const v of open.sort((a, b) => Number(b.effect.op === "merge_pr") - Number(a.effect.op === "merge_pr"))) {
     const next = nextEffectAttempt(v.state, reads.runId, now);
-    // No new merge attempt after a stop (contract §3.4); a replay of this run's own attempt still completes.
-    const halted = v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
-    if (scope === "human" && !halted && !ownerMerge(v.effect)) continue;
+    const halted = haltedMerge(v);
+    if (skipped(v)) continue;
     if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) {
       // An attempt may have reached GitHub before the stop: only a current read says whether it landed, so without one it waits.
       if (!read || read.number !== v.effect.number) continue;
@@ -633,7 +635,9 @@ function effectStep(p: JobProgress, reads: RunMemory, now: Date, scope: EffectSc
     if (step) return step;
   }
   const merge = wantedMerge(p, read);
-  if (merge && !openMergeEffect(p) && (scope === "all" || ownerMerge(merge))) {
+  // While held, an automatic merge left open at an older head is skipped above, so it does not hold back the driver's merge either.
+  const mergeOpen = open.some((v) => v.effect.op === "merge_pr" && !skipped(v));
+  if (merge && !mergeOpen && (scope === "all" || ownerMerge(merge))) {
     const step = perform(merge, 1, true);
     if (step) return step;
   }
