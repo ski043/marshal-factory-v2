@@ -1353,6 +1353,7 @@ Before a PR closes, record each accepted deviation from the signatures above: wh
   - **The Command tab stays mounted.** `TabsContent` keeps it mounted, so a typed command and a press waiting for its feed event survive a tab switch. `tabs.test.tsx` "a command typed but not run survives a visit to another tab" fails without `keepMounted`.
   - **The Command tab always shows the box.** As a section, `CommandBox` rendered nothing for a merged job with no commands. A tab with nothing in it reads as broken, so the tab shows the disabled box with `jobActions`' reason, "The job is merged, so its sandbox takes no more commands." `command-box.test.tsx` "a merged job's Command tab keeps the box, disabled, with the reason".
   - **The Activity tab lists every row.** The section showed five rows and "Show all". The tab has the page to itself, so it lists every row, newest first, and says "No activity yet." when there is none.
+  - **Below `sm` the tabs show their icons.** Five labelled tabs measured 470 px wide at a 390 px viewport, past the page edge. Below `sm` each tab shows its icon, and its label stays as the tab's accessible name. At 390 px every tab's page measured 390 px wide (`/tmp/swarm-p3-int/`, local).
 
 ## Next implementation step
 

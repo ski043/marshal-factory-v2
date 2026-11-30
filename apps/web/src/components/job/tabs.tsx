@@ -35,7 +35,7 @@ export function JobTabs({ job, pr, tab, onTab, timeline, command, activity }: Jo
           return (
             <TabsTrigger key={value} value={value} className="flex-none px-2.5">
               <Icon aria-hidden />
-              {label}
+              <span className="sr-only sm:not-sr-only">{label}</span>
             </TabsTrigger>
           );
         })}
