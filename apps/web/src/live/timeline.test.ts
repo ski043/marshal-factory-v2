@@ -336,6 +336,14 @@ describe("attempts", () => {
     expect(opened.pr).toEqual({ number: 14, url: "https://github.com/acme/web/pull/14" });
   });
 
+  test("two views that each start attempt 2 share no state", () => {
+    const first = foldFeed(foldFeed(EMPTY_VIEW, attempt1Failed()), retried());
+    const second = foldFeed(foldFeed(EMPTY_VIEW, attempt1Failed()), retried());
+    expect(first.turns.map((t) => t.id)).toEqual([TURN2]);
+    expect(second.turns.map((t) => t.id), "the reset hands each view its own collections").toEqual([TURN2]);
+    expect(second.turns).not.toBe(first.turns);
+  });
+
   test("the Attempts list shows each earlier attempt's cause, PR, cost and sandbox window, and the job total counts every attempt", () => {
     const view = foldFeed(foldFeed(EMPTY_VIEW, attempt1Failed()), retried());
     const late = foldFeed(view, [{ ...at({ type: "turn.ended", payload: { turn_id: TURN2, outcome: "done", last_seq: 0, cost_usd: 0.25 } }), turn: TURN2 }]);

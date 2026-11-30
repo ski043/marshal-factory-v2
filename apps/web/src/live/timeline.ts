@@ -148,7 +148,7 @@ export interface MergeView {
 
 const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watch: null };
 
-const ATTEMPT_RESET = { prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, failedBy: null } as const satisfies Partial<JobView>;
+const attemptReset = (): Partial<JobView> => ({ prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, failedBy: null });
 
 export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
@@ -504,7 +504,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
         view.merge = NO_MERGE;
         return;
       }
-      Object.assign(view, ATTEMPT_RESET, { attempt: record.of + 1, earlier: [...view.earlier, earlierOf(record)] });
+      Object.assign(view, attemptReset(), { attempt: record.of + 1, earlier: [...view.earlier, earlierOf(record)] });
       return add({ key, at, kind: "attempt", n: record.of + 1, by: record.by, note: record.note, failure: record.failure.cause, outcome: record.failure.outcome, pr: record.pr });
     }
     case "attempt.retry_requested": {
