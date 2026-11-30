@@ -9,7 +9,7 @@ export type RunCommandInput = z.infer<typeof RunCommandInput>;
 
 export type CommandExec = (sandboxId: SandboxId, command: { id: CommandId; workspace: string; text: string }, onData: (stream: "stdout" | "stderr", data: string) => void) => Promise<number>;
 
-/** Resolves once nothing the command started runs in the sandbox and its id can never start there; throws otherwise. */
+/** Resolves once no process carrying the command's marker runs in the sandbox and its id can never start there; throws otherwise. A process that dropped the marker or is non-dumpable escapes (#57). */
 export type CommandStop = (sandboxId: SandboxId, id: CommandId) => Promise<void>;
 
 export interface CommandDeps {

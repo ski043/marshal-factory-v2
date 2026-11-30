@@ -90,7 +90,7 @@ export interface DriverHost {
   changes(turn: TurnId, baseSha: string, limits?: ChangeLimits): Promise<{ set: ChangeSet; containsBase: boolean }>;
   /** Runs a command once as the agent uid and resolves with its exit code. A failed exec throws, and the command may live on until stopCommand. */
   execCommand(id: CommandId, workspace: string, text: string, onData: (stream: "stdout" | "stderr", data: string) => void): Promise<number>;
-  /** Resolves once nothing the command started runs and its id can never start in this sandbox; throws otherwise. */
+  /** Resolves once no process carrying the command's marker runs and its id can never start in this sandbox; throws otherwise. A process that dropped the marker or is non-dumpable escapes (#57). */
   stopCommand(id: CommandId): Promise<void>;
 }
 
