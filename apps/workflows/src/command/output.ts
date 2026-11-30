@@ -5,22 +5,22 @@ const HOLD_CHARS = 8 * DISPLAY_LINE_MAX;
 const PEM_LOOKBACK = 256;
 const PEM_HELD = "-----BEGIN HELD-----";
 
-interface PemState {
-  open: boolean;
-}
+/** A key's body may come on the other stream, so a line released beside an open key is redacted whole. */
+const redactAll = (text: string) => text.replace(/[^\n]+/g, "[redacted]");
 
 class Lines {
   private tail = "";
   private droppingTail: string | null = null;
+  private open = false;
+  /** The other stream was inside a key while this stream held its unfinished line, so that line is redacted. */
+  private beside = false;
 
-  constructor(private readonly pem: PemState) {}
-
-  push(data: string): string {
+  push(data: string, other: Lines): string {
     let text = data;
     if (this.droppingTail !== null) {
       const newline = text.indexOf("\n");
       const seen = this.droppingTail + (newline === -1 ? text : text.slice(0, newline));
-      this.pem.open = endsInsidePem(this.held(seen));
+      this.open = endsInsidePem(this.held(seen));
       if (newline === -1) {
         this.droppingTail = seen.slice(-PEM_LOOKBACK);
         return "";
@@ -30,27 +30,41 @@ class Lines {
     }
     this.tail += text;
     const end = this.tail.lastIndexOf("\n") + 1;
-    if (end > 0) return this.release(end);
+    if (end > 0) return this.release(end, other);
     if (this.tail.length <= HOLD_CHARS) return "";
     this.droppingTail = this.tail.slice(-PEM_LOOKBACK);
-    return this.release(this.tail.length);
+    return this.release(this.tail.length, other);
   }
 
-  end(): string {
-    return this.release(this.tail.length);
+  end(other: Lines): string {
+    return this.release(this.tail.length, other);
+  }
+
+  insideKey(): boolean {
+    return this.tail === "" ? this.open : endsInsidePem(this.held(this.tail));
+  }
+
+  noteBeside(other: Lines) {
+    if (this.tail !== "" && other.insideKey()) this.beside = true;
   }
 
   private held(text: string): string {
-    return this.pem.open ? PEM_HELD + text : text;
+    return this.open ? PEM_HELD + text : text;
   }
 
-  private release(end: number): string {
+  private release(end: number, other: Lines): string {
     const raw = this.tail.slice(0, end);
     this.tail = this.tail.slice(end);
     if (raw === "") return "";
     const text = this.held(raw);
-    this.pem.open = endsInsidePem(text);
-    return cleanText(text);
+    this.open = endsInsidePem(text);
+    const beside = this.beside;
+    this.beside = false;
+    const clean = cleanText(text);
+    if (other.insideKey()) return redactAll(clean);
+    if (!beside) return clean;
+    const held = clean.indexOf("\n") + 1 || clean.length;
+    return redactAll(clean.slice(0, held)) + clean.slice(held);
   }
 }
 
@@ -73,18 +87,23 @@ function* piecesOf(text: string, max: number): Generator<string> {
 }
 
 export class Output {
-  private readonly pem: PemState = { open: false };
-  private readonly lines = { out: new Lines(this.pem), err: new Lines(this.pem) };
+  private readonly lines = { out: new Lines(), err: new Lines() };
   private pending: CommandChunk[] = [];
   bytes = 0;
   truncated = false;
 
   push(stream: "out" | "err", data: string) {
-    if (!this.truncated) this.queue(stream, this.lines[stream].push(data));
+    if (this.truncated) return;
+    const { out, err } = this.lines;
+    this.queue(stream, this.lines[stream].push(data, stream === "out" ? err : out));
+    out.noteBeside(err);
+    err.noteBeside(out);
   }
 
   end() {
-    for (const stream of ["out", "err"] as const) if (!this.truncated) this.queue(stream, this.lines[stream].end());
+    const { out, err } = this.lines;
+    if (!this.truncated) this.queue("out", out.end(err));
+    if (!this.truncated) this.queue("err", err.end(out));
   }
 
   take(): CommandChunk[] {

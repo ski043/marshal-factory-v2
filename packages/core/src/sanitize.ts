@@ -85,7 +85,8 @@ export function cleanText(text: string): string {
 }
 
 export function endsInsidePem(text: string): boolean {
-  const last = [...visibleOf(strip(text)).visible.matchAll(PEM_BLOCK)].at(-1)?.[0];
+  const stripped = strip(text);
+  const last = [...(INVISIBLE_CHAR.test(stripped) ? visibleOf(stripped).visible : stripped).matchAll(PEM_BLOCK)].at(-1)?.[0];
   return last !== undefined && !PEM_CLOSED.test(last);
 }
 
