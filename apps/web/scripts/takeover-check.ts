@@ -21,12 +21,15 @@ const offersOf = (can: JobActions) => Object.fromEntries(Object.entries(can).map
 
 async function show(label: string) {
   const now = new Date();
-  const cards = (await listBoard(db().db, undefined, now)).map((row) => boardCard(row, now));
+  const rows = await listBoard(db().db, undefined, now);
+  const cards = rows.map((row) => boardCard(row, now));
   const items = inboxOf(cards, now);
   const jobs = watched.map((job) => {
+    const row = rows.find((r) => r.id === job);
     const card = cards.find((c) => c.id === job);
     const item = items.find((i) => i.card.id === job);
-    return { job, stage: card?.stage, live: card?.live ?? null, driver: card?.driver ?? null, attention: card?.attention ?? null, item: item ? { key: item.key, kind: item.kind } : null, offers: card ? offersOf(jobActions(card.acts, me)) : null };
+    const pr = row && { observed: row.observed && { state: row.observed.state, mergeable: row.observed.mergeable, checks: row.observed.checks.kind === "read" ? row.observed.checks.value.kind : row.observed.checks.kind }, decision: row.decision, merging: row.merging, turn: row.turn };
+    return { job, stage: card?.stage, live: card?.live ?? null, driver: card?.driver ?? null, attention: card?.attention ?? null, pr, item: item ? { key: item.key, kind: item.kind } : null, offers: card ? offersOf(jobActions(card.acts, me)) : null };
   });
   console.log(JSON.stringify({ label, at: now.toISOString(), jobs }));
 }
