@@ -76,7 +76,7 @@ function commandFactOf(raw: RawCommandFact): CommandFact {
   }
 }
 
-const MAY_NEED_A_PERSON = sql`(j.stage in ('failed', 'waiting') or (j.stage = 'pr' and j.decision is not null) or (j.stage = 'merged' and m.watch_state = 'revert_failed') or t.outcome = 'interrupted')`;
+const MAY_NEED_A_PERSON = sql`(j.stage in ('failed', 'waiting') or (j.stage = 'pr' and j.decision is not null) or (j.stage = 'merged' and m.watch_state = 'revert_failed') or t.outcome = 'interrupted' or j.driver is not null)`;
 
 /** The newest `limit` jobs, plus every older job with an inbox item, so the result can pass `limit`. */
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT, now = new Date()): Promise<BoardRow[]> {
