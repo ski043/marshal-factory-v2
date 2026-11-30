@@ -1,5 +1,5 @@
-import { fingerprintOf, freshRunMemory, nextJobStep, snapshotOf, type PrObservation, RepoFullName, SandboxId, SnapshotId, TurnId, untrusted } from "@factory/core";
-import { type AgentEvent, type ParsedLine, prPushing, turnRequested } from "@factory/events";
+import { actorOf, controlIdOf, fingerprintOf, freshRunMemory, nextJobStep, snapshotOf, type PrObservation, RepoFullName, SandboxId, SnapshotId, TurnId, untrusted } from "@factory/core";
+import { type AgentEvent, driverChanged, type ParsedLine, prPushing, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -12,7 +12,8 @@ import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { requestTurn, type TurnRequest } from "./requests";
 import * as schema from "./schema";
-import { attemptStream } from "./streams";
+import { insertEvents } from "./store";
+import { attemptStream, jobStream } from "./streams";
 import { appendTurnLines } from "./turn-log";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
@@ -105,6 +106,18 @@ describeDb("requestTurn on Postgres", () => {
     const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
     await recordPrResult(pg.db, handoff, { kind: "failed", reason: "not_installed", detail: "install the App" }, "trn-pr-1");
     expect(await request(c.turn)).toMatchObject({ kind: "requested", n: 2 });
+  });
+
+  test("a factory turn request while a driver is set returns conflict, and an owner's steer does not", async () => {
+    const c = await claim();
+    await finish(c.turn, "sess-1");
+    const alice = actorOf("alice");
+    await pg.db.transaction((tx) => insertEvents(tx, jobStream(c.job), [{ type: driverChanged, source: "web", payload: { attempt: 1, how: "take_over", driver: alice, previous: null, note: null, by: alice, request_id: randomUUID() } }]));
+    expect(await request(c.turn), "a follow-up is the factory's").toEqual({ kind: "conflict" });
+    expect(await requestedTurns(c)).toHaveLength(1);
+    const control = controlIdOf("steer", new Date(), randomUUID());
+    const steer: TurnRequest = { kind: "steer", cause: { kind: "steer", control }, prompt: "Use the v2 API.", model: null, resume: "previous" };
+    expect(await pg.db.transaction(async (tx) => requestTurn(tx, await at(c.turn), steer, NO_LIMIT))).toMatchObject({ kind: "requested", n: 2 });
   });
 
   test("a stale attempt version returns conflict and writes nothing", async () => {

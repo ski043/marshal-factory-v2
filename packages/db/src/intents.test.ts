@@ -1,10 +1,11 @@
-import { actorOf, agentQuestionId, boardCard, factoryEventId, inboxItemOf, ItemKey, jobActions, factoryQuestionId, type JobId, principalOf, RepoFullName, reportMoveId, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
-import { type ParsedLine, prFailed } from "@factory/events";
+import { type Actor, actorOf, agentQuestionId, AttemptNumber, boardCard, CommandId, COMMANDS_PARAGRAPH, type Effect, factoryEventId, freshRunMemory, inboxItemOf, ItemKey, jobActions, factoryQuestionId, type JobId, mergeEffectId, nextJobStep, principalOf, RepoFullName, reportMoveId, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
+import { commandEnded, commandRequested, driverChanged, mergeApproved, type ParsedLine, prFailed } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { loadBoardRow } from "./board";
+import { startEffect } from "./effects";
 import { recordIntent, submitIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { claimJob } from "./jobs";
@@ -187,16 +188,175 @@ describeDb("recordIntent answers on Postgres", () => {
       expect(recorded).toEqual({ ok: true, intent: `dismiss:${c.job}:${second}` });
       expect(await recordIntent(pg.db, OWNER, c.job, dismiss(second)), "a second press returns the first").toEqual(recorded);
       expect((await dismissals(c.job)).map((e) => e.payload)).toEqual([expect.objectContaining({ attempt: 2, item_key: second, by: OWNER.actor })]);
-      expect(inboxItemOf(await card(c.job)), "the dismissed item is hidden").toBeNull();
+      expect(inboxItemOf(await card(c.job), new Date()), "the dismissed item is hidden").toBeNull();
       expect(jobActions((await card(c.job)).acts, OWNER).retryJob, "and Retry is still offered on the job").toBe(true);
     });
 
     test("a question cannot be dismissed", async () => {
       const w = await waitingJob();
       const key = `question:${w.job}#1:${w.question}`;
-      expect(inboxItemOf(await card(w.job))?.key).toBe(ItemKey.parse(key));
+      expect(inboxItemOf(await card(w.job), new Date())?.key).toBe(ItemKey.parse(key));
       expect(await recordIntent(pg.db, OWNER, w.job, dismiss(key))).toEqual({ ok: false, refusal: "not_allowed", dismiss: "not_offered" });
       expect(await dismissals(w.job)).toEqual([]);
+    });
+  });
+
+  describe("takeover", () => {
+    const ALICE = { actor: actorOf("alice"), role: "member" } as const;
+    const BOB = { actor: actorOf("bob"), role: "member" } as const;
+    const HEAD = "a".repeat(40);
+    const claim = async () => started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
+    const takeOver = (me: Actor, job: JobId, force = false, requestId = randomUUID()) => recordIntent(pg.db, me, job, { kind: "take_over", force, requestId });
+    const handBack = (me: Actor, job: JobId, note: string | null = null, requestId = randomUUID()) => recordIntent(pg.db, me, job, { kind: "hand_back", note, requestId });
+    const factsOf = async (job: JobId, type: string) => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === type);
+    const held = async (job: JobId) => (await pg.db.select({ driver: jobs.driver, since: jobs.driverSince, activeAt: jobs.driverActiveAt }).from(jobs).where(eq(jobs.id, job)))[0];
+    const ran = (job: JobId, text: string, exitCode: number | null) => {
+      const id = CommandId.parse(`cmd_${randomUUID().replace(/[^a-z2-7]/g, "").padEnd(24, "a").slice(0, 24)}`);
+      const requested = { type: commandRequested, source: "web", payload: { id, text, by: ALICE.actor, request_id: randomUUID() } };
+      const ended = { type: commandEnded, source: "workflows", payload: { id, outcome: exitCode === 0 ? "ok" : "exit_nonzero", exit_code: exitCode, bytes: 0, truncated: false } };
+      return pg.db.transaction((tx) => insertEvents(tx, attemptStream(job, AttemptNumber.parse(1)), exitCode === null ? [requested] : [requested, ended]));
+    };
+
+    test("two take overs race on the row lock: one driver and one held_by, and a double press returns the first", async () => {
+      const c = await claim();
+      const results = await Promise.all([takeOver(ALICE, c.job), takeOver(BOB, c.job)]);
+      const winner = results[0]!.ok ? ALICE : BOB;
+      expect(results.filter((r) => r.ok)).toHaveLength(1);
+      expect(results.find((r) => !r.ok)).toEqual({ ok: false, refusal: "held_by", by: winner.actor });
+      const [changed] = await factsOf(c.job, "driver.changed");
+      expect((await factsOf(c.job, "driver.changed")).map((e) => e.payload)).toEqual([expect.objectContaining({ attempt: 1, how: "take_over", driver: winner.actor, previous: null, note: null, by: winner.actor })]);
+      expect(await held(c.job)).toEqual({ driver: winner.actor, since: changed!.createdAt, activeAt: changed!.createdAt });
+
+      const requestId = randomUUID();
+      const again = await takeOver(winner, c.job, false, requestId);
+      expect(again, "the driver's own press keeps the standing hold").toMatchObject({ ok: true });
+      expect(await factsOf(c.job, "driver.changed")).toHaveLength(1);
+      const d = await claim();
+      const first = await takeOver(ALICE, d.job, false, requestId);
+      expect(first).toEqual({ ok: true, intent: `driver:${d.job}#1:${requestId}` });
+      expect(await takeOver(ALICE, d.job, false, requestId), "a double press").toEqual(first);
+      expect(await factsOf(d.job, "driver.changed")).toHaveLength(1);
+    });
+
+    test("take over is refused while jobs.merging is set, while a stop is pending, on a terminal job and on an attempt with no turn", async () => {
+      const approved = await claim();
+      await pg.db.transaction((tx) => insertEvents(tx, jobStream(approved.job), [{ type: mergeApproved, source: "web", payload: { attempt: 1, head_sha: HEAD, by: OWNER.actor, request_id: randomUUID() } }]));
+      expect(await takeOver(ALICE, approved.job), "after a merge.approved").toEqual({ ok: false, refusal: "merging" });
+
+      const auto = await claim();
+      const effect: Effect = { op: "merge_pr", id: mergeEffectId(auto.job, HEAD, "auto"), number: 1, headSha: HEAD, method: "squash", via: "auto", approval: null };
+      expect(await startEffect(pg.db, await loadJobProgress(pg.db, auto.job, NO_LIMIT), effect, 1, "trn-merge", new Date())).toBe("recorded");
+      expect(await takeOver(ALICE, auto.job), "an automatic merge effect started").toEqual({ ok: false, refusal: "merging" });
+
+      const stopping = await claim();
+      expect(await recordIntent(pg.db, OWNER, stopping.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+      expect(await takeOver(ALICE, stopping.job), "a stop is pending").toEqual({ ok: false, refusal: "already_stopped" });
+
+      const failed = await claim();
+      await pg.db.transaction((tx) => moveStage(tx, failed.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", failed.job, 1) }));
+      expect(await takeOver(ALICE, failed.job)).toEqual({ ok: false, refusal: "terminal" });
+      await retryFailedJob(pg.db, failed.job);
+      expect(await takeOver(ALICE, failed.job), "attempt 2 has no turn yet").toEqual({ ok: false, refusal: "not_started" });
+
+      for (const job of [approved.job, auto.job, stopping.job, failed.job]) expect(await factsOf(job, "driver.changed"), job).toEqual([]);
+    });
+
+    test("a hand back with a note writes driver.changed and one steer in one transaction, and one without a note writes no steer", async () => {
+      const c = await claim();
+      expect(await takeOver(ALICE, c.job)).toMatchObject({ ok: true });
+      const requestId = randomUUID();
+      expect(await handBack(ALICE, c.job, "Use the v2 API.", requestId)).toEqual({ ok: true, intent: `driver:${c.job}#1:${requestId}` });
+      expect(await handBack(ALICE, c.job, "Use the v2 API.", requestId), "a double press returns the first").toEqual({ ok: true, intent: `driver:${c.job}#1:${requestId}` });
+      const [, back] = await factsOf(c.job, "driver.changed");
+      const steers = await factsOf(c.job, "control.requested");
+      expect(back?.payload).toEqual({ attempt: 1, how: "hand_back", driver: null, previous: ALICE.actor, note: "Use the v2 API.", by: ALICE.actor, request_id: requestId });
+      expect(steers.map((e) => [e.idempotencyKey, e.payload])).toEqual([[`control:${c.job}:${requestId}`, expect.objectContaining({ kind: "steer", text: "Use the v2 API.", reason: "owner", by: ALICE.actor, request_id: requestId })]]);
+      expect(steers[0]!.tx, "one transaction").toBe(back!.tx);
+      expect(await held(c.job)).toEqual({ driver: null, since: null, activeAt: null });
+
+      const quiet = await claim();
+      await takeOver(ALICE, quiet.job);
+      expect(await handBack(ALICE, quiet.job, null)).toMatchObject({ ok: true });
+      expect(await factsOf(quiet.job, "control.requested"), "no note and no command: no steer").toEqual([]);
+      expect(await handBack(ALICE, quiet.job, null), "a job no one holds").toEqual({ ok: false, refusal: "not_held" });
+    });
+
+    test("a hand back after a command writes the fixed steer, and one while a command runs is refused", async () => {
+      const c = await claim();
+      await takeOver(ALICE, c.job);
+      await ran(c.job, "npm run fix", 1);
+      expect(await handBack(ALICE, c.job, null)).toMatchObject({ ok: true });
+      const [steer] = await factsOf(c.job, "control.requested");
+      const text = (steer?.payload as { text: string }).text;
+      expect(text).toStartWith(COMMANDS_PARAGRAPH);
+      expect(text).toContain("npm run fix");
+      expect(text).toContain("exit 1");
+
+      const open = await claim();
+      await takeOver(ALICE, open.job);
+      await ran(open.job, "sleep 60", null);
+      expect(await handBack(ALICE, open.job, "done")).toEqual({ ok: false, refusal: "command_open" });
+      expect(await factsOf(open.job, "driver.changed")).toHaveLength(1);
+    });
+
+    test("a hand back at waiting refuses a note, commits without one, and the answer prompt carries the command lines", async () => {
+      const w = await waitingJob();
+      await takeOver(ALICE, w.job);
+      await ran(w.job, "npm run fix", 0);
+      expect(await handBack(ALICE, w.job, "Pick limit.")).toEqual({ ok: false, refusal: "no_control", stage: "waiting" });
+      expect(await handBack(ALICE, w.job, null)).toMatchObject({ ok: true });
+      expect(await factsOf(w.job, "control.requested")).toEqual([]);
+      expect(await recordIntent(pg.db, OWNER, w.job, { kind: "answer", questionId: w.question, option: 1, text: "", requestId: randomUUID() })).toMatchObject({ ok: true });
+      const p = await loadJobProgress(pg.db, w.job, NO_LIMIT);
+      expect(p.driver).toBeNull();
+      const step = nextJobStep(p, freshRunMemory(), new Date());
+      expect(step).toMatchObject({ kind: "request_turn", cause: { kind: "answer" } });
+      expect(step.kind === "request_turn" && step.prompt).toContain(COMMANDS_PARAGRAPH);
+      expect(step.kind === "request_turn" && step.prompt).toContain("npm run fix");
+    });
+
+    test("a hand back by another member is refused and by an owner is how: force, and an owner forces a take over only when asked", async () => {
+      const c = await claim();
+      await takeOver(ALICE, c.job);
+      expect(await handBack(BOB, c.job, null)).toEqual({ ok: false, refusal: "not_driver" });
+      expect(await handBack(OWNER, c.job, null)).toMatchObject({ ok: true });
+      expect((await factsOf(c.job, "driver.changed")).at(-1)?.payload).toMatchObject({ how: "force", driver: null, previous: ALICE.actor, by: OWNER.actor });
+
+      const d = await claim();
+      await takeOver(ALICE, d.job);
+      expect(await takeOver(OWNER, d.job), "an owner who did not ask to force").toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
+      expect(await takeOver(BOB, d.job, true), "a member cannot force").toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
+      expect(await takeOver(OWNER, d.job, true)).toMatchObject({ ok: true });
+      expect((await factsOf(d.job, "driver.changed")).at(-1)?.payload).toMatchObject({ how: "force", driver: OWNER.actor, previous: ALICE.actor, by: OWNER.actor });
+      expect((await held(d.job))?.driver).toBe(OWNER.actor);
+    });
+
+    test("while held another person's steer, interrupt and Retry PR are refused held_by, and anyone's stop is recorded", async () => {
+      const c = await claim();
+      await takeOver(ALICE, c.job);
+      expect(await recordIntent(pg.db, BOB, c.job, { kind: "steer", text: "go", requestId: randomUUID() })).toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
+      expect(await recordIntent(pg.db, BOB, c.job, { kind: "interrupt", requestId: randomUUID() })).toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
+      expect(await recordIntent(pg.db, BOB, c.job, { kind: "retry_pr", turn: c.turn, requestId: randomUUID() })).toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
+      expect(await recordIntent(pg.db, ALICE, c.job, { kind: "steer", text: "go", requestId: randomUUID() }), "the driver steers").toMatchObject({ ok: true });
+      expect(await recordIntent(pg.db, BOB, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    });
+
+    test("attempt 2 has no driver, and attempt 1's late driver.changed sets none", async () => {
+      const c = await claim();
+      await takeOver(ALICE, c.job);
+      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", c.job, 1) }));
+      expect(await held(c.job), "a driver never outlives the attempt's working stages").toEqual({ driver: null, since: null, activeAt: null });
+      await retryFailedJob(pg.db, c.job);
+      const late = { type: driverChanged, source: "web", payload: { attempt: 1, how: "take_over", driver: BOB.actor, previous: null, note: null, by: BOB.actor, request_id: randomUUID() } };
+      await pg.db.transaction((tx) => insertEvents(tx, jobStream(c.job), [late]));
+      expect(await held(c.job)).toEqual({ driver: null, since: null, activeAt: null });
+      expect((await loadJobProgress(pg.db, c.job, NO_LIMIT)).driver).toBeNull();
+    });
+
+    test("a retry_revert on a job with no failed revert answers not_allowed { revert: not_offered } and writes nothing", async () => {
+      const c = await claim();
+      expect(await recordIntent(pg.db, OWNER, c.job, { kind: "retry_revert", requestId: randomUUID() })).toEqual({ ok: false, refusal: "not_allowed", revert: "not_offered" });
+      expect(await factsOf(c.job, "revert.retry_requested")).toEqual([]);
     });
   });
 });
