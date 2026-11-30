@@ -72,13 +72,15 @@ export async function runCommand(deps: CommandDeps, input: RunCommandInput): Pro
   await enqueue();
   if (failed) throw failed.error;
 
-  if ("error" in exit) {
-    deps.log("the command's exec failed; stopping it in the sandbox before it ends lost", { job: input.job, command: input.id, error: String(exit.error) });
-    await deps.stop(command.sandboxId, input.id);
-    return end(deps, ref, { outcome: "lost", exitCode: null, chunks: seq, bytes: output.bytes, truncated: output.truncated });
+  // A killed driver verb answers -1 and leaves the command running, so no end is written before the sandbox confirms it stopped.
+  await deps.stop(command.sandboxId, input.id);
+  const stored = { chunks: seq, bytes: output.bytes, truncated: output.truncated };
+  if ("error" in exit || exit.code < 0) {
+    deps.log("the command's exec ended without its exit; it is stopped and ends lost", { job: input.job, command: input.id, exit: "error" in exit ? String(exit.error) : exit.code });
+    return end(deps, ref, { outcome: "lost", exitCode: null, ...stored });
   }
   await deps.crash("after-exit");
-  return end(deps, ref, { outcome: commandOutcomeOf(exit.code, elapsed), exitCode: exit.code, chunks: seq, bytes: output.bytes, truncated: output.truncated });
+  return end(deps, ref, { outcome: commandOutcomeOf(exit.code, elapsed), exitCode: exit.code, ...stored });
 }
 
 async function end(deps: CommandDeps, ref: CommandRef, result: Omit<Extract<CommandResult, { outcome: CommandOutcome }>, "id">): Promise<CommandResult> {
