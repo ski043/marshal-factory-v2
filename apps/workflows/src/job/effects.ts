@@ -7,7 +7,7 @@ import {
   type EffectResultOf,
   type JobProgress,
   type JobStep,
-  type PrObservation,
+  type PullHead,
   MERGE_REVERT_FILE_PAGES,
   MERGE_REVERT_POLL,
   mergedByFactory,
@@ -26,8 +26,7 @@ export interface EffectContext {
   p: JobProgress;
   reader: PrReader;
   gate: Extract<JobStep, { kind: "perform_effect" }>["gate"];
-  /** The run's own read of the PR a close acts on: the full read, or the branch's open PR when none was recorded. */
-  observed: Pick<PrObservation, "number" | "state" | "headSha" | "author"> | null;
+  observed: PullHead | null;
 }
 
 type Perform<Op extends EffectOp> = (ctx: EffectContext, effect: EffectOf<Op>) => Promise<EffectResultOf<Op>>;

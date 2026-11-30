@@ -38,8 +38,8 @@ describeDb("Retry job through the reactor", () => {
     { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 },
   ];
 
-  /** With `unrecorded`, openPr pushed and GitHub opened the PR (or did not), and the run died before pr.opened. */
-  async function stoppedWithPr({ unrecorded }: { unrecorded?: { opened: boolean } } = {}) {
+  async function stoppedWithPr(pr: "recorded" | "opened_unrecorded" | "never_opened" = "recorded") {
+    const unrecorded = pr !== "recorded";
     const c: Started<Claimed> = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of attached) expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
     const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
@@ -49,7 +49,7 @@ describeDb("Retry job through the reactor", () => {
     const github = new FakeGitHub();
     github.seedRepo(repo, { "README.md": "hi\n" });
     github.refs.set(`${repo}#${branch}`, HEAD);
-    if (unrecorded?.opened !== false) github.pulls.push({ repo, number: 1, head: branch, base: "main", title: "Create hello.txt", body: "", state: "open", merged: null, draft: false, mergeable: true, author: github.bot.name });
+    if (pr !== "never_opened") github.pulls.push({ repo, number: 1, head: branch, base: "main", title: "Create hello.txt", body: "", state: "open", merged: null, draft: false, mergeable: true, author: github.bot.name });
     const starts: string[] = [];
     const deps: JobDeps = {
       db: pg.db,
@@ -142,7 +142,7 @@ describeDb("Retry job through the reactor", () => {
   });
 
   test("a PR that openPr opened and never recorded is found by its branch and closed before attempt 2 starts", async () => {
-    const { c, github, deps } = await stoppedWithPr({ unrecorded: { opened: true } });
+    const { c, github, deps } = await stoppedWithPr("opened_unrecorded");
     expect(await jobRow(c)).toMatchObject({ prNumber: null });
     expect(await retry(c)).toMatchObject({ ok: true });
     await advanceJob(deps, { job: c.job });
@@ -153,7 +153,7 @@ describeDb("Retry job through the reactor", () => {
   });
 
   test("a push that died before GitHub opened a PR asks the branch once and starts attempt 2", async () => {
-    const { c, github, deps } = await stoppedWithPr({ unrecorded: { opened: false } });
+    const { c, github, deps } = await stoppedWithPr("never_opened");
     expect(await retry(c)).toMatchObject({ ok: true });
     await advanceJob(deps, { job: c.job });
     expect(github.calls.filter((call) => call.method === "GET" && call.path.includes("/pulls?head="))).toHaveLength(1);

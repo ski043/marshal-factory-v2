@@ -171,7 +171,7 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
     deps.log("reactor observed the PR", { job: p.job.id, number: step.number, only: step.only, githubGets, ...(pr ? { state: pr.state, headSha: pr.headSha, mergeable: pr.mergeable, checks: pr.checks } : { headMoved: true }) });
     return { ...reads, pr, githubGets, unknownRereads: reads.unknownRereads + (step.only ? 1 : 0), prReadAt: reread ? reads.prReadAt : (pr?.at ?? null) };
   } catch (error) {
-    return unreadable(deps, p, reader, reads, error, { number: step.number });
+    return unreadableOrRethrow(deps, p, reader, reads, error, { number: step.number });
   }
 }
 
@@ -183,12 +183,11 @@ async function findPr(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { ki
     deps.log("reactor asked the branch for an open PR", { job: p.job.id, branch: step.branch, found: found && { number: found.number, headSha: found.headSha } });
     return { ...reads, branchPr: { found }, githubGets: reader.reads().gets };
   } catch (error) {
-    return unreadable(deps, p, reader, reads, error, { branch: step.branch });
+    return unreadableOrRethrow(deps, p, reader, reads, error, { branch: step.branch });
   }
 }
 
-/** A refusal or an outage must not block the job's other steps; anything else is a bug and fails the run loudly. */
-function unreadable(deps: JobDeps, p: JobProgress, reader: PrReader, reads: RunMemory, error: unknown, fields: Record<string, unknown>): RunMemory {
+function unreadableOrRethrow(deps: JobDeps, p: JobProgress, reader: PrReader, reads: RunMemory, error: unknown, fields: Record<string, unknown>): RunMemory {
   const failure = readFailureOf(error);
   if (!failure) throw error;
   const prUnreadable = { reason: error instanceof Error ? error.message : String(error), retryMs: failure === "outage" ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs };

@@ -152,7 +152,6 @@ export interface JobProgress {
     released: boolean;
     retryRecord: RetryRecord | null;
     turns: readonly TurnView[];
-    /** Every head the factory pushed to the attempt's branch, whether or not a PR was recorded for it. */
     ownedHeads: ReadonlySet<string>;
   };
   retry: RetryRequest | null;
@@ -187,7 +186,6 @@ export interface RunMemory {
   unknownRereads: number;
   /** A PR read that failed this run, and when to try again: a minute for a transient failure, the quiet poll otherwise. */
   prUnreadable: { reason: string; retryMs: number } | null;
-  /** The open PR on the attempt's branch, asked when an openPr run may have opened one it never recorded; null before the ask. */
   branchPr: { found: BranchPr | null } | null;
   /** When this run's last full read of the PR was taken; null before one. */
   prReadAt: Date | null;
@@ -197,7 +195,9 @@ export interface RunMemory {
   runId: string;
 }
 
-export type BranchPr = Pick<PrObservation, "number" | "headSha" | "author"> & { state: "open"; url: string };
+export type PullHead = Pick<PrObservation, "number" | "state" | "headSha" | "author">;
+
+export type BranchPr = PullHead & { state: "open"; url: string };
 
 export type MainRead = { mergeId: string; main: MainObservation; compared: MainObservation | null } | { mergeId: string; failed: string; at: Date };
 
@@ -341,15 +341,13 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
     if (due.kind === "settled") return null;
     next = due;
   } else if ([...p.effects.values()].some(isOpenEffect)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
-  const pushedAny = p.attempt.turns.some((t) => t.pr !== "none");
-  if (!p.pr && !pushedAny) return open(null);
+  if (!p.pr && p.attempt.turns.every((t) => t.pr === "none")) return open(null);
   if (reads.prUnreadable) return wait(later(now, reads.prUnreadable.retryMs), "pr");
-  let read: Pick<PrObservation, "number" | "state" | "headSha"> | null;
+  let read: PullHead | null;
   if (p.pr) {
     read = currentRead(p, reads);
     if (!read || read.number !== p.pr.number) return null;
   } else {
-    // An openPr run that died after GitHub opened the PR recorded no pr.opened, so the branch is asked.
     if (!reads.branchPr) return affordableGets(reads, GITHUB_READS.branchPr) ? { kind: "find_pr", branch: p.job.branch } : wait(later(now, JOB_LIMITS.busyPrPollMs), "pr");
     read = reads.branchPr.found;
     if (!read) return open(close ? { number: close.effect.number, by: "human" } : null);
@@ -364,7 +362,6 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
   return { kind: "perform_effect", effect, attempt: next.attempt, fresh: next.fresh, gate: null };
 }
 
-/** A PR the attempt never recorded has no url from GitHub; its number names it on github.com. */
 const pullUrl = (p: JobProgress, number: number) => (p.pr?.number === number ? p.pr.url : `https://github.com/${p.job.repo}/pull/${number}`);
 
 const closeOf = (p: JobProgress, requestId: string) => [...p.effects.values()].find((v) => v.effect.op === "close_pr" && v.effect.id === closeEffectId(p.job.id, v.effect.number, requestId));
@@ -499,13 +496,11 @@ const currentRead = (p: JobProgress, reads: RunMemory): PrObservation | null =>
 const mergeabilityDue = (p: JobProgress, pr: PrObservation, reads: RunMemory, now: Date) =>
   p.job.stage === "pr" && pr.state === "open" && pr.mergeable === "unknown" && canReread(reads) && now.getTime() >= pr.at.getTime() + MERGEABILITY_POLL.everyMs;
 
-/** No one revives a failed job's push, so once a retry has stopped waiting for it the PR is read as it stands. */
-const pushPending = (p: JobProgress, reads: RunMemory, now: Date) =>
-  p.attempt.turns.at(-1)?.pr === "dispatched" && !(p.job.stage === "failed" && p.retry && !waitForInFlightPr(p, p.retry.at, reads, now));
+const retryStoppedWaitingForPush = (p: JobProgress, reads: RunMemory, now: Date) => p.job.stage === "failed" && p.retry !== null && waitForInFlightPr(p, p.retry.at, reads, now) === null;
 
 export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const pr = p.pr;
-  if (!pr || p.job.stage === "merged" || p.live || pushPending(p, reads, now)) return null;
+  if (!pr || p.job.stage === "merged" || p.live || (p.attempt.turns.at(-1)?.pr === "dispatched" && !retryStoppedWaitingForPush(p, reads, now))) return null;
   const watchEnd = p.job.stage === "failed" ? p.job.stageAt.getTime() + JOB_LIMITS.failedPrWatchMs : Infinity;
   // The wake at the window's end still reads once, so a merge in its last 10 minutes is seen.
   const poll = (ms: number) => (now.getTime() >= watchEnd ? null : wait(new Date(Math.min(watchEnd, now.getTime() + ms)), "pr"));

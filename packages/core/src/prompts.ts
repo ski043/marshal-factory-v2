@@ -29,7 +29,6 @@ export function turnPrompt(kind: TurnKind, task: string): string {
 }
 
 export const ORIGIN_TASK_MAX = 4_000;
-/** Every composed prompt is at most this long, which registry.test.ts holds to TASK_MAX. */
 export const PROMPT_MAX = 15_000;
 
 export interface AttemptBrief {
@@ -246,8 +245,7 @@ const ANSWER_CLOSING = [
 
 const QUOTED_QUESTION_MAX = 1_500;
 
-/** The agent asked the question, so it is cut first; the owner's answer gets the rest of `max`. */
-function answerBlock(question: AskedQuestion, answer: GivenAnswer, max: number): string {
+function answerBlock(question: AskedQuestion, answer: GivenAnswer, budget: number): string {
   const note = answer.text.trim();
   const asked = cut(quote(question.text), QUOTED_QUESTION_MAX);
   const head =
@@ -260,7 +258,7 @@ function answerBlock(question: AskedQuestion, answer: GivenAnswer, max: number):
           answer.option === null ? "Answer:" : `Answer: option ${answer.option + 1} (${question.options[answer.option] ?? "unknown"})${note ? ", with this note:" : "."}`,
         ];
   const block = head.join("\n");
-  return note ? `${block}\n${cut(quote(note), max - block.length - 1)}` : block;
+  return note ? `${block}\n${cut(quote(note), budget - block.length - 1)}` : block;
 }
 
 function originBlock(job: TurnOrigin): string {
