@@ -141,7 +141,9 @@ describeDb("runCommand against Postgres", () => {
     ]);
     const { tasks, starts } = fakeRender();
 
-    expect(await runCommand(commandDeps(exec, tasks), RunCommandInput.parse({ job: c.job, attempt: c.attempt, id }))).toMatchObject({ outcome: "ok", truncated: true });
+    const { stop, stops } = stopper();
+    expect(await runCommand(commandDeps(exec, tasks, { stop }), RunCommandInput.parse({ job: c.job, attempt: c.attempt, id }))).toMatchObject({ outcome: "ok", truncated: true });
+    expect(stops, "even a command that exited is stopped before its end, so nothing it left behind outlives the box").toEqual([`${sandboxId} ${id}`]);
     expect(calls).toEqual([{ sandboxId, workspace: WORKSPACE, text: "make check" }]);
 
     const chunks = await stored(c, id);
@@ -223,10 +225,22 @@ describeDb("runCommand against Postgres", () => {
     expect(await runCommand(commandDeps(dropped, tasks, { stop }), RunCommandInput.parse({ job: c.job, attempt: c.attempt, id: first }))).toMatchObject({ outcome: "lost" });
     expect(stops).toEqual([`${sandboxId} ${first}`]);
 
+    const killed = await ask(c, "make migrate");
+    const verbKilled: CommandExec = async (_sandbox, _command, onData) => {
+      onData("stdout", "migrating\n");
+      return -1;
+    };
+    const after = stopper();
+    expect(await runCommand(commandDeps(verbKilled, tasks, { stop: after.stop }), RunCommandInput.parse({ job: c.job, attempt: c.attempt, id: killed })), "Render answers -1 when the driver verb itself was killed").toMatchObject({
+      outcome: "lost",
+      exitCode: null,
+    });
+    expect(after.stops).toEqual([`${sandboxId} ${killed}`]);
+
     const second = await ask(c, "make migrate");
     const down = stopper(() => true);
     await expect(runCommand(commandDeps(dropped, tasks, { stop: down.stop }), RunCommandInput.parse({ job: c.job, attempt: c.attempt, id: second }))).rejects.toThrow("did not answer");
-    expect((await ended(c)).map((e) => (e as { id: string }).id), "the second stays open for the reactor to stop").toEqual([first]);
+    expect((await ended(c)).map((e) => (e as { id: string }).id), "the second stays open for the reactor to stop").toEqual([first, killed]);
   });
 
   test("a sandbox that is gone holds no command, so the reactor records lost", async () => {
