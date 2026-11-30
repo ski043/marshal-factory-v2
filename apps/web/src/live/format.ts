@@ -34,7 +34,6 @@ export function formatElapsed(ms: number): string {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 }
 
-/** Why an attempt ended, for the Attempts list and the attempt divider. */
 export const FAILURE_TEXT: Readonly<Record<FailureCause, string>> = {
   stop: "Stopped",
   closed: "PR closed on GitHub",

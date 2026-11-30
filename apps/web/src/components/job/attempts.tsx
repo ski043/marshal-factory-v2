@@ -20,7 +20,6 @@ function Ended({ row, repo }: { row: AttemptRow; repo: string | null }) {
   return <span className="text-destructive">{text}</span>;
 }
 
-/** Each attempt's cause, PR, cost and sandbox window. Shown once a job has more than one attempt. */
 export function Attempts({ view }: { view: JobView }) {
   const now = useNow();
   if (view.earlier.length === 0) return null;

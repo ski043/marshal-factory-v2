@@ -130,9 +130,10 @@ export interface JobActions {
 const gated = <T, R extends ActionRefusal>(role: Role, action: Action, answer: () => T | No<R>): T | No<R | "role"> => (can(role, action) ? answer() : { no: "role" });
 
 function mergeAnswer(s: ActionState): { headSha: string } | No<"stopping" | "merging" | "not_offered"> {
+  if (s.stage !== "pr") return { no: "not_offered" };
   if (s.stopRequested) return { no: "stopping" };
   if (s.merging !== null) return { no: "merging" };
-  const offered = s.stage === "pr" && s.prState === "open" && s.decision !== null && s.decision.blockers.length === 0;
+  const offered = s.prState === "open" && s.decision !== null && s.decision.blockers.length === 0;
   return offered && s.decision ? { headSha: s.decision.headSha } : { no: "not_offered" };
 }
 

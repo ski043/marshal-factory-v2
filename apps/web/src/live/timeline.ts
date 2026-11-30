@@ -55,7 +55,6 @@ export type TimelineItem = { key: string; at: string } & (
   | ({ kind: "attempt"; n: number } & AttemptStart)
 );
 
-/** How attempt n + 1 began, from the record attempt.started carries. */
 export interface AttemptStart {
   by: string;
   note: string | null;
@@ -64,7 +63,7 @@ export interface AttemptStart {
   pr: AttemptRow["pr"];
 }
 
-/** One row of the Attempts list. An earlier attempt's row comes from its retry record; the current one's from the live view. */
+/** An earlier attempt's row comes from its retry record, the current one's from the live view. */
 export interface AttemptRow {
   n: number;
   cause: FailureCause | null;
@@ -119,7 +118,6 @@ export interface JobView {
   /** The open Retry job request, until its attempt starts or the reactor refuses it. */
   retry: RetryRow | null;
   retryRefused: RetryRefusal | null;
-  /** The cause of the current attempt's move to failed. */
   failedBy: FailureCause | null;
   question: OpenQuestion | null;
   /** The last waiting report, which becomes the question when its own move lands (the projection's rule). */

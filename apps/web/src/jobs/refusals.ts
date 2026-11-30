@@ -32,15 +32,16 @@ export function retryJobMessage(refusal: IntentRefusal): string {
 
 export type RetryRefusal = Pick<Extract<StoredEvent, { type: "attempt.retry_refused" }>["payload"], "reason" | "detail">;
 
+/** decideRetry writes pr_not_owned as a whole sentence with its next step. A close refusal carries GitHub's message as it came. */
 export function retryRefusedText(refusal: RetryRefusal, pr: { number: number } | null): string {
   const name = pr ? `PR #${pr.number}` : "the PR";
-  const next = `Close ${name} on GitHub, then press Retry again.`;
+  const message = refusal.detail.replace(/\.$/, "");
   switch (refusal.reason) {
     case "close_refused":
-      return `GitHub would not close ${name}: ${refusal.detail}. ${next}`;
+      return `GitHub would not close ${name}: ${message}. Close ${name} on GitHub, then press Retry again.`;
     case "close_failed":
-      return `Closing ${name} kept failing: ${refusal.detail}. ${next}`;
+      return `Closing ${name} kept failing: ${message}. Close ${name} on GitHub, then press Retry again.`;
     case "pr_not_owned":
-      return `${refusal.detail}. The factory closes only a PR it pushed. ${next}`;
+      return refusal.detail;
   }
 }

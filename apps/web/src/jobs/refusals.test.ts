@@ -24,9 +24,9 @@ describe("refusal text", () => {
     const pr = { number: 12, url: "https://github.com/acme/web/pull/12" };
     expect(retryRefusedText({ reason: "close_refused", detail: "Pull request is locked" }, pr)).toBe("GitHub would not close PR #12: Pull request is locked. Close PR #12 on GitHub, then press Retry again.");
     expect(retryRefusedText({ reason: "close_failed", detail: "502 Bad Gateway" }, pr)).toBe("Closing PR #12 kept failing: 502 Bad Gateway. Close PR #12 on GitHub, then press Retry again.");
-    expect(retryRefusedText({ reason: "pr_not_owned", detail: "#12 has commits the factory did not push (head d3fe4df)" }, pr)).toBe(
-      "#12 has commits the factory did not push (head d3fe4df). The factory closes only a PR it pushed. Close PR #12 on GitHub, then press Retry again.",
-    );
+    const notOwned = "#174 has commits the factory did not push (head c0a34ec). Close it on GitHub, then press Retry again.";
+    expect(retryRefusedText({ reason: "pr_not_owned", detail: notOwned }, pr), "decideRetry's sentence already names the next step").toBe(notOwned);
+    expect(retryRefusedText({ reason: "close_refused", detail: "Pull request is locked." }, pr)).toBe("GitHub would not close PR #12: Pull request is locked. Close PR #12 on GitHub, then press Retry again.");
     expect(retryRefusedText({ reason: "close_refused", detail: "Not Found" }, null)).toBe("GitHub would not close the PR: Not Found. Close the PR on GitHub, then press Retry again.");
   });
 });
