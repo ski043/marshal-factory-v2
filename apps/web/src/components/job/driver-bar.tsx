@@ -115,7 +115,8 @@ function TakeOverButton({ job, offer, holder }: { job: string; offer: JobActions
   );
 }
 
-function HandBackButton({ job, acts, holder, forced }: { job: string; acts: ActionState; holder: DriverView; forced: boolean }) {
+/** Hand back, with its note dialog. `holder` is the driver whose hold an owner's forced hand back ends. */
+export function HandBackButton({ job, acts, holder, forced }: { job: string; acts: ActionState; holder: string; forced: boolean }) {
   const { requestId, state, formAction, waiting } = useDriverForm(handBack);
   const atQuestion = acts.stage === "waiting";
   const notice = commandsNotice(acts);
@@ -128,7 +129,7 @@ function HandBackButton({ job, acts, holder, forced }: { job: string; acts: Acti
         </AlertDialogTrigger>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{forced ? <>Hand back <Who actor={holder.by} className="" />&rsquo;s hold?</> : "Hand the job back to the factory?"}</AlertDialogTitle>
+            <AlertDialogTitle>{forced ? <>Hand back <Who actor={holder} className="" />&rsquo;s hold?</> : "Hand the job back to the factory?"}</AlertDialogTitle>
             <AlertDialogDescription>The factory picks the job up from its current stage. A red head gets its fix round, and an allowed merge runs.</AlertDialogDescription>
           </AlertDialogHeader>
           <form action={formAction} className="flex flex-col gap-4">
@@ -212,7 +213,7 @@ export function DriverBar({ job, view }: { job: string; view: JobView }) {
         </div>
         <div className="flex shrink-0 flex-wrap items-start justify-end gap-2">
           {can.takeOver === "force" ? <TakeOverButton job={job} offer={can.takeOver} holder={holder} /> : null}
-          {handing ? <HandBackButton job={job} acts={acts} holder={holder} forced={can.handBack === "force"} /> : null}
+          {handing ? <HandBackButton job={job} acts={acts} holder={holder.by} forced={can.handBack === "force"} /> : null}
         </div>
       </div>
       {can.handBack !== true && can.handBack !== "force" && can.handBack.no === "command_open" ? <Reason no={can.handBack} className="sm:text-right" /> : null}

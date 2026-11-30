@@ -1,9 +1,11 @@
 "use client";
 
 import type { BoardCard as Card } from "@factory/core";
-import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, EyeIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestIcon, MessageCircleQuestionIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
+import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, EyeIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestIcon, HandIcon, MessageCircleQuestionIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
+import { Who } from "@/components/activity/actor-names";
+import { useMe } from "@/components/me";
 import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { jobPath } from "../../jobs/paths";
@@ -14,6 +16,16 @@ import { formatElapsed, formatUsd, outcomeText } from "../../live/format";
 const ARRIVAL_MS = 2_400;
 
 const CARD_MOVE = { type: "spring", stiffness: 500, damping: 40 } as const;
+
+function TakenOver({ by }: { by: string }) {
+  const mine = useMe().actor === by;
+  return (
+    <p className="flex w-fit max-w-full items-center gap-1 rounded-sm bg-muted px-1.5 py-px text-xs font-medium text-foreground">
+      <HandIcon aria-hidden className="size-3 shrink-0" />
+      <span className="truncate">Taken over by {mine ? "you" : <Who actor={by} className="" />}</span>
+    </p>
+  );
+}
 
 function Attention({ card }: { card: Card }) {
   const attention = card.attention;
@@ -95,7 +107,7 @@ function Attention({ card }: { card: Card }) {
       </p>
     );
   }
-  if (attention.kind === "taken_over") return <p className="text-xs text-muted-foreground">Taken over</p>;
+  if (attention.kind === "taken_over") return <TakenOver by={attention.by} />;
   const reason = StoredPrFailure.safeParse(attention.reason);
   return <p className="line-clamp-2 text-xs text-warning">{reason.success ? PR_FAILURE_HINTS[reason.data] : "The PR could not be opened."}</p>;
 }

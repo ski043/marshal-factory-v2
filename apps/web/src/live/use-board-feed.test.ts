@@ -51,14 +51,14 @@ test("the badge count equals inboxOf over the same feed and drops when a card le
   const asking = card(2, { stage: "waiting", attention: { kind: "question", id: QuestionId.parse("q:t-1:1"), text: "Which name?", options: [] } });
   const quiet = card(3);
   let state = foldBoard(empty, { type: "snapshot", cards: [failed, asking, quiet].map(wire) }, 1);
-  expect(badgeOf(state)).toBe(inboxOf(state.cards, new Date()).length);
+  expect(badgeOf(state, new Date())).toBe(inboxOf(state.cards, new Date()).length);
   expect(inboxOf(state.cards, new Date()).map((item) => item.kind)).toEqual(["question", "failed"]);
-  expect(badgeOf(state)).toBe(2);
+  expect(badgeOf(state, new Date())).toBe(2);
 
   const key = inboxOf(state.cards, new Date()).find((item) => item.kind === "failed")!.key;
   state = foldBoard(state, { type: "upsert", cards: [wire({ ...failed, dismissedItem: key })] }, 2);
-  expect(badgeOf(state), "a dismissed item leaves the badge").toBe(1);
+  expect(badgeOf(state, new Date()), "a dismissed item leaves the badge").toBe(1);
 
   state = foldBoard(state, { type: "remove", ids: [asking.id] }, 3);
-  expect(badgeOf(state), "a card that leaves the board takes its item with it").toBe(0);
+  expect(badgeOf(state, new Date()), "a card that leaves the board takes its item with it").toBe(0);
 });

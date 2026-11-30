@@ -200,7 +200,7 @@ function InterruptButton({ job, blocked }: { job: string; blocked: No | null }) 
   );
 }
 
-function StopButton({ job }: { job: string }) {
+export function StopButton({ job }: { job: string }) {
   const { state, formAction, pending, fields } = useControl(job, "stop");
   return (
     <div className="flex flex-col items-end gap-1">
