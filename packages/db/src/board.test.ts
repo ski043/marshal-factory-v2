@@ -75,7 +75,7 @@ describeDb("the board read past its limit", () => {
   });
 
   const claim = (task: string) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: RepoFullName.parse("acme/web"), claimedBy: "test" }, NO_LIMIT).then(started);
-  const inboxJobs = async (limit?: number) => inboxOf((await listBoard(pg.db, limit)).map((row) => boardCard(row))).map((item) => item.card.id).sort();
+  const inboxJobs = async (limit?: number) => inboxOf((await listBoard(pg.db, limit)).map((row) => boardCard(row)), new Date()).map((item) => item.card.id).sort();
 
   test("listBoard holds every job with an inbox item however old, so the inbox and its badge never undercount", async () => {
     const old = new Date("2020-01-01T00:00:00Z");

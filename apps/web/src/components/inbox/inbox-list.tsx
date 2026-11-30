@@ -11,7 +11,7 @@ import { InboxRow } from "./inbox-row";
 export function InboxList() {
   const { cards, status } = useBoard();
   const now = useNow();
-  const items = inboxOf(cards);
+  const items = inboxOf(cards, new Date(now ?? 0));
   return (
     <section aria-label="Inbox items" className="flex flex-col gap-3">
       {items.length === 0 ? (

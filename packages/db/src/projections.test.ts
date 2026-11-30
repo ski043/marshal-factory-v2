@@ -75,6 +75,9 @@ describeDb("jobs projection", () => {
       merging: null,
       retry: null,
       dismissedItem: null,
+      driver: null,
+      driverSince: null,
+      driverActiveAt: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);

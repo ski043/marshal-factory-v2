@@ -2,13 +2,16 @@
 import { agentQuestionId, type AttemptNumber, attemptOfMergeId, canTurnTransition, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
+  answerRecorded,
   attemptOf,
   attemptRetryRefused,
   attemptRetryRequested,
   attemptStarted,
   attentionDismissed,
   baseRefreshed,
+  commandRequested,
   controlRequested,
+  driverChanged,
   effectFailed,
   effectFinished,
   effectStarted,
@@ -68,11 +71,22 @@ export const ATTEMPT_RESET = {
   merging: null,
   retry: null,
   dismissedItem: null,
+  driver: null,
+  driverSince: null,
+  driverActiveAt: null,
 } as const satisfies Partial<typeof jobs.$inferInsert>;
 
 export const JOB_WIDE = ["id", "source", "key", "title", "repo", "stage", "stageAt", "stageEventId", "attempt", "task"] as const satisfies readonly (keyof typeof jobs.$inferInsert)[];
 
 export const ofCurrentAttempt = (job: JobId, attempt: AttemptNumber) => and(eq(jobs.id, job), eq(jobs.attempt, attempt));
+
+const NO_DRIVER = { driver: null, driverSince: null, driverActiveAt: null } as const;
+
+/** The driver's own action of the current attempt moves driver_active_at, which held_idle measures. */
+const driverActed = (tx: Tx, job: JobId, attempt: AttemptNumber, by: string, at: Date) =>
+  tx.update(jobs).set({ driverActiveAt: latest(at) }).where(and(ofCurrentAttempt(job, attempt), eq(jobs.driver, by)));
+
+const latest = (at: Date) => sql`greatest(${jobs.driverActiveAt}, ${at.toISOString()}::timestamptz)`;
 
 const ROUND_OF: Readonly<Record<string, keyof LoopRounds>> = { ci_fix: "ciFix", conflict: "conflict", "changes:review": "review" };
 
@@ -95,7 +109,14 @@ const jobsProjection: Projection = {
         await updateOrThrow(
           tx
             .update(jobs)
-            .set({ stage: to, stageAt: new Date(at), stageEventId: move_id, ...(to === "waiting" ? (asked ? { question: asked } : {}) : { question: null }) })
+            .set({
+              stage: to,
+              stageAt: new Date(at),
+              stageEventId: move_id,
+              ...(to === "waiting" ? (asked ? { question: asked } : {}) : { question: null }),
+              // A driver never outlives the attempt's working stages.
+              ...(to === "failed" || to === "merged" ? NO_DRIVER : {}),
+            })
             .where(eq(jobs.id, JobId.parse(event.job)))
             .returning({ id: jobs.id }),
         );
@@ -123,9 +144,26 @@ const jobsProjection: Projection = {
         return;
       }
       case controlRequested.type: {
-        const { kind, attempt } = controlRequested.payload.parse(event.payload);
-        if (kind !== "stop") return;
-        await tx.update(jobs).set({ stopRequestedAt: event.createdAt }).where(ofCurrentAttempt(JobId.parse(event.job), attemptOf(attempt)));
+        const { kind, attempt, by, reason } = controlRequested.payload.parse(event.payload);
+        const job = JobId.parse(event.job);
+        if (kind === "stop") await tx.update(jobs).set({ stopRequestedAt: event.createdAt }).where(ofCurrentAttempt(job, attemptOf(attempt)));
+        else if (reason === "owner") await driverActed(tx, job, attemptOf(attempt), by, event.createdAt);
+        return;
+      }
+      case answerRecorded.type: {
+        const { by } = answerRecorded.payload.parse(event.payload);
+        await tx.update(jobs).set({ driverActiveAt: latest(event.createdAt) }).where(and(eq(jobs.id, JobId.parse(event.job)), eq(jobs.driver, by)));
+        return;
+      }
+      case commandRequested.type: {
+        const { job, attempt } = attemptKey(event);
+        await driverActed(tx, job, attempt, commandRequested.payload.parse(event.payload).by, event.createdAt);
+        return;
+      }
+      case driverChanged.type: {
+        const { attempt, driver } = driverChanged.payload.parse(event.payload);
+        const held = driver === null ? NO_DRIVER : { driver, driverSince: event.createdAt, driverActiveAt: event.createdAt };
+        await tx.update(jobs).set(held).where(ofCurrentAttempt(JobId.parse(event.job), attempt));
         return;
       }
       case prObserved.type: {

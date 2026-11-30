@@ -410,8 +410,7 @@ describeDb("the merge, revert and comment effects", () => {
       const crashing = { ...deps, crash: (point: string) => (point === "before-github-merge" ? Promise.reject(new Crashed(point)) : undefined) };
       await expect(advanceJob(crashing, { job: c.job })).rejects.toBeInstanceOf(Crashed);
       expect(puts(github), "no PUT reached GitHub").toHaveLength(0);
-      const [started] = (await jobFacts(c, "effect.started")).map((e) => e.payload as { args: { op: string } });
-      expect(started?.args.op).toBe("merge_pr");
+      expect((await jobFacts(c, "effect.started")).filter((e) => (e.payload as { args: { op: string } }).args.op === "merge_pr"), "the merge effect started").toHaveLength(1);
       const [row] = await pg.db.select({ merging: schema.jobs.merging }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
       expect(row?.merging).toMatch(new RegExp(`^merge:${c.job}:${HEAD}:`));
       expect(await takeOver(c.job)).toEqual({ ok: false, refusal: "merging" });

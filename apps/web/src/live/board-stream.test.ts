@@ -12,13 +12,14 @@ const card = (n: number, over: Partial<BoardCard> = {}): BoardCard => ({
   stageCause: null,
   stageEventId: null,
   dismissedItem: null,
+  driver: null,
   attempt: 1,
   costUsd: null,
   pr: null,
   live: null,
   attention: null,
   ci: null,
-  acts: { stage: "queued", attempt: 1, stopRequested: false, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null },
+  acts: { stage: "queued", attempt: 1, stopRequested: false, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, question: false, driver: null, commandOpen: false, commandsSinceTurn: 0, commandsUnpushed: 0 },
   ...over,
 });
 

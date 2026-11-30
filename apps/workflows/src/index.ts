@@ -13,6 +13,7 @@ import { AnswerInput, ControlOpsInput, JobStateInput, jobState, smokeAnswer, smo
 import { SmokeInput, smokeTurn } from "./ops/smoke";
 import { SmokeInboxInput, smokeInbox } from "./ops/smoke-inbox";
 import { SmokeRetryInput, smokeRetry } from "./ops/smoke-retry";
+import { SmokeTakeoverInput, smokeTakeover } from "./ops/smoke-takeover";
 import { SpikeCloseInput, spikeClose } from "./ops/spike-close";
 import { SpikeLensInput, spikeLens } from "./ops/spike-lens";
 import { SpikeRevertInput, spikeRevert } from "./ops/spike-revert";
@@ -76,6 +77,8 @@ task({ name: "spikeRevert", plan: "starter", timeoutSeconds: 300 }, (_ctx, input
 task({ name: "smokeRetry", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeRetry(deps.db, deps.tasks, SmokeRetryInput.parse(input))));
 
 task({ name: "smokeInbox", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeInbox(deps.db, SmokeInboxInput.parse(input))));
+
+task({ name: "smokeTakeover", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeTakeover(deps.db, deps.tasks, SmokeTakeoverInput.parse(input))));
 
 task({ name: "spikeClose", plan: "starter", timeoutSeconds: 300 }, (_ctx, input: unknown) => withGitHubApp((app) => spikeClose(app, SpikeCloseInput.parse(input))));
 

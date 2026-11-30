@@ -1,4 +1,5 @@
 import {
+  ActorId,
   type Answer,
   AttemptNumber,
   type Autonomy,
@@ -11,7 +12,10 @@ import {
   attemptBranch,
   clipText,
   type ControlId,
+  type CommandFact,
+  commandsOf,
   type ControlState,
+  type Driver,
   JOB_LIMITS,
   type JobId,
   type JobProgress,
@@ -39,10 +43,13 @@ import {
   attemptStarted,
   attemptOf,
   clip,
+  commandEnded,
+  commandRequested,
   controlDelivered,
   controlReceived,
   controlRequested,
   controlSettled,
+  driverChanged,
   effectFailed,
   effectFinished,
   effectStarted,
@@ -53,6 +60,7 @@ import {
   promptSent,
   prDispatched,
   prObserved,
+  prFailed,
   prOpened,
   prPushing,
   prRequested,
@@ -120,6 +128,10 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
         if (view) effects.set(id, { ...view, state });
       };
       const observedHeads: { sha: string; at: Date }[] = [];
+      let driver: Driver | null = null;
+      const driverActed = (by: string, at: Date) => {
+        if (driver?.by === by && at > driver.lastActiveAt) driver = { ...driver, lastActiveAt: at };
+      };
       const changeControl = (id: ControlId, change: Partial<ControlState>) => {
         const control = controls.get(id);
         if (control) controls.set(id, { ...control, ...change });
@@ -139,10 +151,15 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
         } else if (fact.type === answerRecorded.type) {
           const { question_id, option, text, by } = answerRecorded.payload.parse(fact.payload);
           answers.set(question_id, { questionId: question_id, option, text, by });
+          driverActed(by, fact.createdAt);
         } else if (fact.type === controlRequested.type) {
-          const { control_id, kind, text, reason, attempt: of } = controlRequested.payload.parse(fact.payload);
+          const { control_id, kind, text, reason, by, attempt: of } = controlRequested.payload.parse(fact.payload);
           if (attemptOf(of) !== attempt) continue;
           controls.set(control_id, { id: control_id, kind, text, reason, requestedAt: fact.createdAt, delivered: null, settled: null });
+          if (kind !== "stop" && reason === "owner") driverActed(by, fact.createdAt);
+        } else if (fact.type === driverChanged.type) {
+          const { attempt: of, driver: by } = driverChanged.payload.parse(fact.payload);
+          if (of === attempt) driver = by === null ? null : { by: ActorId.parse(by), since: fact.createdAt, lastActiveAt: fact.createdAt };
         } else if (fact.type === controlDelivered.type) {
           const { control_id, turn_id } = controlDelivered.payload.parse(fact.payload);
           changeControl(control_id, { delivered: { turn: turn_id, at: fact.createdAt } });
@@ -197,6 +214,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
         const first = headSeenAt.get(sha);
         if (!first || at < first) headSeenAt.set(sha, at);
       };
+      const commandFacts: CommandFact[] = [];
       const update = (id: TurnId, change: Partial<TurnView>) => {
         const turn = turns.get(id);
         if (turn) turns.set(id, { ...turn, ...change });
@@ -218,6 +236,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
           }
           case turnRequested.type: {
             const { turn_id, n, cause = { kind: "start" } } = turnRequested.payload.parse(fact.payload);
+            commandFacts.push({ kind: "turn_requested", turn: turn_id });
             turns.set(turn_id, { id: turn_id, n, state: "pending", dispatch: null, requestedAt: fact.createdAt, lastFactAt: fact.createdAt, pr: "none", prDispatchSeq: null, prRunId: null, cause, controls: [], lastSteerPromptSeq: null, outcome: null });
             break;
           }
@@ -248,11 +267,26 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
           }
           case prOpened.type: {
             const { number, url, head_sha, turn_id } = prOpened.payload.parse(fact.payload);
+            commandFacts.push({ kind: "pr_settled", turn: turn_id });
             prNumber = number;
             prUrl = url;
             ownedHeads.add(head_sha);
             turnOfHead.set(head_sha, turn_id);
             seeHead(head_sha, fact.createdAt);
+            break;
+          }
+          case prFailed.type:
+            commandFacts.push({ kind: "pr_settled", turn: prFailed.payload.parse(fact.payload).turn_id });
+            break;
+          case commandRequested.type: {
+            const { id, text, by } = commandRequested.payload.parse(fact.payload);
+            commandFacts.push({ kind: "command_requested", id, text, by });
+            driverActed(by, fact.createdAt);
+            break;
+          }
+          case commandEnded.type: {
+            const { id, outcome, exit_code } = commandEnded.payload.parse(fact.payload);
+            commandFacts.push({ kind: "command_ended", id, outcome, exitCode: exit_code });
             break;
           }
         }
@@ -298,6 +332,8 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
         decision,
         approvals,
         effects,
+        driver,
+        commands: commandsOf(commandFacts),
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },

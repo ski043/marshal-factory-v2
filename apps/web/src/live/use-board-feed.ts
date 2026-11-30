@@ -16,10 +16,16 @@ const revive = (card: BoardCard): BoardCard => ({
   ...card,
   stageAt: new Date(card.stageAt),
   live: card.live && { ...card.live, since: new Date(card.live.since) },
-  attention: card.attention?.kind === "watching" ? { ...card.attention, until: new Date(card.attention.until) } : card.attention,
+  attention:
+    card.attention?.kind === "watching"
+      ? { ...card.attention, until: new Date(card.attention.until) }
+      : card.attention?.kind === "taken_over"
+        ? { ...card.attention, since: new Date(card.attention.since), activeAt: new Date(card.attention.activeAt) }
+        : card.attention,
+  driver: card.driver && { ...card.driver, since: new Date(card.driver.since), activeAt: new Date(card.driver.activeAt) },
 });
 
-export const badgeOf = (state: Pick<BoardState, "cards">): number => inboxOf(state.cards).length;
+export const badgeOf = (state: Pick<BoardState, "cards">): number => inboxOf(state.cards, new Date()).length;
 
 const byStageAt = (a: BoardCard, b: BoardCard) => b.stageAt.getTime() - a.stageAt.getTime() || a.id.localeCompare(b.id);
 

@@ -1,5 +1,5 @@
-import { type BoardRow, boardCard, causeOf, inboxItemOf, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, type TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
-import { prDispatched, prFailed, prOpened, StoredPrFailure } from "@factory/events";
+import { ActorId, type BoardRow, boardCard, causeOf, type CommandFact, commandsOf, inboxItemOf, NO_COMMANDS, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
+import { commandEnded, commandRequested, prDispatched, prFailed, prOpened, StoredPrFailure, turnRequested } from "@factory/events";
 import { type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 import { type QuestionRow, questionOf } from "./question";
@@ -39,15 +39,50 @@ interface Raw extends Record<string, unknown> {
   revert_retried: boolean | null;
   retry: RetryRow | null;
   dismissed_item: ItemKey | null;
+  driver: string | null;
+  driver_since: Date | string | null;
+  driver_active_at: Date | string | null;
+  turns: number;
+  command_facts: RawCommandFact[] | null;
+}
+
+interface RawCommandFact {
+  type: string;
+  turn: string | null;
+  id: string | null;
+  text: string | null;
+  by: string | null;
+  outcome: string | null;
+  exit_code: number | null;
+}
+
+const COMMAND_FACT_TYPES = [turnRequested.type, prOpened.type, prFailed.type, commandRequested.type, commandEnded.type];
+
+function commandFactOf(raw: RawCommandFact): CommandFact {
+  switch (raw.type) {
+    case turnRequested.type:
+      return { kind: "turn_requested", turn: TurnId.parse(raw.turn) };
+    case prOpened.type:
+    case prFailed.type:
+      return { kind: "pr_settled", turn: TurnId.parse(raw.turn) };
+    case commandRequested.type: {
+      const { id, text, by } = commandRequested.payload.pick({ id: true, text: true, by: true }).parse({ id: raw.id, text: raw.text, by: raw.by });
+      return { kind: "command_requested", id, text, by };
+    }
+    default: {
+      const { id, outcome, exit_code } = commandEnded.payload.pick({ id: true, outcome: true, exit_code: true }).parse({ id: raw.id, outcome: raw.outcome, exit_code: raw.exit_code });
+      return { kind: "command_ended", id, outcome, exitCode: exit_code };
+    }
+  }
 }
 
 const MAY_NEED_A_PERSON = sql`(j.stage in ('failed', 'waiting') or (j.stage = 'pr' and j.decision is not null) or (j.stage = 'merged' and m.watch_state = 'revert_failed') or t.outcome = 'interrupted')`;
 
 /** The newest `limit` jobs, plus every older job with an inbox item, so the result can pass `limit`. */
-export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
+export async function listBoard(db: Queryable, limit = BOARD_LIMIT, now = new Date()): Promise<BoardRow[]> {
   const newest = await readRows(db, sql`true`, limit);
   const listed = new Set(newest.map((row) => row.id));
-  const older = (await readRows(db, MAY_NEED_A_PERSON, null)).filter((row) => !listed.has(row.id) && inboxItemOf(boardCard(row)) !== null);
+  const older = (await readRows(db, MAY_NEED_A_PERSON, null)).filter((row) => !listed.has(row.id) && inboxItemOf(boardCard(row, now), now) !== null);
   return [...newest, ...older];
 }
 
@@ -59,7 +94,8 @@ export async function loadBoardRow(db: Queryable, job: JobId): Promise<BoardRow 
 
 async function readRows(db: Queryable, where: SQL, limit: number | null): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
-    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry, j.dismissed_item,
+    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry, j.dismissed_item, j.driver, j.driver_since, j.driver_active_at, cmd.facts as command_facts,
+      (select count(*)::int from turns where job = j.id and attempt = j.attempt) as turns,
       cost.usd as cost_usd, t.id as turn_id, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
       j.question, j.stop_requested_at is not null as stop_requested,
@@ -73,6 +109,13 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
       where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${prDispatched.type}, ${prFailed.type}, ${prOpened.type}) and e.payload->>'turn_id' = t.id
       order by e.stream_version desc limit 1
     ) pr on true
+    left join lateral (
+      select jsonb_agg(jsonb_build_object('type', e.type, 'turn', e.payload->>'turn_id', 'id', e.payload->>'id', 'text', e.payload->>'text', 'by', e.payload->>'by', 'outcome', e.payload->>'outcome', 'exit_code', e.payload->'exit_code') order by e.stream_version) as facts
+      from events e
+      where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${sql.join(COMMAND_FACT_TYPES.map((type) => sql`${type}`), sql`, `)})
+        -- A job that never ran a command folds nothing: this probe is all it costs.
+        and exists (select 1 from events c where c.stream = 'attempt:' || j.id || '#' || j.attempt and c.type = ${commandRequested.type})
+    ) cmd on true
     where ${where}
     order by j.stage_at desc, j.id
     limit ${limit}`);
@@ -99,6 +142,9 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
     watch: r.merged_at === null ? null : { at: new Date(r.merged_at), state: r.watch_state, detail: r.watch_detail, revertNumber: r.revert_number, retried: r.revert_retried ?? false },
     retry: r.retry,
     dismissedItem: r.dismissed_item,
+    driver: r.driver && r.driver_since && r.driver_active_at ? { by: ActorId.parse(r.driver), since: new Date(r.driver_since), activeAt: new Date(r.driver_active_at) } : null,
+    turns: r.turns,
+    commands: r.command_facts ? commandsOf(r.command_facts.map(commandFactOf)) : NO_COMMANDS,
   }));
 }
 

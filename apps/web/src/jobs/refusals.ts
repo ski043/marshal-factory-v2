@@ -12,6 +12,12 @@ export const NO_TEXT: Readonly<Record<ActionRefusal, string>> = {
   too_many_attempts: `This job has had ${MAX_ATTEMPTS} attempts, the most the factory starts for one job. File a new job instead.`,
   retry_open: "A retry is already under way.",
   no_control: "The job takes no message at its current stage.",
+  terminal: "The job has ended.",
+  not_started: "The attempt has no turn yet.",
+  held_by: "Someone else has taken over this job.",
+  not_driver: "Only the person who took over can hand back.",
+  not_held: "Nobody has taken over this job.",
+  command_open: "A command is still running.",
 };
 
 export function retryJobMessage(refusal: IntentRefusal): string {

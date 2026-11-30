@@ -1,11 +1,11 @@
-import { type AttemptNumber, causeKey, type JobId, type Stage, type TaskStarter, type TurnCause, type TurnId, type TurnKind, type TurnMove, type TurnOutcome, turnOpensPr } from "@factory/core";
+import { type AttemptNumber, causeKey, causeOrigin, type JobId, type Stage, type TaskStarter, type TurnCause, type TurnId, type TurnKind, type TurnMove, type TurnOutcome, turnOpensPr } from "@factory/core";
 import { stageReported, turnEnded, turnRequested } from "@factory/events";
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
 import type { Queryable, Tx } from "./pool";
 import { prStateOf } from "./pr";
 import { readStream } from "./read";
-import { events, turns } from "./schema";
+import { events, jobs, turns } from "./schema";
 import { moveStage } from "./stage";
 import { insertEvents, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
@@ -78,6 +78,11 @@ const CAPACITY_LOCK = sql`select pg_advisory_xact_lock(hashtext('factory:turn-ca
 export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, max: number): Promise<TurnRequestResult> {
   await tx.execute(CAPACITY_LOCK);
   const job = at.job.id;
+  if (causeOrigin(request.cause) === "factory") {
+    // A take over locks this row and moves no attempt stream, so the row, not the fence, keeps a factory turn out of a hold.
+    const [row] = await tx.select({ driver: jobs.driver }).from(jobs).where(eq(jobs.id, job)).for("update");
+    if (row?.driver) return { kind: "conflict" };
+  }
   const attempt = at.attempt.n;
   const stream = attemptStream(job, attempt);
   const facts = await readStream(tx, stream, 0, 10_000);

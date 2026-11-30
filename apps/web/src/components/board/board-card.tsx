@@ -95,6 +95,7 @@ function Attention({ card }: { card: Card }) {
       </p>
     );
   }
+  if (attention.kind === "taken_over") return <p className="text-xs text-muted-foreground">Taken over</p>;
   const reason = StoredPrFailure.safeParse(attention.reason);
   return <p className="line-clamp-2 text-xs text-warning">{reason.success ? PR_FAILURE_HINTS[reason.data] : "The PR could not be opened."}</p>;
 }

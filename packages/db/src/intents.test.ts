@@ -309,7 +309,7 @@ describeDb("recordIntent answers on Postgres", () => {
       expect(await recordIntent(pg.db, OWNER, w.job, { kind: "answer", questionId: w.question, option: 1, text: "", requestId: randomUUID() })).toMatchObject({ ok: true });
       const p = await loadJobProgress(pg.db, w.job, NO_LIMIT);
       expect(p.driver).toBeNull();
-      const step = nextJobStep(p, freshRunMemory(), new Date());
+      const step = nextJobStep(p, { ...freshRunMemory(), checkedPrDispatch: new Set([w.turn]) }, new Date());
       expect(step).toMatchObject({ kind: "request_turn", cause: { kind: "answer" } });
       expect(step.kind === "request_turn" && step.prompt).toContain(COMMANDS_PARAGRAPH);
       expect(step.kind === "request_turn" && step.prompt).toContain("npm run fix");

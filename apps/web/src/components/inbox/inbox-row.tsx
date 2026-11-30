@@ -22,6 +22,7 @@ const KIND: Record<InboxKind, { label: string; icon: LucideIcon; tone: string }>
   failed: { label: "Failed", icon: CircleAlertIcon, tone: "text-destructive" },
   revert_failed: { label: "Revert failed", icon: TriangleAlertIcon, tone: "text-destructive" },
   idle: { label: "Interrupted", icon: PauseIcon, tone: "text-muted-foreground" },
+  held_idle: { label: "Held", icon: PauseIcon, tone: "text-muted-foreground" },
 };
 
 const isFailureCause = (cause: string | null): cause is FailureCause => (FAILURE_CAUSES as readonly string[]).includes(cause ?? "");

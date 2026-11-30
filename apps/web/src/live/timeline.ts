@@ -155,7 +155,21 @@ export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stag
 
 export const retryAnswered = (view: JobView, requestId: string): boolean => view.retryRefused?.requestId === requestId;
 
-export const actsOf = (view: JobView): ActionState => ({ stage: view.stage, attempt: view.attempt, stopRequested: stopOf(view) !== null, ...view.merge, retryOpen: view.retry !== null, dismissible: null });
+export const actsOf = (view: JobView): ActionState => ({
+  stage: view.stage,
+  attempt: view.attempt,
+  stopRequested: stopOf(view) !== null,
+  ...view.merge,
+  retryOpen: view.retry !== null,
+  dismissible: null,
+  turns: view.turns.length,
+  live: view.turns.some((t) => t.state === "pending" || t.state === "running"),
+  question: view.question !== null,
+  driver: null,
+  commandOpen: false,
+  commandsSinceTurn: 0,
+  commandsUnpushed: 0,
+});
 
 export const TIMELINE_WINDOW = 200;
 export const MESSAGE_TEXT_MAX = 64_000;

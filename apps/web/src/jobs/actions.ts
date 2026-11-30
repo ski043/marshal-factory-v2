@@ -86,7 +86,15 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
       case "too_many_attempts":
       case "retry_open":
       case "item_changed":
+      case "not_driver":
+      case "not_held":
+      case "terminal":
+      case "not_started":
+      case "merging":
+      case "command_open":
         return { kind: "error", message: "This job has no open question." };
+      case "held_by":
+        return { kind: "error", message: NO_TEXT.held_by };
       case "already_stopped":
         return { kind: "error", message: "This job is being stopped." };
     }
