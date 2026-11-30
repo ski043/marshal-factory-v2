@@ -29,6 +29,25 @@ const WEB_WRITES =
   "apps/web writes events only through claimJob, dispatchTurn and reviveTurn: append, appendTurnLines, recordTurnFact and moveStage belong to the Workflow side.";
 const WEB_SANDBOX =
   "apps/web reads a sandbox only through createLens (@factory/driver/lens): three typed reads and no upload. SandboxClient and driverHost can exec and write, which belongs to Workflow tasks.";
+const WEB_RAW_API = "apps/web/src/services.ts is the one place that holds the raw sandbox API, to build the Lens from it.";
+const WEB_BY_NAME = "apps/web imports a package by its @factory name, so the boundary rules above apply to it.";
+
+const webImports = (sandbox) => [
+  "error",
+  {
+    paths: [{ name: "@factory/db", importNames: ["append", "appendTurnLines", "recordTurnFact", "moveStage"], message: WEB_WRITES }, sandbox],
+    patterns: [
+      { regex: "^@factory/driver(?!/lens$)", message: WEB_SANDBOX },
+      { regex: "^\\.{1,2}/(.*/)?packages/", message: WEB_BY_NAME },
+    ],
+  },
+];
+const WEB_DYNAMIC = [
+  { selector: "ImportExpression[source.value=/^@factory\\/(sandbox|driver)(\\/|$)/]", message: WEB_SANDBOX },
+  { selector: "ImportExpression[source.type!='Literal']", message: WEB_BY_NAME },
+  { selector: "CallExpression[callee.name='require']", message: WEB_BY_NAME },
+];
+
 const ACTION_GATE = "A server action is a public endpoint: its first statement must be `await requireOwner()`.";
 
 const isOwnerCheck = (statement) => {
@@ -81,23 +100,17 @@ export default defineConfig([
   {
     files: ["apps/web/src/**/*.{ts,tsx}"],
     ignores: ["apps/web/src/auth.ts", "apps/web/src/**/*.test.ts"],
-    rules: { "no-restricted-syntax": ["error", { selector: "MemberExpression[property.name='getSession']", message: ONE_GATE }] },
+    rules: { "no-restricted-syntax": ["error", { selector: "MemberExpression[property.name='getSession']", message: ONE_GATE }, ...WEB_DYNAMIC] },
   },
+  { files: ["apps/web/src/auth.ts"], rules: { "no-restricted-syntax": ["error", ...WEB_DYNAMIC] } },
   {
     files: ["apps/web/src/**/*.{ts,tsx}"],
     ignores: ["apps/web/src/**/*.test.ts"],
-    rules: {
-      "no-restricted-imports": [
-        "error",
-        {
-          paths: [
-            { name: "@factory/db", importNames: ["append", "appendTurnLines", "recordTurnFact", "moveStage"], message: WEB_WRITES },
-            { name: "@factory/sandbox", importNames: ["SandboxClient"], message: WEB_SANDBOX },
-          ],
-          patterns: [{ regex: "^@factory/driver(?!/lens$)", message: WEB_SANDBOX }],
-        },
-      ],
-    },
+    rules: { "no-restricted-imports": webImports({ name: "@factory/sandbox", message: `${WEB_SANDBOX} ${WEB_RAW_API}` }) },
+  },
+  {
+    files: ["apps/web/src/services.ts"],
+    rules: { "no-restricted-imports": webImports({ name: "@factory/sandbox", importNames: ["SandboxClient"], message: WEB_SANDBOX }) },
   },
   {
     files: ["apps/web/src/**/*.{ts,tsx}"],
