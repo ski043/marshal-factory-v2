@@ -9,7 +9,7 @@ export interface CloseHooks {
   afterComment?: () => void | Promise<void>;
 }
 
-const Closed = z.object({ state: z.enum(["open", "closed"]) });
+const Closed = z.object({ state: z.enum(["open", "closed"]), merged: z.boolean() });
 
 /**
  * GitHub's PATCH /pulls/{n} takes no sha pin, so a push between `read` and the PATCH still closes the PR. GitHub keeps
@@ -29,6 +29,7 @@ export async function closePull(
   if (read.headSha !== pr.headSha) return { kind: "head_moved", headSha: read.headSha };
   const { commentId } = await upsertComment(call, repo, pr.number, comment.marker, comment.body, botLogin);
   await hooks.afterComment?.();
-  await call(repo, "comment", { method: "PATCH", path: `/pulls/${pr.number}`, body: { state: "closed" } }, Closed);
+  const closed = await call(repo, "comment", { method: "PATCH", path: `/pulls/${pr.number}`, body: { state: "closed" } }, Closed);
+  if (closed.merged) return { kind: "already_merged" };
   return { kind: "closed", commentId };
 }

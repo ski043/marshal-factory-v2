@@ -108,6 +108,8 @@ export class FakeGitHub {
   readonly merges: { number: number; sha: string; method: string; title: string; message: string }[] = [];
   mergeRefusal: string | null = null;
   closeRefusal: { status: number; message: string } | null = null;
+  /** GitHub's answer to a PATCH state on a merged PR is not observed: a 422, or a 200 that says merged. */
+  mergedPatch: "refused" | "ignored" = "refused";
   readonly updates: { number: number; state: "open" | "closed" }[] = [];
   mergeMethods = { merge: true, squash: true, rebase: true };
   revertRefusal: { type: string; message: string } | null = null;
@@ -320,7 +322,8 @@ export class FakeGitHub {
     if (!pull) throw new Refusal(404, "Not Found");
     if (this.closeRefusal) throw new Refusal(this.closeRefusal.status, this.closeRefusal.message);
     if (body.state === "closed" || body.state === "open") {
-      if (pull.merged) throw new Refusal(422, "Validation Failed", [{ resource: "PullRequest", code: "custom", message: "state cannot be changed. The pull request has been merged." }]);
+      if (pull.merged && this.mergedPatch === "refused") throw new Refusal(422, "Validation Failed", [{ resource: "PullRequest", code: "custom", message: "state cannot be changed. The pull request has been merged." }]);
+      if (pull.merged) return [200, { number, state: pull.state, merged: true }];
       pull.state = body.state;
       this.updates.push({ number, state: body.state });
     }

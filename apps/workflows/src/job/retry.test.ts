@@ -96,15 +96,17 @@ describeDb("Retry job through the reactor", () => {
     expect(starts.filter((key) => key.startsWith("runTurn:")), "attempt 2's turn is dispatched").toHaveLength(1);
   });
 
-  test("a human merge of the old PR in the seconds before the close: GitHub refuses the PATCH, the request is spent, and the job settles merged", async () => {
+  test.each(["refused", "ignored"] as const)("a human merge of the old PR in the seconds before the close, with the PATCH %s: attempt 2 never starts and the job settles merged", async (answer) => {
     const { c, github, deps } = await stoppedWithPr();
+    github.mergedPatch = answer;
     expect(await retry(c)).toMatchObject({ ok: true });
     const pull = github.pulls[0]!;
     const racing = { ...deps, log: (msg: string) => void (msg === "reactor observed the PR" && pull.state === "open" && Object.assign(pull, { state: "closed", merged: { sha: "b".repeat(40), by: "jan" } })) };
     await advanceJob(racing, { job: c.job });
     await advanceJob(deps, { job: c.job });
-    expect(github.updates, "the one PATCH after the run's read is refused, so nothing reopens or closes a merged PR").toEqual([]);
-    expect((await jobFacts(c, "attempt.retry_refused")).map((e) => e.payload)).toMatchObject([{ reason: "close_refused" }]);
+    expect(github.updates, "nothing reopens or closes a merged PR").toEqual([]);
+    const spent = answer === "refused" ? [{ reason: "close_refused" }] : [];
+    expect((await jobFacts(c, "attempt.retry_refused")).map((e) => e.payload)).toMatchObject(spent);
     expect(await jobRow(c)).toMatchObject({ stage: "merged", attempt: 1 });
     expect(await attempt2(c)).toEqual([]);
   });
