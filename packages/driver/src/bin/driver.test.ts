@@ -180,6 +180,14 @@ describe("a hostile agent", () => {
     return { paths, log: readFileSync(paths.log, "latin1") };
   }
 
+  test("an agent that ignores stdin EOF, as codex-acp does, is gone once the turn ends", async () => {
+    const pidFile = `${root.workspace}/deaf.pid`;
+    const { log } = await runHostile("deaf", [pidFile]);
+    expect(log).toContain('"stop":"end_turn"');
+    const pid = Number(readFileSync(pidFile, "utf8"));
+    await waitFor(() => !alive(pid), 5_000);
+  });
+
   test("a secret value the driver holds never reaches the log, from tool input, tool output or a message", async () => {
     const key = "correct-horse-battery-staple-9";
     const password = "hunter2hunter2";
