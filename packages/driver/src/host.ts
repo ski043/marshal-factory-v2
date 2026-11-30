@@ -1,4 +1,4 @@
-import type { SandboxId, TurnId } from "@factory/core";
+import { type CommandId, COMMAND_LIMITS, type SandboxId, type TurnId } from "@factory/core";
 import { ChangeSet } from "@factory/github";
 import { hasEnded, type SandboxClient } from "@factory/sandbox";
 import { createHash, randomBytes } from "node:crypto";
@@ -88,7 +88,12 @@ export interface DriverHost {
   /** The whole log, through the file API: buffered exec keeps only 256 KiB. */
   readLog(turn: TurnId): Promise<string>;
   changes(turn: TurnId, baseSha: string, limits?: ChangeLimits): Promise<{ set: ChangeSet; containsBase: boolean }>;
+  /** Runs a command once as the agent uid and resolves with its exit code. A failed exec throws, and the remote command may live on. */
+  execCommand(id: CommandId, workspace: string, text: string, onData: (stream: "stdout" | "stderr", data: string) => void): Promise<number>;
 }
+
+/** Above the wall and the kill grace, so a resume and a slow API still see the exit. */
+export const COMMAND_EXEC_TIMEOUT_MS = COMMAND_LIMITS.wallMs + 65_000;
 
 type PlainEnd = Exclude<FollowEnd, { kind: "protocol_mismatch" | "dropped" }>;
 const EXIT_TO_END = new Map<number, PlainEnd | "protocol_mismatch">([
@@ -217,6 +222,11 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
       const set = ChangeSet.parse(JSON.parse(new TextDecoder().decode(await sandboxes.readFile(sandboxId, turnPaths(root, turn).changes))));
       if (set.baseSha !== baseSha || set.files.length !== summary.files) throw new Error(`changes.json for ${turn} does not match the command's summary`);
       return { set, containsBase: summary.contains_base };
+    },
+
+    async execCommand(id, workspace, text, onData) {
+      const command = await invoke("exec-command", id, workspace, Buffer.from(text, "utf8").toString("base64"));
+      return sandboxes.execStream(sandboxId, command, { timeoutMs: COMMAND_EXEC_TIMEOUT_MS, onData });
     },
   };
 }
