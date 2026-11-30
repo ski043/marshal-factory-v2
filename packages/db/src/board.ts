@@ -41,10 +41,9 @@ interface Raw extends Record<string, unknown> {
   dismissed_item: ItemKey | null;
 }
 
-/** Rows that may hold an inbox item: a wider net than inboxItemOf, which decides. */
 const MAY_NEED_A_PERSON = sql`(j.stage in ('failed', 'waiting') or (j.stage = 'pr' and j.decision is not null) or (j.stage = 'merged' and m.watch_state = 'revert_failed') or t.outcome = 'interrupted')`;
 
-/** The newest `limit` jobs, plus every older job with an inbox item, so the inbox and its badge never undercount. */
+/** The newest `limit` jobs, plus every older job with an inbox item, so the result can pass `limit`. */
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
   const newest = await readRows(db, sql`true`, limit);
   const listed = new Set(newest.map((row) => row.id));
