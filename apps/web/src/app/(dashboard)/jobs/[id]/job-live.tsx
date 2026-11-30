@@ -2,7 +2,9 @@
 
 import { isAfter, isTerminalTurn, JOB_START, parseCursor } from "@factory/core";
 import { ChevronUpIcon, GitPullRequestIcon } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useTransition } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
+import type { JobTab } from "@/components/job/job-tab";
+import { JobTabs } from "@/components/job/tabs";
 import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -85,7 +87,7 @@ function ShowEarlier({ loadOlder }: { loadOlder: () => Promise<void> }) {
 
 const arrivedLive = (key: string, lastInitialKey: string | null) => lastInitialKey !== null && isAfter(parseCursor(key) ?? JOB_START, parseCursor(lastInitialKey) ?? JOB_START);
 
-function useFollowBottom(newest: string) {
+function useFollowBottom(newest: string, following: boolean) {
   const atBottom = useRef(true);
   useEffect(() => {
     const onScroll = () => {
@@ -96,25 +98,48 @@ function useFollowBottom(newest: string) {
     return () => window.removeEventListener("scroll", onScroll);
   }, []);
   useLayoutEffect(() => {
-    if (atBottom.current) window.scrollTo({ top: document.documentElement.scrollHeight });
-  }, [newest]);
+    if (following && atBottom.current) window.scrollTo({ top: document.documentElement.scrollHeight });
+  }, [newest, following]);
 }
 
-export function JobLive({ job, initial }: { job: string; initial: JobView }) {
+function useTab(initial: JobTab): [JobTab, (tab: JobTab) => void] {
+  const [tab, setTab] = useState(initial);
+  const choose = useCallback((next: JobTab) => {
+    setTab(next);
+    const url = new URL(window.location.href);
+    if (next === "timeline") url.searchParams.delete("tab");
+    else url.searchParams.set("tab", next);
+    window.history.replaceState(window.history.state, "", url);
+  }, []);
+  return [tab, choose];
+}
+
+export function JobLive({ job, initial, initialTab }: { job: string; initial: JobView; initialTab: JobTab }) {
   const { view, status, lastInitialKey, loadOlder } = useJobFeed(job, initial);
-  useFollowBottom(view.items.at(-1)?.key ?? "");
+  const [tab, setTab] = useTab(initialTab);
+  useFollowBottom(view.items.at(-1)?.key ?? "", tab === "timeline");
 
   return (
     <div className="flex flex-col gap-8">
       <Header job={job} view={view} status={status} />
-      {view.hasOlder ? <ShowEarlier loadOlder={loadOlder} /> : null}
-      <ol className="flex flex-col" aria-label="Timeline" data-events={view.events}>
-        {view.items.map((item) => (
-          <li key={item.key} data-key={item.key} className={arrivedLive(item.key, lastInitialKey) ? "timeline-enter" : undefined}>
-            <TimelineRow item={item} />
-          </li>
-        ))}
-      </ol>
+      <JobTabs
+        job={job}
+        pr={view.pr}
+        tab={tab}
+        onTab={setTab}
+        timeline={
+          <>
+            {view.hasOlder ? <ShowEarlier loadOlder={loadOlder} /> : null}
+            <ol className="flex flex-col" aria-label="Timeline" data-events={view.events}>
+              {view.items.map((item) => (
+                <li key={item.key} data-key={item.key} className={arrivedLive(item.key, lastInitialKey) ? "timeline-enter" : undefined}>
+                  <TimelineRow item={item} />
+                </li>
+              ))}
+            </ol>
+          </>
+        }
+      />
     </div>
   );
 }
