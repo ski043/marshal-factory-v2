@@ -98,6 +98,12 @@ describe("apps/web write boundary", () => {
     expect(await coreErrors('import { createLens } from "@factory/driver/lens";\nimport { renderSandboxApi } from "@factory/sandbox";\nexport const x = [createLens, renderSandboxApi];', "apps/web/src/services.ts")).toEqual([]);
   });
 
+  test("apps/web may not render raw HTML, so sandbox bytes reach the page as text", async () => {
+    const code = "export const Line = ({ text }: { text: string }) => <span dangerouslySetInnerHTML={{ __html: text }} />;";
+    expect(await coreErrors(code, "apps/web/src/components/job/probe.tsx")).toEqual(["no-restricted-syntax"]);
+    expect(await coreErrors("export const Line = ({ text }: { text: string }) => <span>{text}</span>;", "apps/web/src/components/job/probe.tsx")).toEqual([]);
+  });
+
   test("allows the read and dispatch paths", async () => {
     expect(await coreErrors('import { claimJob, readJobFeed, reviveTurn } from "@factory/db";\nexport const x = [claimJob, readJobFeed, reviveTurn];', "apps/web/src/jobs/probe.ts")).toEqual([]);
   });
