@@ -1,6 +1,6 @@
 "use client";
 
-import { ANSWER_TEXT_MAX, answerText, jobActions, MESSAGE_TEXT_MAX, watchUntil } from "@factory/core";
+import { ANSWER_TEXT_MAX, answerText, type CardQuestion, jobActions, MESSAGE_TEXT_MAX, watchUntil } from "@factory/core";
 import { PR_FAILURE_HINTS } from "@factory/events";
 import { CircleDotIcon, GitMergeIcon, MessageCircleQuestionIcon, RotateCcwIcon, SendIcon, SquareIcon, Undo2Icon } from "lucide-react";
 import { useActionState, useState } from "react";
@@ -20,7 +20,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { type AnswerState, answerQuestion, approveMerge, type ControlFormState, controlJob, type MergeFormState, type RevertFormState, retryPr, retryRevert } from "../../../../jobs/actions";
-import { actsOf, canInterrupt, type GivenAnswer, isStopping, type JobView, latestTurn, type MessageRoute, messageRoute, type OpenQuestion, retriablePrTurn, stopOf } from "../../../../live/timeline";
+import { actsOf, canInterrupt, type GivenAnswer, isStopping, type JobView, latestTurn, type MessageRoute, messageRoute, retriablePrTurn, stopOf } from "../../../../live/timeline";
 
 function RetryPr({ turn }: { turn: string }) {
   const [state, action, pending] = useActionState(retryPr, { error: null });
@@ -55,7 +55,7 @@ export function PrControls({ view }: { view: JobView }) {
   );
 }
 
-function AnswerStatus({ question, state, recorded }: { question: OpenQuestion; state: AnswerState; recorded: GivenAnswer | undefined }) {
+function AnswerStatus({ question, state, recorded }: { question: CardQuestion; state: AnswerState; recorded: GivenAnswer | undefined }) {
   if (recorded) {
     return (
       <p className="flex items-center gap-2 text-muted-foreground" aria-live="polite">
@@ -79,7 +79,7 @@ function AnswerStatus({ question, state, recorded }: { question: OpenQuestion; s
   }
 }
 
-export function QuestionCard({ job, question, answered }: { job: string; question: OpenQuestion; answered: GivenAnswer | undefined }) {
+export function QuestionCard({ job, question, answered }: { job: string; question: CardQuestion; answered: GivenAnswer | undefined }) {
   const [requestId] = useState(() => crypto.randomUUID());
   const [state, action, pending] = useActionState(answerQuestion, { kind: "idle" });
   const done = answered !== undefined || state.kind === "recorded" || state.kind === "already_answered" || state.kind === "closed";
@@ -251,7 +251,7 @@ export function JobControls({ job, view }: { job: string; view: JobView }) {
   );
 }
 
-function MergeButton({ job, headSha }: { job: string; headSha: string }) {
+export function MergeButton({ job, headSha }: { job: string; headSha: string }) {
   const [requestId] = useState(() => crypto.randomUUID());
   const [state, action, pending] = useActionState<MergeFormState, FormData>(approveMerge, { kind: "idle" });
   return (
@@ -274,7 +274,7 @@ function MergeButton({ job, headSha }: { job: string; headSha: string }) {
 
 const OUTCOME_TITLE = { merge: "Merging", would_merge: "Would merge", pending: "Waiting", handover: "Handed over" } as const;
 
-function RetryRevertButton({ job }: { job: string }) {
+export function RetryRevertButton({ job }: { job: string }) {
   const [requestId] = useState(() => crypto.randomUUID());
   const [state, action, pending] = useActionState<RevertFormState, FormData>(retryRevert, { kind: "idle" });
   return (

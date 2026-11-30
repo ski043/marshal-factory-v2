@@ -1,11 +1,11 @@
 "use server";
 
-import { ANSWER_TEXT_MAX, type Answer, AttemptNumber, ControlRequest, JobId, maxRunningJobs, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
+import { ANSWER_TEXT_MAX, type Answer, AttemptNumber, ControlRequest, ItemKey, JobId, maxRunningJobs, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
 import { controlIntent, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { jobPath } from "./paths";
-import { NO_TEXT, retryJobMessage } from "./refusals";
+import { dismissMessage, NO_TEXT, retryJobMessage } from "./refusals";
 import { retryPr as retry } from "./retry-pr";
 import { NewJobForm, startJob } from "./start-job";
 import { requirePrincipal } from "../principal";
@@ -175,6 +175,24 @@ const RetryForm = z.strictObject({
   note: z.string().max(NOTE_MAX, `Keep the note under ${NOTE_MAX} characters.`),
   requestId: z.uuid(),
 });
+
+export type DismissState = { kind: "idle" } | { kind: "recorded" } | { kind: "error"; message: string };
+
+const DismissForm = z.strictObject({ job: JobId, item: ItemKey, requestId: z.uuid() });
+
+export async function dismissItem(_previous: DismissState, form: FormData): Promise<DismissState> {
+  const me = await requirePrincipal();
+  const input = DismissForm.safeParse({ job: form.get("job"), item: form.get("item"), requestId: form.get("requestId") });
+  if (!input.success) return { kind: "error", message: "The dismiss request is incomplete." };
+  const { job, item, requestId } = input.data;
+  try {
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "dismiss", itemKey: item, requestId });
+    return result.ok ? { kind: "recorded" } : { kind: "error", message: dismissMessage(result) };
+  } catch (error) {
+    log("dismissItem failed", { job, error: error instanceof Error ? error.message : String(error) });
+    return { kind: "error", message: "The dismiss could not reach the database. Try again in a minute." };
+  }
+}
 
 /** `from` is the failed attempt the person saw, so a stale tab gets stale_attempt instead of retrying a later attempt. */
 export async function retryJob(_previous: RetryJobState, form: FormData): Promise<RetryJobState> {

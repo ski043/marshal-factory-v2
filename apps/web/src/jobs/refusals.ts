@@ -31,6 +31,19 @@ export function retryJobMessage(refusal: IntentRefusal): string {
   }
 }
 
+export function dismissMessage(refusal: IntentRefusal): string {
+  switch (refusal.refusal) {
+    case "item_changed":
+      return "The job moved on since you saw this item. The inbox shows its current item.";
+    case "role":
+      return NO_TEXT.role;
+    case "job_unknown":
+      return "This job does not exist.";
+    default:
+      return "This item cannot be dismissed.";
+  }
+}
+
 export type RetryClose = { number: number; merged: boolean };
 
 export type RetryRefusal = Pick<Extract<StoredEvent, { type: "attempt.retry_refused" }>["payload"], "reason" | "detail"> & { close: RetryClose | null };
