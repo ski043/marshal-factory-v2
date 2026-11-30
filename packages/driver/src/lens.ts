@@ -1,4 +1,4 @@
-import { type SandboxId, sanitizeDisplay, scrubText } from "@factory/core";
+import { type SandboxId, sanitizeDisplay, scrubLines, scrubText } from "@factory/core";
 import { type SandboxApi, statusOf } from "@factory/sandbox";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -101,11 +101,14 @@ export function inspectorCommand(script: InspectorScript, slot: LensSlot, reques
 
 const clean = (text: string) => scrubText(sanitizeDisplay(text));
 
+/** A file's lines are scrubbed as one text, so a secret across lines is redacted on each of them. */
 function cleanFileDiff(file: DiffFile): DiffFile {
+  const texts = scrubLines(file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.text)));
+  let at = 0;
   return {
     ...file,
     path: clean(file.path),
-    hunks: file.hunks.map((hunk) => ({ header: clean(hunk.header), lines: hunk.lines.map((line) => ({ kind: line.kind, text: clean(line.text) })) })),
+    hunks: file.hunks.map((hunk) => ({ header: clean(hunk.header), lines: hunk.lines.map((line) => ({ kind: line.kind, text: texts[at++] ?? "" })) })),
     notices: file.notices.map((notice) => ({ reason: notice.reason, detail: clean(notice.detail) })),
   };
 }

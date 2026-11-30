@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { DISPLAY_LINE_MAX, sanitizeDisplay, scrubText } from "./sanitize";
+import { DISPLAY_LINE_MAX, sanitizeDisplay, scrubLines, scrubText } from "./sanitize";
 
 const LLM_TOKEN = `sft1.turn_${"a".repeat(24)}.${"B".repeat(43)}`;
 
@@ -19,6 +19,10 @@ describe("sanitizeDisplay", () => {
     expect(second).toBe("short");
   });
 
+  test("an unterminated OSC sequence does not hide the lines after it", () => {
+    expect(sanitizeDisplay("a\u001b]0;title\nhidden\nlines")).toBe("a\nhidden\nlines");
+  });
+
   test("a lone surrogate becomes the replacement character", () => {
     expect(sanitizeDisplay("a\uD800b")).toBe("a�b");
   });
@@ -33,9 +37,14 @@ describe("scrubText", () => {
 
   test("Anthropic keys, PEM blocks and secret-named assignments are redacted", () => {
     expect(scrubText(`key sk-ant-api03-${"z".repeat(40)} end`)).toBe("key [redacted] end");
-    expect(scrubText("a\n-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\nBBBB\n-----END OPENSSH PRIVATE KEY-----\nb")).toBe("a\n[redacted]\nb");
-    expect(scrubText("x\n-----BEGIN RSA PRIVATE KEY-----\nunterminated")).toBe("x\n[redacted]");
+    expect(scrubText("a\n-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\nBBBB\n-----END OPENSSH PRIVATE KEY-----\nb")).toBe("a\n[redacted]\n[redacted]\n[redacted]\n[redacted]\nb");
+    expect(scrubText("x\n-----BEGIN RSA PRIVATE KEY-----\nunterminated")).toBe("x\n[redacted]\n[redacted]");
     expect(scrubText('DATABASE_URL=postgres://u:p@h/db API_TOKEN="two words" export GITHUB_SECRET=abc')).toBe("DATABASE_URL=[redacted] API_TOKEN=[redacted] export GITHUB_SECRET=[redacted]");
+  });
+
+  test("scrubLines redacts a PEM block across lines and returns one line for each line it was given", () => {
+    const lines = ['key = "-----BEGIN RSA PRIVATE KEY-----', "MIIEow", "", '-----END RSA PRIVATE KEY-----"', "\u001b[31mafter\u001b[0m"];
+    expect(scrubLines(lines)).toEqual(['key = "[redacted]', "[redacted]", "", '[redacted]"', "after"]);
   });
 
   test("ordinary code and names are left alone", () => {

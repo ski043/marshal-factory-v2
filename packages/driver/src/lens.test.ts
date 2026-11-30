@@ -79,6 +79,14 @@ describe("the Lens", () => {
     expect(await lens.file(slot, WorkspacePath.parse("evil.txt"), "work")).toMatchObject({ ok: true, value: { text: `${text}\n` } });
   });
 
+  test("a PEM private key in a diff is redacted on every line, and each line keeps its kind", async () => {
+    const lens = createLens(local as unknown as SandboxApi, { clock, script: () => script });
+    const key = ["-----BEGIN OPENSSH PRIVATE KEY-----", "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU=", "SECRETSECRETSECRET", "-----END OPENSSH PRIVATE KEY-----"];
+    const slot = slotWith({ id_ed25519: `${key.join("\n")}\n` });
+    const diff = await lens.diff(slot);
+    expect(diff).toMatchObject({ ok: true, value: { files: [{ path: "id_ed25519", additions: 4, hunks: [{ lines: key.map(() => ({ kind: "add", text: "[redacted]" })) }] }] } });
+  });
+
   test("a malformed reply is unreachable, a gone sandbox expired, a slow one timeout", async () => {
     const slot: LensSlot = { sandboxId, workspace: "/workspace/x", base: "a".repeat(40) };
     expect(await createLens(replying("not json"), { clock, script: () => script }).diff(slot)).toMatchObject({ ok: false, refusal: "unreachable" });

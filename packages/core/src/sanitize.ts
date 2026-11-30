@@ -5,7 +5,7 @@ export const SECRET_NAME = /KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|PRIVATE|
 export const DISPLAY_LINE_MAX = 2_000;
 const REDACTED = "[redacted]";
 
-const ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)?|\u001b[@-_]|\u009b[0-?]*[ -/]*[@-~]/g;
+const ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]|\u001b\][^\u0007\u001b\n]*(?:\u0007|\u001b\\)?|\u001b[@-_]|\u009b[0-?]*[ -/]*[@-~]/g;
 const CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g;
 const INVISIBLE = /[​-‏‪-‮⁠⁦-⁩﻿]/g;
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/g;
@@ -28,8 +28,18 @@ const SHAPES = [
 ];
 const ASSIGNMENT = /\b([A-Z][A-Z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g;
 
-/** Replaces token shapes, PEM blocks and the value of NAME=value where the name looks like a secret's with [redacted]. */
+const redactLines = (match: string) => match.replace(/[^\n]+/g, REDACTED);
+
+/**
+ * Replaces token shapes, PEM blocks and the value of NAME=value where the name looks like a secret's with [redacted].
+ * A match across lines becomes one [redacted] per line, so the text keeps its line count.
+ */
 export function scrubText(text: string): string {
-  const shaped = SHAPES.reduce((out, shape) => out.replace(shape, REDACTED), text);
+  const shaped = SHAPES.reduce((out, shape) => out.replace(shape, redactLines), text);
   return shaped.replace(ASSIGNMENT, (whole, name: string) => (SECRET_NAME.test(name) ? `${name}=${REDACTED}` : whole));
+}
+
+/** Sanitizes each line alone, then scrubs the lines as one text, so a secret across lines is redacted on all of them. */
+export function scrubLines(lines: readonly string[]): string[] {
+  return scrubText(lines.map(sanitizeDisplay).join("\n")).split("\n");
 }
