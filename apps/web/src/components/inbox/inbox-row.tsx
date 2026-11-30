@@ -98,7 +98,7 @@ function Message({ job, offer, label, placeholder, button }: { job: string; offe
       <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
         {label}
       </label>
-      <Textarea id={id} name="text" rows={2} maxLength={MESSAGE_TEXT_MAX} value={text} onChange={(e) => setText(e.target.value)} disabled={!allowed || pending} placeholder={placeholder} />
+      <Textarea id={id} name="text" rows={1} maxLength={MESSAGE_TEXT_MAX} value={text} onChange={(e) => setText(e.target.value)} disabled={!allowed || pending} placeholder={placeholder} />
       <div className="flex flex-wrap items-center justify-between gap-2">
         {offer !== true ? (
           <p className="text-xs text-muted-foreground">{NO_TEXT[offer.no]}</p>
@@ -164,7 +164,7 @@ function Retry({ card, offer }: { card: BoardCard; offer: JobActions["retryJob"]
 }
 
 function Merge({ card, offer }: { card: BoardCard; offer: JobActions["merge"] }) {
-  if ("no" in offer) return <p className="text-xs text-muted-foreground">Merge: {NO_TEXT[offer.no]}</p>;
+  if ("no" in offer) return offer.no === "not_offered" ? null : <p className="text-xs text-muted-foreground">Merge: {NO_TEXT[offer.no]}</p>;
   return <MergeButton key={offer.headSha} job={card.id} headSha={offer.headSha} />;
 }
 
