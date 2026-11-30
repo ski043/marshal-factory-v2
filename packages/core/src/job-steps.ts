@@ -759,7 +759,6 @@ function requestWithEvidence(p: JobProgress, reads: RunMemory, now: Date, plan: 
   return { kind: "request_turn", kindOf: plan.kindOf, cause: plan.cause, prompt, move: plan.move };
 }
 
-
 function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
   if (read.checks.kind !== "read" || read.checks.value.kind !== "failure") return null;
   const failed = read.checks.value.failed;
