@@ -581,8 +581,9 @@ function refusedAt(p: JobProgress, head: string): string | null {
 }
 
 export const STOPPED_MERGE = "The job was stopped, so the factory did not merge.";
+export const MERGED_ON_GITHUB = "The PR was merged on GitHub, so the factory did not merge it.";
 
-const openMergeEffect = (p: JobProgress) => [...p.effects.values()].find((v) => v.effect.op === "merge_pr" && isOpenEffect(v)) ?? null;
+const openMergeEffect = (p: JobProgress) => [...p.effects.values()].find((v) => v.effect.op === "merge_pr" && isOpenEffect(v) && !(driverOf(p) && waitsForDriver(p, v))) ?? null;
 
 export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   return effectStep(p, reads, now, "all");
@@ -595,6 +596,10 @@ export function decideHumanEffects(p: JobProgress, reads: RunMemory, now: Date):
 type EffectScope = "all" | "human";
 
 const ownerMerge = (e: Effect) => e.op === "merge_pr" && e.via === "owner";
+
+const haltedMerge = (p: JobProgress, v: EffectView) => v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
+
+const waitsForDriver = (p: JobProgress, v: EffectView) => !haltedMerge(p, v) && !ownerMerge(v.effect);
 
 function effectStep(p: JobProgress, reads: RunMemory, now: Date, scope: EffectScope): JobStep | null {
   const waits: Wait[] = [];
@@ -609,18 +614,17 @@ function effectStep(p: JobProgress, reads: RunMemory, now: Date, scope: EffectSc
     if (!read || read.number !== effect.number) return null;
     return { kind: "perform_effect", effect, attempt, fresh, gate: { ...mergeInputOf(p, read, now), observed: read } };
   };
-  const haltedMerge = (v: EffectView) => v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
-  const skipped = (v: EffectView) => scope === "human" && !haltedMerge(v) && !ownerMerge(v.effect);
+  const skipped = (v: EffectView) => scope === "human" && waitsForDriver(p, v);
   const open = [...p.effects.values()].filter((v) => isOpenEffect(v) && v.effect.op !== "close_pr" && !(v.effect.op === "merge_pr" && p.merge));
   for (const v of open.sort((a, b) => Number(b.effect.op === "merge_pr") - Number(a.effect.op === "merge_pr"))) {
     const next = nextEffectAttempt(v.state, reads.runId, now);
-    const halted = haltedMerge(v);
+    const halted = haltedMerge(p, v);
     if (skipped(v)) continue;
     if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) {
       // An attempt may have reached GitHub before the stop: only a current read says whether it landed, so without one it waits.
       if (!read || read.number !== v.effect.number) continue;
       const landed = v.effect.op === "merge_pr" && read.state === "merged" && mergedByFactory(read, v.effect);
-      if (!landed) return { kind: "cancel_effect", effect: v.effect, attempt: v.state.attempt, reason: STOPPED_MERGE };
+      if (!landed) return { kind: "cancel_effect", effect: v.effect, attempt: v.state.attempt, reason: read.state === "merged" ? MERGED_ON_GITHUB : STOPPED_MERGE };
       const step = perform(v.effect, next.kind === "perform" ? next.attempt : v.state.attempt + 1, next.kind === "perform" ? next.fresh : true);
       if (step) return step;
       continue;
