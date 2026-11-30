@@ -9,6 +9,7 @@ import type { CommandCrashHook } from "./command/crash";
 import type { CommandDeps } from "./command/run-command";
 import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
+import type { LoginDeps } from "./connect/login";
 import type { ConfigureWebhookDeps } from "./ops/configure-webhook";
 import type { PrDeps } from "./pr/open-pr";
 import type { ReconcileDeps } from "./reconcile/reconcile";
@@ -246,6 +247,29 @@ export async function withSpikeLensDeps<T>(run: (deps: SpikeLensDeps) => Promise
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
   try {
     return await run({ db: database.db, api, sandboxes: new SandboxClient(api), clock: () => new Date() });
+  } finally {
+    await database.end();
+  }
+}
+
+const LOGIN_POLL_MS = 500;
+
+export async function withLoginDeps<T>(run: (deps: LoginDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "RENDER_API_KEY", "FACTORY_ENCRYPTION_KEY");
+  const apiKey = env.RENDER_API_KEY as string;
+  const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
+  try {
+    return await run({
+      db: database.db,
+      keys: sealingKeysFrom(env),
+      sandboxes,
+      groupId: await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID),
+      provisionHash: baseProvision().hash,
+      clock: () => new Date(),
+      pollMs: LOGIN_POLL_MS,
+      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "login", msg, ...fields })),
+    });
   } finally {
     await database.end();
   }

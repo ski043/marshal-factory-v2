@@ -1,0 +1,153 @@
+import { actorOf, LOGIN_SPECS, type ProviderId, SandboxGroupId, SandboxId } from "@factory/core";
+import { cancelLogin, createDatabase, type Database, getLogin, listConnections, openLogin, schema, sealingKeysFrom, unsealConnection } from "@factory/db";
+import { migrate } from "@factory/db/migrate";
+import { baseProvision, type CreateSandbox, type ExecStreamOptions, type SandboxInfo } from "@factory/sandbox";
+import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { randomBytes, randomUUID } from "node:crypto";
+import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
+import { connectLogin, type LoginDeps } from "./login";
+
+const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
+const group = SandboxGroupId.parse("sbg-logintests000000000");
+const GROK_PROMPT = "To sign in, open this URL in your browser:\n  https://accounts.x.ai/oauth2/device?user_code=KQ7M-W2PD\nConfirm this code in your browser:\n  KQ7M-W2PD\nWaiting for authorization...\n";
+const AUTH_FILE = '{"https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828":{"key":"grok-session-token-for-the-fake-sandbox"}}';
+
+function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; failRunning?: boolean } = {}) {
+  let exit: (code: number) => void = () => {};
+  const exitWith = new Promise<number>((resolve) => {
+    exit = resolve;
+  });
+  const created: CreateSandbox[] = [];
+  const terminated: string[] = [];
+  let aborted = false;
+  const sandboxes: LoginDeps["sandboxes"] = {
+    async create(spec) {
+      created.push(spec);
+      const info: SandboxInfo = { id: SandboxId.parse("sbx-login"), name: spec.name, groupId: group, status: "creating", networkPolicy: spec.networkPolicy, createdAt: new Date() };
+      return info;
+    },
+    async waitUntilRunning(id) {
+      if (opts.failRunning) throw new Error(`sandbox ${id} is errored`);
+      return { id, name: null, groupId: group, status: "running", networkPolicy: { type: "deny-all" }, createdAt: new Date() };
+    },
+    async execStream(_id, _command, { onData, signal }: ExecStreamOptions) {
+      onData("stderr", opts.stderr ?? GROK_PROMPT);
+      return new Promise<number>((resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          aborted = true;
+          reject(new Error("aborted"));
+        });
+        void exitWith.then(resolve);
+      });
+    },
+    async readFile(_id, path) {
+      const text = opts.files?.[path];
+      if (text === undefined) throw new Error(`${path}: no such file`);
+      return new TextEncoder().encode(text);
+    },
+    async terminate(id) {
+      terminated.push(id);
+    },
+  };
+  return { sandboxes, created, terminated, exit, aborted: () => aborted };
+}
+
+const until = async (check: () => Promise<boolean>) => {
+  for (let i = 0; i < 200; i++) {
+    if (await check()) return;
+    await Bun.sleep(5);
+  }
+  throw new Error("timed out waiting");
+};
+
+describeDb("connectLogin", () => {
+  let pg: TestDatabase;
+  let database: Database;
+
+  beforeAll(async () => {
+    pg = await freshDatabase({ setup: migrate });
+    database = createDatabase(pg.url, 2);
+    await seedReadyBaseSnapshot(database, baseProvision().hash, group, "snp-login");
+  });
+  beforeEach(async () => {
+    await database.db.delete(schema.connectionLogins);
+    await database.db.delete(schema.connections);
+  });
+  afterAll(async () => {
+    await database?.end();
+    await pg?.drop();
+  });
+
+  const start = async (fake: ReturnType<typeof fakeSandboxes>, provider: ProviderId = "grok") => {
+    const { login } = await openLogin(database.db, provider, randomUUID(), new Date());
+    const deps: LoginDeps = { db: database.db, keys, sandboxes: fake.sandboxes, groupId: group, provisionHash: baseProvision().hash, clock: () => new Date(), pollMs: 5, log: () => {} };
+    return { id: login.id, run: connectLogin(deps, { login: login.id, provider, actor: actorOf("owner") }) };
+  };
+
+  const waiting = (id: string) => until(async () => (await getLogin(database.db, id))?.state === "waiting");
+
+  test("the sandbox is terminated on approve, fail, cancel and a thrown error", async () => {
+    const approve = fakeSandboxes({ files: { [LOGIN_SPECS.grok.loginFile]: AUTH_FILE } });
+    const approving = await start(approve);
+    await waiting(approving.id);
+    expect(await getLogin(database.db, approving.id)).toMatchObject({ url: "https://accounts.x.ai/oauth2/device?user_code=KQ7M-W2PD", userCode: "KQ7M-W2PD", sandboxId: "sbx-login" });
+    approve.exit(0);
+    expect(await approving.run).toBe("approved");
+    expect(approve.terminated, "approve").toEqual(["sbx-login"]);
+    expect(approve.created[0]).toMatchObject({ name: `login_grok_${approving.id}`, networkPolicy: { type: "allow-list", hosts: ["auth.x.ai"] } });
+    expect(await listConnections(database.db)).toMatchObject([{ provider: "grok", method: "subscription", hint: expect.stringMatching(/^signed in \d{4}-\d{2}-\d{2}$/) }]);
+    expect((await unsealConnection(database.db, keys, "grok"))?.secret).toEqual({ method: "subscription", authFile: AUTH_FILE });
+
+    const fail = fakeSandboxes({ stderr: `${GROK_PROMPT}Error: device authorization denied\n` });
+    const failing = await start(fail);
+    await waiting(failing.id);
+    fail.exit(1);
+    expect(await failing.run).toBe("failed");
+    expect(fail.terminated, "fail").toEqual(["sbx-login"]);
+    expect(await getLogin(database.db, failing.id)).toMatchObject({ state: "failed", error: "Error: device authorization denied" });
+
+    const cancel = fakeSandboxes();
+    const cancelling = await start(cancel);
+    await waiting(cancelling.id);
+    expect(await cancelLogin(database.db, cancelling.id)).toBe(true);
+    expect(await cancelling.run).toBe("cancelled");
+    expect(cancel.terminated, "cancel").toEqual(["sbx-login"]);
+    expect(cancel.aborted(), "the held exec is stopped").toBe(true);
+    expect(await getLogin(database.db, cancelling.id)).toMatchObject({ state: "cancelled" });
+
+    const thrown = fakeSandboxes({ failRunning: true });
+    const throwing = await start(thrown);
+    await expect(throwing.run).rejects.toThrow("is errored");
+    expect(thrown.terminated, "thrown").toEqual(["sbx-login"]);
+    expect(await getLogin(database.db, throwing.id)).toMatchObject({ state: "failed" });
+  });
+
+  test("an exit 0 that left no login file fails and saves nothing", async () => {
+    const fake = fakeSandboxes();
+    const login = await start(fake, "grok");
+    await waiting(login.id);
+    fake.exit(0);
+    expect(await login.run).toBe("failed");
+    expect(await listConnections(database.db)).toEqual([]);
+  });
+
+  test("a second press while a login is open returns the open one", async () => {
+    const first = await openLogin(database.db, "codex", randomUUID(), new Date());
+    const second = await openLogin(database.db, "codex", randomUUID(), new Date());
+    expect(first.created).toBe(true);
+    expect(second).toEqual({ login: first.login, created: false });
+    const stale = await openLogin(database.db, "codex", randomUUID(), new Date(Date.now() + 41 * 60_000));
+    expect(stale.created, "a login older than its sandbox's 40 minutes is over").toBe(true);
+    expect(await getLogin(database.db, first.login.id)).toMatchObject({ state: "failed" });
+  });
+
+  test("a login that is no longer open starts no sandbox", async () => {
+    const fake = fakeSandboxes();
+    const { login } = await openLogin(database.db, "cursor", randomUUID(), new Date());
+    await cancelLogin(database.db, login.id);
+    const deps: LoginDeps = { db: database.db, keys, sandboxes: fake.sandboxes, groupId: group, provisionHash: baseProvision().hash, clock: () => new Date(), pollMs: 5, log: () => {} };
+    expect(await connectLogin(deps, { login: login.id, provider: "cursor", actor: actorOf("owner") })).toBe("not_open");
+    expect(fake.created).toEqual([]);
+  });
+});
