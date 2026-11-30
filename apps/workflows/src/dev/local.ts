@@ -10,6 +10,7 @@ import { noCrash } from "../turn/crash";
 import { seedReadyBaseSnapshot } from "./seed-base-snapshot";
 import { TURN_TIMINGS, type TurnDeps } from "../turn/deps";
 import { runTurn } from "../turn/run-turn";
+import { connectionStore } from "../services";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = process.env.FACTORY_LOCAL_FIXTURE ?? `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
@@ -40,9 +41,11 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
         FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `FAKE_ACP_DELAY_MS=${DELAY_MS} exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
         FACTORY_AGENT_USER: "",
         FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
+        FACTORY_CREDS_ROOT: `${api.root}/factory/creds`,
       },
       llm: { baseUrl: process.env.FACTORY_LLM_URL ?? "http://127.0.0.1:3000/api/llm", tokenFor: (turn) => llmTurnToken(sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: DEV_ONLY_LLM_KEY }), turn), openCallWaitMs: 0 },
-      driver: { bundle: loadDriverBundle(DRIVER_DIST), root: `${api.root}/factory` },
+      connections: connectionStore(database.db, sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: DEV_ONLY_LLM_KEY })),
+      driver: { bundle: loadDriverBundle(DRIVER_DIST), root: `${api.root}/factory`, credsRoot: `${api.root}/factory/creds` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "scratch" },
       crash: noCrash,

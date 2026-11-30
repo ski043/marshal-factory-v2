@@ -1,6 +1,6 @@
 import type { SandboxId, TurnProgress } from "@factory/core";
 import { loadTurnProgress, type ReadyBaseSnapshot, readyBaseSnapshot, recordTurnFact } from "@factory/db";
-import type { SandboxInfo, SandboxStatus } from "@factory/sandbox";
+import type { NetworkPolicy, SandboxInfo, SandboxStatus } from "@factory/sandbox";
 import { FACTORY_ROOT } from "@factory/driver/host";
 import { randomBytes } from "node:crypto";
 import { Refused } from "../failure";
@@ -16,7 +16,7 @@ export const JOB_SANDBOX_TIMEOUT_SECONDS = 30 * 24 * 3600;
 
 export type Attach = { kind: "attached"; sandboxId: SandboxId } | { kind: "no_snapshot" };
 
-export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: string): Promise<Attach> {
+export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: string, policy: NetworkPolicy): Promise<Attach> {
   const [alive] = await deps.sandboxes.listFirstPage({ name, status: ALIVE });
   let sandbox: SandboxInfo;
   let base: ReadyBaseSnapshot | null;
@@ -25,7 +25,7 @@ export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: strin
     base = await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId);
     if (!base) return { kind: "no_snapshot" };
   } else {
-    const made = await createFromReadySnapshot(deps, { name, networkPolicy: deps.networkPolicy, env: deps.sandboxEnv, idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS, timeoutSeconds: JOB_SANDBOX_TIMEOUT_SECONDS });
+    const made = await createFromReadySnapshot(deps, { name, networkPolicy: policy, env: deps.sandboxEnv, idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS, timeoutSeconds: JOB_SANDBOX_TIMEOUT_SECONDS });
     if (made.kind === "no_snapshot") return made;
     ({ sandbox, base } = made);
     deps.log("sandbox created", { name, sandboxId: sandbox.id });

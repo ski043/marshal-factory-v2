@@ -23,7 +23,7 @@ const credentialFree = (cloneUrl: string) => {
   return url.toString();
 };
 import { runTurn } from "../turn/run-turn";
-import { prSecrets } from "../services";
+import { connectionStore, prSecrets } from "../services";
 import { openPr, OpenPrInput, PR_CRASH_POINTS, type PrCrashPoint, type PrDeps } from "./open-pr";
 import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
 
@@ -93,9 +93,11 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
         FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `${byTurn}; exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
         FACTORY_AGENT_USER: "",
         FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
+        FACTORY_CREDS_ROOT: `${api.root}/factory/creds`,
       },
       llm: { baseUrl: "https://factory.test/api/llm", tokenFor: (turn) => llmTurnToken(LLM_KEY, turn), openCallWaitMs: 0 },
-      driver: { bundle, root: `${api.root}/factory` },
+      connections: connectionStore(pg.db, LLM_KEY),
+      driver: { bundle, root: `${api.root}/factory`, credsRoot: `${api.root}/factory/creds` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "clone", access: async () => ({ kind: "granted" }), mint: async () => ({ cloneUrl: credentialFree(from.cloneUrl), token: from.token, revoke: async () => {} }) },
       crash: noCrash,
