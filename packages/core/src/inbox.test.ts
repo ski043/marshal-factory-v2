@@ -4,7 +4,7 @@ import { NO_COMMANDS } from "./commands";
 import { DRIVER_IDLE_MS } from "./takeover";
 import { type Attention, boardCard, type BoardCard, type BoardRow, jobActions } from "./board";
 import { EXTERNAL_ID_MAX, JobId, RepoFullName, TurnId } from "./ids";
-import { INBOX_ACTIONS, INBOX_RANK, inboxItemOf, inboxOf, type InboxKind, ItemKey } from "./inbox";
+import { INBOX_ACTIONS, INBOX_FAILED_MAX_AGE_MS, INBOX_RANK, inboxItemOf, inboxOf, type InboxKind, ItemKey } from "./inbox";
 import { agentQuestionId } from "./questions";
 import { MAX_ATTEMPTS } from "./retry";
 import { factoryEventId, FACTORY_CAUSES, reportMoveId } from "./stages";
@@ -197,5 +197,31 @@ describe("the inbox", () => {
     expect(jobActions(boardCard(row({ driver: { by: ALICE, since: takeOver, activeAt } }), late).acts, OWNER).dismiss, "a held_idle item can be dismissed").toBe(idle.key);
     expect(inboxOf([card], late).map((item) => item.kind)).toEqual(["held_idle"]);
     expect(inboxOf([card], NOW), "the badge does not count a held job that is not idle").toEqual([]);
+  });
+  test("a failed item leaves the inbox and the badge once its failing move is older than INBOX_FAILED_MAX_AGE_MS, and Retry stays on the card", () => {
+    const DAY = 24 * 3_600_000;
+    expect(INBOX_FAILED_MAX_AGE_MS).toBe(7 * DAY);
+    const failedAt = (age: number) => boardCard(row({ stage: "failed", stageEventId: `stop:${JOB}#1`, stageAt: new Date(NOW.getTime() - age) }), NOW);
+    expect(itemAt(failedAt(6 * DAY))?.kind, "six days old").toBe("failed");
+    expect(itemAt(failedAt(INBOX_FAILED_MAX_AGE_MS))?.kind, "exactly the age").toBe("failed");
+    expect(itemAt(failedAt(INBOX_FAILED_MAX_AGE_MS + 1)), "a millisecond past the age").toBeNull();
+    expect(itemAt(failedAt(8 * DAY)), "eight days old").toBeNull();
+    expect(inboxOf([failedAt(8 * DAY), failedAt(6 * DAY)], NOW).map((item) => item.card.stageAt.getTime()), "the badge counts the six-day-old one only").toEqual([NOW.getTime() - 6 * DAY]);
+    const old = failedAt(8 * DAY);
+    expect(jobActions(old.acts, OWNER).retryJob, "the job page still offers Retry").toBe(true);
+    expect(jobActions(old.acts, OWNER).dismiss, "and nothing to dismiss").toEqual({ no: "not_offered" });
+  });
+
+  test("questions, reviews, failed reverts, idle and held_idle items never age out", () => {
+    const stageAt = new Date(NOW.getTime() - 8 * 24 * 3_600_000);
+    const ended = { id: TURN, kind: "steer" as const, state: "done" as const, since: stageAt };
+    const cards: Record<Exclude<InboxKind, "failed">, BoardCard> = {
+      question: boardCard(row({ stage: "waiting", stageAt, question: { id: agentQuestionId(TURN, 1), text: "Which name?", options: [] }, turn: { ...ended, outcome: "done" } }), NOW),
+      review: boardCard(row({ stage: "pr", stageAt, pr: { number: 7, url: "https://github.com/acme/web/pull/7" }, prState: "open", observed: { state: "open", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, headOwned: true, mergeable: "mergeable" }, decision: { headSha: HEAD, outcome: "would_merge", blockers: [], reasons: [] } }), NOW),
+      revert_failed: boardCard(row({ stage: "merged", stageAt, watch: { at: stageAt, state: "revert_failed", detail: "FORBIDDEN", revertNumber: null, retried: false } }), NOW),
+      idle: boardCard(row({ stageAt, turn: { ...ended, outcome: "interrupted" } }), NOW),
+      held_idle: boardCard(row({ stageAt, driver: { by: ActorId.parse("user:alice"), since: stageAt, activeAt: stageAt } }), NOW),
+    };
+    for (const [kind, card] of Object.entries(cards)) expect(itemAt(card)?.kind, kind).toBe(kind as InboxKind);
   });
 });

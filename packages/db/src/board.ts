@@ -1,4 +1,4 @@
-import { ActorId, type BoardRow, boardCard, causeOf, type CommandFact, commandsOf, inboxItemOf, NO_COMMANDS, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
+import { ActorId, type BoardRow, boardCard, causeOf, type CommandFact, commandsOf, INBOX_FAILED_MAX_AGE_MS, inboxItemOf, NO_COMMANDS, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
 import { commandEnded, commandRequested, commandStarted, prDispatched, sandboxReleased, prFailed, prOpened, StoredPrFailure, turnRequested } from "@factory/events";
 import { type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
@@ -85,13 +85,13 @@ function commandFactOf(raw: RawCommandFact): CommandFact {
   }
 }
 
-const MAY_NEED_A_PERSON = sql`(j.stage in ('failed', 'waiting') or (j.stage = 'pr' and j.decision is not null) or (j.stage = 'merged' and m.watch_state = 'revert_failed') or t.outcome = 'interrupted' or j.driver is not null)`;
+const mayNeedAPerson = (now: Date) => sql`((j.stage = 'failed' and j.stage_at >= ${new Date(now.getTime() - INBOX_FAILED_MAX_AGE_MS)}) or j.stage = 'waiting' or (j.stage = 'pr' and j.decision is not null) or (j.stage = 'merged' and m.watch_state = 'revert_failed') or t.outcome = 'interrupted' or j.driver is not null)`;
 
 /** The newest `limit` jobs, plus every older job with an inbox item, so the result can pass `limit`. */
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT, now = new Date()): Promise<BoardRow[]> {
   const newest = await readRows(db, sql`true`, limit);
   const listed = new Set(newest.map((row) => row.id));
-  const older = (await readRows(db, MAY_NEED_A_PERSON, null)).filter((row) => !listed.has(row.id) && inboxItemOf(boardCard(row, now), now) !== null);
+  const older = (await readRows(db, mayNeedAPerson(now), null)).filter((row) => !listed.has(row.id) && inboxItemOf(boardCard(row, now), now) !== null);
   return [...newest, ...older];
 }
 
