@@ -18,6 +18,8 @@ import {
   turnPaths,
 } from "../protocol";
 import { collectChanges, containsBase } from "./changes";
+import { execCommand, parseExecCommand } from "./exec-command";
+import { agentOf } from "./lens";
 import { claimTurn, ownerState, selfOwner } from "./claim";
 import { CLAUDE, type HarnessProfile } from "./claude";
 import { follow } from "./follow";
@@ -173,6 +175,10 @@ async function print(lines: string): Promise<void> {
 }
 
 async function main(): Promise<void> {
+  if (command === "exec-command") {
+    process.exitCode = await execCommand(parseExecCommand(process.argv.slice(3)), agentOf(process.env));
+    return;
+  }
   const paths = turnPaths(root, TurnId.parse(turnArg));
   switch (command) {
     case "start":
@@ -189,7 +195,7 @@ async function main(): Promise<void> {
     case "changes":
       return void (await print(`${JSON.stringify(changes(paths, flags[0]))}\n`));
     default:
-      process.stderr.write("usage: driver.mjs start|run|follow|reap|changes <turn> [--after <seq> --max-ms <ms>] [<base sha> --max-files <n> --max-bytes <n> --max-file-bytes <n>]\n");
+      process.stderr.write("usage: driver.mjs start|run|follow|reap|changes <turn> [--after <seq> --max-ms <ms>] [<base sha> --max-files <n> --max-bytes <n> --max-file-bytes <n>] | exec-command <id> <workspace> <base64 text>\n");
       process.exitCode = 2;
   }
 }
