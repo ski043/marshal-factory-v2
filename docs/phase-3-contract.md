@@ -1321,4 +1321,6 @@ Before a PR closes, record each accepted deviation from the signatures above: wh
 
 ## Next implementation step
 
-P3-1: add `attemptOf`, `stopKey`, `openAttempt`, `ATTEMPT_RESET` and `ofCurrentAttempt`, write the failing tests for attempt 2's stop, steer and late `pr.opened`, close the two `OWNERS` gaps, and ship the new strict event fields with no writer.
+Phase 3 is built. P3-1 to P3-10 hold every Units and PRs entry, and P3-10's live check ran PRD acceptance 5 on the demo repo (Implementation reconciliation, P3-10).
+
+Phase 4 starts with the other three harnesses, as architecture §12 row R3 names them: run spike R3 for Codex, Cursor and Grok headless in a job sandbox (new, load, cancel, MCP injection and usage), and R8 for each one's egress hosts, before any adapter code depends on the answers.
