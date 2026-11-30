@@ -103,18 +103,17 @@ async function holdLogin(deps: LoginDeps, { login: id, provider, actor }: Connec
 type At = { id: string; provider: ProviderId; actor: ActorId; sandboxId: SandboxId };
 
 async function finish(deps: LoginDeps, at: At, login: Login, done: Exited, output: string): Promise<Login> {
-  if (done.kind === "dropped") return login.state === "waiting" ? afterDrop(deps, at, login, done.error) : settle(deps, at, login, droppedEvent(done.error), null);
+  if (done.kind === "dropped") return login.state === "waiting" ? watchForLoginFile(deps, at, login, done.error) : settle(deps, at, login, droppedEvent(done.error), null);
   const loginFile = done.code === 0 ? await readLoginFile(deps, at.sandboxId, at.provider) : null;
   return settle(deps, at, login, { kind: "exit", code: done.code, loginFile, lastLine: lastLineOf(output), at: deps.clock() }, loginFile);
 }
 
 const droppedEvent = (error: unknown): LoginEvent => ({ kind: "crashed", error: `The sign-in connection dropped (${String(error)}). Start it again.` });
 
-/** A dropped stream leaves the CLI polling for the approval, so the login file can still land until the link expires. */
-async function afterDrop(deps: LoginDeps, at: At, login: Login, error: unknown): Promise<Login> {
+async function watchForLoginFile(deps: LoginDeps, at: At, login: Login, error: unknown): Promise<Login> {
   deps.log("the sign-in stream dropped; watching for the login file", { login: at.id, provider: at.provider, error: String(error) });
   for (;;) {
-    const running = await cliRunning(deps, at.sandboxId);
+    const running = await runnerAlive(deps, at.sandboxId);
     const loginFile = await readLoginFile(deps, at.sandboxId, at.provider);
     if (loginFile) return settle(deps, at, login, { kind: "exit", code: 0, loginFile, lastLine: "", at: deps.clock() }, loginFile);
     if (!running) return settle(deps, at, login, droppedEvent(error), null);
@@ -135,8 +134,7 @@ async function settle(deps: LoginDeps, at: At, login: Login, event: LoginEvent, 
   return next;
 }
 
-/** The CLI runs as runner, and nothing else in a login sandbox does; an exec that cannot tell counts as running. */
-async function cliRunning(deps: LoginDeps, sandboxId: SandboxId): Promise<boolean> {
+async function runnerAlive(deps: LoginDeps, sandboxId: SandboxId): Promise<boolean> {
   try {
     return (await deps.sandboxes.exec(sandboxId, "pgrep -u runner >/dev/null")).exitCode !== 1;
   } catch {

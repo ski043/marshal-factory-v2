@@ -10,7 +10,6 @@ export const isOpenLoginState = (state: LoginState): state is OpenLoginState => 
 
 type LoginTimes = { state: LoginState; createdAt: Date; expiresAt: Date | null };
 
-/** When an open login is over even if its task died without closing it: the link's grace for a waiting row, the sandbox's life otherwise. */
 export const loginDeadline = (login: LoginTimes): Date =>
   login.expiresAt ? new Date(login.expiresAt.getTime() + LOGIN_TIMINGS.exitGraceMs) : new Date(login.createdAt.getTime() + SWEEP.loginKeepMs);
 
