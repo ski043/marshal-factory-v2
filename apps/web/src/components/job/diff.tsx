@@ -20,6 +20,13 @@ const LINE: Record<"add" | "del" | "ctx", { sign: string; className: string }> =
   ctx: { sign: " ", className: "" },
 };
 
+const NOTICE: Record<DiffFile["notices"][number]["reason"], string> = {
+  type_changed: "Type changed",
+  not_a_file: "Not a file",
+  unreadable: "Unreadable",
+  cut: "Cut",
+};
+
 const HUNK_START = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
 
 type Numbered = { kind: "add" | "del" | "ctx"; text: string; old: number | null; new: number | null };
@@ -54,7 +61,7 @@ function Hunk({ hunk }: { hunk: DiffFile["hunks"][number] }) {
 
 function FileCard({ file }: { file: DiffFile }) {
   const status = STATUS[file.status];
-  const empty = file.hunks.length === 0;
+  const silent = file.hunks.length === 0 && file.notices.length === 0;
   return (
     <Collapsible defaultOpen className="overflow-hidden rounded-lg border bg-card">
       <CollapsibleTrigger className="group/file flex w-full items-center gap-2 px-3 py-2 text-left text-xs outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring/50">
@@ -64,13 +71,26 @@ function FileCard({ file }: { file: DiffFile }) {
         </span>
         <span className="min-w-0 flex-1 truncate font-mono">{file.path}</span>
         {file.binary ? <Badge variant="outline">binary</Badge> : null}
+        {[...new Set(file.notices.map((notice) => notice.reason))].map((reason) => (
+          <Badge key={reason} variant="outline">
+            {NOTICE[reason].toLowerCase()}
+          </Badge>
+        ))}
         <span className="shrink-0 font-mono tabular-nums">
           <span className="text-success">+{file.additions}</span> <span className="text-destructive">-{file.deletions}</span>
         </span>
       </CollapsibleTrigger>
       <CollapsibleContent>
         <div className="overflow-x-auto border-t font-mono text-xs leading-5">
-          {empty ? <p className="px-3 py-2 font-sans text-muted-foreground">{file.binary ? "Binary file, not shown." : "No text changes to show."}</p> : file.hunks.map((hunk, i) => <Hunk key={i} hunk={hunk} />)}
+          {file.notices.map((notice, i) => (
+            <p key={i} className="border-b px-3 py-2 font-sans text-muted-foreground last:border-b-0">
+              <span className="font-medium text-foreground">{NOTICE[notice.reason]}:</span> {notice.detail}
+            </p>
+          ))}
+          {file.hunks.map((hunk, i) => (
+            <Hunk key={i} hunk={hunk} />
+          ))}
+          {silent ? <p className="px-3 py-2 font-sans text-muted-foreground">{file.binary ? "Binary file, not shown." : "No text changes to show."}</p> : null}
         </div>
       </CollapsibleContent>
     </Collapsible>

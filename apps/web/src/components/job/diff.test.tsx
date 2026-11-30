@@ -24,6 +24,7 @@ const diff = {
         additions: 1,
         deletions: 1,
         hunks: [{ header: "@@ -1,2 +1,2 @@", lines: [{ kind: "ctx", text: "const a = 1;" }, { kind: "del", text: "old line" }, { kind: "add", text: HOSTILE }] }],
+        notices: [],
       },
     ],
   },
@@ -101,6 +102,31 @@ describe("DiffTab", () => {
     await settle();
     expect(screen().getByText("The request did not finish")).toBeTruthy();
     expect(screen().getByRole("button", { name: /refresh/i })).toBeTruthy();
+  });
+
+  test("a file's notices show beside its hunks, and a file with only notices does not claim it has no text changes", async () => {
+    const file = diff.value.files[0]!;
+    answer = {
+      ...diff,
+      value: {
+        ...diff.value,
+        files: [
+          { ...file, path: "bin/run", notices: [{ reason: "type_changed", detail: "a file became a symlink" }] },
+          { ...file, path: "secrets.env", additions: 0, deletions: 0, hunks: [], notices: [{ reason: "unreadable", detail: "the agent's user cannot read it as a file, so its change is unknown" }] },
+          { ...file, path: "vendor/lib/", status: "added", additions: 0, deletions: 0, hunks: [], notices: [{ reason: "not_a_file", detail: "an untracked directory with its own git repository; its files are not listed" }] },
+          { ...file, path: "big.json", notices: [{ reason: "cut", detail: "this file's diff passed 256 KiB; the rest is not shown" }] },
+        ],
+      },
+    };
+    render(<DiffTab job={JOB} pr={null} />);
+    await settle();
+    const untrusted = screen().getByRole("region", { name: "Sandbox output, untrusted" });
+    expect(untrusted.textContent).toContain("Type changed: a file became a symlink");
+    expect(untrusted.textContent).toContain(HOSTILE);
+    expect(untrusted.textContent).toContain("Unreadable: the agent's user cannot read it as a file, so its change is unknown");
+    expect(untrusted.textContent).toContain("Not a file: an untracked directory with its own git repository; its files are not listed");
+    expect(untrusted.textContent).toContain("Cut: this file's diff passed 256 KiB; the rest is not shown");
+    expect(screen().queryByText("No text changes to show."), "a file with notices explains itself").toBeNull();
   });
 
   test("a diff with no files says the work tree equals the base", async () => {
