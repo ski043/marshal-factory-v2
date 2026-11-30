@@ -1,4 +1,4 @@
-import { AttemptNumber, type JobId, jobId, RepoFullName, Source, TurnId } from "@factory/core";
+import { AttemptNumber, CommandId, type JobId, jobId, RepoFullName, Source, TurnId } from "@factory/core";
 import { clip, jobClaimed, MODEL_MAX, TASK_MAX, TITLE_MAX } from "@factory/events";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -25,6 +25,7 @@ function digest32(input: string, n: number): string {
 export const jobKeyOf = (job: JobId) => `d-${digest32(job, 8)}`;
 export const turnIdOf = (job: JobId, attempt: AttemptNumber, n: number) => TurnId.parse(`turn_${digest32(`${job}#${attempt}#${n}`, 24)}`);
 export const sandboxNameOf = (job: JobId, attempt: AttemptNumber) => `fx-${digest32(`${job}#${attempt}`, 24)}`;
+export const commandIdOf = (job: JobId, attempt: AttemptNumber, requestId: string) => CommandId.parse(`cmd_${digest32(`${job}#${attempt}:${requestId}`, 24)}`);
 
 export const JobDraft = z.strictObject({
   source: Source,
@@ -56,7 +57,7 @@ export async function claimJob(db: Db, input: JobDraft, max: number): Promise<Cl
       case "requested":
       case "already":
       case "busy":
-        return result.turn;
+        return "turn" in result ? result.turn : null;
       case "no_slot":
         await wakeJob(tx, job);
         return null;

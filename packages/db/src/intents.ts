@@ -1,12 +1,14 @@
-import { type Actor, type ActorId, type Answer, AttemptNumber, type BoardRow, boardCard, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, handBackSteer, type ItemKey, type JobActions, type JobId, jobActions, MESSAGE_TEXT_MAX, type No, type QuestionId, type Stage, stopKey, type TaskStarter, type TurnId } from "@factory/core";
-import { answerRecorded, attemptIfLater, attemptRetryRequested, attentionDismissed, controlRequested, driverChanged, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
+import { type Actor, type ActorId, type Answer, AttemptNumber, type BoardRow, boardCard, clipText, COMMAND_LIMITS, scrubText, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, handBackSteer, type ItemKey, type JobActions, type JobId, jobActions, MESSAGE_TEXT_MAX, type No, type QuestionId, type Stage, stopKey, type TaskStarter, type TurnId } from "@factory/core";
+import { answerRecorded, attemptIfLater, attemptRetryRequested, attentionDismissed, commandRequested, controlRequested, driverChanged, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
 import { eq, sql } from "drizzle-orm";
 import { loadBoardRow } from "./board";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db, Tx } from "./pool";
 import { events, jobs } from "./schema";
 import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
-import { jobStream } from "./streams";
+import { commandIdOf } from "./jobs";
+import { streamHead } from "./read";
+import { attemptStream, jobStream } from "./streams";
 import { turnHome, UnknownTurn } from "./turns";
 import { hintJob, kickJob, wakeJob } from "./wakes";
 
@@ -36,6 +38,7 @@ export type Intent =
   | { kind: "dismiss"; itemKey: ItemKey; requestId: string }
   | { kind: "take_over"; displaces: ActorId | null; requestId: string }
   | { kind: "hand_back"; note: string | null; requestId: string }
+  | { kind: "run_command"; text: string; requestId: string }
   | ControlIntent;
 
 export type IntentRefusal =
@@ -61,7 +64,9 @@ export type IntentRefusal =
   | { refusal: "terminal" }
   | { refusal: "not_started" }
   | { refusal: "merging" }
-  | { refusal: "command_open" };
+  | { refusal: "command_open" }
+  | { refusal: "turn_live" }
+  | { refusal: "no_sandbox" };
 
 export type IntentResult = { ok: true; intent: string } | ({ ok: false } & IntentRefusal);
 
@@ -86,6 +91,8 @@ export function recordIntent(db: Db, me: Actor, job: JobId, intent: Intent): Pro
     case "take_over":
     case "hand_back":
       return recordDriver(db, me, job, intent);
+    case "run_command":
+      return recordCommand(db, me, job, intent);
     case "steer":
     case "interrupt":
     case "stop":
@@ -120,6 +127,8 @@ function refusalOf(no: No, row: BoardRow, notOffered: IntentResult = { ok: false
     case "not_driver":
     case "not_held":
     case "command_open":
+    case "turn_live":
+    case "no_sandbox":
     case "too_many_attempts":
       return { ok: false, refusal: no.no };
   }
@@ -194,6 +203,35 @@ async function recordDriver(db: Db, me: Actor, job: JobId, intent: Extract<Inten
       const changed: NewEvent = { type: driverChanged, source: "web", payload: { attempt, ...change, previous, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
       const steered = steer === null ? [] : [controlEvent(await clockNow(tx), attempt, me.actor, steer, "steer", "owner", intent.requestId, `control:${job}:${intent.requestId}`)];
       await insertEvents(tx, jobStream(job), [changed, ...steered]);
+      await wakeJob(tx, job);
+      return { ok: true, intent: key };
+    }),
+  );
+}
+
+/**
+ * The attempt stream's version is read before the board row, and command.requested is appended against it. A turn requested
+ * after the read conflicts here, and one requested before it is live in the row: a command and a turn never share a sandbox.
+ */
+async function recordCommand(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "run_command" }>): Promise<IntentResult> {
+  return withRetries(() =>
+    db.transaction(async (tx): Promise<IntentResult> => {
+      const [locked] = await tx.select({ attempt: jobs.attempt }).from(jobs).where(eq(jobs.id, job)).for("update");
+      if (!locked) return { ok: false, refusal: "job_unknown" };
+      const attempt = AttemptNumber.parse(locked.attempt);
+      const id = commandIdOf(job, attempt, intent.requestId);
+      const key = `command-requested:${id}`;
+      const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
+      if (first) return { ok: true, intent: key };
+      const stream = attemptStream(job, attempt);
+      const version = await streamHead(tx, stream);
+      const row = await loadBoardRow(tx, job);
+      if (!row) return { ok: false, refusal: "job_unknown" };
+      const offer = jobActions(boardCard(row).acts, me).runCommand;
+      if (offer !== true) return refusalOf(offer, row);
+      const text = clipText(scrubText(intent.text), COMMAND_LIMITS.textMax);
+      const event: NewEvent = { type: commandRequested, source: "web", payload: { id, text, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
+      await insertEvents(tx, stream, [event], { expectedVersion: version });
       await wakeJob(tx, job);
       return { ok: true, intent: key };
     }),

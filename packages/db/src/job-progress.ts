@@ -45,6 +45,7 @@ import {
   clip,
   commandEnded,
   commandRequested,
+  commandStarted,
   controlDelivered,
   controlReceived,
   controlRequested,
@@ -92,7 +93,7 @@ import { wakeJob } from "./wakes";
 
 const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opened: "opened" } as const satisfies Record<PrState, TurnView["pr"]>;
 
-export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | ReactorFact;
+export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | Exclude<ReactorFact, { kind: "command_ended" }>;
 
 export interface ProgressPolicy {
   spendCapUsd?: number;
@@ -284,6 +285,11 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
             const { id, text, by } = commandRequested.payload.parse(fact.payload);
             commandFacts.push({ kind: "command_requested", id, text, by });
             driverActed(by, fact.createdAt);
+            break;
+          }
+          case commandStarted.type: {
+            const { id, run_id } = commandStarted.payload.parse(fact.payload);
+            commandFacts.push({ kind: "command_started", id, runId: run_id });
             break;
           }
           case commandEnded.type: {

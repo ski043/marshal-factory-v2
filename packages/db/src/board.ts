@@ -1,5 +1,5 @@
 import { ActorId, type BoardRow, boardCard, causeOf, type CommandFact, commandsOf, inboxItemOf, NO_COMMANDS, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
-import { commandEnded, commandRequested, prDispatched, prFailed, prOpened, StoredPrFailure, turnRequested } from "@factory/events";
+import { commandEnded, commandRequested, commandStarted, prDispatched, sandboxReleased, prFailed, prOpened, StoredPrFailure, turnRequested } from "@factory/events";
 import { type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 import { type QuestionRow, questionOf } from "./question";
@@ -44,6 +44,7 @@ interface Raw extends Record<string, unknown> {
   driver_active_at: Date | string | null;
   turns: number;
   command_facts: RawCommandFact[] | null;
+  sandbox_live: boolean;
 }
 
 interface RawCommandFact {
@@ -55,9 +56,10 @@ interface RawCommandFact {
   outcome: string | null;
   exit_code: number | null;
   reason: string | null;
+  run_id: string | null;
 }
 
-const COMMAND_FACT_TYPES = [turnRequested.type, prOpened.type, prFailed.type, commandRequested.type, commandEnded.type];
+const COMMAND_FACT_TYPES = [turnRequested.type, prOpened.type, prFailed.type, commandRequested.type, commandStarted.type, commandEnded.type];
 
 function commandFactOf(raw: RawCommandFact): CommandFact {
   switch (raw.type) {
@@ -70,6 +72,10 @@ function commandFactOf(raw: RawCommandFact): CommandFact {
     case commandRequested.type: {
       const { id, text, by } = commandRequested.payload.pick({ id: true, text: true, by: true }).parse({ id: raw.id, text: raw.text, by: raw.by });
       return { kind: "command_requested", id, text, by };
+    }
+    case commandStarted.type: {
+      const { id, run_id } = commandStarted.payload.parse({ id: raw.id, run_id: raw.run_id });
+      return { kind: "command_started", id, runId: run_id };
     }
     default: {
       const { id, outcome, exit_code } = commandEnded.payload.pick({ id: true, outcome: true, exit_code: true }).parse({ id: raw.id, outcome: raw.outcome, exit_code: raw.exit_code });
@@ -101,8 +107,12 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
       cost.usd as cost_usd, t.id as turn_id, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
       j.question, j.stop_requested_at is not null as stop_requested,
+      coalesce(a.sandbox_id is not null and a.workspace_path is not null and not exists (
+        select 1 from events r where r.stream = 'job:' || j.id and r.type = ${sandboxReleased.type} and (r.payload->>'attempt')::int = j.attempt
+      ), false) as sandbox_live,
       m.at as merged_at, m.watch_state, m.watch_detail, m.revert_number, m.revert_retried
     from jobs j
+    left join attempts a on a.job = j.id and a.n = j.attempt
     left join merges m on m.job = j.id and m.attempt = j.attempt and m.via = 'factory' 
     left join lateral (select id, kind, state, outcome, started_at, requested_at from turns where job = j.id and attempt = j.attempt order by n desc limit 1) t on true
     left join lateral (select sum(coalesce(cost_usd, session_cost_usd)) as usd from turns where job = j.id) cost on true
@@ -112,7 +122,7 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
       order by e.stream_version desc limit 1
     ) pr on true
     left join lateral (
-      select jsonb_agg(jsonb_build_object('type', e.type, 'turn', e.payload->>'turn_id', 'id', e.payload->>'id', 'text', e.payload->>'text', 'by', e.payload->>'by', 'outcome', e.payload->>'outcome', 'exit_code', e.payload->'exit_code', 'reason', e.payload->>'reason') order by e.stream_version) as facts
+      select jsonb_agg(jsonb_build_object('type', e.type, 'turn', e.payload->>'turn_id', 'id', e.payload->>'id', 'text', e.payload->>'text', 'by', e.payload->>'by', 'outcome', e.payload->>'outcome', 'exit_code', e.payload->'exit_code', 'reason', e.payload->>'reason', 'run_id', e.payload->>'run_id') order by e.stream_version) as facts
       from events e
       where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${sql.join(COMMAND_FACT_TYPES.map((type) => sql`${type}`), sql`, `)})
         and exists (select 1 from events c where c.stream = 'attempt:' || j.id || '#' || j.attempt and c.type = ${commandRequested.type})
@@ -146,6 +156,7 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
     driver: r.driver && r.driver_since && r.driver_active_at ? { by: ActorId.parse(r.driver), since: new Date(r.driver_since), activeAt: new Date(r.driver_active_at) } : null,
     turns: r.turns,
     commands: r.command_facts ? commandsOf(r.command_facts.map(commandFactOf)) : NO_COMMANDS,
+    sandboxLive: r.sandbox_live,
   }));
 }
 
