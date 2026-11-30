@@ -37,6 +37,14 @@ describe("the command fold over an attempt stream", () => {
     expect(commandsOf([...base, { kind: "pr_settled", turn: T2 }])).toEqual({ open: false, sinceTurn: [], unpushed: [] });
   });
 
+  test("a later turn's PR pushes the commands when it opens or finds no change, and not when it fails any other way", () => {
+    const base: CommandFact[] = [{ kind: "turn_requested", turn: T1 }, requested(C1), ended(C1), { kind: "turn_requested", turn: T2 }];
+    const settled = (failure: string | null): CommandFact[] => [...base, { kind: "pr_settled", turn: T2, failure }];
+    expect(commandsOf(settled(null)).unpushed, "pr.opened").toEqual([]);
+    expect(commandsOf(settled("no_changes")).unpushed, "a settled empty diff").toEqual([]);
+    for (const failure of ["open_failed", "secret_in_changes", "truncated", "not_installed"]) expect(commandsOf(settled(failure)).unpushed, failure).toEqual([C1_ENDED]);
+  });
+
   test("an earlier turn's PR settling after the command does not push it", () => {
     const facts: CommandFact[] = [{ kind: "turn_requested", turn: T1 }, requested(C1), ended(C1), { kind: "pr_settled", turn: T1 }];
     expect(commandsOf(facts).unpushed).toEqual([C1_ENDED]);

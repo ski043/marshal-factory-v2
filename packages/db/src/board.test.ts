@@ -1,10 +1,11 @@
-import { AttemptNumber, boardCard, inboxOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
-import { prDispatched, prFailed } from "@factory/events";
+import { AttemptNumber, boardCard, CommandId, inboxOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
+import { commandEnded, commandRequested, prDispatched, prFailed, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { BOARD_LIMIT, listBoard } from "./board";
+import { BOARD_LIMIT, listBoard, loadBoardRow } from "./board";
+import { loadJobProgress } from "./job-progress";
 import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
@@ -58,6 +59,30 @@ describeDb("the board read", () => {
     const second = TurnId.parse(`turn_${"d".repeat(24)}`);
     await pg.db.insert(turns).values({ id: second, job: a.job, attempt: 1, n: 2, kind: "answer", prompt: "go on", state: "pending", requestedAt: new Date() });
     expect(await prFailureOf(), "an earlier turn's failure").toBeNull();
+  });
+
+  test("a command stays unpushed on the board row after a later turn's open_failed, and is pushed by a settled empty diff", async () => {
+    const a = await claim("Run the fixer");
+    const stream = attemptStream(a.job, AttemptNumber.parse(1));
+    const record = (facts: NewEvent[]) => pg.db.transaction(async (tx) => insertEvents(tx, stream, facts, { expectedVersion: await streamHead(tx, stream) }));
+    const id = CommandId.parse(`cmd_${"e".repeat(24)}`);
+    const requested = (turn: TurnId, n: number): NewEvent => ({ type: turnRequested, source: "factory", payload: { turn_id: turn, n, kind: "steer", prompt: "push it", model: null } });
+    const failed = (turn: TurnId, reason: "open_failed" | "no_changes"): NewEvent => ({ type: prFailed, source: "workflows", payload: { turn_id: turn, reason, detail: reason } });
+    const unpushed = async () => {
+      const row = (await loadBoardRow(pg.db, a.job))!;
+      return { row: row.commands.unpushed.length, acts: boardCard(row).acts.commandsUnpushed, progress: (await loadJobProgress(pg.db, a.job, NO_LIMIT)).commands.unpushed.length };
+    };
+    const T2 = TurnId.parse(`${a.turn}-2`);
+    const T3 = TurnId.parse(`${a.turn}-3`);
+    await record([
+      { type: commandRequested, source: "web", payload: { id, text: "npm run fix", by: "user:owner", request_id: randomUUID() } },
+      { type: commandEnded, source: "workflows", payload: { id, outcome: "ok", exit_code: 0, bytes: 0, truncated: false } },
+      requested(T2, 2),
+      failed(T2, "open_failed"),
+    ]);
+    expect(await unpushed(), "a retriable failure pushed nothing").toEqual({ row: 1, acts: 1, progress: 1 });
+    await record([requested(T3, 3), failed(T3, "no_changes")]);
+    expect(await unpushed(), "the tree had nothing left to push").toEqual({ row: 0, acts: 0, progress: 0 });
   });
 });
 
