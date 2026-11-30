@@ -27,7 +27,10 @@ const KIND: Record<InboxKind, { label: string; icon: LucideIcon; tone: string }>
 const isFailureCause = (cause: string | null): cause is FailureCause => (FAILURE_CAUSES as readonly string[]).includes(cause ?? "");
 
 function failedDetail(card: BoardCard): string {
-  if (card.attention?.kind === "failed") return outcomeText(card.attention.outcome, card.repo);
+  if (card.attention?.kind === "failed") {
+    const text = outcomeText(card.attention.outcome, card.repo);
+    return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
+  }
   if (card.attention?.kind === "closed") return "The PR was closed on GitHub.";
   return isFailureCause(card.stageCause) ? `${FAILURE_TEXT[card.stageCause]}.` : "The job failed.";
 }

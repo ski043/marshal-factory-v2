@@ -21,7 +21,7 @@ const revive = (card: BoardCard): BoardCard => ({
 
 export const badgeOf = (state: Pick<BoardState, "cards">): number => inboxOf(state.cards).length;
 
-const byStageAt =(a: BoardCard, b: BoardCard) => b.stageAt.getTime() - a.stageAt.getTime() || a.id.localeCompare(b.id);
+const byStageAt = (a: BoardCard, b: BoardCard) => b.stageAt.getTime() - a.stageAt.getTime() || a.id.localeCompare(b.id);
 
 /** Applies one frame. A snapshot replaces the board; an upsert or a remove edits it by job id, so a card never shows twice. */
 export function foldBoard(state: BoardState, frame: BoardFrame, receivedAt: number): BoardState {
