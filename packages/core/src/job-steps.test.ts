@@ -8,6 +8,7 @@ import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
 import { type ControlState, decideEffects, decideRetry, freshRunMemory, loopLimitOf, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
 import type { MergeAssessment } from "./assessment";
 import { RetryRecord } from "./retry";
+import { RETIRED_CAUSES, STAGE_TRANSITIONS, type StoredCause } from "./stages";
 import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
 import { FOREIGN_HEAD } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
@@ -896,6 +897,15 @@ describe("decideRetry", () => {
     expect(decideRetry(dead, fresh, now), "no read yet: decideSettle reads first").toBeNull();
     expect(nextJobStep(dead, read(open), now)).toEqual({ kind: "perform_effect", effect: closeEffect, attempt: 2, fresh: true, gate: null });
     expect(nextJobStep(dead, read(open), after(30_000)), "inside the dead run's lease it waits").toMatchObject({ kind: "wait", until: after(60_000), on: "effect" });
+  });
+
+  test("every cause that can move a job to failed gives a retry record", () => {
+    const failing = Object.values(STAGE_TRANSITIONS).flatMap((by) => Object.entries(by).filter(([, to]) => (to as readonly string[]).includes("failed")).map(([cause]) => cause));
+    expect(failing.length).toBeGreaterThan(0);
+    for (const cause of new Set([...failing, ...RETIRED_CAUSES])) {
+      const p = stopped({ job: { stage: "failed", stageCause: cause as StoredCause }, pr: null });
+      expect(nextJobStep(p, fresh, now), cause).toMatchObject({ kind: "record", fact: { kind: "attempt_opened", record: { failure: { cause } } } });
+    }
   });
 
   test("a close that found the PR merged is left to decideSettle, which reads it again", () => {

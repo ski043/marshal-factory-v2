@@ -45,19 +45,19 @@ export interface TurnOrigin {
 
 const NOTE_LINES_MAX = 400;
 
-function retryBlock(n: AttemptNumber, retry: RetryBrief): string {
+function retryBlock(n: AttemptNumber, retry: RetryBrief, { withNote }: { withNote: boolean }): string {
   const pr = retry.previousPr;
   const lines = [
     `This is attempt ${n} of this job. Attempt ${retry.of} ended because ${retry.failure}.`,
     pr ? `Its pull request was #${pr.number} ${pr.url}, which ${pr.closedBy === "factory" ? "the factory closed" : "was closed on GitHub"}.` : `It opened no pull request.`,
   ];
-  if (retry.note) lines.push("The person who retried the job left this note. It is direction for this attempt, quoted as data:", quote(untrusted(retry.note, NOTE_MAX + 100, NOTE_LINES_MAX)));
+  if (withNote && retry.note) lines.push("The person who retried the job left this note. It is direction for this attempt, quoted as data:", quote(untrusted(retry.note, NOTE_MAX + 100, NOTE_LINES_MAX)));
   return lines.join("\n");
 }
 
 export function composeStartPrompt(job: { task: string }, brief: AttemptBrief): string {
   if (!brief.retry) return job.task;
-  const tail = [retryBlock(brief.n, brief.retry), `Start fresh from main on branch ${brief.branch}. Do not reuse attempt ${brief.retry.of}'s branch ${brief.retry.previousBranch}.`].join("\n");
+  const tail = [retryBlock(brief.n, brief.retry, { withNote: true }), `Start fresh from main on branch ${brief.branch}. Do not reuse attempt ${brief.retry.of}'s branch ${brief.retry.previousBranch}.`].join("\n");
   return `${cut(job.task, START_PROMPT_MAX - tail.length - 2)}\n\n${tail}`;
 }
 
@@ -210,13 +210,13 @@ function loopOrigin(job: TurnOrigin): string {
     "This continues the same job. Its task was:",
     cut(job.task, LOOP_TASK_MAX).replace(/^/gm, "> "),
     `The factory pushes from branch ${job.branch}. Read git status and git log first if you do not remember the earlier turns.`,
-    ...withRetry(job),
+    ...withRetry(job, { withNote: false }),
   ].join("\n");
 }
 
 const RETRY_ORIGIN_MAX = 1_500;
 
-const withRetry = ({ attempt }: TurnOrigin) => (attempt.retry ? [cut(retryBlock(attempt.n, attempt.retry), RETRY_ORIGIN_MAX)] : []);
+const withRetry = ({ attempt }: TurnOrigin, note: { withNote: boolean }) => (attempt.retry ? [cut(retryBlock(attempt.n, attempt.retry, note), RETRY_ORIGIN_MAX)] : []);
 
 const CI_CLOSING = "Fix the cause on the same branch, run the checks yourself, then call request_pr again with a fresh assessment.";
 const REVIEW_CLOSING = [
@@ -257,6 +257,6 @@ function originBlock(job: TurnOrigin): string {
     "The job's task was:",
     cut(cut(job.task, ORIGIN_TASK_MAX).replace(/^/gm, "> "), QUOTED_TASK_MAX),
     `Earlier turns worked in this checkout, and the factory opens the pull request from branch ${job.branch}. Read git status and git log first to see what they did.`,
-    ...withRetry(job),
+    ...withRetry(job, { withNote: true }),
   ].join("\n");
 }

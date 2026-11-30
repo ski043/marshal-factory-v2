@@ -28,7 +28,7 @@ export async function spikeClose(credentials: AppCredentials, input: z.output<ty
     answer = { outcome: "refused", status: error instanceof GitHubError ? error.status : null, message: error instanceof GitHubError ? (error.githubMessage ?? error.message) : String(error) };
   }
   const after = await reader.pull(repo, number);
-  const replay = await reader.close(repo, { number, headSha: before.headSha }, after, { marker: spikeCloseMarker(repo, number), body: "unused" }, bot);
+  const replay = "outcome" in answer ? null : await reader.close(repo, { number, headSha: before.headSha }, after, { marker: spikeCloseMarker(repo, number), body: "unused" }, bot);
   return {
     repo,
     number,

@@ -7,7 +7,7 @@ import { TurnOutcome } from "./turns";
 export const NOTE_MAX = 4_000;
 export const MAX_ATTEMPTS = 5;
 
-export const FAILURE_CAUSES = ["turn_failed", "stop", "closed"] as const;
+export const FAILURE_CAUSES = ["turn_failed", "stop", "closed", "report", "watchdog", "reclaim"] as const;
 export type FailureCause = (typeof FAILURE_CAUSES)[number];
 
 export const RetryRecord = z.strictObject({
@@ -66,6 +66,11 @@ function failureText(failure: RetryRecord["failure"]): string {
       return "the owner stopped it";
     case "closed":
       return "its pull request was closed on GitHub";
+    case "report":
+      return "the agent reported that it could not do the task";
+    case "watchdog":
+    case "reclaim":
+      return "an earlier version of the factory gave up on it";
     case "turn_failed":
       return failure.outcome ? `a turn failed: ${OUTCOME_TEXT[failure.outcome]}` : "a turn failed";
   }
