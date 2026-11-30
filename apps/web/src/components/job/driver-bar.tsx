@@ -26,7 +26,6 @@ import { Reason } from "./reason";
 
 const commands = (n: number) => (n === 1 ? "1 command" : `${n} commands`);
 
-/** What a hand back does with the driver's command edits (contract §3.4). Null when there are none. */
 export function commandsNotice(acts: Pick<ActionState, "stage" | "live" | "commandsUnpushed">): string | null {
   const n = acts.commandsUnpushed;
   if (n === 0) return null;
@@ -47,7 +46,6 @@ function CommandsNotice({ text }: { text: string }) {
 function useDriverForm(action: typeof takeOver) {
   const [requestId] = useState(() => crypto.randomUUID());
   const [state, formAction, pending] = useActionState<DriverFormState, FormData>(action, { kind: "idle" });
-  // A recorded request waits for the feed: the bar is keyed on the hold, so the driver.changed row remounts it.
   return { requestId, state, formAction, waiting: pending || state.kind === "recorded" };
 }
 
@@ -113,7 +111,6 @@ function TakeOverButton({ job, offer, holder }: { job: string; offer: JobActions
   );
 }
 
-/** Hand back, with its note dialog. `holder` is the driver whose hold an owner's forced hand back ends. */
 export function HandBackButton({ job, acts, holder, forced }: { job: string; acts: ActionState; holder: string; forced: boolean }) {
   const { requestId, state, formAction, waiting } = useDriverForm(handBack);
   const atQuestion = acts.stage === "waiting";
@@ -163,7 +160,6 @@ export function HandBackButton({ job, acts, holder, forced }: { job: string; act
   );
 }
 
-/** Take over and hand back (contract call site 2). Every control here shows what jobActions answers. */
 export function DriverBar({ job, view }: { job: string; view: JobView }) {
   const me = useMe();
   const acts = actsOf(view);

@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { agentQuestionId, type AttemptNumber, attemptOfMergeId, canTurnTransition, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, type AttemptNumber, attemptOfMergeId, canTurnTransition, endsHold, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
   answerRecorded,
@@ -113,8 +113,7 @@ const jobsProjection: Projection = {
               stageAt: new Date(at),
               stageEventId: move_id,
               ...(to === "waiting" ? (asked ? { question: asked } : {}) : { question: null }),
-              // A driver never outlives the attempt's working stages.
-              ...(to === "failed" || to === "merged" ? NO_DRIVER : {}),
+              ...(endsHold(to) ? NO_DRIVER : {}),
             })
             .where(eq(jobs.id, JobId.parse(event.job)))
             .returning({ id: jobs.id }),

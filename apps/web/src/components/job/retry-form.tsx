@@ -51,7 +51,6 @@ interface RetryFormViewProps {
   requestId: string;
 }
 
-/** The form without its hooks. A recorded press waits until the feed answers its own request, which may be in the same read. */
 export function RetryFormView({ job, view, state, pending, offer, action, requestId }: RetryFormViewProps) {
   const waiting = pending || (state.kind === "recorded" && !retryAnswered(view, state.requestId));
   const next = view.attempt + 1;

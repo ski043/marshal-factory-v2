@@ -104,7 +104,6 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
   }
 }
 
-/** The held_by driver's login, so a refusal names who holds the job. Null when the refusal names nobody the users table knows. */
 async function driverName(refusal: IntentRefusal): Promise<string | null> {
   if (refusal.refusal !== "held_by" || refusal.by === null) return null;
   const name = (await resolveActors(db().db, [refusal.by]))[refusal.by];
@@ -115,7 +114,6 @@ export type DriverFormState = { kind: "idle" } | { kind: "recorded"; requestId: 
 
 const TakeOverForm = z.strictObject({ job: JobId, force: z.enum(["true", "false"]).transform((v) => v === "true"), requestId: z.uuid() });
 
-/** `force` is the owner's confirmed take over of another person's hold. Without it, a held job answers held_by. */
 export async function takeOver(_previous: DriverFormState, form: FormData): Promise<DriverFormState> {
   const me = await requirePrincipal();
   const input = TakeOverForm.safeParse({ job: form.get("job"), force: form.get("force") ?? "false", requestId: form.get("requestId") });
@@ -132,7 +130,6 @@ export async function takeOver(_previous: DriverFormState, form: FormData): Prom
 
 const HandBackForm = z.strictObject({ job: JobId, note: z.string().max(MESSAGE_TEXT_MAX, `Keep the note under ${MESSAGE_TEXT_MAX} characters.`), requestId: z.uuid() });
 
-/** A note becomes a steer in the same transaction (contract §3.4). */
 export async function handBack(_previous: DriverFormState, form: FormData): Promise<DriverFormState> {
   const me = await requirePrincipal();
   const input = HandBackForm.safeParse({ job: form.get("job"), note: String(form.get("note") ?? ""), requestId: form.get("requestId") });

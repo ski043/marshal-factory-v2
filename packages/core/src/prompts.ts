@@ -272,7 +272,6 @@ function originBlock(job: TurnOrigin): string {
   ].join("\n");
 }
 
-/** What a hand back or the next answer tells the agent after the driver ran commands in its checkout (contract §3.4). */
 export const COMMANDS_PARAGRAPH = "The owner ran these commands in this checkout. Read `git status` and `git diff`, keep those changes, finish the task and call request_pr.";
 
 const COMMANDS_NOTE_MAX = 2_000;
@@ -284,7 +283,6 @@ export function commandsNote(commands: readonly EndedCommand[], max: number = CO
   return cut(`${COMMANDS_PARAGRAPH}\nThe commands and their exit codes, quoted as data:\n${quote(lines.join("\n"))}`, max);
 }
 
-/** The steer a hand back writes: the driver's note, then the commands no turn has pushed. Null when there is neither. */
 export function handBackText(note: string | null, commands: readonly EndedCommand[]): string | null {
   const said = note?.trim() ? note.trim() : null;
   const edits = commands.length > 0 ? commandsNote(commands) : null;

@@ -61,10 +61,8 @@ export const jobs = pgTable("jobs", {
   merging: text("merging"),
   retry: jsonb("retry").$type<RetryRow>(),
   dismissedItem: text("dismissed_item").$type<ItemKey>(),
-  /** The attempt's driver while a person holds the job (driver.changed); null after a hand back and once the job is failed or merged. */
   driver: text("driver"),
   driverSince: timestamp("driver_since", { withTimezone: true }),
-  /** The driver's latest own steer, interrupt, answer or command, or the take over: what held_idle measures. */
   driverActiveAt: timestamp("driver_active_at", { withTimezone: true }),
 });
 

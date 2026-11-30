@@ -11,7 +11,6 @@ export type CommandId = z.infer<typeof CommandId>;
 
 export type CommandOutcome = "ok" | "exit_nonzero" | "timeout" | "lost" | "refused";
 
-/** The attempt stream's facts the fold reads, in stream order. `pr_settled` is a pr.opened (no failure) or a pr.failed of that turn. */
 export type CommandFact =
   | { kind: "turn_requested"; turn: TurnId }
   | { kind: "pr_settled"; turn: TurnId; failure: string | null }
@@ -26,10 +25,6 @@ export interface EndedCommand {
   exitCode: number | null;
 }
 
-/**
- * `unpushed` ended with no later-requested turn whose PR has pushed them since: a hand back steers with them, the answer prompt
- * quotes them, and they hold the automatic merge (contract §3.4).
- */
 export interface CommandsView {
   open: boolean;
   unpushed: readonly EndedCommand[];
@@ -48,7 +43,6 @@ export function commandsOf(facts: readonly CommandFact[]): CommandsView {
         turns.push({ turn: fact.turn, at });
         return;
       case "pr_settled":
-        // no_changes found nothing left to push. Every other failure, open_failed among them, left the edits off the PR.
         if (fact.failure === null || fact.failure === "no_changes") pushedBy.add(fact.turn);
         return;
       case "command_requested":

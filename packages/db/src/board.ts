@@ -115,7 +115,6 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
       select jsonb_agg(jsonb_build_object('type', e.type, 'turn', e.payload->>'turn_id', 'id', e.payload->>'id', 'text', e.payload->>'text', 'by', e.payload->>'by', 'outcome', e.payload->>'outcome', 'exit_code', e.payload->'exit_code', 'reason', e.payload->>'reason') order by e.stream_version) as facts
       from events e
       where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${sql.join(COMMAND_FACT_TYPES.map((type) => sql`${type}`), sql`, `)})
-        -- A job that never ran a command folds nothing: this probe is all it costs.
         and exists (select 1 from events c where c.stream = 'attempt:' || j.id || '#' || j.attempt and c.type = ${commandRequested.type})
     ) cmd on true
     where ${where}

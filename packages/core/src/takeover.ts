@@ -12,12 +12,12 @@ export interface Driver {
   lastActiveAt: Date;
 }
 
-/** An inbox reminder, never an automatic hand back. */
 export const DRIVER_IDLE_MS = 4 * 3_600_000;
 
-/** The attempt's driver. Null once the job is failed or merged: a driver never outlives the attempt's working stages. */
+export const endsHold = (stage: Stage) => stage === "failed" || stage === "merged";
+
 export function driverOf(p: Pick<JobProgress, "job" | "driver">): Driver | null {
-  return p.job.stage === "failed" || p.job.stage === "merged" ? null : p.driver;
+  return endsHold(p.job.stage) ? null : p.driver;
 }
 
 export type Origin = "factory" | "human" | "world";
@@ -59,10 +59,8 @@ const causeClass = (cause: TurnCause): CauseClass => (cause.kind === "changes" ?
 
 const effectClass = (effect: Effect): EffectClass => (effect.op === "merge_pr" ? `merge_pr:${effect.via}` : effect.op);
 
-/** requestTurn refuses a factory cause while a driver holds the job, so the write is as exact as the filter. */
 export const causeOrigin = (cause: TurnCause): Origin => CAUSE_ORIGIN[causeClass(cause)];
 
-/** Whom a step is for. A new JobStep kind, turn cause, effect op or reactor fact does not compile until it answers. */
 export function originOf(step: JobStep): Origin {
   switch (step.kind) {
     case "request_turn":
@@ -75,7 +73,6 @@ export function originOf(step: JobStep): Origin {
       return "factory";
     case "deliver_control":
       return "human";
-    // Holding these would strand a crashed turn, leave a finished turn without its PR, or hide a merge a human made on GitHub.
     case "dispatch_turn":
     case "check_run":
     case "revive_turn":
@@ -97,7 +94,6 @@ export function originOf(step: JobStep): Origin {
   }
 }
 
-/** A steer is refused at waiting, so a note there is too; the open question's answer turn carries the commands instead. */
 export function handBackSteer(stage: Stage, note: string | null, unpushed: readonly EndedCommand[]): { steer: string | null } | { refused: "no_control" } {
   if (stage === "waiting") return note?.trim() ? { refused: "no_control" } : { steer: null };
   return { steer: handBackText(note, unpushed) };

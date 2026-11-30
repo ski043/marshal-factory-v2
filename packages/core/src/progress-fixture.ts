@@ -4,8 +4,6 @@ import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
 import { freshRunMemory, JOB_LIMITS, type JobProgress, type JobStep, type MergeView, nextJobStep, type PrView, type RunMemory, snapshotOf, type TurnView } from "./job-steps";
 import { fingerprintOf, type PrObservation } from "./pr-view";
 
-/** Test-only builders of a JobProgress and the reads a reactor run holds, shared by the job-steps and takeover tests. */
-
 export const sandboxId = SandboxId.parse("sbx-job");
 export const turnId = TurnId.parse("turn_1");
 export const stageAt = new Date("2026-11-26T10:00:00Z");

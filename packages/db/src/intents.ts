@@ -99,7 +99,6 @@ async function gate(tx: Tx, job: JobId, me: Actor): Promise<{ row: BoardRow; can
   return row ? { row, can: jobActions(boardCard(row).acts, me) } : null;
 }
 
-/** The refusal recordIntent returns for a reason jobActions gave. `not_offered` has a shape per intent, so its caller names it. */
 function refusalOf(no: No, row: BoardRow, notOffered: IntentResult = { ok: false, refusal: "no_control", stage: row.stage }): IntentResult {
   switch (no.no) {
     case "not_offered":
@@ -165,7 +164,6 @@ function controlEvent(recordedAt: Date, attempt: AttemptNumber, by: ActorId, tex
   };
 }
 
-/** Take over and hand back (contract §3.1, §3.4). One driver.changed under the row lock, and a hand back's steer in the same transaction. */
 async function recordDriver(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "take_over" | "hand_back" }>): Promise<IntentResult> {
   return withRetries(() =>
     db.transaction(async (tx): Promise<IntentResult> => {

@@ -174,7 +174,6 @@ export interface JobProgress {
   decision: RecordedDecision | null;
   approvals: readonly MergeApproval[];
   effects: ReadonlyMap<EffectId, EffectView>;
-  /** The last driver.changed of this attempt. Read it through driverOf, which drops it once the job is failed or merged. */
   driver: Driver | null;
   commands: CommandsView;
 }
@@ -534,7 +533,6 @@ export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep |
   return at && (decideLoops(p, at.read, reads, now) ?? verdictAt(p, at, reads, now));
 }
 
-/** decidePr without its loops, which a driver's hold silences: the decision is still recorded and Merge still offered. */
 export function decideVerdict(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const at = prToDecide(p, reads);
   return at && verdictAt(p, at, reads, now);
@@ -590,7 +588,6 @@ export function decideEffects(p: JobProgress, reads: RunMemory, now: Date): JobS
   return effectStep(p, reads, now, "all");
 }
 
-/** decideEffects while held: the owner's merge and the stop's cancel. No automatic merge, revert or comment starts. */
 export function decideHumanEffects(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   return effectStep(p, reads, now, "human");
 }
@@ -612,7 +609,6 @@ function effectStep(p: JobProgress, reads: RunMemory, now: Date, scope: EffectSc
     if (!read || read.number !== effect.number) return null;
     return { kind: "perform_effect", effect, attempt, fresh, gate: { ...mergeInputOf(p, read, now), observed: read } };
   };
-  // No new merge attempt after a stop (contract §3.4); a replay of this run's own attempt still completes.
   const haltedMerge = (v: EffectView) => v.effect.op === "merge_pr" && (p.intents.stop !== null || isTerminal(p));
   const skipped = (v: EffectView) => scope === "human" && !haltedMerge(v) && !ownerMerge(v.effect);
   const open = [...p.effects.values()].filter((v) => isOpenEffect(v) && v.effect.op !== "close_pr" && !(v.effect.op === "merge_pr" && p.merge));
@@ -635,7 +631,6 @@ function effectStep(p: JobProgress, reads: RunMemory, now: Date, scope: EffectSc
     if (step) return step;
   }
   const merge = wantedMerge(p, read);
-  // While held, an automatic merge left open at an older head is skipped above, so it does not hold back the driver's merge either.
   const mergeOpen = open.some((v) => v.effect.op === "merge_pr" && !skipped(v));
   if (merge && !mergeOpen && (scope === "all" || ownerMerge(merge))) {
     const step = perform(merge, 1, true);
@@ -663,7 +658,6 @@ function wantedMerge(p: JobProgress, read: PrObservation | null): Effect | null 
   return null;
 }
 
-/** Command edits the driver left unpushed, or an owner steer with no turn yet: the old head must not merge on its own (contract §3.4). */
 const editsWaitForATurn = (p: JobProgress) =>
   p.commands.unpushed.length > 0 || p.intents.controls.some((c) => c.kind === "steer" && c.reason === "owner" && !c.settled && !steerApplied(c, p.attempt.turns));
 
@@ -894,11 +888,9 @@ type Decide = (p: JobProgress, reads: RunMemory, now: Date) => JobStep | null;
 export interface Decider {
   name: string;
   decide: Decide;
-  /** Runs in place of `decide` while a driver holds the job. */
   held?: Decide;
 }
 
-/** The order of contract §9. The first step that is not a wait and survives the hold wins. */
 export const DECIDERS: readonly Decider[] = [
   { name: "decideStop", decide: decideStop },
   { name: "decideRelease", decide: decideRelease },
@@ -915,7 +907,6 @@ export const DECIDERS: readonly Decider[] = [
   { name: "decideWatchStep", decide: decideWatchStep },
 ];
 
-/** The only reader of the driver: while held, a step whose origin is the factory becomes a wait (contract §3.2). */
 export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobStep {
   const waits: Wait[] = [];
   const held = driverOf(p) !== null;

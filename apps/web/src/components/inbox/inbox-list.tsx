@@ -11,7 +11,6 @@ import { InboxRow } from "./inbox-row";
 export function InboxList() {
   const { cards, status } = useBoard();
   const now = useNow();
-  // The server renders with no clock, so a held_idle item first shows once the page has one.
   const at = new Date(now ?? 0);
   const items = inboxOf(cards, at);
   return (

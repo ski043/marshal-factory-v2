@@ -20,7 +20,6 @@ export const NO_TEXT: Readonly<Record<ActionRefusal, string>> = {
   command_open: "A command is still running.",
 };
 
-/** NO_TEXT, with the driver's name for held_by and not_driver when the page knows it. */
 export function noText(no: No, driver: string | null = null): string {
   if (driver === null) return NO_TEXT[no.no];
   if (no.no === "held_by") return `${driver} has taken over this job. Only they can do this until they hand it back.`;
@@ -28,7 +27,6 @@ export function noText(no: No, driver: string | null = null): string {
   return NO_TEXT[no.no];
 }
 
-/** A refused take over, hand back, control or merge. `driver` is the held_by driver's name, when it resolved. */
 export function driverMessage(refusal: IntentRefusal, driver: string | null): string {
   switch (refusal.refusal) {
     case "held_by":

@@ -64,9 +64,7 @@ export interface BoardRow {
   watch: WatchRow | null;
   retry: RetryRow | null;
   dismissedItem: ItemKey | null;
-  /** jobs.driver, driver_since and driver_active_at: the hold and the driver's latest own action. */
   driver: { by: ActorId; since: Date; activeAt: Date } | null;
-  /** The current attempt's turn count. */
   turns: number;
   commands: CommandsView;
 }
@@ -152,7 +150,6 @@ export const ACTION_REFUSALS = [
 ] as const;
 export type ActionRefusal = (typeof ACTION_REFUSALS)[number];
 
-/** The reason a control is disabled, and the refusal recordIntent returns for it. `by` names the driver for held_by and not_driver. */
 export interface No<R extends ActionRefusal = ActionRefusal> {
   no: R;
   by?: ActorId;
@@ -167,7 +164,6 @@ export interface JobActions {
   answer: true | No<"role" | "held_by" | "not_offered">;
   merge: { headSha: string } | No<"role" | "stopping" | "held_by" | "merging" | "not_offered">;
   retryRevert: true | No<"role" | "not_offered">;
-  /** Only the hold and the role: prRetryBlock decides whether the turn's PR can be retried at all. */
   retryPr: true | No<"role" | "held_by">;
   retryJob: true | No<"role" | "not_failed" | "too_many_attempts" | "retry_open">;
   dismiss: ItemKey | No<"role" | "not_offered">;
@@ -177,7 +173,6 @@ const gated = <T, R extends ActionRefusal>(role: Role, action: Action, answer: (
 
 type Me = Pick<Principal, "actor" | "role">;
 
-/** Steer, interrupt, answer, Retry PR and Merge are the driver's while a job is held (contract §3.3). */
 const heldBy = (s: ActionState, me: Me): No<"held_by"> | null => (s.driver !== null && s.driver !== me.actor ? { no: "held_by", by: s.driver } : null);
 
 const isTerminal = (s: ActionState) => s.stage === "failed" || s.stage === "merged";
@@ -203,7 +198,6 @@ function takeOverAnswer(s: ActionState, me: Me): true | "force" | No<"terminal" 
   if (isTerminal(s)) return { no: "terminal" };
   if (s.stopRequested) return { no: "stopping" };
   if (s.merging !== null) return { no: "merging" };
-  // decideControl makes no turn for a steer on an attempt with none, so a driver could not move the job.
   if (s.turns === 0) return { no: "not_started" };
   if (s.driver === null) return true;
   return can(me.role, "force_hand_back") ? "force" : { no: "held_by", by: s.driver };

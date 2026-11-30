@@ -47,7 +47,6 @@ function subjectOf(card: ItemSource, now: Date): { kind: InboxKind; instance: st
     case "interrupted":
       return { kind: "idle", instance: attention.turn };
     case "taken_over":
-      // A held job has a human on it until the driver stops acting.
       return now.getTime() - attention.activeAt.getTime() >= DRIVER_IDLE_MS ? { kind: "held_idle", instance: attention.since.toISOString() } : null;
     case "stopping":
     case "failed":

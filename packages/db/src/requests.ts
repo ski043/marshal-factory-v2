@@ -78,11 +78,7 @@ const CAPACITY_LOCK = sql`select pg_advisory_xact_lock(hashtext('factory:turn-ca
 export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, max: number): Promise<TurnRequestResult> {
   await tx.execute(CAPACITY_LOCK);
   const job = at.job.id;
-  if (causeOrigin(request.cause) === "factory") {
-    // A take over locks this row and moves no attempt stream, so the row, not the fence, keeps a factory turn out of a hold.
-    const [row] = await tx.select({ driver: jobs.driver }).from(jobs).where(eq(jobs.id, job)).for("update");
-    if (row?.driver) return { kind: "conflict" };
-  }
+  if (causeOrigin(request.cause) === "factory" && (await rowHeldByDriver(tx, job))) return { kind: "conflict" };
   const attempt = at.attempt.n;
   const stream = attemptStream(job, attempt);
   const facts = await readStream(tx, stream, 0, 10_000);
@@ -143,6 +139,11 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, m
 }
 
 class MoveNotApplied extends Error {}
+
+async function rowHeldByDriver(tx: Tx, job: JobId): Promise<boolean> {
+  const [row] = await tx.select({ driver: jobs.driver }).from(jobs).where(eq(jobs.id, job)).for("update");
+  return row?.driver != null;
+}
 
 async function lastReport(tx: Tx, turn: TurnId): Promise<Stage | null> {
   const [row] = await tx

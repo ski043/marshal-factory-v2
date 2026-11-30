@@ -913,7 +913,6 @@ describe("takeover in nextJobStep", () => {
   const withControls = (controls: ControlState[]) => ({ prRetries: [], answers: new Map(), controls, stop: null });
   const ALICE = ActorId.parse("user:alice");
 
-  /** Phase 2's nextJobStep: the deciders in their order, the first step that is not a wait, else the earliest wait. */
   function phaseTwo(p: JobProgress, reads: RunMemory, at: Date): JobStep {
     const order = [steps.decideStop, steps.decideRelease, steps.decideControl, steps.decideTurnHealth, steps.decidePrDispatch, steps.decidePrRetry, steps.decideSettle, steps.decideRetry, steps.decideQuestion, steps.decideStart, steps.decidePr, steps.decideEffects, steps.decideWatchStep];
     const waits: Extract<JobStep, { kind: "wait" }>[] = [];

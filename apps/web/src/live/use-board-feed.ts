@@ -25,7 +25,6 @@ const revive = (card: BoardCard): BoardCard => ({
   driver: card.driver && { ...card.driver, since: new Date(card.driver.since), activeAt: new Date(card.driver.activeAt) },
 });
 
-/** `now` is the inbox list's clock, so the badge counts the same held_idle items the list shows. */
 export const badgeOf = (state: Pick<BoardState, "cards">, now: Date): number => inboxOf(state.cards, now).length;
 
 const byStageAt = (a: BoardCard, b: BoardCard) => b.stageAt.getTime() - a.stageAt.getTime() || a.id.localeCompare(b.id);

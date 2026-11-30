@@ -183,7 +183,6 @@ function Merge({ card, offer }: { card: BoardCard; offer: JobActions["merge"] })
   return <MergeButton key={offer.headSha} job={card.id} headSha={offer.headSha} />;
 }
 
-/** `at` is the clock the item was computed with, so Dismiss asks for the item this row shows (a held_idle item exists only past its idle time). */
 export function InboxRow({ item, now, at }: { item: InboxItem; now: number | null; at: Date }) {
   const { card } = item;
   const can = jobActions({ ...card.acts, dismissible: dismissibleItemOf(card, at) }, useMe());

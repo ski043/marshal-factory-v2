@@ -81,7 +81,6 @@ function AnswerStatus({ question, state, recorded }: { question: CardQuestion; s
   }
 }
 
-/** `blocked` is the answer's refusal while another person holds the job: the card shows the question, disabled, with the reason. */
 export function QuestionCard({ job, question, answered, blocked = null }: { job: string; question: CardQuestion; answered: GivenAnswer | undefined; blocked?: No | null }) {
   const [requestId] = useState(() => crypto.randomUUID());
   const [state, action, pending] = useActionState(answerQuestion, { kind: "idle" });
@@ -230,7 +229,6 @@ export function StopButton({ job }: { job: string }) {
   );
 }
 
-/** A control the job offers shows; one another person's hold refuses shows disabled with that reason; any other refusal hides it. */
 function heldOr(offer: true | No, shown: boolean): No | null | "hidden" {
   if (!shown) return "hidden";
   if (offer === true) return null;

@@ -4,6 +4,7 @@ import {
   agentQuestionId,
   type CommandFact,
   commandsOf,
+  endsHold,
   type Answer,
   answerText,
   type ControlKind,
@@ -61,7 +62,6 @@ export type TimelineItem = { key: string; at: string } & (
 
 export type DriverHow = "take_over" | "hand_back" | "force";
 
-/** The attempt's hold, from its last driver.changed. */
 export interface DriverView {
   by: ActorId;
   since: string;
@@ -144,7 +144,6 @@ export interface JobView {
   pr: { number: number; url: string } | null;
   merge: MergeView;
   driver: DriverView | null;
-  /** The current attempt's turn requests, PR results and commands, in stream order, for commandsOf. */
   commandFacts: CommandFact[];
   activity: Activity[];
   items: TimelineItem[];
@@ -171,8 +170,7 @@ export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stag
 
 export const retryAnswered = (view: JobView, requestId: string): boolean => view.retryRefused?.requestId === requestId;
 
-/** A driver never outlives the attempt's working stages, as driverOf and the jobs.driver projection say. */
-export const driverOfView = (view: JobView): DriverView | null => (view.stage === "failed" || view.stage === "merged" ? null : view.driver);
+export const driverOfView = (view: JobView): DriverView | null => (endsHold(view.stage) ? null : view.driver);
 
 export function actsOf(view: JobView): ActionState {
   const commands = commandsOf(view.commandFacts);
