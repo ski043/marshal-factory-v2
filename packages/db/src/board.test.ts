@@ -1,14 +1,14 @@
-import { AttemptNumber, RepoFullName, TurnId } from "@factory/core";
+import { AttemptNumber, boardCard, inboxOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
 import { prDispatched, prFailed } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
-import { listBoard } from "./board";
+import { BOARD_LIMIT, listBoard } from "./board";
 import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
-import { turns } from "./schema";
+import { jobs, merges, turns } from "./schema";
 import { streamHead } from "./read";
 import { insertEvents, type NewEvent } from "./store";
 import { attemptStream } from "./streams";
@@ -59,4 +59,43 @@ describeDb("the board read", () => {
     await pg.db.insert(turns).values({ id: second, job: a.job, attempt: 1, n: 2, kind: "answer", prompt: "go on", state: "pending", requestedAt: new Date() });
     expect(await prFailureOf(), "an earlier turn's failure").toBeNull();
   });
+});
+
+describeDb("the board read past its limit", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 2);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const claim = (task: string) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: RepoFullName.parse("acme/web"), claimedBy: "test" }, NO_LIMIT).then(started);
+  const inboxJobs = async (limit?: number) => inboxOf((await listBoard(pg.db, limit)).map((row) => boardCard(row))).map((item) => item.card.id).sort();
+
+  test("listBoard holds every job with an inbox item however old, so the inbox and its badge never undercount", async () => {
+    const old = new Date("2020-01-01T00:00:00Z");
+    const [failed, asked, review, idle, revert, quiet] = [await claim("Old failure"), await claim("Old question"), await claim("Old review"), await claim("Old interruption"), await claim("Old failed revert"), await claim("Old and quiet")];
+    for (let i = 0; i < BOARD_LIMIT; i++) await claim(`Recent ${i}`);
+    const set = (job: string, values: Partial<typeof jobs.$inferInsert>) => pg.db.update(jobs).set({ stageAt: old, ...values }).where(eq(jobs.id, job));
+    await set(failed.job, { stage: "failed", stageEventId: "turn_failed:old" });
+    await set(asked.job, { stage: "waiting", question: { id: QuestionId.parse(`q:${asked.turn}:1`), source: "agent", text: "Which file?", options: [], turn: asked.turn, asked_at: old.toISOString() } });
+    await set(review.job, { stage: "pr", prState: "open", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, decision: { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] } });
+    await set(idle.job, { stage: "implementing" });
+    await pg.db.update(turns).set({ state: "done", outcome: "interrupted" }).where(eq(turns.id, idle.turn));
+    await set(revert.job, { stage: "merged" });
+    await pg.db.insert(merges).values({ job: revert.job, attempt: 1, number: 7, sha: "b".repeat(40), via: "factory", at: old, watchState: "revert_failed", watchDetail: "conflict" });
+    await set(quiet.job, { stage: "merged" });
+
+    const expected = [failed, asked, review, idle, revert].map((c) => c.job).sort();
+    expect(await inboxJobs(10_000), "every old item, read without a limit").toEqual(expected);
+    expect(await inboxJobs(), "the same items under the board limit").toEqual(expected);
+    const board = await listBoard(pg.db);
+    expect(board.length, "the newest rows plus the older rows with an item").toBe(BOARD_LIMIT + expected.length);
+    expect(board.some((row) => row.id === quiet.job), "an old job with nothing for a person stays off").toBe(false);
+  }, 60_000);
 });

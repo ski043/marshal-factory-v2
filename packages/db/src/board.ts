@@ -1,4 +1,4 @@
-import { type BoardRow, causeOf, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, type TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
+import { type BoardRow, boardCard, causeOf, inboxItemOf, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, type TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
 import { prDispatched, prFailed, prOpened, StoredPrFailure } from "@factory/events";
 import { type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
@@ -41,8 +41,15 @@ interface Raw extends Record<string, unknown> {
   dismissed_item: ItemKey | null;
 }
 
+/** Rows that may hold an inbox item: a wider net than inboxItemOf, which decides. */
+const MAY_NEED_A_PERSON = sql`(j.stage in ('failed', 'waiting') or (j.stage = 'pr' and j.decision is not null) or (j.stage = 'merged' and m.watch_state = 'revert_failed') or t.outcome = 'interrupted')`;
+
+/** The newest `limit` jobs, plus every older job with an inbox item, so the inbox and its badge never undercount. */
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
-  return readRows(db, sql`true`, limit);
+  const newest = await readRows(db, sql`true`, limit);
+  const listed = new Set(newest.map((row) => row.id));
+  const older = (await readRows(db, MAY_NEED_A_PERSON, null)).filter((row) => !listed.has(row.id) && inboxItemOf(boardCard(row)) !== null);
+  return [...newest, ...older];
 }
 
 /** One job's board row. recordIntent reads it under the jobs row lock to ask jobActions, so the page and the intent agree. */
@@ -51,7 +58,7 @@ export async function loadBoardRow(db: Queryable, job: JobId): Promise<BoardRow 
   return row ?? null;
 }
 
-async function readRows(db: Queryable, where: SQL, limit: number): Promise<BoardRow[]> {
+async function readRows(db: Queryable, where: SQL, limit: number | null): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
     select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry, j.dismissed_item,
       cost.usd as cost_usd, t.id as turn_id, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
