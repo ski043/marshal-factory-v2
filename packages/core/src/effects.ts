@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { AttemptNumber } from "./ids";
 import { MERGE_METHODS } from "./merge-decision";
 
 export const EffectId = z.string().min(1).max(200).brand<"EffectId">();
@@ -48,6 +49,7 @@ export const Effect = z.discriminatedUnion("op", [
     failed: checkNames,
   }),
   z.strictObject({ op: z.literal("pr_comment"), id: EffectId, number: z.number().int().positive(), event: z.enum(COMMENT_EVENTS), cause: z.string().min(1).max(200) }),
+  z.strictObject({ op: z.literal("close_pr"), id: EffectId, number: z.number().int().positive(), headSha: sha, reason: z.literal("superseded"), byAttempt: AttemptNumber }),
 ]);
 export type Effect = z.infer<typeof Effect>;
 export type EffectOp = Effect["op"];
@@ -60,10 +62,15 @@ export const EffectResult = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("blocked"), message: z.string().max(1_000) }),
   z.strictObject({ kind: z.literal("refused"), reasons }),
   z.strictObject({ kind: z.literal("commented"), commentId: z.number().int().positive(), action: z.enum(["created", "edited"]) }),
+  z.strictObject({ kind: z.literal("closed"), commentId: z.number().int().positive() }),
+  z.strictObject({ kind: z.literal("already_closed") }),
+  z.strictObject({ kind: z.literal("already_merged") }),
 ]);
 export type EffectResult = z.infer<typeof EffectResult>;
 
-type ResultKinds = { merge_pr: "merged" | "head_moved" | "blocked" | "refused"; revert_pr: "revert_opened" | "refused"; merge_revert: "merged" | "blocked" | "refused"; pr_comment: "commented" | "refused" };
+type ResultKinds = { merge_pr: "merged" | "head_moved" | "blocked" | "refused"; revert_pr: "revert_opened" | "refused"; merge_revert: "merged" | "blocked" | "refused"; pr_comment: "commented" | "refused";
+  close_pr: "closed" | "already_closed" | "already_merged" | "refused";
+};
 export type EffectResultOf<Op extends EffectOp> = Extract<EffectResult, { kind: ResultKinds[Op] }>;
 
 export const mergeEffectId = (job: string, head: string, trigger: "auto" | { approval: string }) => `merge:${job}:${head}:${trigger === "auto" ? "auto" : trigger.approval}` as EffectId;
@@ -74,6 +81,7 @@ export const attemptOfMergeId = (mergeId: string) => Number(mergeId.slice(mergeI
 export const revertEffectId = (mergeId: string, retry: boolean) => `revert:${mergeId}${retry ? ":retry" : ""}` as EffectId;
 export const revertMergeEffectId = (mergeId: string, retry: boolean) => `revert-merge:${mergeId}${retry ? ":retry" : ""}` as EffectId;
 export const commentEffectId = (job: string, number: number, cause: string) => `comment:${job}:${number}:${cause}` as EffectId;
+export const closeEffectId = (job: string, number: number, requestId: string) => `close-pr:${job}:${number}:${requestId}` as EffectId;
 
 export type EffectState =
   | { state: "none" }

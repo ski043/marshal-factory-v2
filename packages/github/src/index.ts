@@ -1,6 +1,7 @@
 export * from "./app";
 export * from "./changes";
-export { jobCommentMarker, revertMarker } from "./comments";
+export type { CloseAnswer, CloseHooks } from "./close";
+export { jobCommentMarker, revertMarker, supersededMarker } from "./comments";
 export * from "./config";
 export { type Fetch, GitHubError, GitSha, GraphQLRefused, RATE_LIMIT_RETRY, type RetryPolicy, UnexpectedBody } from "./http";
 export * from "./manifest";

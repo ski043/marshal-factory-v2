@@ -3,7 +3,8 @@ import { z } from "zod";
 import type { GrantCall } from "./merge";
 
 export const jobCommentMarker = (job: string) => `<!-- factory:job:${job} -->`;
-export const revertMarker = (mergeId: string, retry: boolean) => `<!-- factory:revert:${mergeId}${retry ? ":retry" : ""} -->`;
+export const supersededMarker = (job: string) => `<!-- factory:superseded:${job} -->`;
+export const revertMarker =(mergeId: string, retry: boolean) => `<!-- factory:revert:${mergeId}${retry ? ":retry" : ""} -->`;
 
 const Comment = z.object({ id: z.number().int().positive(), body: z.string().nullish(), user: z.object({ login: z.string() }).nullable() });
 const PAGE = 100;

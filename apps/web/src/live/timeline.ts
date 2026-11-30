@@ -515,6 +515,12 @@ function effectText(result: EffectResult): string | null {
       return `Not merged: ${result.reasons.join(" ")}`;
     case "commented":
       return result.action === "created" ? "Posted the status comment on the PR." : "Updated the status comment on the PR.";
+    case "closed":
+      return "Closed the superseded PR.";
+    case "already_closed":
+      return "The superseded PR was already closed.";
+    case "already_merged":
+      return "The superseded PR was merged before the factory could close it.";
   }
 }
 

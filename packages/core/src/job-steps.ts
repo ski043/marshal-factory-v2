@@ -45,8 +45,16 @@ const CHECKS_AT_COMMIT = 2;
 const REREAD_AFTER_REFUSED_PUT = 1;
 const LIST_PULLS = 1;
 const HEAD_COMMIT = 1;
+const PULL_READ = 1;
+const COMMENT_LIST = 1;
 
-export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = { merge_pr: 1, revert_pr: LIST_PULLS + HEAD_COMMIT, merge_revert: MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_FILE_PAGES + REREAD_AFTER_REFUSED_PUT, pr_comment: 1 };
+export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = {
+  merge_pr: 1,
+  revert_pr: LIST_PULLS + HEAD_COMMIT,
+  merge_revert: MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_FILE_PAGES + REREAD_AFTER_REFUSED_PUT,
+  pr_comment: COMMENT_LIST,
+  close_pr: PULL_READ + COMMENT_LIST,
+};
 
 const PARENT_READ = 1;
 export const OBSERVE_MAIN_GETS = CHECKS_AT_COMMIT + PARENT_READ + CHECKS_AT_COMMIT;

@@ -11,6 +11,7 @@ import { FollowUpInput, smokeFollowUp } from "./ops/follow-up";
 import { ObservePrInput, observePrOps } from "./ops/observe-pr";
 import { AnswerInput, ControlOpsInput, JobStateInput, jobState, smokeAnswer, smokeControl } from "./ops/question";
 import { SmokeInput, smokeTurn } from "./ops/smoke";
+import { SpikeCloseInput, spikeClose } from "./ops/spike-close";
 import { SpikeLensInput, spikeLens } from "./ops/spike-lens";
 import { SpikeRevertInput, spikeRevert } from "./ops/spike-revert";
 import { AdvanceInput, advanceJob } from "./job/advance-job";
@@ -69,6 +70,8 @@ task({ name: "smokeControl", plan: "starter" }, (_ctx, input: unknown) => withTu
 task({ name: "observePr", plan: "starter" }, (_ctx, input: unknown) => withGitHubApp((app) => observePrOps(app, ObservePrInput.parse(input))));
 
 task({ name: "spikeRevert", plan: "starter", timeoutSeconds: 300 }, (_ctx, input: unknown) => withGitHubApp((app) => spikeRevert(app, SpikeRevertInput.parse(input))));
+
+task({ name: "spikeClose", plan: "starter", timeoutSeconds: 300 }, (_ctx, input: unknown) => withGitHubApp((app) => spikeClose(app, SpikeCloseInput.parse(input))));
 
 task({ name: "spikeLens", plan: "starter", timeoutSeconds: 2_700 }, (_ctx, input: unknown) => withSpikeLensDeps((deps) => spikeLens(deps, SpikeLensInput.parse(input))));
 

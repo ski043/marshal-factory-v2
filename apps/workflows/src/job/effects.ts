@@ -16,7 +16,7 @@ import {
 } from "@factory/core";
 import { failEffect, finishEffect, startEffect } from "@factory/db";
 import { clip } from "@factory/events";
-import { GitHubError, GrantMissing, GraphQLRefused, jobCommentMarker, type PrReader, prTitle, revertMarker } from "@factory/github";
+import { GitHubError, GrantMissing, GraphQLRefused, jobCommentMarker, type PrReader, prTitle, revertMarker, supersededMarker } from "@factory/github";
 import type { JobDeps } from "./deps";
 import { readFailureOf } from "./read-failure";
 
@@ -146,7 +146,34 @@ async function prComment(ctx: EffectContext, e: EffectOf<"pr_comment">): Promise
   return { kind: "commented", commentId, action };
 }
 
-export const EFFECTS: { readonly [Op in EffectOp]: Perform<Op> } = { merge_pr: mergePr, revert_pr: revertPr, merge_revert: mergeRevert, pr_comment: prComment };
+export function supersededBody(p: JobProgress, e: EffectOf<"close_pr">): string {
+  return [
+    supersededMarker(p.job.id),
+    "**Marshal Factory**",
+    "",
+    `Superseded by attempt ${e.byAttempt}, which starts fresh from main on a new branch. The factory closes this pull request so nobody merges it by mistake. Its branch stays.`,
+  ].join("\n");
+}
+
+async function closePr(ctx: EffectContext, e: EffectOf<"close_pr">): Promise<EffectResultOf<"close_pr">> {
+  const { p, reader, deps } = ctx;
+  const bot = p.pr?.observed?.author;
+  if (!bot?.endsWith("[bot]")) return { kind: "refused", reasons: ["The factory has not observed its own PR's author yet."] };
+  const answer = await reader.close(p.job.repo, { number: e.number, headSha: e.headSha }, { marker: supersededMarker(p.job.id), body: supersededBody(p, e) }, bot, {
+    afterComment: () => deps.crash("after-close-comment"),
+  });
+  switch (answer.kind) {
+    case "closed":
+      return { kind: "closed", commentId: answer.commentId };
+    case "already_closed":
+    case "already_merged":
+      return { kind: answer.kind };
+    case "head_moved":
+      return { kind: "refused", reasons: [`#${e.number}'s head moved from ${short(e.headSha)} to ${short(answer.headSha)}, so the factory leaves it open.`] };
+  }
+}
+
+export const EFFECTS: { readonly [Op in EffectOp]: Perform<Op> } = { merge_pr: mergePr, revert_pr: revertPr, merge_revert: mergeRevert, pr_comment: prComment, close_pr: closePr };
 
 const perform = <Op extends EffectOp>(ctx: EffectContext, effect: EffectOf<Op>): Promise<EffectResult> => (EFFECTS[effect.op] as Perform<Op>)(ctx, effect);
 
