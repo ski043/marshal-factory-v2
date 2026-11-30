@@ -3,6 +3,8 @@ import {
   ActorId,
   agentQuestionId,
   type CommandFact,
+  type CommandId,
+  type CommandOutcome,
   commandsOf,
   endsHold,
   type Answer,
@@ -116,6 +118,30 @@ export interface TurnSummary {
   pr: TurnPr | null;
 }
 
+export type CommandChunk = { seq: number; stream: "out" | "err"; text: string };
+
+export type CommandPhase = { kind: "requested" } | { kind: "running"; runId: string } | { kind: "ended"; outcome: CommandOutcome; exitCode: number | null; bytes: number; truncated: boolean };
+
+/** One command of the current attempt, with its output in seq order. */
+export interface CommandRun {
+  id: CommandId;
+  text: string;
+  by: string;
+  requestId: string;
+  at: string;
+  phase: CommandPhase;
+  output: CommandChunk[];
+}
+
+/** The current attempt's sandbox facts, read as the board reads its attempts row. */
+export interface SandboxFacts {
+  attached: boolean;
+  prepared: boolean;
+  released: boolean;
+}
+
+const NO_SANDBOX: SandboxFacts = { attached: false, prepared: false, released: false };
+
 export type OpenQuestion = Omit<Question, "askedAt">;
 
 export type GivenAnswer = Omit<Answer, "questionId">;
@@ -145,6 +171,8 @@ export interface JobView {
   merge: MergeView;
   driver: DriverView | null;
   commandFacts: CommandFact[];
+  commands: CommandRun[];
+  sandbox: SandboxFacts;
   activity: Activity[];
   items: TimelineItem[];
   hasOlder: boolean;
@@ -164,9 +192,9 @@ export interface MergeView {
 
 const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watch: null };
 
-const attemptReset = (): Partial<JobView> => ({ driver: null, commandFacts: [], prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
+const attemptReset = (): Partial<JobView> => ({ driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const retryAnswered = (view: JobView, requestId: string): boolean => view.retryRefused?.requestId === requestId;
 
@@ -185,9 +213,16 @@ export function actsOf(view: JobView): ActionState {
     live: view.turns.some((t) => t.state === "pending" || t.state === "running"),
     question: openQuestion(view) !== null,
     driver: driverOfView(view)?.by ?? null,
-    commandOpen: commands.open,
+    commandOpen: commands.open !== null,
     commandsUnpushed: commands.unpushed.length,
+    sandbox: sandboxOf(view),
   };
+}
+
+function sandboxOf(view: JobView): ActionState["sandbox"] {
+  const { attached, prepared, released } = view.sandbox;
+  if (!attached || !prepared || released) return "none";
+  return view.stage === "failed" ? "kept" : "attached";
 }
 
 export const TIMELINE_WINDOW = 200;
@@ -275,7 +310,7 @@ export function foldFeed(view: JobView, events: readonly FeedEvent[], window: Fo
     return true;
   });
   if (fresh.length === 0) return view;
-  const next: JobView = { ...view, commandFacts: [...view.commandFacts], answers: { ...view.answers }, controls: { ...view.controls }, received: { ...view.received }, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
+  const next: JobView = { ...view, commandFacts: [...view.commandFacts], commands: [...view.commands], answers: { ...view.answers }, controls: { ...view.controls }, received: { ...view.received }, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
   const before = window.onlyBefore === undefined ? undefined : cursorOf(window.onlyBefore);
   // A windowed fold runs on the server, and every older page it hands out is folded through its cursor or a later one.
   const serverFold = window.keepNewest !== undefined;
@@ -338,6 +373,10 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     const control = view.controls[id];
     if (control) view.controls[id] = change(control);
     update(`control:${id}`, (item) => (item.kind === "control" ? { ...item, control: change(item.control) } : item));
+  };
+  const setCommand = (id: CommandId, change: (c: CommandRun) => CommandRun) => {
+    const index = view.commands.findIndex((c) => c.id === id);
+    if (index >= 0) view.commands[index] = change(view.commands[index]!);
   };
   const advance = (phase: "delivered" | "applied", appliedAs: ControlView["appliedAs"] = null) => (c: ControlView): ControlView =>
     c.phase === "applied" || (phase === "delivered" && c.phase !== "recorded") ? c : { ...c, phase, appliedAs };
@@ -463,6 +502,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "notice", turn: null, level: "info", actor: event.payload.by, text: "pressed Retry revert." });
     }
     case "sandbox.released":
+      if (event.payload.attempt === view.attempt) view.sandbox = { ...view.sandbox, released: true };
       return add({ key, at, kind: "notice", turn: null, level: "info", text: "The sandbox was released." });
     case "pr.opened": {
       const { turn_id, number, url } = event.payload;
@@ -570,22 +610,34 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "driver", how, by, driver, previous, note });
     }
     case "command.requested": {
-      const { id, text, by } = event.payload;
+      const { id, text, by, request_id } = event.payload;
       view.commandFacts.push({ kind: "command_requested", id, text, by });
+      view.commands.push({ id, text, by, requestId: request_id, at, phase: { kind: "requested" }, output: [] });
       return;
+    }
+    case "command.started": {
+      const { id, run_id } = event.payload;
+      view.commandFacts.push({ kind: "command_started", id, runId: run_id });
+      return setCommand(id, (c) => (c.phase.kind === "requested" ? { ...c, phase: { kind: "running", runId: run_id } } : c));
+    }
+    case "command.output": {
+      const { id, seq, stream, text } = event.payload;
+      return setCommand(id, (c) => (c.output.some((chunk) => chunk.seq === seq) ? c : { ...c, output: [...c.output, { seq, stream, text }].sort((a, b) => a.seq - b.seq) }));
     }
     case "command.ended": {
-      const { id, outcome, exit_code } = event.payload;
+      const { id, outcome, exit_code, bytes, truncated } = event.payload;
       view.commandFacts.push({ kind: "command_ended", id, outcome, exitCode: exit_code });
-      return;
+      return setCommand(id, (c) => ({ ...c, phase: { kind: "ended", outcome, exitCode: exit_code, bytes, truncated } }));
     }
+    case "sandbox.attached":
+      view.sandbox = { ...view.sandbox, attached: true };
+      return;
+    case "workspace.prepared":
+      view.sandbox = { ...view.sandbox, prepared: true };
+      return;
     case "attention.dismissed":
-    case "command.started":
-    case "command.output":
     case "delivery.recorded":
     case "sandbox.reserved":
-    case "sandbox.attached":
-    case "workspace.prepared":
       return;
     case "base.refreshed":
       return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "info", text: `Fetched main at ${event.payload.base_sha.slice(0, 7)} so the agent can merge it.` });

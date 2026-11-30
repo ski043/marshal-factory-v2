@@ -1,6 +1,6 @@
 import { ACTION_REFUSALS, MAX_ATTEMPTS } from "@factory/core";
 import { describe, expect, test } from "bun:test";
-import { driverMessage, NO_TEXT, noText, retryJobMessage, retryRefusedText } from "./refusals";
+import { commandMessage, commandNoText, driverMessage, NO_TEXT, noText, retryJobMessage, retryRefusedText } from "./refusals";
 
 describe("refusal text", () => {
   test("retryJob maps each refusal to a message, and a refused intent reads as the disabled control does", () => {
@@ -30,6 +30,16 @@ describe("refusal text", () => {
     expect(noText({ no: "not_driver" }, "octocat")).toBe("Only octocat, who took over, can hand it back.");
     expect(noText({ no: "merging" }, "octocat"), "a name changes only the driver's refusals").toBe(NO_TEXT.merging);
     expect(driverMessage({ refusal: "no_control", stage: "waiting" }, null), "a note at waiting points at the question").toContain("Answer the question");
+  });
+
+  test("a refused command reads as the disabled Command box does: take over first, interrupt a live turn, wait for the open command, and held_by names the driver", () => {
+    expect(commandNoText({ no: "not_held" }, null)).toBe("Take over to run commands.");
+    expect(commandNoText({ no: "turn_live" }, null)).toBe("A turn is running. Interrupt it first.");
+    for (const refusal of ["role", "not_held", "terminal", "turn_live", "command_open", "no_sandbox"] as const) expect(commandMessage({ refusal }, null), refusal).toBe(commandNoText({ no: refusal }, null));
+    expect(commandMessage({ refusal: "already_stopped" }, null)).toBe(commandNoText({ no: "stopping" }, null));
+    expect(commandMessage({ refusal: "held_by", by: null }, "octocat")).toBe("octocat has taken over this job. Only they can do this until they hand it back.");
+    expect(commandNoText({ no: "held_by" }, "octocat")).toBe(commandMessage({ refusal: "held_by", by: null }, "octocat"));
+    expect(commandMessage({ refusal: "job_unknown" }, null)).toBe("This job does not exist.");
   });
 
   test("a take over refused for an open merge tells the person how to get the job", () => {
