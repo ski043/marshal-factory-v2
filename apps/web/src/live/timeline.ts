@@ -46,7 +46,6 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "pr_failed"; turn: TurnId; reason: StoredPrFailure; detail: string }
   | { kind: "answer"; by: string; text: string }
   | { kind: "control"; control: ControlView }
-  /** `actor`, when set, is named before `text`, through resolveActors' names. */
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string; actor?: string }
 );
 
@@ -99,7 +98,6 @@ export interface JobView {
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
   merge: MergeView;
-  /** The job's human facts, oldest first: activityOf over the feed, as /activity folds them across jobs. */
   activity: Activity[];
   items: TimelineItem[];
   hasOlder: boolean;

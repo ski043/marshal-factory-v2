@@ -48,10 +48,6 @@ export function boardStream(source: BoardSource, signal: AbortSignal, timing: Bo
   });
 }
 
-/**
- * An SSE stream that reads the source once, then again after each wake (at most once per coalesceMs) or poll, and sends
- * the frames `framesOf` makes of each read. It re-checks `allowed` and ends after maxLifetimeMs; the client reconnects.
- */
 export function liveStream<T, F>(source: LiveSource<T>, signal: AbortSignal, timing: BoardTiming, framesOf: (value: T, first: boolean) => F[]): ReadableStream<Uint8Array> {
   const stop = new AbortController();
   const abort = () => stop.abort();

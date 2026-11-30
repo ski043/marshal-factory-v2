@@ -67,7 +67,6 @@ function Row({ entry }: { entry: ActivityEntry }) {
   );
 }
 
-/** Newest first. Rows for one job leave out its title; rows across jobs link to theirs. */
 export function ActivityList({ entries, label }: { entries: readonly ActivityEntry[]; label: string }) {
   return (
     <ol aria-label={label} className="flex flex-col divide-y">

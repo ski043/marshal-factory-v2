@@ -5,7 +5,6 @@ import { useRef } from "react";
 import type { ActivityFrame } from "../../live/activity-stream";
 import { useEventSource } from "../../live/use-event-source";
 
-/** Re-renders the first page when a newer human fact lands than the one it was rendered with. */
 export function ActivityLive({ newest }: { newest: number }) {
   const router = useRouter();
   const shown = useRef(newest);

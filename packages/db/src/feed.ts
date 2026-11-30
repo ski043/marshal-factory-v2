@@ -16,7 +16,6 @@ export interface FeedEvent {
   stream: StreamKind;
   turn: TurnId | null;
   streamVersion: number;
-  /** The events column. job.claimed's is the person who filed the job. */
   source: string;
   event: StoredEvent | UnreadableEvent;
 }

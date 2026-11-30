@@ -5,13 +5,11 @@ import { createContext, type ReactNode, use } from "react";
 
 const ActorNames = createContext<Readonly<Record<string, string>>>({});
 
-/** Names from resolveActors, merged over the ones an outer provider already gave. */
 export function ActorNamesProvider({ names, children }: { names: Readonly<Record<string, string>>; children: ReactNode }) {
   const outer = use(ActorNames);
   return <ActorNames value={{ ...outer, ...names }}>{children}</ActorNames>;
 }
 
-/** A user id nobody resolved yet reads as "someone" until the page reloads; a legacy login is its own name. */
 export function useActorName(actor: string): string {
   const names = use(ActorNames);
   const name = names[actor];

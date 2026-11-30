@@ -5,10 +5,10 @@ import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
 import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core";
 
-/** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
 /** The human types as a SQL literal list. The partial index and listActivity share it, so the planner can prove the index covers the query. */
 export const HUMAN_TYPE_LIST = sql.raw(HUMAN_TYPES.map((type) => `'${type}'`).join(", "));
 
+/** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
 
 export const events = pgTable(

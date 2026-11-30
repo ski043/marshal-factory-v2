@@ -8,7 +8,6 @@ import { ActivityList } from "./activity-list";
 
 const SHOWN = 5;
 
-/** The job's own activity, newest first: the same fold /activity shows, over this job's live feed. */
 export function JobActivity({ activity }: { activity: readonly Activity[] }) {
   const [all, setAll] = useState(false);
   if (activity.length === 0) return null;

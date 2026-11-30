@@ -3,10 +3,6 @@ import { and, eq, inArray } from "drizzle-orm";
 import type { Queryable } from "./pool";
 import { accounts, ownerBinding, users } from "./schema";
 
-/**
- * The name to show for each actor: a user's GitHub login, and a legacy login or `factory` as written. A user id with no
- * row stays as written. The only reader that maps both kinds of `by`.
- */
 export async function resolveActors(db: Queryable, actors: readonly string[]): Promise<Record<string, string>> {
   const ids = actors.flatMap((actor) => {
     const ref = parseActor(actor);
@@ -22,7 +18,6 @@ export async function resolveActors(db: Queryable, actors: readonly string[]): P
   );
 }
 
-/** The bound owner as a Principal, or null before the owner's first sign-in. Ops tasks act as the owner through it. */
 export async function ownerPrincipal(db: Queryable): Promise<Principal | null> {
   const [owner] = await db
     .select({ id: users.id, githubLogin: users.githubLogin })

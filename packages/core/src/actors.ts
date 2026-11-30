@@ -2,7 +2,6 @@ import { z } from "zod";
 
 const USER = /^user:([A-Za-z0-9_-]{1,64})$/;
 
-/** What new facts write in `by`. Stored Phase 2 facts hold a bare login, which parseActor reads as legacy, so no stored fact changes meaning. */
 export const ActorId = z.string().regex(/^(user:[A-Za-z0-9_-]{1,64}|factory)$/, "expected user:<id> or factory").brand<"ActorId">();
 export type ActorId = z.infer<typeof ActorId>;
 
@@ -19,7 +18,6 @@ export function parseActor(by: string): ActorRef {
 
 export const actorOf = (userId: string): ActorId => ActorId.parse(`user:${userId}`);
 
-/** A member cannot sign in until Phase 7; the role and its table of actions are ready for it. */
 export const ROLES = ["owner", "member"] as const;
 export type Role = (typeof ROLES)[number];
 
@@ -46,7 +44,6 @@ export type Action = (typeof ACTIONS)[number];
 
 const OWNER_ONLY: ReadonlySet<Action> = new Set(["change_settings", "manage_members", "force_hand_back"]);
 
-/** PRD §6.7. */
 export const CAN: Readonly<Record<Role, ReadonlySet<Action>>> = {
   owner: new Set(ACTIONS),
   member: new Set(ACTIONS.filter((action) => !OWNER_ONLY.has(action))),

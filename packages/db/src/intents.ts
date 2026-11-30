@@ -52,7 +52,6 @@ export type IntentState = { ok: true; intent: string; kicked: boolean } | ({ ok:
 
 const MAX_TRIES = 3;
 
-/** `by` is what the fact stores: a person's ActorId, or the factory for its own stop of a closed PR. */
 export function recordIntent(db: Db, by: ActorId, job: JobId, intent: Intent): Promise<IntentResult> {
   switch (intent.kind) {
     case "answer":

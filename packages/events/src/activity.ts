@@ -21,7 +21,6 @@ export const ACTIVITY_ACTIONS = [
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
-/** A logged event as listActivity and the job feed both have it. `source` is the events column, which job.claimed sets to the person. */
 export interface LoggedFact {
   key: string;
   at: string;
@@ -32,10 +31,8 @@ export interface LoggedFact {
 export interface Activity {
   key: string;
   at: string;
-  /** An ActorId, or the bare login a Phase 2 fact stored. resolveActors names both. */
   actor: string;
   action: ActivityAction;
-  /** Null when the fact names its attempt only through a turn or question id. */
   attempt: AttemptNumber | null;
   detail: string;
 }
@@ -48,7 +45,6 @@ const ONE = 1 as AttemptNumber;
 const CONTROL_ACTION = { steer: "steered", interrupt: "interrupted", stop: "stopped" } as const satisfies Record<PayloadOf<"control.requested">["kind"], ActivityAction>;
 const DRIVER_ACTION = { take_over: "took_over", hand_back: "handed_back", force: "forced_hand_back" } as const satisfies Record<PayloadOf<"driver.changed">["how"], ActivityAction>;
 
-/** One row per event type a person can cause. A row that returns null marks a fact of that type the factory wrote for itself. */
 export const ACTIVITY = {
   "job.claimed": (p, source) => ({ actor: source, action: "filed", attempt: ONE, detail: p.title }),
   "answer.recorded": (p) => ({ actor: p.by, action: "answered", attempt: null, detail: p.text.trim() || `Option ${(p.option ?? 0) + 1}` }),

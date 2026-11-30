@@ -10,7 +10,6 @@ export interface ActivityStreamDeps {
   timing?: BoardTiming;
 }
 
-/** Sends the newest human fact's seq once, then each time it changes. The page refreshes its first page on a change. */
 export function activityStream(deps: Omit<ActivityStreamDeps, "isOwner"> & { allowed(): Promise<boolean> }, signal: AbortSignal): ReadableStream<Uint8Array> {
   let sent: number | null = null;
   const source = { read: deps.newest, subscribe: (wake: () => void) => deps.hub.onAny(wake), allowed: deps.allowed };

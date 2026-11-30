@@ -122,14 +122,12 @@ export const ControlOpsInput = z
   })
   .refine((c) => (c.job === undefined) !== (c.turn === undefined), { message: "Name a job or a turn, not both." });
 
-/** The person an ops task acts for: the bound owner, who alone holds the Render API key that runs it. */
 export async function opsPrincipal(db: Db) {
   const owner = await ownerPrincipal(db);
   if (!owner) throw new Error("The owner has not signed in yet, so an ops task has no principal to act as.");
   return owner;
 }
 
-/** The job page's controlJob action after requirePrincipal, acting as the owner. */
 export async function smokeControl(db: Db, tasks: TaskStarter, input: z.infer<typeof ControlOpsInput>) {
   const job = await jobOf(db, input.job ? { job: input.job } : { turn: input.turn as TurnId });
   const request = ControlRequest.parse({ action: input.action, requestId: input.requestId, ...(input.action === "message" ? { text: input.text ?? "" } : {}) });
