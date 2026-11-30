@@ -334,7 +334,8 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
       if (result.kind === "closed") return open({ number: close.effect.number, by: "factory" });
       if (result.kind === "already_closed") return open({ number: close.effect.number, by: "human" });
       if (result.kind === "refused") return refuse("close_refused", result.reasons.join(" "));
-      return null;
+      if (p.pr) return null;
+      return refuse("close_refused", `#${close.effect.number} was merged on GitHub before the factory could close it. Press Retry again to start a new attempt anyway.`);
     }
     const due = nextEffectAttempt(close.state, reads.runId, now);
     if (due.kind === "wait") return wait(due.until, "effect");

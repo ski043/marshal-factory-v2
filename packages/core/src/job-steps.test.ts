@@ -949,6 +949,11 @@ describe("decideRetry", () => {
       expect(nextJobStep(closed, { ...fresh, ...dead }, now)).toEqual(opened({ number: 9, url: "https://github.com/ski043/marshal-factory-demo/pull/9", closedBy: "factory" }));
     });
 
+    test("a close that found the unrecorded PR merged ends the request, since no decideSettle can read it", () => {
+      const merged = unrecorded("dispatched", { effects: new Map([[closeNine.id, { effect: closeNine, state: { state: "done", attempt: 1, result: { kind: "already_merged" } } }]]) });
+      expect(nextJobStep(merged, { ...fresh, ...dead }, now)).toEqual({ kind: "record", fact: { kind: "retry_refused", requestId, reason: "close_refused", detail: "#9 was merged on GitHub before the factory could close it. Press Retry again to start a new attempt anyway." } });
+    });
+
     test("an open PR with a head the factory did not push is refused pr_not_owned", () => {
       expect(nextJobStep(unrecorded("dispatched"), found({ headSha: "c".repeat(40) }), now)).toMatchObject({ kind: "record", fact: { kind: "retry_refused", requestId, reason: "pr_not_owned" } });
     });
