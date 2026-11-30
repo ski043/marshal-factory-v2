@@ -17,7 +17,7 @@ export interface ActivityPage {
 }
 
 /** The newest human facts before `before`, one row past `limit` so the page knows whether another follows. */
-export const activityQuery = ({ before, limit }: { before?: number; limit: number }): SQL => sql`
+export const activityQuery = ({ before, limit }: { before?: number | undefined; limit: number }): SQL => sql`
   select e.seq, e.tx::text as tx, e.stream, e.stream_version as "streamVersion", e.job, e.type, e.version, e.source,
          e.idempotency_key as "idempotencyKey", e.payload, e.created_at as "createdAt", j.title
   from events e left join jobs j on j.id = e.job
@@ -33,7 +33,7 @@ export async function newestActivity(db: Queryable): Promise<number> {
 
 type Row =Omit<LogEvent, "seq" | "createdAt"> & { seq: string; createdAt: string; title: string | null };
 
-export async function listActivity(db: Queryable, page: { before?: number; limit: number }): Promise<ActivityPage> {
+export async function listActivity(db: Queryable, page: { before?: number | undefined; limit: number }): Promise<ActivityPage> {
   const { rows } = await db.execute<Row>(activityQuery(page));
   const shown = rows.slice(0, page.limit);
   const facts = shown.flatMap((raw): LoggedFact[] => {

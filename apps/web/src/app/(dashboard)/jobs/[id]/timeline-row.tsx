@@ -24,6 +24,7 @@ import {
   XCircleIcon,
 } from "lucide-react";
 import type { ReactNode } from "react";
+import { Who } from "@/components/activity/actor-names";
 import { LocalTime } from "@/components/local-time";
 import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
@@ -101,7 +102,14 @@ function Control({ item }: { item: Of<"control"> }) {
   const { control } = item;
   const phases: ControlPhase[] = SETTLED.has(control.phase) ? ["recorded", control.phase] : ["recorded", "delivered", "applied"];
   const reached = phases.indexOf(control.phase);
-  const who = control.reason === "pr_closed" ? "The PR was closed on GitHub, so the factory stopped the job" : `${control.by} ${CONTROL_TEXT[control.kind]}`;
+  const who =
+    control.reason === "pr_closed" ? (
+      "The PR was closed on GitHub, so the factory stopped the job"
+    ) : (
+      <>
+        <Who actor={control.by} className="text-muted-foreground" /> {CONTROL_TEXT[control.kind]}
+      </>
+    );
   return (
     <Row icon={control.kind === "stop" ? SquareIcon : control.kind === "interrupt" ? CircleDotIcon : MessageSquareIcon} tone={control.phase === "applied" ? "success" : "muted"} at={item.at}>
       <span className="text-muted-foreground">{who}</span>
@@ -330,7 +338,9 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
       return (
         <Row icon={MessageSquareIcon} tone="success" at={item.at}>
           <span>
-            <span className="text-muted-foreground">{item.by} answered: </span>
+            <span className="text-muted-foreground">
+              <Who actor={item.by} className="text-muted-foreground" /> answered:{" "}
+            </span>
             <span className="whitespace-pre-wrap">{item.text}</span>
           </span>
         </Row>
@@ -340,7 +350,14 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
     case "notice":
       return (
         <Row icon={item.level === "error" ? XCircleIcon : item.level === "warn" ? AlertTriangleIcon : InfoIcon} tone={item.level === "error" ? "destructive" : item.level === "warn" ? "warning" : "muted"} at={item.at}>
-          <span className={cn(item.level === "error" ? "text-destructive" : "text-muted-foreground")}>{item.text}</span>
+          <span className={cn(item.level === "error" ? "text-destructive" : "text-muted-foreground")}>
+            {item.actor ? (
+              <>
+                <Who actor={item.actor} className="text-muted-foreground" />{" "}
+              </>
+            ) : null}
+            {item.text}
+          </span>
         </Row>
       );
   }

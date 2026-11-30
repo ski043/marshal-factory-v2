@@ -3,6 +3,7 @@
 import { isAfter, isTerminalTurn, JOB_START, parseCursor } from "@factory/core";
 import { ChevronUpIcon, GitPullRequestIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useTransition } from "react";
+import { JobActivity } from "@/components/activity/job-activity";
 import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -107,6 +108,7 @@ export function JobLive({ job, initial }: { job: string; initial: JobView }) {
   return (
     <div className="flex flex-col gap-8">
       <Header job={job} view={view} status={status} />
+      <JobActivity activity={view.activity} />
       {view.hasOlder ? <ShowEarlier loadOlder={loadOlder} /> : null}
       <ol className="flex flex-col" aria-label="Timeline" data-events={view.events}>
         {view.items.map((item) => (

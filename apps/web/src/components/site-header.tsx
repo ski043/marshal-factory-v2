@@ -13,6 +13,9 @@ export function SiteHeader({ login }: { login: string }) {
         </Link>
         <div className="flex items-center gap-1">
           <span className="mr-2 hidden text-xs text-muted-foreground sm:inline">{login}</span>
+          <Link href="/activity" className={buttonVariants({ variant: "ghost", size: "sm" })}>
+            Activity
+          </Link>
           <Link href="/setup/github-app" className={buttonVariants({ variant: "ghost", size: "sm" })}>
             GitHub App
           </Link>

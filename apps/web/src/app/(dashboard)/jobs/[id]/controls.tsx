@@ -14,6 +14,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from "@/components/ui/alert-dialog";
+import { Who } from "@/components/activity/actor-names";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
@@ -59,14 +60,14 @@ function AnswerStatus({ question, state, recorded }: { question: OpenQuestion; s
       <p className="flex items-center gap-2 text-muted-foreground" aria-live="polite">
         <Spinner className="size-3.5 shrink-0" />
         <span className="min-w-0 break-words">
-          {recorded.by} answered: {answerText(question, recorded)}. Starting the answer turn.
+          <Who actor={recorded.by} className="" /> answered: {answerText(question, recorded)}. Starting the answer turn.
         </span>
       </p>
     );
   }
   switch (state.kind) {
     case "already_answered":
-      return <p className="text-muted-foreground" aria-live="polite">Already answered by {state.answer.by}: {answerText(question, state.answer)}</p>;
+      return <p className="text-muted-foreground" aria-live="polite">Already answered by <Who actor={state.answer.by} className="" />: {answerText(question, state.answer)}</p>;
     case "closed":
       return <p className="text-destructive" aria-live="polite">This question is closed. The job moved on, so no turn was started.</p>;
     case "error":

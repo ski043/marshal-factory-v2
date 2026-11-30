@@ -1,4 +1,4 @@
-import { AttemptNumber, JobId } from "@factory/core";
+import { AttemptNumber, can, JobId, type Principal } from "@factory/core";
 import type { AttemptSandbox } from "@factory/db";
 import { type Lens, type LensResult, WorkspacePath } from "@factory/driver/lens";
 import { z } from "zod";
@@ -8,7 +8,7 @@ export const LensKind = z.enum(["diff", "tree", "file"]);
 const LensQuery = z.strictObject({ attempt: z.coerce.number().pipe(AttemptNumber).optional(), rev: z.enum(["work", "base"]).default("work"), path: WorkspacePath.optional() });
 
 export interface LensRouteDeps {
-  isOwner(headers: Headers): Promise<boolean>;
+  principal(headers: Headers): Promise<Principal | null>;
   slotOf(job: JobId, attempt?: AttemptNumber): Promise<AttemptSandbox | null>;
   lens(): Promise<Lens>;
   reads: LensReads;
@@ -17,7 +17,9 @@ export interface LensRouteDeps {
 const json = (body: unknown, status: number) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
 export async function lensResponse(request: Request, params: { id: string; kind: string }, deps: LensRouteDeps): Promise<Response> {
-  if (!(await deps.isOwner(request.headers))) return json({ ok: false, refusal: "role", detail: "Sign in as the owner to read this sandbox." }, 401);
+  const me = await deps.principal(request.headers);
+  if (!me) return json({ ok: false, refusal: "role", detail: "Sign in to read this sandbox." }, 401);
+  if (!can(me.role, "read_sandbox")) return json({ ok: false, refusal: "role", detail: "Your role cannot read a sandbox." }, 403);
   const job = JobId.safeParse(decodeURIComponent(params.id));
   const kind = LensKind.safeParse(params.kind);
   const query = LensQuery.safeParse(Object.fromEntries(new URL(request.url).searchParams));

@@ -46,7 +46,8 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "pr_failed"; turn: TurnId; reason: StoredPrFailure; detail: string }
   | { kind: "answer"; by: string; text: string }
   | { kind: "control"; control: ControlView }
-  | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string }
+  /** `actor`, when set, is named before `text`, through resolveActors' names. */
+  | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string; actor?: string }
 );
 
 /** A control's states on the page, from facts (contract §3.1): recorded, delivered, then applied, or settled with nothing to act on. */
@@ -297,7 +298,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "pr.pushing":
       return;
     case "pr_retry.requested":
-      return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "info", text: `${event.payload.by} asked to retry the PR.` });
+      return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "info", actor: event.payload.by, text: "asked to retry the PR." });
     case "answer.recorded": {
       const { question_id, option, text, by } = event.payload;
       view.answers[question_id] = { option, text, by };
@@ -329,7 +330,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "merge.approved": {
       const { head_sha, by, request_id } = event.payload;
       view.merge = { ...view.merge, merging: `approval:${head_sha}:${request_id}` };
-      return add({ key, at, kind: "notice", turn: null, level: "info", text: `${by} pressed Merge at ${head_sha.slice(0, 7)}.` });
+      return add({ key, at, kind: "notice", turn: null, level: "info", actor: by, text: `pressed Merge at ${head_sha.slice(0, 7)}.` });
     }
     case "effect.started": {
       const { args, effect_id } = event.payload;
@@ -362,7 +363,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "revert.retry_requested": {
       const watch = view.merge.watch ?? { at: new Date(at), state: null, detail: null, revertNumber: null, retried: false };
       view.merge = { ...view.merge, watch: { ...watch, state: "retrying", retried: true } };
-      return add({ key, at, kind: "notice", turn: null, level: "info", text: `${event.payload.by} pressed Retry revert.` });
+      return add({ key, at, kind: "notice", turn: null, level: "info", actor: event.payload.by, text: "pressed Retry revert." });
     }
     case "sandbox.released":
       return add({ key, at, kind: "notice", turn: null, level: "info", text: "The sandbox was released." });
