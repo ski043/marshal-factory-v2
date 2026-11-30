@@ -149,7 +149,7 @@ An owner-gated page with four cards, linked from the site header. Each card show
 
 ### 7. Cost
 
-Claude keeps the ledger and the spend cap. For the others the factory has no ledger: `turns.cost_usd` is the agent's reported session cost when it reports one (Grok on an API key), and null otherwise. The board and job page show "cost unknown" for a null, and show tokens when the agent reports them. **The per-turn spend cap does not apply to Codex, Cursor or Grok.** The operator sets a limit at the provider instead, as §9 already asks for Anthropic. Routing Codex through its `gateway` auth method and Grok through `--xai-api-base-url` would put them behind the proxy; that is follow-up work, not Phase 4 (Alternatives).
+Claude keeps the ledger and the spend cap. For the others the factory has no ledger. `turns.cost_usd` is the turn's own share of the agent's reported session cost when the agent reports one (Grok on an API key): the session total at the turn's end less the total at the previous turn of the same session, never below 0. It is null when the agent reports no cost. A resumed session reports a running total, so storing the raw total would count earlier turns again. The board and job page show "cost unknown" for a null, and show tokens when the agent reports them. **The per-turn spend cap does not apply to Codex, Cursor or Grok.** The operator sets a limit at the provider instead, as §9 already asks for Anthropic. Routing Codex through its `gateway` auth method and Grok through `--xai-api-base-url` would put them behind the proxy; that is follow-up work, not Phase 4 (Alternatives).
 
 ## Invariants
 
