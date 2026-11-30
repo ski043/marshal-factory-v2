@@ -6,7 +6,7 @@ import { useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { lensUrl, useLensRead, useRefresh } from "../../lens/client";
-import { isLoading, LensSkeleton, NOT_IN_BASE, ProblemNotice, ReadAt, RefreshButton, shown, Untrusted } from "./lens-view";
+import { isLoading, LensSkeleton, NOT_IN_BASE, ProblemNotice, ReadAt, RefreshButton, onScreen, Untrusted } from "./lens-view";
 
 const REV_TEXT: Record<Rev, string> = { work: "Work tree", base: "Base" };
 
@@ -93,7 +93,7 @@ type Open = { path: string; rev: Rev };
 
 function FilePane({ job, open, presses, onRev }: { job: string; open: Open; presses: number; onRev: (rev: Rev) => void }) {
   const read = useLensRead<FileView>(lensUrl(job, { kind: "file", ...open }), presses);
-  const answer = shown(read);
+  const answer = onScreen(read);
   const loading = isLoading(read);
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-2">
@@ -163,7 +163,7 @@ export function FilesTab({ job }: { job: string }) {
   const [rev, setRev] = useState<Rev>("work");
   const [open, setOpen] = useState<Open | null>(null);
   const read = useLensRead<TreeView>(lensUrl(job, { kind: "tree", rev }), presses);
-  const answer = shown(read);
+  const answer = onScreen(read);
   const loading = isLoading(read);
   return (
     <div className="flex flex-col gap-4">

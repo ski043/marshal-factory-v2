@@ -13,9 +13,7 @@ export type PrLink = { number: number; url: string };
 interface ProblemText {
   title: string;
   body: string;
-  /** Pressing Refresh may give a different answer. */
   retry: boolean;
-  /** The PR is where the change can still be read. */
   showPr: boolean;
   tone: "muted" | "warning" | "destructive";
 }
@@ -96,7 +94,6 @@ export function ReadAt({ answer }: { answer: LensAnswer<unknown> | null }) {
   );
 }
 
-/** Every byte under this frame came from the sandbox, and reaches the page as React text only. */
 export function Untrusted({ children, className }: { children: ReactNode; className?: string }) {
   return (
     <section aria-label="Sandbox output, untrusted" className={cn("flex flex-col gap-2", className)}>
@@ -120,6 +117,5 @@ export function LensSkeleton({ rows = 6 }: { rows?: number }) {
   );
 }
 
-/** The answer to show: the new one, or the previous one while a Refresh runs. */
-export const shown = <T,>(read: LensRead<T> | null): LensAnswer<T> | null => (read === null ? null : read.phase === "done" ? read.answer : read.last);
+export const onScreen = <T,>(read: LensRead<T> | null): LensAnswer<T> | null => (read === null ? null : read.phase === "done" ? read.answer : read.previous);
 export const isLoading = (read: LensRead<unknown> | null) => read === null || read.phase === "loading";

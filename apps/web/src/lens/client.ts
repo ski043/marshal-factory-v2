@@ -1,13 +1,11 @@
 import type { LensRefusal, Rev } from "@factory/driver/lens";
 import { useCallback, useEffect, useState } from "react";
 
-/** Refusals the route adds to the Lens's own, and `network` when no answer arrived. */
 export type LensProblem = LensRefusal | "role" | "bad_request" | "network";
 
 export type LensAnswer<T> = { ok: true; attempt: number; value: T; takenAt: string } | { ok: false; refusal: LensProblem; detail: string };
 
-/** `last` keeps the previous answer on screen while a Refresh runs. */
-export type LensRead<T> = { phase: "loading"; last: LensAnswer<T> | null } | { phase: "done"; answer: LensAnswer<T> };
+export type LensRead<T> = { phase: "loading"; previous: LensAnswer<T> | null } | { phase: "done"; answer: LensAnswer<T> };
 
 export type LensRequest = { kind: "diff" } | { kind: "tree"; rev: Rev } | { kind: "file"; rev: Rev; path: string };
 
@@ -41,7 +39,6 @@ async function fetchLens<T>(url: string, signal: AbortSignal): Promise<LensAnswe
   return { ok: false, refusal: "network", detail: `The server answered ${response.status}.` };
 }
 
-/** The count of Refresh presses in a tab, which every read in the tab follows. */
 export function useRefresh(): [presses: number, refresh: () => void] {
   const [presses, setPresses] = useState(0);
   return [presses, useCallback(() => setPresses((n) => n + 1), [])];
@@ -55,7 +52,7 @@ export function useLensRead<T>(url: string, presses: number): LensRead<T> | null
     const abort = new AbortController();
     setState((current) => {
       const same = current?.url === url ? current.read : null;
-      return { url, read: { phase: "loading", last: same?.phase === "done" ? same.answer : (same?.last ?? null) } };
+      return { url, read: { phase: "loading", previous: same?.phase === "done" ? same.answer : (same?.previous ?? null) } };
     });
     fetchLens<T>(url, abort.signal).then(
       (answer) => setState({ url, read: { phase: "done", answer } }),

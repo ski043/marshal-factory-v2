@@ -14,7 +14,6 @@ const TAB: Record<JobTab, { label: string; icon: LucideIcon }> = {
   files: { label: "Files", icon: FolderTreeIcon },
 };
 
-/** Diff and Files mount only while open, so a read happens when a tab opens and on Refresh, and never in the background. */
 export function JobTabs({ job, pr, tab, onTab, timeline }: { job: string; pr: PrLink | null; tab: JobTab; onTab: (tab: JobTab) => void; timeline: ReactNode }) {
   return (
     <Tabs value={tab} onValueChange={(value) => onTab(jobTabOf(value))} className="gap-6">
@@ -33,10 +32,10 @@ export function JobTabs({ job, pr, tab, onTab, timeline }: { job: string; pr: Pr
         {timeline}
       </TabsContent>
       <TabsContent value="diff">
-        <DiffTab job={job} pr={pr} />
+        {tab === "diff" ? <DiffTab job={job} pr={pr} /> : null}
       </TabsContent>
       <TabsContent value="files">
-        <FilesTab job={job} />
+        {tab === "files" ? <FilesTab job={job} /> : null}
       </TabsContent>
     </Tabs>
   );

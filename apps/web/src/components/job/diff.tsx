@@ -6,7 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
 import { lensUrl, useLensRead, useRefresh } from "../../lens/client";
-import { isLoading, LensSkeleton, type PrLink, ProblemNotice, ReadAt, RefreshButton, shown, Untrusted } from "./lens-view";
+import { isLoading, LensSkeleton, type PrLink, ProblemNotice, ReadAt, RefreshButton, onScreen, Untrusted } from "./lens-view";
 
 const STATUS: Record<DiffFile["status"], { letter: string; label: string; className: string }> = {
   added: { letter: "A", label: "added", className: "text-success" },
@@ -98,7 +98,7 @@ function Summary({ view }: { view: DiffView }) {
 export function DiffTab({ job, pr }: { job: string; pr: PrLink | null }) {
   const [presses, refresh] = useRefresh();
   const read = useLensRead<DiffView>(lensUrl(job, { kind: "diff" }), presses);
-  const answer = shown(read);
+  const answer = onScreen(read);
   const loading = isLoading(read);
   return (
     <div className="flex flex-col gap-4">

@@ -75,6 +75,8 @@ const actionsRequireOwner = {
   },
 };
 
+const RAW_HTML = "apps/web renders text, never HTML: sandbox output and other untrusted strings reach the page only as React text children.";
+
 const ONE_GATE = "Pages and server actions learn who is signed in from requireOwner() in apps/web/src/owner.ts, which re-checks the owner on every request.";
 
 export default defineConfig([
@@ -100,7 +102,14 @@ export default defineConfig([
   {
     files: ["apps/web/src/**/*.{ts,tsx}"],
     ignores: ["apps/web/src/auth.ts", "apps/web/src/**/*.test.ts"],
-    rules: { "no-restricted-syntax": ["error", { selector: "MemberExpression[property.name='getSession']", message: ONE_GATE }, ...WEB_DYNAMIC] },
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        { selector: "MemberExpression[property.name='getSession']", message: ONE_GATE },
+        { selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']", message: RAW_HTML },
+        ...WEB_DYNAMIC,
+      ],
+    },
   },
   { files: ["apps/web/src/auth.ts"], rules: { "no-restricted-syntax": ["error", ...WEB_DYNAMIC] } },
   {
