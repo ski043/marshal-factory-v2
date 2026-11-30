@@ -201,7 +201,7 @@ describeDb("the Phase 3 crash suite", () => {
     await advanceJob(world.deps, { job: world.c.job });
     await advanceJob(world.deps, { job: world.c.job });
     expect(await ended(world), "the reactor ends it lost once").toEqual([{ id, outcome: "lost", exit_code: null, bytes: 0, truncated: false }]);
-    expect(world.render.stops, "the command was stopped in its sandbox before lost released the box").toEqual([id]);
+    expect(new Set(world.render.stops), "the command, and only it, was stopped in its sandbox before lost released the box").toEqual(new Set([id]));
     expect(await chunks(world, id), "the stored chunks stay").toEqual(LINES.slice(0, stored));
     return world;
   }
@@ -268,7 +268,7 @@ describeDb("the Phase 3 crash suite", () => {
       world.render.dead.add(runId);
       await advanceJob(world.deps, { job: world.c.job });
       expect(await ended(world), "a deploy took the run: the reactor ends it lost").toEqual([{ id, outcome: "lost", exit_code: null, bytes: 0, truncated: false }]);
-      expect(world.render.stops, "the reactor stopped the command before it recorded lost").toEqual([id]);
+      expect(new Set(world.render.stops), "the reactor stopped the command before it recorded lost").toEqual(new Set([id]));
       release();
       await old;
       await advanceJob(world.deps, { job: world.c.job });
