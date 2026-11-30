@@ -189,7 +189,7 @@ export function actsOf(view: JobView): ActionState {
     driver: driverOfView(view)?.by ?? null,
     commandOpen: commands.open,
     commandsSinceTurn: commands.sinceTurn.length,
-    commandsUnpushed: commands.unpushed,
+    commandsUnpushed: commands.unpushed.length,
   };
 }
 
@@ -470,13 +470,13 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "pr.opened": {
       const { turn_id, number, url } = event.payload;
       view.pr = { number, url };
-      view.commandFacts.push({ kind: "pr_settled", turn: turn_id });
+      view.commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: null });
       setPr(turn_id, { result: { kind: "opened" }, retrying: false });
       return add({ key, at, kind: "pr_opened", turn: turn_id, number, url });
     }
     case "pr.failed": {
       const { turn_id, reason, detail } = event.payload;
-      view.commandFacts.push({ kind: "pr_settled", turn: turn_id });
+      view.commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: reason });
       setPr(turn_id, { result: { kind: "failed", reason }, retrying: false });
       const text = prFailureQuestion(reason, detail);
       if (text) view.question = { id: factoryQuestionId(turn_id), source: "factory", text, options: [], turn: turn_id };
