@@ -18,7 +18,6 @@ import {
   type TurnProgress,
 } from "@factory/core";
 import {
-  agentUsage,
   baseRefreshed,
   driverFinished,
   prDispatched,
@@ -32,11 +31,12 @@ import {
   turnStarted,
   workspacePrepared,
 } from "@factory/events";
-import { and, asc, eq, inArray } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { sandboxNameOf } from "./jobs";
 import type { Db, Queryable } from "./pool";
 import { EVENT_COLUMNS, readStream } from "./read";
 import { events, jobs, turns } from "./schema";
+import { sessionShareUsd } from "./spend";
 import { closeLlmAccess } from "./llm";
 import { moveStage } from "./stage";
 import { insertEvents, type NewEvent, VersionConflict } from "./store";
@@ -133,20 +133,18 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
       if (!requested) throw new UnknownTurn(turn);
 
       let finished: TurnProgress["turn"]["finished"] = null;
-      let sessionCostUsd: number | null = null;
       let prRequestSeq: number | null = null;
       let lastReport: Stage | null = null;
       const lines = await tx
         .select(EVENT_COLUMNS)
         .from(events)
-        .where(and(eq(events.stream, turnStream(turn)), inArray(events.type, [driverFinished.type, agentUsage.type, prRequested.type, stageReported.type])))
+        .where(and(eq(events.stream, turnStream(turn)), inArray(events.type, [driverFinished.type, prRequested.type, stageReported.type])))
         .orderBy(asc(events.streamVersion));
       for (const line of lines) {
         if (line.type === driverFinished.type) {
           const { stop, stopped_by } = driverFinished.payload.parse(line.payload);
           finished = { stop, stoppedBy: stopped_by };
-        } else if (line.type === agentUsage.type) sessionCostUsd = agentUsage.payload.parse(line.payload).session_cost_usd;
-        else if (line.type === stageReported.type) lastReport = stageReported.payload.parse(line.payload).stage;
+        } else if (line.type === stageReported.type) lastReport = stageReported.payload.parse(line.payload).stage;
         else prRequestSeq = line.streamVersion;
       }
 
@@ -163,7 +161,6 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
           life,
           ingestedSeq: await turnHead(tx, turn),
           finished,
-          sessionCostUsd,
           prRequestSeq,
           prSettled,
           lastReport,
@@ -231,7 +228,9 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
 
 export async function turnCostUsd(db: Db, p: TurnProgress, settleMs: number): Promise<number | null> {
   if (p.turn.life.phase === "pending") return null;
-  return p.job.harness === "claude" ? closeLlmAccess(db, p.turn.id, { settleMs }) : p.turn.sessionCostUsd;
+  if (p.job.harness === "claude") return closeLlmAccess(db, p.turn.id, { settleMs });
+  const [row] = await db.select({ usd: sql<number | null>`${sessionShareUsd}` }).from(turns).where(eq(turns.id, p.turn.id));
+  return row?.usd ?? null;
 }
 
 async function recordEnd(db: Db, p: TurnProgress, outcome: TurnOutcome, settleMs: number): Promise<void> {

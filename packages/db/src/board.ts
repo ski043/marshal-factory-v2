@@ -3,6 +3,7 @@ import { commandEnded, commandRequested, commandStarted, prDispatched, sandboxRe
 import { type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 import { type QuestionRow, questionOf } from "./question";
+import { turnSpendUsd } from "./spend";
 
 export const BOARD_LIMIT = 200;
 
@@ -121,7 +122,7 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
     left join attempts a on a.job = j.id and a.n = j.attempt
     left join merges m on m.job = j.id and m.attempt = j.attempt and m.via = 'factory' 
     left join lateral (select id, kind, state, outcome, started_at, requested_at from turns where job = j.id and attempt = j.attempt order by n desc limit 1) t on true
-    left join lateral (select sum(coalesce(cost_usd, session_cost_usd)) as usd from turns where job = j.id) cost on true
+    left join lateral (select sum(${turnSpendUsd}) as usd from turns where job = j.id) cost on true
     left join lateral (
       select e.type, e.payload->>'reason' as reason from events e
       where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${prDispatched.type}, ${prFailed.type}, ${prOpened.type}) and e.payload->>'turn_id' = t.id

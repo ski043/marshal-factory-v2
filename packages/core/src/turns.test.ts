@@ -74,7 +74,6 @@ describe("turn outcomes", () => {
         life: { phase: "ended", outcome },
         ingestedSeq: 9,
         finished: { stop: "stopped", stoppedBy: interrupt },
-        sessionCostUsd: null,
         prRequestSeq: 8,
         prSettled: false,
         lastReport: "verifying",

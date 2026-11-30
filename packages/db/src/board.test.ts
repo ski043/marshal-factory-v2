@@ -29,7 +29,7 @@ describeDb("the board read", () => {
 
   const claim = (task: string) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: RepoFullName.parse("acme/web"), claimedBy: "test" }, NO_LIMIT).then(started);
 
-  test("listBoard sums coalesce(cost_usd, session_cost_usd), one row per job", async () => {
+  test("listBoard sums each turn's cost, or a live turn's share of its session cost, one row per job", async () => {
     const a = await claim("Sort the list");
     const b = await claim("Fix the header");
     await pg.db.update(turns).set({ state: "done", outcome: "done", costUsd: 0.1, sessionCostUsd: 0.5 }).where(eq(turns.id, a.turn));

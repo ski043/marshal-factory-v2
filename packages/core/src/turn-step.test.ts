@@ -25,7 +25,6 @@ function progress(over: Over = {}): TurnProgress {
       life: { phase: "running", deadline },
       ingestedSeq: 7,
       finished: null,
-      sessionCostUsd: null,
       prRequestSeq: null,
       prSettled: false,
       lastReport: null,

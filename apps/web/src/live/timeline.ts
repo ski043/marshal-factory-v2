@@ -122,6 +122,8 @@ export interface TurnSummary {
   outcome: TurnOutcome | null;
   costUsd: number | null;
   pr: TurnPr | null;
+  /** The agent's session reports a cumulative cost, so a turn's share starts from the session's report before it. */
+  session: { id: string; baseUsd: number; reportedUsd: number | null } | null;
 }
 
 export type CommandChunk = { seq: number; stream: "out" | "err"; text: string };
@@ -285,6 +287,9 @@ const sum = (costs: readonly (number | null)[]): number | null => {
 };
 
 /** The current attempt's cost. */
+const sessionReportBefore = (turns: readonly TurnSummary[], turn: TurnSummary, sessionId: string): number =>
+  turns.findLast((t) => t.n < turn.n && t.session?.id === sessionId && t.session.reportedUsd !== null)?.session?.reportedUsd ?? 0;
+
 export const jobCost = (view: JobView): number | null => sum(view.turns.map((t) => t.costUsd));
 
 /** Every attempt's cost, shown beside the current attempt's and never checked. */
@@ -416,7 +421,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       if (control) setControl(control, advance("applied", "turn"));
       view.prompt ??= event.payload.prompt;
       view.commandFacts.push({ kind: "turn_requested", turn: event.payload.turn_id });
-      view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, pr: null });
+      view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, pr: null, session: null });
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: event.payload.n, mark: { phase: "requested", prompt: event.payload.prompt } });
     }
     case "turn.dispatched":
@@ -568,7 +573,9 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "pr", turn, request: event.payload });
     case "agent.usage": {
       const t = summary(turn);
-      if (t && t.outcome === null) t.costUsd = event.payload.session_cost_usd;
+      if (!t) return;
+      if (t.session) t.session.reportedUsd = event.payload.session_cost_usd;
+      if (t.outcome === null) t.costUsd = Math.max(0, event.payload.session_cost_usd - (t.session?.baseUsd ?? 0));
       return;
     }
     case "control.received":
@@ -589,6 +596,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return notice("warn", `A stored ${event.payload.type} event (${event.payload.stream}#${feed.streamVersion}) could not be read: ${event.payload.reason}`);
     case "session.ready": {
       const { session_id, resumed } = event.payload;
+      const t = summary(turn);
+      if (t) t.session = { id: session_id, baseUsd: sessionReportBefore(view.turns, t, session_id), reportedUsd: null };
       const later = turn !== null && nOf(turn) > 1;
       return notice("info", resumed ? `Resumed session ${session_id}.` : later ? `New session ${session_id} (the old one could not be loaded).` : `New session ${session_id}.`);
     }

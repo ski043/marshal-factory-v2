@@ -41,7 +41,6 @@ const progress = (key: string): TurnProgress => ({
     life: { phase: "pending" },
     ingestedSeq: 0,
     finished: null,
-    sessionCostUsd: null,
     prRequestSeq: null,
     prSettled: false,
     lastReport: null,

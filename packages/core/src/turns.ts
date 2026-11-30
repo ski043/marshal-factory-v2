@@ -140,7 +140,6 @@ export interface TurnProgress {
     life: TurnLife;
     ingestedSeq: number;
     finished: { stop: StopReason; stoppedBy: string | null } | null;
-    sessionCostUsd: number | null;
     prRequestSeq: number | null;
     prSettled: boolean;
     lastReport: Stage | null;

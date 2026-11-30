@@ -22,7 +22,7 @@ import { loadPrHandoff, recordPrResult } from "./pr";
 import { requestTurn } from "./requests";
 import { recordIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
-import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
+import { loadTurnProgress, recordTurnFact, turnCostUsd, type TurnFact } from "./turns";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
@@ -272,6 +272,7 @@ describeDb("turn storage on Postgres", () => {
   });
 
   describe("loadTurnProgress against a concurrent follower", () => {
+    const waiting: AgentEvent = { type: "stage.reported", payload: { stage: "waiting", summary: "asked", question: { text: "Which greeting?", options: ["hi", "hello"] } } };
     const finished: AgentEvent = { type: "driver.finished", payload: { stop: "end_turn", stopped_by: null, tokens: { input: 1, output: 2, cache_read: 0, cache_write: 0 }, error: null } };
 
     function dbRunningBefore(nthQuery: number, commit: () => Promise<unknown>) {
@@ -431,6 +432,56 @@ describeDb("turn storage on Postgres", () => {
         { type: "pr.opened", reason: undefined },
       ]);
       expect(await stageOf(c)).toBe("pr");
+    });
+  });
+
+  describe("a turn's cost", () => {
+    const ready = (sessionId: string, resumed: boolean): AgentEvent => ({ type: "session.ready", payload: { harness: "codex", harness_version: "1", session_id: sessionId, resumed, mode: "full-access" } });
+    const waiting: AgentEvent = { type: "stage.reported", payload: { stage: "waiting", summary: "asked", question: { text: "Which greeting?", options: ["hi", "hello"] } } };
+    const finished: AgentEvent = { type: "driver.finished", payload: { stop: "end_turn", stopped_by: null, tokens: { input: 1, output: 2, cache_read: 0, cache_write: 0 }, error: null } };
+
+    async function runTurnOf(c: Started<Claimed>, turn: TurnId, session: AgentEvent, ...reports: number[]) {
+      const p = await loadTurnProgress(pg.db, turn);
+      expect(await recordTurnFact(pg.db, p, { kind: "turn_started", runId: `trn-${turn}`, sandboxId, deadline: new Date(Date.now() + 3_600_000) })).toBe("recorded");
+      await pg.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn }, [session, ...reports.map(usage), waiting, finished].map((event, i) => line(i + 1, event))));
+      const live = (await loadJobProgress(pg.db, c.job, NO_LIMIT)).spend.jobUsd;
+      const ended = await loadTurnProgress(pg.db, turn);
+      const costUsd = await turnCostUsd(pg.db, ended, 0);
+      expect(await recordTurnFact(pg.db, ended, { kind: "turn_ended", outcome: "done", lastSeq: reports.length + 3, costUsd })).toBe("recorded");
+      return { turn, costUsd, live, total: (await loadJobProgress(pg.db, c.job, NO_LIMIT)).spend.jobUsd };
+    }
+
+    async function nextTurn(c: Started<Claimed>, after: TurnId, resume: "previous" | { sessionId: string }) {
+      const p = await loadTurnProgress(pg.db, after);
+      const at = { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } };
+      const requested = await pg.db.transaction((tx) => requestTurn(tx, at, { kind: "steer", cause: { kind: "follow_up", after }, prompt: "go on", model: null, resume }, NO_LIMIT));
+      if (requested.kind !== "requested") throw new Error(`expected requested, got ${requested.kind}`);
+      return requested.turn;
+    }
+
+    test("a non-Claude turn records its own share of the agent's cumulative session cost, and a new session starts from 0", async () => {
+      const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner", harness: "codex" }, NO_LIMIT).then(started);
+      for (const fact of [
+        { kind: "sandbox_reserved", name: "fx-cost" },
+        { kind: "sandbox_attached", name: "fx-cost", sandboxId, snapshotId },
+        { kind: "workspace_prepared", path: "/workspace/cost", baseSha: "b".repeat(40), mode: "scratch" },
+      ] satisfies TurnFact[]) {
+        expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
+      }
+      const first = await runTurnOf(c, c.turn, ready("sess-a", false), 0.2, 0.5);
+      expect(first).toEqual({ turn: c.turn, costUsd: 0.5, live: 0.5, total: 0.5 });
+
+      const resumed = await runTurnOf(c, await nextTurn(c, first.turn, "previous"), ready("sess-a", true), 0.65, 0.8);
+      expect(resumed.costUsd, "the resumed session's report minus the previous turn's").toBeCloseTo(0.3, 10);
+      expect(resumed.live, "a live turn counts only its own share too").toBeCloseTo(0.8, 10);
+      expect(resumed.total).toBeCloseTo(0.8, 10);
+
+      const fresh = await runTurnOf(c, await nextTurn(c, resumed.turn, { sessionId: "sess-gone" }), ready("sess-b", false), 0.25);
+      expect(fresh.costUsd, "the agent could not load the session and started a new one").toBe(0.25);
+      expect(fresh.total).toBeCloseTo(1.05, 10);
+
+      const reset = await runTurnOf(c, await nextTurn(c, fresh.turn, "previous"), ready("sess-b", true), 0.1);
+      expect(reset.costUsd, "a report below the previous turn's is never a negative cost").toBe(0);
     });
   });
 });
