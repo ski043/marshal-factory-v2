@@ -170,6 +170,19 @@ describe("the agent contained by Linux rlimits as its own user, with the driver 
     expect(inContainer(`stat -c '%U %a %F' ${cursorFile} ${codexFile}`).trim().split("\n")).toEqual(["runner 600 regular file", "runner 600 regular file"]);
   }, 120_000);
 
+  test("a hard link to a root file the agent plants in its creds dir neither bricks the next turn nor changes the file", async () => {
+    inContainer("echo root > /opt/shared && chmod 0666 /opt/shared");
+    const before = inContainer("stat -c '%U %a %s' /opt/shared");
+    const login = JSON.stringify({ tokens: { access_token: `at-${"z".repeat(40)}` } });
+    const codex = () => runHostile("creds", [], [], { harness: "codex", auth: { kind: "file", text: login } }, [`${CREDS_ROOT}/codex/auth.json`]);
+    await finished((await codex()).events, 30_000);
+    asRunner(`ln /opt/shared ${CREDS_ROOT}/codex/planted`);
+    const next = await finished((await codex()).events, 30_000);
+    expect(next.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn" } });
+    expect(inContainer("stat -c '%U %a %s' /opt/shared")).toBe(before);
+    expect(inContainer(`ls -A ${CREDS_ROOT}/codex`).trim()).toBe("auth.json");
+  }, 60_000);
+
   test("an api_key turn after a file turn finds no login file left from the file turn", async () => {
     const file = `${CREDS_ROOT}/grok/auth.json`;
     await finished((await runHostile("creds", [], [], { harness: "grok", auth: { kind: "file", text: JSON.stringify({ key: "k".repeat(40) }) } }, [file])).events, 30_000);

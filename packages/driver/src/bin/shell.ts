@@ -225,7 +225,7 @@ function refillAsAgent(creds: string, login: { file: string; text: string } | nu
 }
 
 const REFILL_CREDS = `set -eu
-chmod -R u+rwX "$1"
+chmod -R u+rwX "$1" 2>/dev/null || true
 find "$1" -mindepth 1 -delete
 [ -n "$2" ] || exit 0
 umask 077

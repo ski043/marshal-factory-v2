@@ -90,10 +90,10 @@ async function start(paths: TurnPaths): Promise<StartResult> {
     if (now.kind !== "absent") return now.owner.pid === child.pid ? { kind: "started", pid: now.owner.pid } : { kind: "running", pid: now.owner.pid };
     await sleep(50);
   }
-  return { kind: "start_failed", detail: new Secrets(process.env, secretValuesOf(input)).scrub(tailOf(paths.err)) };
+  return { kind: "start_failed", detail: new Secrets(process.env, secretValuesOf(input)).tail(errOf(paths.err), 2_000) };
 }
 
-const tailOf = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").slice(-2_000) : "");
+const errOf = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
 
 async function run(paths: TurnPaths): Promise<void> {
   if (claimTurn(paths, selfOwner(new Date())) === "taken") return;

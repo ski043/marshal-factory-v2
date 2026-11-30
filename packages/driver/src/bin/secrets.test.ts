@@ -48,3 +48,11 @@ test("a login file that is not JSON is a secret as a whole", () => {
   const input: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null, harness: "codex", auth: { kind: "file", text } };
   expect(secretValuesOf(input)).toEqual([text]);
 });
+
+test("a tail cut through a secret keeps no part of it", () => {
+  const secret = `sk-${"q".repeat(40)}`;
+  const secrets = new Secrets({}, [secret]);
+  const tail = secrets.tail(`said ${secret}${"z".repeat(1_980)}`, 2_000);
+  expect(tail).not.toContain(secret.slice(20));
+  expect(tail).toContain("[redacted]");
+});
