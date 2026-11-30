@@ -36,11 +36,11 @@ From Render's Sandboxes and Workflows docs (public beta, checked 2026-11-23):
 
 | Component | Render type | Responsibilities |
 |---|---|---|
-| **web** | Web Service (always on) | Dashboard UI; REST/server actions; webhook receivers (GitHub App, Linear, Slack); SSE live feed; Better Auth; triggering Workflow runs; reading the live sandbox for the Diff, Files and Command tabs; the model proxy at `/api/llm` (§8) |
-| **workflows** | Workflow service | Every pipeline task: onboarding, snapshot builds, agent turns, the PR loop, merges, reverts, write-backs, stops |
-| **reconcile** | Cron Job (every minute) | Polling backup for sources; watchdog; sweeping sandboxes no job owns; post-merge watch timeouts; retrying outbox entries that are due |
+| **web** | Web Service (always on) | Dashboard UI; REST/server actions; webhook receivers (GitHub App, Linear, Slack); SSE live feed; Better Auth; triggering Workflow runs; reading a sandbox for the Diff and Files tabs through `Lens`, three typed reads that change nothing (§6.2); the model proxy at `/api/llm` (§8) |
+| **workflows** | Workflow service | Every pipeline task: onboarding, snapshot builds, agent turns, the PR loop, merges, reverts, write-backs, stops, retries, and the Command box's `runCommand` |
+| **reconcile** | Cron Job (every minute) | Polling backup for sources; sweeping sandboxes no job owns; post-merge watch timeouts; retrying outbox entries that are due |
 | **db** | Render Postgres | All durable state (§4) |
-| **kv** | Render Key Value | Pub/sub for live events; short leases (takeover driver, per-job lock); rate-limit counters |
+| **kv** | Render Key Value | Pub/sub for live events; per-job locks; rate-limit counters. Takeover takes no lease (§5.5) |
 | **sandbox** | Render Sandbox | One per job attempt, plus short-lived ones for onboarding, snapshot builds and subscription logins |
 
 The rule from V1 still holds: **one component writes to the outside world.** GitHub writes (push, PR, merge, revert, comments) and source write-backs happen only in Workflow tasks, through the outbox (§5.4). The web service records intent and starts runs. It never merges or pushes itself.
@@ -83,22 +83,22 @@ The main tables only. Column-level detail lives in `packages/db/schema.ts`. Ids 
 | `repo_secrets` | Secrets the recipe's checks need | `repo`, `name`, `ciphertext` |
 | `connections` | Provider credentials | `provider` (`anthropic`, `openai`, `cursor`, `xai`), `kind` (`api_key` or `subscription`), `label`, `ciphertext`, `max_parallel`, `status`, `last_verified_at` |
 | `connection_leases` | One running job per subscription login | `connection_id` (pk part), `slot`, `job_id` |
-| `jobs` | One per ticket (V1 shape) | `id` = `source:external_id`, `key`, `source`, `title`, `description`, `repo`, `writeback`, `source_state`, `stage`, `stage_at`, `stage_event_id`, `attempt`, `harness`, `model`, `connection_id`, `question`, `pr_url`, `pr_head`, `merge_assessment`, `merge_decision`, `takeover_by`, `takeover_at`, `stop`, `archived_at` |
-| `attempts` | One per attempt of a job | `job_id`, `n`, `branch`, `sandbox_id`, `session_id`, `previous_failure`, `note`, `started_at`, `ended_at`, `outcome` |
-| `turns` | One per agent turn | `id`, `attempt_id`, `n`, `kind` (`start`, `answer`, `steer`, `ci_fix`, `conflict`, `changes`, `nudge`, `handback`), `input` (message), `state` (`pending`, `running`, `done`, `cancelled`, `failed`), `run_id`, `generation`, `deadline`, `session_id`, `session_cost_usd`, `outcome`, `last_seq`, `cost_usd`. There is no log offset: the read cursor is the head of the `turn:<id>` stream |
+| `jobs` | One per ticket (V1 shape) | `id` = `source:external_id`, `key`, `source`, `title`, `description`, `repo`, `writeback`, `source_state`, `stage`, `stage_at`, `stage_event_id`, `attempt`, `harness`, `model`, `connection_id`, `question`, `pr_url`, `pr_head`, `merge_assessment`, `merge_decision`, `stop`, `archived_at`. Phase 3 adds `retry` (the open retry request), `dismissed_item`, and the takeover's `driver`, `driver_since` and `driver_active_at`, all reset by the next attempt |
+| `attempts` | One per attempt of a job | `job_id`, `n`, `sandbox_name`, `sandbox_id`, `snapshot_id`, `workspace_path`, `base_sha`, `session_id`, `keep_until` (a failed attempt's sandbox is kept until then, 3 days by default). Attempt n + 1 works on the branch `factory/<key>-a<n+1>`, and its retry note and failure live on its `attempt.started` fact |
+| `turns` | One per agent turn | `id`, `attempt_id`, `n`, `kind` (`start`, `answer`, `steer`, `ci_fix`, `conflict`, `changes`), `input` (message), `state` (`pending`, `running`, `done`, `cancelled`, `failed`), `run_id`, `generation`, `deadline`, `session_id`, `session_cost_usd`, `outcome`, `last_seq`, `cost_usd`. There is no log offset: the read cursor is the head of the `turn:<id>` stream |
 | `llm_calls` | One row per model call the proxy forwards (§8). Primary data, not a projection, so `db:rebuild` keeps it | `id`, `turn_id` (no foreign key: the rebuild truncates `turns`), `endpoint`, `model`, `cost_nano_usd` (the reserve while open, the measured cost once settled), `usage`, `end_reason`, `upstream_status`, `started_at`, `settled_at` |
 | `llm_closed_turns` | Turns whose model access `end_turn` has closed (§8). Primary data, not a projection | `turn_id` (pk, no foreign key), `closed_at` |
 | `events` | Append-only per-job event log | `id` (deterministic), `job_id`, `turn_id`, `at`, `type`, `payload`. Unique on `id`, so duplicates are skipped |
-| `inbox_items` | What needs a human | `job_id`, `kind`, `state`, `resolved_by`, `resolved_at` |
 | `outbox` | External writes still to be done | `id` (deterministic), `target` (`github`, `linear` or `slack`), `op`, `payload`, `state`, `attempts`, `next_at`, `result` |
 | `webhook_deliveries` | Dedupe and audit | `source`, `delivery_id` (unique), `received_at`, `verdict` |
 | `merges` | Merges the factory made, and post-merge watch | V1's `factoryMerge` shape plus `watch_state` |
-| `activity_log` | Every human action | `user_id`, `action`, `target`, `detail`, `at` |
 | `settings` | Workspace defaults | defaults for harness/model/limits, notification config, source config |
 
-**Event log (adopted from Render's template, `app/db/store.ts`):** `events` is append-only and organized in streams (`job:<id>`, `attempt:<id>`, `turn:<id>`, `delivery:<source>:<id>`). Each append takes the stream's next version and can require an `expectedVersion`. A `VersionConflict` means someone else acted first. Tables such as `jobs`, `turns` and `inbox_items` are **projections**, updated in the same transaction as the append, and `bun run db:rebuild` recreates them by replaying the log. Ownership of a job attempt is fenced by its stream version, so two Workflow runs can never both drive it.
+**Event log (adopted from Render's template, `app/db/store.ts`):** `events` is append-only and organized in streams (`job:<id>`, `attempt:<id>`, `turn:<id>`, `command:<id>`, `delivery:<source>:<id>`). Each append takes the stream's next version and can require an `expectedVersion`. A `VersionConflict` means someone else acted first. Tables such as `jobs`, `attempts` and `turns` are **projections**, updated in the same transaction as the append, and `bun run db:rebuild` recreates them by replaying the log. Ownership of a job attempt is fenced by its stream version, so two Workflow runs can never both drive it.
 
-**The one invariant:** `jobs.stage` changes only through `decideStage()` in `core` (V1's `STAGE_TRANSITIONS`, plus a `ci_failed` cause for the CI-fix loop; takeover is a flag on the job, not a stage move, see §5.5). Each change is applied in the same transaction that inserts its `events` row. The caller runs `decideStage()` and appends `job.stage_changed` only on `apply`; the `jobs` projection applies that event as a fact and never decides again, so a replay reproduces the same rows.
+**What needs a human, and who did what, are not tables.** The inbox is `inboxOf(cards, now)` in `core/inbox.ts`, a pure function of the board's cards. `jobs.dismissed_item` holds the one item key a person dismissed, so a new head or a new failure is a new item. The activity log is a fold over the facts that carry `by` (`HUMAN_TYPES`), read through the partial index `events_activity` by `listActivity`. Each new fact's `by` is an `ActorId` (`user:<id>` or `factory`). Facts stored before Phase 3 carry a GitHub login, which `resolveActors` shows as written ([Phase 3 contract](phase-3-contract.md) §4 and §5).
+
+**The one invariant:** `jobs.stage` changes only through `decideStage()` in `core` (V1's `STAGE_TRANSITIONS`, plus a `ci_failed` cause for the CI-fix loop; takeover is the `jobs.driver` column and a filter on the reactor's steps, not a stage move, see §5.5). Each change is applied in the same transaction that inserts its `events` row. The caller runs `decideStage()` and appends `job.stage_changed` only on `apply`; the `jobs` projection applies that event as a fact and never decides again, so a replay reproduces the same rows.
 
 ## 5. Job lifecycle
 
@@ -110,7 +110,7 @@ Tasks are small, single-purpose, and safe to retry. Each one starts by loading t
 |---|---|---|
 | `claimJob(draft)` (a `packages/db` function, not a task) | webhook, dashboard form, reconcile poll | Insert-or-ignore the job, create attempt 1 and its first turn, with every id derived from the draft. The caller then runs `dispatchTurn`, which starts `runTurn` under the key `runTurn:<turn>:<generation>`. `announceClaim` through the outbox comes later |
 | `attachSandbox` and `prepareWorkspace` (steps of `runTurn`, not tasks) | `runTurn` | Record the attempt's deterministic sandbox name **before** create, so a crash can never leave one we can't find: the next run lists by name and adopts it. Create from the base snapshot (later the repo's warm snapshot) with the job's allow-list. When two runs both create one, the fenced `sandbox.attached` picks the winner and the loser terminates its own. Then install the driver and prepare the checkout |
-| `runTurn(turnId)` | claim, answer, steer, CI failure, conflict, review, nudge, handback | See §5.2 |
+| `runTurn(turnId)` | claim, answer, steer (a hand back with a note or after commands is a steer), CI failure, conflict, review | See §5.2 |
 | `reviveTurn(turnId)` | the job page's Resume button (step 6), by hand, later the reconcile cron | If the turn is not terminal and its last run is gone (failed or cancelled), dispatch the next generation. Safe to call any time |
 | `revivePr(turnId)` | by hand (an ops task) | If the turn ended done, its last report is not `waiting`, it has no open PR, its latest `pr.failed` (if any) is retriable and its last openPr run is over, dispatch openPr again under `openPr:<turn>:<generation>`. The job page's Retry PR calls it too. |
 | `smokeTurn`, `auditTurn` | live checks | Claim a dashboard job for a prompt and dispatch it; compare a turn's sandbox log with its stream and its facts |
@@ -119,6 +119,7 @@ Tasks are small, single-purpose, and safe to retry. Each one starts by loading t
 | `merge(jobId, via)` | `prLoop` (auto) or a human approval | Re-check the hard limits at the current head, merge, record in `merges`, start the post-merge watch |
 | `postMergeWatch(mergeId)` | merge, check events on main | Green: done. Red: revert through a PR or a direct revert, and add an Inbox item if that fails |
 | `stopJob(jobId, reason)` | label removed, issue cancelled, Stop button | Cancel the running turn (§6.4), confirm the driver exited, settle the job, write back |
+| `runCommand(command)` | the reactor's `dispatch_command` step, after a `command.requested` intent from the Command box | Runs one command in the attempt's checkout through `driver.mjs exec-command`, as the agent's uid, with `PATH` and `HOME` only, 120 s and 256 KiB of output. Output is cleaned and scrubbed before it is stored on `command:<id>`. Never retried: a killed run ends `lost` (§5.5) |
 | `finishJob(jobId)` | merged, closed, failed | Delete the sandbox, or keep it 3 days on failure. Release leases. Write back. Archive later |
 | `onboardRepo(repo)` | Add repository | Recipe PR if needed, then ask for secrets, then `buildSnapshot` |
 | `buildBaseSnapshot()` | deploy, or by hand after `packages/sandbox/provision/base.sh` changes | Resolve the target sandbox group (`RENDER_SANDBOX_GROUP_ID`, or the workspace's default group). Take a Postgres session advisory lock for the script's sha256 and that group on a connection of its own, so builds of one hash in one group run one at a time: a second concurrent call waits, then finds the first one's snapshot ready. Postgres drops the lock when its holder's connection dies, so a `building` row found under the lock belongs to a dead attempt, whatever its age. Then return the ready `base_snapshots` row for the script's sha256 in that group if Render still reports its snapshot `available`. A snapshot Render answers 404 for, or reports `failed`, retires its row as `gone`, and the build goes on. Any other API error fails the task and leaves the row `ready`. Otherwise mark any `building` row for that hash and group `failed` as abandoned, terminate the builder sandboxes named after it, write a new `building` row, create a builder sandbox named after it in the target group under the install-time allow-list (npm, GitHub, Debian), store its id as soon as create returns, run `base.sh install` and `base.sh verify` (pinned Bun, `claude-agent-acp`, ACP SDK, `runner` user, `/workspace`, `/opt/factory`), capture a filesystem snapshot that never expires, mark the row `ready` or `failed`, and terminate the builder either way |
@@ -158,7 +159,17 @@ Every external side effect is a row in `outbox` with an id derived from its caus
 
 ### 5.5 Takeover
 
-The design first sketched here (`jobs.takeover_by`, a Key Value lease, `runTurn(handback)`) was never built. [The Phase 3 contract](phase-3-contract.md) §3 specifies takeover: one `driver.changed` fact per change, no lease, and a filter in `nextJobStep` that holds back the steps the factory takes for itself.
+[The Phase 3 contract](phase-3-contract.md) §3 and §6.5 are the specification. Built in P3-8 and P3-9:
+
+- **One driver per attempt, no lease.** A take over and a hand back are `driver.changed` facts that `recordIntent` writes under the `jobs` row lock. `jobs.driver` projects the current driver, and a new attempt has none. A forgotten hold stays until someone hands back; after 4 hours the inbox shows it as `held_idle`.
+- **Takeover is a filter, not a state change.** No stage moves and no turn is cancelled. While a job is held, `nextJobStep` returns no step whose `originOf` is `factory` (loop turns, the automatic merge, status comments), and `requestTurn` refuses a factory turn. Steps the world or a human caused still run: a stop, PR settlement, liveness revival and a finished turn's PR.
+- **A take over waits for an open merge.** While `jobs.merging` is set, a take over is refused `merging`, and Stop is offered.
+- **The Command box.** The driver, or anyone on a failed attempt's kept sandbox, runs one command at a time through the `runCommand` task. A command never runs beside a live turn or an `openPr` run, and runs at most once.
+- **Hand back.** A hand back with a note, or after any command no turn has pushed yet (`commandsUnpushed > 0`, whether or not it changed files), writes one steer in the same transaction. Its turn pushes any edits through the usual `openPr`, and the automatic merge waits until that turn's PR settled.
+
+### 5.6 Retry job
+
+A failed job gets a new attempt on a fresh branch (`factory/<key>-a2`, up to 5 attempts). The owner's `retry_job` intent records `attempt.retry_requested`. The reactor closes the earlier attempt's open PR with a "superseded" comment, then `openAttempt` writes `attempt.started`, the move `failed → queued` (cause `retry`) and the wake in one transaction. Every fold reads only the current attempt's facts, and the spend cap is per attempt. A refused close (a human pushed to the branch, or GitHub said no) ends the request with `attempt.retry_refused`, and the job stays failed. The earlier attempt's sandbox is kept until its `keep_until` for the Diff, Files and Command tabs, and only the sweeper releases it ([Phase 3 contract](phase-3-contract.md) §0 and §2).
 
 ## 6. The sandbox driver
 
@@ -188,10 +199,9 @@ Two bundles, `driver.mjs` and `report-mcp.mjs`, built by `bun run build:driver` 
 | `driver run <turn>` | Claims the turn with `link(2)`, spawns the agent as `runner`, and writes the log |
 | `driver follow <turn> --after <seq> --max-ms <ms>` | A pure viewer: prints complete lines after `seq` and exits `finished`, `lost` (owner dead by `/proc` start ticks, never `pgrep -f`), `not_started` or `paused` |
 | `driver reap <turn>` | Stops the agent's group, the driver, and any process of the agent user |
-| `driver diff --base <ref>` | `git diff` as JSON (files, hunks) for the Diff tab |
-| `driver tree` / `driver read <path>` | Files tab |
-| `driver run -- <cmd>` | Command box. Streams output and records an event |
-| `driver bundle` | Writes `/factory/out/branch.bundle` for `openPr` to download |
+| `driver changes <turn> <base sha>` | The bounded candidate tree `openPr` pushes |
+| `driver exec-command <id> <workspace> <base64 text>` | The Command box. Runs the text as the agent's uid with `PATH` and `HOME` only, kills it at 120 s, and streams its output. Claims the id first, so a repeated exec runs nothing |
+| `lens.mjs` (a third bundle, sent inline in one exec) | Diff and Files for web: `diff`, `tree` and `file`. It reads the work tree against the base revision with a throwaway index and leaves the agent's `.git` byte-identical. Web holds only this `Lens`, never a `SandboxClient`, and every reply is cleaned and scrubbed at the parse ([Phase 3 contract](phase-3-contract.md) §6.1 to §6.4) |
 
 ### 6.3 Talking to the agent (ACP)
 
@@ -229,7 +239,7 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 - Phase 1 has no live delta channel (operator decision, 2026-11-24): the driver coalesces message text into stored parts of about 1 s, so every line is durable. A `live` channel can be added later as an extra, unstored line kind.
 - On connect, SSE resumes from `Last-Event-ID`, or from `?after=` when the browser opens a fresh stream. A wake whose read comes back empty reads again at 250, 500 and 1 000 ms, because `readJob` withholds rows while an older transaction is open.
 - The stream is behind the owner gate. A signed-out API request gets a 401, not a redirect, because `EventSource` cannot follow one to the sign-in page.
-- **Key Value** keeps the jobs that need shared, expiring state: takeover leases, per-job locks and rate limits.
+- **Key Value** keeps the jobs that need shared, expiring state: per-job locks and rate limits.
 
 ## 8. Credentials
 

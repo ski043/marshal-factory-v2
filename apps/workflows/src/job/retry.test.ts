@@ -10,7 +10,7 @@ import { advanceJob } from "./advance-job";
 import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
 
-const OWNER = actorOf("owner");
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 const HEAD = "d".repeat(40);
 const sandboxId = SandboxId.parse("sbx-retry1");
 const repo = RepoFullName.parse("acme/web");
@@ -62,6 +62,7 @@ describeDb("Retry job through the reactor", () => {
       llmSettleMs: 0,
       sandboxes: { terminate: async () => {} },
       deliverControl: async () => {},
+      stopCommand: async () => {},
       followTurn: async () => {},
       prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch),
       crash: noJobCrash,

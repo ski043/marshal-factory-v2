@@ -1,4 +1,4 @@
-import { actorOf, FACTORY_ACTOR, type JobId, RepoFullName } from "@factory/core";
+import { actorOf, AS_FACTORY, type JobId, RepoFullName } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -44,9 +44,9 @@ describeDb("activity on Postgres", () => {
   test("listActivity pages newest first across jobs, and the plan uses the partial index", async () => {
     const a = await file("Add a README", "octocat");
     const b = await file("Fix the footer", OWNER);
-    expect(await recordIntent(pg.db, OWNER, a.job, { kind: "steer", text: "Use tabs.", requestId: randomUUID() })).toMatchObject({ ok: true });
-    expect(await recordIntent(pg.db, OWNER, b.job, { kind: "interrupt", requestId: randomUUID() })).toMatchObject({ ok: true });
-    expect(await recordIntent(pg.db, OWNER, a.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, { actor: OWNER, role: "owner" }, a.job, { kind: "steer", text: "Use tabs.", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, { actor: OWNER, role: "owner" }, b.job, { kind: "interrupt", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, { actor: OWNER, role: "owner" }, a.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
 
     const first = await listActivity(pg.db, { limit: 3 });
     const row = (e: { job: JobId; action: string; actor: string }) => [e.job, e.action, e.actor];
@@ -75,7 +75,7 @@ describeDb("activity on Postgres", () => {
   test("the factory's stop of a closed PR is neither listed nor the newest activity", async () => {
     const c = await file("Close me on GitHub", OWNER);
     const before = await newestActivity(pg.db);
-    expect(await recordIntent(pg.db, FACTORY_ACTOR, c.job, { kind: "stop", requestId: null, reason: "pr_closed" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, AS_FACTORY, c.job, { kind: "stop", requestId: null, reason: "pr_closed" })).toMatchObject({ ok: true });
     expect(await newestActivity(pg.db)).toBe(before);
     const page = await listActivity(pg.db, { limit: 1 });
     expect(page.entries.map((e) => [e.job, e.action])).toEqual([[c.job, "filed"]]);

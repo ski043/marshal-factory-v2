@@ -1,6 +1,6 @@
-import { causeKey, type ControlState, FACTORY_ACTOR, JOB_LIMITS, type JobProgress, type JobStep, type MainObservation, mainObservationOf, type RunMemory } from "@factory/core";
+import { AS_FACTORY, causeKey, commandRunKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type MainObservation, mainObservationOf, type RunMemory } from "@factory/core";
 import type { PrReader } from "@factory/github";
-import { dispatchFirstPr, finishEffect, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
+import { dispatchFirstPr, finishEffect, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordCommandFact, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import { ZodError } from "zod";
 import type { ControlMessage } from "@factory/driver/host";
 import { classify } from "../failure";
@@ -113,6 +113,23 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, step.turn);
       return reads;
     }
+    case "dispatch_command": {
+      const command = { job: p.job.id, attempt: p.attempt.n, id: step.command };
+      const { runId } = await deps.tasks.start("runCommand", [command], commandRunKey(step.command));
+      const recorded = await recordCommandFact(deps.db, command, { kind: "started", runId }, p.attempt.version);
+      deps.log("reactor dispatched a command", { job: p.job.id, command: step.command, runId, recorded });
+      return reads;
+    }
+    case "end_lost_command": {
+      try {
+        if (step.sandboxId) await deps.stopCommand(step.sandboxId, step.command);
+      } catch (error) {
+        if (classify(error).kind !== "gone") throw error;
+      }
+      const recorded = await recordCommandFact(deps.db, { job: p.job.id, attempt: p.attempt.n, id: step.command }, { kind: "ended", outcome: "lost", exitCode: null, bytes: 0, truncated: false }, p.attempt.version);
+      deps.log("reactor ended a command whose run is over without its end", { job: p.job.id, command: step.command, recorded });
+      return reads;
+    }
     case "observe_pr":
       return observe(deps, p, step, reads);
     case "find_pr":
@@ -129,11 +146,17 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       return reads;
     }
     case "request_stop": {
-      const result = await recordIntent(deps.db, FACTORY_ACTOR, p.job.id, { kind: "stop", requestId: null, reason: step.reason });
+      const result = await recordIntent(deps.db, AS_FACTORY, p.job.id, { kind: "stop", requestId: null, reason: step.reason });
       deps.log("reactor stopped a job whose PR was closed on GitHub", { job: p.job.id, result });
       return reads;
     }
     case "record": {
+      if (step.fact.kind === "command_ended") {
+        const fact = step.fact;
+        const recorded = await recordCommandFact(deps.db, { job: p.job.id, attempt: p.attempt.n, id: fact.command }, { kind: "ended", outcome: fact.outcome, exitCode: null, bytes: 0, truncated: false }, p.attempt.version);
+        deps.log("reactor recorded a fact", { job: p.job.id, fact, recorded });
+        return reads;
+      }
       if (step.fact.kind === "pr_observed") {
         // GitHub's text is the one input no type fully bounds: an observation the store refuses is an unreadable PR.
         const fact = step.fact;

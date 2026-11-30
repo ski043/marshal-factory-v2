@@ -4,7 +4,7 @@ import { type AttemptNumber, type JobId, type RepoFullName, type SandboxId, Turn
 import { QuestionId } from "./questions";
 import type { FactoryCause, Stage } from "./stages";
 
-export const TURN_KINDS = ["start", "answer", "steer", "ci_fix", "conflict", "changes", "nudge", "handback"] as const;
+export const TURN_KINDS = ["start", "answer", "steer", "ci_fix", "conflict", "changes"] as const;
 export const TurnKind = z.enum(TURN_KINDS);
 export type TurnKind = z.infer<typeof TurnKind>;
 

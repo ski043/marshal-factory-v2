@@ -1,5 +1,5 @@
 import { actorOf, agentQuestionId, GITHUB_READS, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, commandIdOf, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
 import { type ParsedLine, prOpened, turnRequested } from "@factory/events";
@@ -12,7 +12,7 @@ import { advanceJob } from "./advance-job";
 import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
 
-const OWNER = actorOf("owner");
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 const sandboxId = SandboxId.parse("sbx-reactor1");
 
@@ -60,6 +60,7 @@ describeDb("advanceJob against Postgres", () => {
       llmSettleMs: 0,
       sandboxes: { terminate: async (id) => void terminated.push(id) },
       deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),
+      stopCommand: async () => {},
       followTurn: async () => {},
       prReader,
       crash: noJobCrash,
@@ -207,6 +208,31 @@ describeDb("advanceJob against Postgres", () => {
     await Promise.all([advanceJob(d, { job: c.job }), advanceJob(d, { job: c.job })]);
     expect(new Set(tasks.starts.map((s) => s.key))).toEqual(new Set([`openPr:${c.turn}`]));
     expect(await attemptFacts(c, "pr.dispatched")).toHaveLength(1);
+  });
+
+  test("a dispatched command whose run is over ends lost and is never dispatched again", async () => {
+    const c = await claim();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
+    await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: reportMoveId(c.turn, 1) }));
+    const requestId = randomUUID();
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "run_command", text: "git status", requestId })).toMatchObject({ ok: true });
+    const id = commandIdOf(c.job, c.attempt, requestId);
+    const over = new Set<string>();
+    const { deps: base, tasks } = deps(fakeRender((runId) => (over.has(runId) ? "failed" : "running")));
+    const d = { ...base, keptSandboxMs: JOB_LIMITS.keptSandboxMs };
+
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "command" });
+    const [run] = tasks.starts.filter((s) => s.task === "runCommand");
+    expect(run?.key).toBe(`runCommand:${id}:1`);
+    expect((await attemptFacts(c, "command.started")).map((e) => e.payload)).toEqual([{ id, run_id: "trn-1" }]);
+    expect(await advanceJob(d, { job: c.job }), "a running command is waited on").toMatchObject({ waiting: "command" });
+
+    over.add("trn-1");
+    expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "kept_sandbox" });
+    expect((await attemptFacts(c, "command.ended")).map((e) => e.payload)).toEqual([{ id, outcome: "lost", exit_code: null, bytes: 0, truncated: false }]);
+    await advanceJob(d, { job: c.job });
+    expect(tasks.starts.filter((s) => s.task === "runCommand").map((s) => s.key)).toEqual([`runCommand:${id}:1`]);
+    expect(await attemptFacts(c, "command.ended")).toHaveLength(1);
   });
 
   test("a job the agent reported failed while its turn ran frees its slot once the run is over", async () => {

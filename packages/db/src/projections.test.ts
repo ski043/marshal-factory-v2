@@ -1,9 +1,11 @@
-import { AttemptNumber, SandboxId, factoryEventId, type JobId, jobId, reportMoveId, settleMoveId, type StageMove, TurnId } from "@factory/core";
-import { attemptStarted, baseRefreshed, jobClaimed, jobStageChanged, prFailed, prOpened, sandboxAttached, workspacePrepared } from "@factory/events";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { actorOf, agentQuestionId, AttemptNumber, CommandId, controlIdOf, RepoFullName, SandboxId, factoryEventId, type JobId, jobId, reportMoveId, settleMoveId, type StageMove, TurnId } from "@factory/core";
+import { answerRecorded, attemptStarted, attentionDismissed, commandRequested, controlRequested, driverChanged, baseRefreshed, jobClaimed, jobStageChanged, prFailed, prOpened, sandboxAttached, workspacePrepared } from "@factory/events";
+import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { asc, eq, getTableColumns } from "drizzle-orm";
+import { loadJobProgress } from "./job-progress";
+import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
 import { ATTEMPT_RESET, checkRebuild, JOB_WIDE, ProjectionError, rebuild } from "./projections";
@@ -12,7 +14,7 @@ import { moveStage as moveJobStage } from "./stage";
 import { lensSlotOf } from "./attempts";
 import { retryFailedJob } from "./retry-fixture";
 import { attempts, jobs } from "./schema";
-import { append, insertEvents, VersionConflict } from "./store";
+import { append, insertEvents, type NewEvent, VersionConflict } from "./store";
 import { appendTurnLines } from "./turn-log";
 import { attemptStream, jobStream } from "./streams";
 
@@ -72,6 +74,10 @@ describeDb("jobs projection", () => {
       decision: null,
       merging: null,
       retry: null,
+      dismissedItem: null,
+      driver: null,
+      driverSince: null,
+      driverActiveAt: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);
@@ -265,6 +271,72 @@ describeDb("jobs projection", () => {
       ]),
     );
     expect(await row(id)).toEqual(before);
+  });
+
+  test("db:rebuild reproduces jobs.dismissed_item, and attempt 1's late dismiss changes no row", async () => {
+    const { id } = await retriedJob();
+    const dismissed = (attempt: number, item_key: string) => ({ type: attentionDismissed, source, payload: { attempt, item_key, by: "user:owner", request_id: randomUUID() }, idempotencyKey: `dismiss:${id}:${item_key}` });
+    await pg.db.transaction((tx) => insertEvents(tx, jobStream(id), [dismissed(1, `failed:${id}#1:stop:${id}#1`)]));
+    expect((await row(id))?.dismissedItem, "attempt 2 shows its own item").toBeNull();
+    const key = `review:${id}#2:${"b".repeat(40)}`;
+    await pg.db.transaction((tx) => insertEvents(tx, jobStream(id), [dismissed(2, key)]));
+    expect((await row(id))?.dismissedItem).toBe(key as never);
+
+    await pg.db.update(jobs).set({ dismissedItem: null }).where(eq(jobs.id, id));
+    await rebuild(pg.db);
+    expect((await row(id))?.dismissedItem, "db:rebuild").toBe(key as never);
+  });
+
+  test("jobs.driver_active_at moves on the driver's own steer, interrupt, answer and command, not on another person's, and db:rebuild reproduces it", async () => {
+    const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
+    const id = c.job;
+    const [alice, bob] = [actorOf("alice"), actorOf("bob")];
+    const onJob = async (type: NewEvent["type"], payload: Record<string, unknown>) => (await pg.db.transaction((tx) => insertEvents(tx, jobStream(id), [{ type, source, payload }])))[0]!.createdAt;
+    const onAttempt = async (type: NewEvent["type"], payload: Record<string, unknown>) => (await pg.db.transaction((tx) => insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type, source, payload }])))[0]!.createdAt;
+    const control = (kind: "steer" | "interrupt", by: string) => ({ control_id: controlIdOf(kind, new Date(), randomUUID()), kind, text: kind === "steer" ? "go" : null, reason: "owner", by, request_id: randomUUID() });
+    const answer = (by: string) => ({ question_id: agentQuestionId(c.turn, 2), option: 0, text: "", by, request_id: randomUUID() });
+    const command = (by: string) => ({ id: CommandId.parse(`cmd_${"a".repeat(23)}${by === alice ? "b" : "c"}`), text: "ls", by, request_id: randomUUID() });
+    const activeAt = async () => (await row(id))?.driverActiveAt ?? null;
+    const lastActiveAt = async () => (await loadJobProgress(pg.db, id, NO_LIMIT)).driver?.lastActiveAt ?? null;
+
+    const since = await onJob(driverChanged, { attempt: 1, how: "take_over", driver: alice, previous: null, note: null, by: alice, request_id: randomUUID() });
+    expect(await row(id)).toMatchObject({ driver: alice, driverSince: since, driverActiveAt: since });
+    let last = since;
+    const steps: [string, () => Promise<Date>, boolean][] = [
+      ["another person's steer", () => onJob(controlRequested, control("steer", bob)), false],
+      ["the driver's steer", () => onJob(controlRequested, control("steer", alice)), true],
+      ["the driver's interrupt", () => onJob(controlRequested, control("interrupt", alice)), true],
+      ["another person's answer", () => onJob(answerRecorded, answer(bob)), false],
+      ["the driver's answer", () => onJob(answerRecorded, answer(alice)), true],
+      ["another person's command", () => onAttempt(commandRequested, command(bob)), false],
+      ["the driver's command", () => onAttempt(commandRequested, command(alice)), true],
+    ];
+    for (const [name, write, moves] of steps) {
+      const at = await write();
+      if (moves) last = at;
+      expect(await activeAt(), name).toEqual(last);
+      expect(await lastActiveAt(), `${name}: the fold agrees`).toEqual(last);
+    }
+
+    const stored = await row(id);
+    expect((await checkRebuild(pg.db)).tables.find((t) => t.table === "jobs")!.differing[id], "db:rebuild --check").toBeUndefined();
+    await pg.db.update(jobs).set({ driverActiveAt: null }).where(eq(jobs.id, id));
+    await rebuild(pg.db);
+    expect(await row(id), "db:rebuild").toEqual(stored);
+  });
+
+  test("a hand back and a move to failed or merged clear the driver", async () => {
+    const take = (id: JobId, by: string) => pg.db.transaction((tx) => insertEvents(tx, jobStream(id), [{ type: driverChanged, source, payload: { attempt: 1, how: "take_over", driver: by, previous: null, note: null, by, request_id: randomUUID() } }]));
+    const cleared = { driver: null, driverSince: null, driverActiveAt: null };
+    const back = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
+    await take(back.job, actorOf("alice"));
+    await pg.db.transaction((tx) => insertEvents(tx, jobStream(back.job), [{ type: driverChanged, source, payload: { attempt: 1, how: "hand_back", driver: null, previous: actorOf("alice"), note: null, by: actorOf("alice"), request_id: randomUUID() } }]));
+    expect(await row(back.job)).toMatchObject(cleared);
+
+    const failed = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
+    await take(failed.job, actorOf("alice"));
+    await pg.db.transaction((tx) => moveJobStage(tx, failed.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", failed.job, 1) }));
+    expect(await row(failed.job)).toMatchObject(cleared);
   });
 
   test("db:rebuild equals the live projection with an attempt 2 in the log", async () => {

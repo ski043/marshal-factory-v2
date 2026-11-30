@@ -190,6 +190,20 @@
       "when": 1796004633272,
       "tag": "0026_jobs_retry",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1796013532220,
+      "tag": "0027_jobs_dismissed_item",
+      "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1796019311845,
+      "tag": "0028_jobs_driver",
+      "breakpoints": true
     }
   ]
 }

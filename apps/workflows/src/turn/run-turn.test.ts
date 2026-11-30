@@ -17,7 +17,7 @@ import type { TurnDeps } from "./deps";
 import { runTurn, type TurnResult } from "./run-turn";
 import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
 
-const OWNER = actorOf("owner");
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;

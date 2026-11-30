@@ -76,7 +76,7 @@ function failureText(failure: RetryRecord["failure"]): string {
   }
 }
 
-const isFailureCause = (cause: string | null): cause is FailureCause => FAILURE_CAUSES.includes(cause as FailureCause);
+export const isFailureCause = (cause: string | null): cause is FailureCause => FAILURE_CAUSES.includes(cause as FailureCause);
 
 export function retryRecordOf(p: JobProgress, closed: { number: number; url: string; by: "factory" | "human" } | null): RetryRecord {
   const request = p.retry;

@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { turnPrompt } from "./prompts";
 import { controlIdOf } from "./controls";
 import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
-import { canTurnTransition, isTerminalTurn, nextTurnStep, OUTCOMES, outcomeOf, StopReason, TURN_STATES, TurnOutcome, type TurnProgress, type TurnState } from "./turns";
+import { canTurnTransition, isTerminalTurn, TURN_KINDS, nextTurnStep, OUTCOMES, outcomeOf, StopReason, TURN_STATES, TurnOutcome, type TurnProgress, type TurnState } from "./turns";
 
 const allowed: [TurnState, TurnState][] = [
   ["pending", "running"],
@@ -90,4 +91,9 @@ describe("turn outcomes", () => {
     expect(outcomeOf({ stop: "stopped", stoppedBy: "ops-stop-1764237600000" })).toBe("cancelled");
     expect(outcomeOf({ stop: "stopped", stoppedBy: null })).toBe("cancelled");
   });
+});
+
+test("TURN_KINDS has no nudge or handback, and TASK_MAX is unchanged", () => {
+  expect(TURN_KINDS).toEqual(["start", "answer", "steer", "ci_fix", "conflict", "changes"]);
+  expect(Math.max(...TURN_KINDS.map((kind) => turnPrompt(kind, "").length)), "the longest opener, which TASK_MAX follows, is conflict's").toBe(turnPrompt("conflict", "").length);
 });
