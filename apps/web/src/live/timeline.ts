@@ -1,6 +1,9 @@
 import {
   type ActionState,
+  ActorId,
   agentQuestionId,
+  type CommandFact,
+  commandsOf,
   type Answer,
   answerText,
   type ControlKind,
@@ -53,7 +56,17 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "control"; control: ControlView }
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string; actor?: string }
   | ({ kind: "attempt"; n: number } & AttemptStart)
+  | { kind: "driver"; how: DriverHow; by: string; driver: string | null; previous: string | null; note: string | null }
 );
+
+export type DriverHow = "take_over" | "hand_back" | "force";
+
+/** The attempt's hold, from its last driver.changed. */
+export interface DriverView {
+  by: ActorId;
+  since: string;
+  how: Exclude<DriverHow, "hand_back">;
+}
 
 export interface AttemptStart {
   by: string;
@@ -130,6 +143,9 @@ export interface JobView {
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
   merge: MergeView;
+  driver: DriverView | null;
+  /** The current attempt's turn requests, PR results and commands, in stream order, for commandsOf. */
+  commandFacts: CommandFact[];
   activity: Activity[];
   items: TimelineItem[];
   hasOlder: boolean;
@@ -149,27 +165,33 @@ export interface MergeView {
 
 const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watch: null };
 
-const attemptReset = (): Partial<JobView> => ({ prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
+const attemptReset = (): Partial<JobView> => ({ driver: null, commandFacts: [], prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const retryAnswered = (view: JobView, requestId: string): boolean => view.retryRefused?.requestId === requestId;
 
-export const actsOf = (view: JobView): ActionState => ({
-  stage: view.stage,
-  attempt: view.attempt,
-  stopRequested: stopOf(view) !== null,
-  ...view.merge,
-  retryOpen: view.retry !== null,
-  dismissible: null,
-  turns: view.turns.length,
-  live: view.turns.some((t) => t.state === "pending" || t.state === "running"),
-  question: view.question !== null,
-  driver: null,
-  commandOpen: false,
-  commandsSinceTurn: 0,
-  commandsUnpushed: 0,
-});
+/** A driver never outlives the attempt's working stages, as driverOf and the jobs.driver projection say. */
+export const driverOfView = (view: JobView): DriverView | null => (view.stage === "failed" || view.stage === "merged" ? null : view.driver);
+
+export function actsOf(view: JobView): ActionState {
+  const commands = commandsOf(view.commandFacts);
+  return {
+    stage: view.stage,
+    attempt: view.attempt,
+    stopRequested: stopOf(view) !== null,
+    ...view.merge,
+    retryOpen: view.retry !== null,
+    dismissible: null,
+    turns: view.turns.length,
+    live: view.turns.some((t) => t.state === "pending" || t.state === "running"),
+    question: openQuestion(view) !== null,
+    driver: driverOfView(view)?.by ?? null,
+    commandOpen: commands.open,
+    commandsSinceTurn: commands.sinceTurn.length,
+    commandsUnpushed: commands.unpushed,
+  };
+}
 
 export const TIMELINE_WINDOW = 200;
 export const MESSAGE_TEXT_MAX = 64_000;
@@ -256,7 +278,7 @@ export function foldFeed(view: JobView, events: readonly FeedEvent[], window: Fo
     return true;
   });
   if (fresh.length === 0) return view;
-  const next: JobView = { ...view, answers: { ...view.answers }, controls: { ...view.controls }, received: { ...view.received }, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
+  const next: JobView = { ...view, commandFacts: [...view.commandFacts], answers: { ...view.answers }, controls: { ...view.controls }, received: { ...view.received }, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
   const before = window.onlyBefore === undefined ? undefined : cursorOf(window.onlyBefore);
   // A windowed fold runs on the server, and every older page it hands out is folded through its cursor or a later one.
   const serverFold = window.keepNewest !== undefined;
@@ -346,6 +368,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       const control = cause ? controlOf(cause) : null;
       if (control) setControl(control, advance("applied", "turn"));
       view.prompt ??= event.payload.prompt;
+      view.commandFacts.push({ kind: "turn_requested", turn: event.payload.turn_id });
       view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, pr: null });
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: event.payload.n, mark: { phase: "requested", prompt: event.payload.prompt } });
     }
@@ -447,11 +470,13 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "pr.opened": {
       const { turn_id, number, url } = event.payload;
       view.pr = { number, url };
+      view.commandFacts.push({ kind: "pr_settled", turn: turn_id });
       setPr(turn_id, { result: { kind: "opened" }, retrying: false });
       return add({ key, at, kind: "pr_opened", turn: turn_id, number, url });
     }
     case "pr.failed": {
       const { turn_id, reason, detail } = event.payload;
+      view.commandFacts.push({ kind: "pr_settled", turn: turn_id });
       setPr(turn_id, { result: { kind: "failed", reason }, retrying: false });
       const text = prFailureQuestion(reason, detail);
       if (text) view.question = { id: factoryQuestionId(turn_id), source: "factory", text, options: [], turn: turn_id };
@@ -541,11 +566,24 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       view.retryRefused = refusal;
       return add({ key, at, kind: "notice", turn: null, level: "warn", text: `Retry job was refused. ${retryRefusedText(refusal)}` });
     }
-    case "driver.changed":
+    case "driver.changed": {
+      const { attempt, how, driver, previous, note, by } = event.payload;
+      if (attempt !== view.attempt) return;
+      view.driver = driver === null || how === "hand_back" ? null : { by: ActorId.parse(driver), since: at, how };
+      return add({ key, at, kind: "driver", how, by, driver, previous, note });
+    }
+    case "command.requested": {
+      const { id, text, by } = event.payload;
+      view.commandFacts.push({ kind: "command_requested", id, text, by });
+      return;
+    }
+    case "command.ended": {
+      const { id, outcome, exit_code } = event.payload;
+      view.commandFacts.push({ kind: "command_ended", id, outcome, exitCode: exit_code });
+      return;
+    }
     case "attention.dismissed":
-    case "command.requested":
     case "command.started":
-    case "command.ended":
     case "command.output":
     case "delivery.recorded":
     case "sandbox.reserved":

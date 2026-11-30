@@ -1,4 +1,4 @@
-import { AttemptNumber, controlIdOf, EffectId, QuestionId, RepoFullName, TurnId } from "@factory/core";
+import { ActorId, AttemptNumber, CommandId, controlIdOf, EffectId, jobActions, QuestionId, RepoFullName, TurnId } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
@@ -400,5 +400,74 @@ describe("attempts", () => {
     expect(both.retry, "the request never shows as under way").toBeNull();
     expect(retryAnswered(both, requestId), "the form stops waiting on this request").toBe(true);
     expect(retryAnswered(both, crypto.randomUUID()), "a later press waits on its own request").toBe(false);
+  });
+});
+
+describe("takeover", () => {
+  const ME = ActorId.parse("user:me");
+  const OTHER = ActorId.parse("user:other");
+  const ONE = AttemptNumber.parse(1);
+  const changed = (how: "take_over" | "hand_back" | "force", driver: string | null, previous: string | null, by: string, note: string | null = null, attempt = ONE) =>
+    at({ type: "driver.changed", payload: { attempt, how, driver, previous, note, by, request_id: crypto.randomUUID() } }, "job");
+  const started = () => at({ type: "turn.started", payload: { turn_id: TURN, run_id: "trn-1", sandbox_id: "sbx-1" as never, deadline: new Date().toISOString() } }, "attempt");
+  const owner = { actor: ME, role: "owner" } as const;
+
+  test("a take over holds the job for its driver, and a hand back with a note releases it and leaves the note on its row", () => {
+    const start = [...claimed(), started()];
+    const taken = changed("take_over", ME, null, ME);
+    const held = foldFeed(EMPTY_VIEW, [...start, taken]);
+    expect(held.driver).toEqual({ by: ME, since: taken.at, how: "take_over" });
+    expect(actsOf(held).driver).toBe(ME);
+    expect(held.items.at(-1)).toMatchObject({ kind: "driver", how: "take_over", by: ME, driver: ME, previous: null, note: null });
+
+    const back = foldFeed(held, [changed("hand_back", null, ME, ME, "Use the v2 API.")]);
+    expect(back.driver).toBeNull();
+    expect(actsOf(back).driver).toBeNull();
+    expect(back.items.at(-1)).toMatchObject({ kind: "driver", how: "hand_back", by: ME, driver: null, previous: ME, note: "Use the v2 API." });
+  });
+
+  test("an owner's forced take over names the person it took the hold from, and a forced hand back ends the hold", () => {
+    const forced = foldFeed(EMPTY_VIEW, [...claimed(), started(), changed("take_over", OTHER, null, OTHER), changed("force", ME, OTHER, ME)]);
+    expect(forced.driver).toMatchObject({ by: ME, how: "force" });
+    expect(forced.items.at(-1)).toMatchObject({ kind: "driver", how: "force", driver: ME, previous: OTHER });
+    expect(foldFeed(forced, [changed("force", null, ME, OTHER)]).driver).toBeNull();
+  });
+
+  test("while another person holds the job, the page refuses steer, interrupt and Retry PR with held_by naming them, and offers an owner a forced take over and hand back", () => {
+    const view = foldFeed(EMPTY_VIEW, [...claimed(), started(), changed("take_over", OTHER, null, OTHER)]);
+    const can = jobActions(actsOf(view), owner);
+    expect([can.steer, can.interrupt, can.retryPr]).toEqual([{ no: "held_by", by: OTHER }, { no: "held_by", by: OTHER }, { no: "held_by", by: OTHER }]);
+    expect([can.takeOver, can.handBack, can.stop]).toEqual(["force", "force", true]);
+    expect(jobActions(actsOf(view), { actor: OTHER, role: "owner" }).steer, "the driver may steer").toBe(true);
+  });
+
+  test("a hold never outlives the attempt: a failed job has no driver, and attempt 2 starts with none", () => {
+    const held = foldFeed(EMPTY_VIEW, [...claimed(), started(), changed("take_over", ME, null, ME)]);
+    const failed = foldFeed(held, [at({ type: "job.stage_changed", payload: { from: "implementing", to: "failed", cause: "stop", move_id: "stop:x", at: new Date().toISOString() } }, "job")]);
+    expect(actsOf(failed).driver).toBeNull();
+    const retry = foldFeed(failed, [
+      at({ type: "attempt.started", payload: { retry: {
+        of: ONE, by: ME, request_id: crypto.randomUUID(), note: null,
+        failure: { cause: "stop", outcome: "cancelled", at: "2026-11-30T02:00:00.000Z" },
+        pr: null, spendUsd: 0, keepSandboxUntil: "2026-12-03T02:00:00.000Z",
+      } } }, "attempt"),
+      at({ type: "job.stage_changed", payload: { from: "failed", to: "queued", cause: "retry", move_id: "retry:x#2", at: new Date().toISOString() } }, "job"),
+    ]);
+    expect([retry.attempt, retry.driver, actsOf(retry).driver]).toEqual([2, null, null]);
+    expect(foldFeed(retry, [changed("take_over", OTHER, null, OTHER, null, ONE)]).driver, "a late attempt-1 change does not hold attempt 2").toBeNull();
+  });
+
+  test("commands count since the latest turn request and until a later turn's PR settles, and an unended command is open", () => {
+    const C1 = CommandId.parse(`cmd_${"a".repeat(24)}`);
+    const TURN2 = TurnId.parse("turn_b");
+    const base = foldFeed(EMPTY_VIEW, [...claimed(), changed("take_over", ME, null, ME)]);
+    const asked = foldFeed(base, [at({ type: "command.requested", payload: { id: C1, text: "bun test", by: ME, request_id: crypto.randomUUID() } }, "attempt")]);
+    expect(actsOf(asked)).toMatchObject({ commandOpen: true, commandsSinceTurn: 0, commandsUnpushed: 0 });
+    const ended = foldFeed(asked, [at({ type: "command.ended", payload: { id: C1, outcome: "ok", exit_code: 0, bytes: 10, truncated: false } }, "attempt")]);
+    expect(actsOf(ended)).toMatchObject({ commandOpen: false, commandsSinceTurn: 1, commandsUnpushed: 1 });
+    const turn = foldFeed(ended, [{ ...at({ type: "turn.requested", payload: { turn_id: TURN2, n: 2, kind: "steer", prompt: "push it", model: null } }, "attempt"), turn: TURN2 }]);
+    expect(actsOf(turn), "requesting a turn does not push the edits").toMatchObject({ commandsSinceTurn: 0, commandsUnpushed: 1 });
+    const pushed = foldFeed(turn, [at({ type: "pr.opened", payload: { turn_id: TURN2, number: 7, url: "https://github.com/acme/web/pull/7", head_sha: "e".repeat(40) } }, "attempt")]);
+    expect(actsOf(pushed)).toMatchObject({ commandsSinceTurn: 0, commandsUnpushed: 0 });
   });
 });
