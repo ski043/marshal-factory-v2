@@ -1,8 +1,9 @@
-import { actorOf, LOGIN_SPECS, type ProviderId, SandboxGroupId, SandboxId } from "@factory/core";
-import { cancelLogin, createDatabase, type Database, getLogin, listConnections, openLogin, schema, sealingKeysFrom, unsealConnection } from "@factory/db";
+import { actorOf, BaseSnapshotBuildId, LOGIN_SPECS, type ProviderId, SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
+import { cancelLogin, createDatabase, type Database, getBaseSnapshotBuild, getLogin, listConnections, openLogin, readyBaseSnapshot, schema, sealingKeysFrom, unsealConnection } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { baseProvision, type CreateSandbox, type ExecStreamOptions, type SandboxInfo } from "@factory/sandbox";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
@@ -13,7 +14,7 @@ const group = SandboxGroupId.parse("sbg-logintests000000000");
 const GROK_PROMPT = "To sign in, open this URL in your browser:\n  https://accounts.x.ai/oauth2/device?user_code=KQ7M-W2PD\nConfirm this code in your browser:\n  KQ7M-W2PD\nWaiting for authorization...\n";
 const AUTH_FILE = '{"https://auth.x.ai::b1a00492-073a-47ea-816f-4c329264a828":{"key":"grok-session-token-for-the-fake-sandbox"}}';
 
-function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; failRunning?: boolean } = {}) {
+function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; failRunning?: boolean; goneSnapshots?: string[] } = {}) {
   let exit: (code: number) => void = () => {};
   const exitWith = new Promise<number>((resolve) => {
     exit = resolve;
@@ -24,6 +25,7 @@ function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; 
   const sandboxes: LoginDeps["sandboxes"] = {
     async create(spec) {
       created.push(spec);
+      if (spec.source.kind === "snapshot" && opts.goneSnapshots?.includes(spec.source.snapshotId)) throw Object.assign(new Error("Render answered 400"), { statusCode: 400 });
       const info: SandboxInfo = { id: SandboxId.parse("sbx-login"), name: spec.name, groupId: group, status: "creating", networkPolicy: spec.networkPolicy, createdAt: new Date() };
       return info;
     },
@@ -48,6 +50,9 @@ function fakeSandboxes(opts: { stderr?: string; files?: Record<string, string>; 
     },
     async terminate(id) {
       terminated.push(id);
+    },
+    async getSnapshot() {
+      return null;
     },
   };
   return { sandboxes, created, terminated, exit, aborted: () => aborted };
@@ -140,6 +145,28 @@ describeDb("connectLogin", () => {
     const stale = await openLogin(database.db, "codex", randomUUID(), new Date(Date.now() + 41 * 60_000));
     expect(stale.created, "a login older than its sandbox's 40 minutes is over").toBe(true);
     expect(await getLogin(database.db, first.login.id)).toMatchObject({ state: "failed" });
+  });
+
+  test("a ready base snapshot Render no longer has is retired, and the login starts from the next ready one", async () => {
+    const fallthrough = SandboxGroupId.parse("sbg-logingone00000000000");
+    const older = await seedReadyBaseSnapshot(database, baseProvision().hash, fallthrough, "snp-loginolder");
+    const newest = await database.db
+      .insert(schema.baseSnapshots)
+      .values({ id: BaseSnapshotBuildId.parse(`base_${randomUUID()}`), provisionHash: baseProvision().hash, sandboxGroupId: fallthrough, status: "ready", snapshotId: SnapshotId.parse("snp-logingone"), finishedAt: sql`now() + interval '1 second'` })
+      .returning();
+    const fake = fakeSandboxes({ files: { [LOGIN_SPECS.grok.loginFile]: AUTH_FILE }, goneSnapshots: ["snp-logingone"] });
+    const { login } = await openLogin(database.db, "grok", randomUUID(), new Date());
+    const deps: LoginDeps = { db: database.db, keys, sandboxes: fake.sandboxes, groupId: fallthrough, provisionHash: baseProvision().hash, clock: () => new Date(), pollMs: 5, log: () => {} };
+    const run = connectLogin(deps, { login: login.id, provider: "grok", actor: actorOf("owner") });
+    await waiting(login.id);
+    fake.exit(0);
+    expect(await run).toBe("approved");
+    expect(fake.created.map((spec) => spec.source)).toMatchObject([
+      { kind: "snapshot", snapshotId: "snp-logingone" },
+      { kind: "snapshot", snapshotId: "snp-loginolder" },
+    ]);
+    expect(await getBaseSnapshotBuild(database.db, newest[0]!.id), "the gone snapshot is retired").toMatchObject({ status: "gone" });
+    expect(await readyBaseSnapshot(database.db, baseProvision().hash, fallthrough)).toMatchObject({ id: older.id });
   });
 
   test("a login that is no longer open starts no sandbox", async () => {

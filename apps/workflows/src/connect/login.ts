@@ -1,8 +1,9 @@
 import { ActorId, HARNESSES, isOpenLoginState, lastLineOf, LOGIN_SPECS, type Login, type LoginEvent, loginSandboxName, PROVIDER_IDS, type ProviderId, type ProvisionHash, type SandboxGroupId, type SandboxId, stepLogin, SWEEP } from "@factory/core";
-import { approveLogin, type Db, endLogin, getLogin, markLoginWaiting, readyBaseSnapshot, recordLoginSandbox, type SealingKeys } from "@factory/db";
+import { approveLogin, type Db, endLogin, getLogin, markLoginWaiting, recordLoginSandbox, type SealingKeys } from "@factory/db";
 import type { SandboxClient } from "@factory/sandbox";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
+import { createFromReadySnapshot } from "../snapshot-sandbox";
 
 export const ConnectLoginInput = z.strictObject({ login: z.uuid(), provider: z.enum(PROVIDER_IDS), actor: ActorId });
 export type ConnectLoginInput = z.infer<typeof ConnectLoginInput>;
@@ -10,7 +11,7 @@ export type ConnectLoginInput = z.infer<typeof ConnectLoginInput>;
 export interface LoginDeps {
   db: Db;
   keys: SealingKeys;
-  sandboxes: Pick<SandboxClient, "create" | "waitUntilRunning" | "execStream" | "readFile" | "terminate">;
+  sandboxes: Pick<SandboxClient, "create" | "getSnapshot" | "waitUntilRunning" | "execStream" | "readFile" | "terminate">;
   groupId: SandboxGroupId;
   provisionHash: ProvisionHash;
   clock: () => Date;
@@ -29,20 +30,18 @@ export async function connectLogin(deps: LoginDeps, input: ConnectLoginInput): P
   const { login: id, provider } = input;
   const row = await getLogin(deps.db, id);
   if (!row || row.provider !== provider || !isOpenLoginState(row.state)) return "not_open";
-  const base = await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId);
-  if (!base) {
-    await endLogin(deps.db, id, "failed", "No base snapshot is ready yet. Try again in a few minutes.");
-    return "no_snapshot";
-  }
   let sandboxId: SandboxId | null = null;
   try {
-    const sandbox = await deps.sandboxes.create({
+    const made = await createFromReadySnapshot(deps, {
       name: loginSandboxName(provider, id),
-      groupId: deps.groupId,
-      source: { kind: "snapshot", snapshotId: base.snapshotId },
       networkPolicy: { type: "allow-list", hosts: HARNESSES[provider].loginEgress },
       timeoutSeconds: LOGIN_SANDBOX_TIMEOUT_SECONDS,
     });
+    if (made.kind === "no_snapshot") {
+      await endLogin(deps.db, id, "failed", "No base snapshot is ready yet. Try again in a few minutes.");
+      return "no_snapshot";
+    }
+    const { sandbox } = made;
     sandboxId = sandbox.id;
     deps.log("login sandbox created", { login: id, provider, sandboxId });
     if (!(await recordLoginSandbox(deps.db, id, sandbox.id))) return "cancelled";

@@ -1,9 +1,10 @@
 import type { SandboxId, TurnProgress } from "@factory/core";
-import { loadTurnProgress, type ReadyBaseSnapshot, readyBaseSnapshot, recordTurnFact, retireBaseSnapshot } from "@factory/db";
+import { loadTurnProgress, type ReadyBaseSnapshot, readyBaseSnapshot, recordTurnFact } from "@factory/db";
 import type { SandboxInfo, SandboxStatus } from "@factory/sandbox";
 import { FACTORY_ROOT } from "@factory/driver/host";
 import { randomBytes } from "node:crypto";
-import { classify, Refused } from "../failure";
+import { Refused } from "../failure";
+import { createFromReadySnapshot } from "../snapshot-sandbox";
 import type { CloneCredential, GitHubBlock, TurnDeps, WorkspaceSource } from "./deps";
 
 const q = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
@@ -12,31 +13,27 @@ const ALIVE: SandboxStatus[] = ["creating", "running", "suspending", "suspended"
 const IDLE_TIMEOUT_SECONDS = 900;
 /** Render's default workspace maximum (30 days). A snapshot-born sandbox would otherwise inherit the builder's short timeout, and later turns of the attempt reuse it after long waits. */
 export const JOB_SANDBOX_TIMEOUT_SECONDS = 30 * 24 * 3600;
-/** How many ready rows one attach tries, newest first, retiring each Render no longer has, before it ends with no snapshot. */
-const READY_SNAPSHOTS_TRIED = 3;
 
 export type Attach = { kind: "attached"; sandboxId: SandboxId } | { kind: "no_snapshot" };
 
 export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: string): Promise<Attach> {
-  let base = await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId);
-  if (!base) return { kind: "no_snapshot" };
-  let [sandbox] = await deps.sandboxes.listFirstPage({ name, status: ALIVE });
-  let created = false;
-  if (!sandbox) {
-    let made = await createFrom(deps, base, name);
-    for (let tried = 1; made.kind === "snapshot_gone"; tried++) {
-      base = tried < READY_SNAPSHOTS_TRIED ? await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId) : null;
-      if (!base) return { kind: "no_snapshot" };
-      made = await createFrom(deps, base, name);
-    }
-    sandbox = made.sandbox;
-    created = true;
+  const [alive] = await deps.sandboxes.listFirstPage({ name, status: ALIVE });
+  let sandbox: SandboxInfo;
+  let base: ReadyBaseSnapshot | null;
+  if (alive) {
+    sandbox = alive;
+    base = await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId);
+    if (!base) return { kind: "no_snapshot" };
+  } else {
+    const made = await createFromReadySnapshot(deps, { name, networkPolicy: deps.networkPolicy, env: deps.sandboxEnv, idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS, timeoutSeconds: JOB_SANDBOX_TIMEOUT_SECONDS });
+    if (made.kind === "no_snapshot") return made;
+    ({ sandbox, base } = made);
     deps.log("sandbox created", { name, sandboxId: sandbox.id });
     await deps.crash("after-create");
   }
   if (sandbox.status === "creating") await deps.sandboxes.waitUntilRunning(sandbox.id);
   await recordTurnFact(deps.db, p, { kind: "sandbox_attached", name, sandboxId: sandbox.id, snapshotId: base.snapshotId });
-  if (created) {
+  if (!alive) {
     const now = (await loadTurnProgress(deps.db, p.turn.id)).sandbox;
     if (now.state === "attached" && now.sandboxId !== sandbox.id) {
       deps.log("another run attached first; terminating this run's sandbox", { name, mine: sandbox.id, winner: now.sandboxId });
@@ -44,29 +41,6 @@ export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: strin
     }
   }
   return { kind: "attached", sandboxId: sandbox.id };
-}
-
-async function createFrom(deps: TurnDeps, base: ReadyBaseSnapshot, name: string): Promise<{ kind: "created"; sandbox: SandboxInfo } | { kind: "snapshot_gone" }> {
-  try {
-    const sandbox = await deps.sandboxes.create({
-      name,
-      groupId: deps.groupId,
-      source: { kind: "snapshot", snapshotId: base.snapshotId },
-      networkPolicy: deps.networkPolicy,
-      env: deps.sandboxEnv,
-      idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS,
-      timeoutSeconds: JOB_SANDBOX_TIMEOUT_SECONDS,
-    });
-    return { kind: "created", sandbox };
-  } catch (error) {
-    if (classify(error).kind === "transient") throw error;
-    const found = await deps.sandboxes.getSnapshot(deps.groupId, base.snapshotId);
-    if (found?.status === "available") throw error;
-    if (found?.status === "creating") throw new Error(`ready base snapshot ${base.id} points at ${base.snapshotId}, which Render reports still creating: ${String(error)}`);
-    const retired = await retireBaseSnapshot(deps.db, base.id);
-    deps.log("the ready base snapshot is unusable on Render", { buildId: base.id, snapshotId: base.snapshotId, renderStatus: found?.status ?? "not found", retired, error: String(error) });
-    return { kind: "snapshot_gone" };
-  }
 }
 
 export type Prepared = { kind: "prepared"; path: string; baseSha: string; mode: WorkspaceSource["mode"] } | { kind: "blocked"; outcome: GitHubBlock };
