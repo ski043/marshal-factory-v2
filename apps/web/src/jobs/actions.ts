@@ -85,6 +85,7 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
       case "stale_attempt":
       case "too_many_attempts":
       case "retry_open":
+      case "item_changed":
         return { kind: "error", message: "This job has no open question." };
       case "already_stopped":
         return { kind: "error", message: "This job is being stopped." };

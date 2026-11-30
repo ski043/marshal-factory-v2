@@ -1,6 +1,6 @@
 "use client";
 
-import type { BoardCard, JobId } from "@factory/core";
+import { type BoardCard, inboxOf, type JobId } from "@factory/core";
 import { useRef, useState } from "react";
 import type { BoardFrame } from "./board-stream";
 import { type FeedStatus, useEventSource } from "./use-event-source";
@@ -19,7 +19,10 @@ const revive = (card: BoardCard): BoardCard => ({
   attention: card.attention?.kind === "watching" ? { ...card.attention, until: new Date(card.attention.until) } : card.attention,
 });
 
-const byStageAt = (a: BoardCard, b: BoardCard) => b.stageAt.getTime() - a.stageAt.getTime() || a.id.localeCompare(b.id);
+/** The nav badge. The inbox page lists inboxOf over the same cards. */
+export const badgeOf = (state: Pick<BoardState, "cards">): number => inboxOf(state.cards).length;
+
+const byStageAt =(a: BoardCard, b: BoardCard) => b.stageAt.getTime() - a.stageAt.getTime() || a.id.localeCompare(b.id);
 
 /** Applies one frame. A snapshot replaces the board; an upsert or a remove edits it by job id, so a card never shows twice. */
 export function foldBoard(state: BoardState, frame: BoardFrame, receivedAt: number): BoardState {

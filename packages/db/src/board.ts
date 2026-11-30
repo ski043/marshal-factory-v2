@@ -1,7 +1,8 @@
-import { type BoardRow, causeOf, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
+import { type BoardRow, causeOf, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, type TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
 import { prDispatched, prFailed, prOpened, StoredPrFailure } from "@factory/events";
 import { type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
+import { type QuestionRow, questionOf } from "./question";
 
 export const BOARD_LIMIT = 200;
 
@@ -17,12 +18,13 @@ interface Raw extends Record<string, unknown> {
   pr_number: number | null;
   pr_url: string | null;
   cost_usd: number | string | null;
+  turn_id: TurnId | null;
   turn_kind: TurnKind | null;
   turn_state: TurnState | null;
   turn_outcome: TurnOutcome | null;
   turn_since: Date | string | null;
   pr_failure: string | null;
-  question: string | null;
+  question: QuestionRow | null;
   stop_requested: boolean;
   pr_state: "open" | "closed" | "merged" | null;
   checks: Readable<ChecksAtHead> | null;
@@ -36,6 +38,7 @@ interface Raw extends Record<string, unknown> {
   revert_number: number | null;
   revert_retried: boolean | null;
   retry: RetryRow | null;
+  dismissed_item: ItemKey | null;
 }
 
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT): Promise<BoardRow[]> {
@@ -50,10 +53,10 @@ export async function loadBoardRow(db: Queryable, job: JobId): Promise<BoardRow 
 
 async function readRows(db: Queryable, where: SQL, limit: number): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
-    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry,
-      cost.usd as cost_usd, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
+    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry, j.dismissed_item,
+      cost.usd as cost_usd, t.id as turn_id, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
-      j.question->>'text' as question, j.stop_requested_at is not null as stop_requested,
+      j.question, j.stop_requested_at is not null as stop_requested,
       m.at as merged_at, m.watch_state, m.watch_detail, m.revert_number, m.revert_retried
     from jobs j
     left join merges m on m.job = j.id and m.attempt = j.attempt and m.via = 'factory' 
@@ -75,12 +78,13 @@ async function readRows(db: Queryable, where: SQL, limit: number): Promise<Board
     stage: r.stage,
     stageAt: new Date(r.stage_at),
     stageCause: r.stage_event_id === null ? null : causeOf(r.stage_event_id),
+    stageEventId: r.stage_event_id,
     attempt: r.attempt,
     costUsd: r.cost_usd === null ? null : Number(r.cost_usd),
     pr: r.pr_number !== null && r.pr_url !== null ? { number: r.pr_number, url: r.pr_url } : null,
-    turn: r.turn_kind && r.turn_state && r.turn_since ? { kind: r.turn_kind, state: r.turn_state, outcome: r.turn_outcome, since: new Date(r.turn_since) } : null,
+    turn: r.turn_id && r.turn_kind && r.turn_state && r.turn_since ? { id: r.turn_id, kind: r.turn_kind, state: r.turn_state, outcome: r.turn_outcome, since: new Date(r.turn_since) } : null,
     prFailure: r.pr_failure === null ? null : StoredPrFailure.parse(r.pr_failure),
-    question: r.question,
+    question: questionOfRow(r.question),
     stopRequested: r.stop_requested,
     prState: r.pr_state,
     observed: r.pr_state && r.checks ? { state: r.pr_state, checks: r.checks, headOwned: r.pr_head_owned ?? true, mergeable: r.pr_mergeable ?? "unknown" } : null,
@@ -88,5 +92,11 @@ async function readRows(db: Queryable, where: SQL, limit: number): Promise<Board
     merging: r.merging,
     watch: r.merged_at === null ? null : { at: new Date(r.merged_at), state: r.watch_state, detail: r.watch_detail, revertNumber: r.revert_number, retried: r.revert_retried ?? false },
     retry: r.retry,
+    dismissedItem: r.dismissed_item,
   }));
+}
+
+function questionOfRow(row: QuestionRow | null): BoardRow["question"] {
+  const question = questionOf(row);
+  return question && { id: question.id, text: question.text, options: question.options };
 }

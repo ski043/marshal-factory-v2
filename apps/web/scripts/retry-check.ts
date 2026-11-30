@@ -1,4 +1,4 @@
-import { actionStateOf, boardCard, JobId, jobActions } from "@factory/core";
+import { boardCard, JobId, jobActions } from "@factory/core";
 import { loadBoardRow, ownerPrincipal } from "@factory/db";
 import { loadJobView } from "../src/live/job-view";
 import { actsOf, attemptsOf, jobCost, jobTotal } from "../src/live/timeline";
@@ -29,7 +29,7 @@ for (const job of jobs) {
         offers: jobActions(actsOf(view), me),
       },
       card: { stage: card.stage, attempt: card.attempt, costUsd: card.costUsd, pr: card.pr },
-      intentGate: jobActions(actionStateOf(row), me),
+      intentGate: jobActions(boardCard(row).acts, me),
     }),
   );
 }

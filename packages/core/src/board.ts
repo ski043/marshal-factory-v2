@@ -1,7 +1,10 @@
 import { type Action, can, type Role } from "./actors";
-import type { JobId, RepoFullName } from "./ids";
+import type { JobId, RepoFullName, TurnId } from "./ids";
+import { type ItemKey, dismissibleItemOf } from "./inbox";
+import { STEER_STAGES } from "./job-steps";
 import type { DecisionOutcome } from "./merge-decision";
 import type { ChecksAtHead, Readable } from "./pr-view";
+import type { Question } from "./questions";
 import { MAX_ATTEMPTS, type RetryRow } from "./retry";
 import { type Stage, STAGES, type StoredCause } from "./stages";
 import { OUTCOMES, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
@@ -44,12 +47,14 @@ export interface BoardRow {
   stage: Stage;
   stageAt: Date;
   stageCause: StoredCause | null;
+  /** The move that put the job in its stage. A failed job's inbox item keys on it. */
+  stageEventId: string | null;
   attempt: number;
   costUsd: number | null;
   pr: { number: number; url: string } | null;
-  turn: { kind: TurnKind; state: TurnState; outcome: TurnOutcome | null; since: Date } | null;
+  turn: { id: TurnId; kind: TurnKind; state: TurnState; outcome: TurnOutcome | null; since: Date } | null;
   prFailure: string | null;
-  question: string | null;
+  question: CardQuestion | null;
   stopRequested: boolean;
   /** jobs.pr_state as stored. `observed` is null until a read also stored the checks. */
   prState: "open" | "closed" | "merged" | null;
@@ -58,19 +63,23 @@ export interface BoardRow {
   merging: string | null;
   watch: WatchRow | null;
   retry: RetryRow | null;
+  dismissedItem: ItemKey | null;
 }
 
+export type CardQuestion = Pick<Question, "id" | "text" | "options">;
+
+/** Each kind a person acts on carries the fact that made it, so its inbox item has a key. */
 export type Attention =
   | { kind: "stopping" }
   | { kind: "failed"; outcome: TurnOutcome }
-  | { kind: "question"; text: string }
-  | { kind: "pr_failed"; reason: string }
+  | ({ kind: "question" } & CardQuestion)
+  | { kind: "pr_failed"; reason: string; turn: TurnId }
   | { kind: "slot" }
-  | { kind: "interrupted" }
+  | { kind: "interrupted"; turn: TurnId }
   | { kind: "closed" }
   | { kind: "merging" }
-  | { kind: "would_merge" }
-  | { kind: "handover"; reason: string }
+  | { kind: "would_merge"; headSha: string }
+  | { kind: "handover"; reason: string; headSha: string }
   | { kind: "watching"; until: Date }
   | { kind: "reverting" }
   | { kind: "reverted"; number: number }
@@ -79,7 +88,7 @@ export type Attention =
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "stageCause" | "decision" | "merging" | "watch" | "retry"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
@@ -111,9 +120,11 @@ export interface ActionState {
   merging: string | null;
   watch: Pick<WatchRow, "state" | "retried"> | null;
   retryOpen: boolean;
+  /** The card's inbox item, when its kind can be dismissed. */
+  item: ItemKey | null;
 }
 
-export const ACTION_REFUSALS = ["role", "stopping", "merging", "not_offered", "not_failed", "too_many_attempts", "retry_open"] as const;
+export const ACTION_REFUSALS = ["role", "stopping", "merging", "not_offered", "not_failed", "too_many_attempts", "retry_open", "no_control"] as const;
 export type ActionRefusal = (typeof ACTION_REFUSALS)[number];
 
 /** The reason a control is disabled, and the refusal recordIntent returns for it. */
@@ -125,6 +136,9 @@ export interface JobActions {
   merge: { headSha: string } | No<"role" | "stopping" | "merging" | "not_offered">;
   retryRevert: true | No<"role" | "not_offered">;
   retryJob: true | No<"role" | "not_failed" | "too_many_attempts" | "retry_open">;
+  /** A message to the agent. At stage pr it asks for changes. */
+  steer: true | No<"role" | "stopping" | "no_control">;
+  dismiss: ItemKey | No<"role" | "not_offered">;
 }
 
 const gated = <T, R extends ActionRefusal>(role: Role, action: Action, answer: () => T | No<R>): T | No<R | "role"> => (can(role, action) ? answer() : { no: "role" });
@@ -149,10 +163,12 @@ export function jobActions(s: ActionState, me: { role: Role }): JobActions {
     merge: gated(me.role, "approve_merge", () => mergeAnswer(s)),
     retryRevert: gated(me.role, "retry_revert", (): true | No<"not_offered"> => (s.stage === "merged" && s.watch?.state === "revert_failed" && !s.watch.retried ? true : { no: "not_offered" })),
     retryJob: gated(me.role, "retry_job", () => retryJobAnswer(s)),
+    steer: gated(me.role, "steer", (): true | No<"stopping" | "no_control"> => (s.stopRequested ? { no: "stopping" } : STEER_STAGES.has(s.stage) ? true : { no: "no_control" })),
+    dismiss: gated(me.role, "dismiss", (): ItemKey | No<"not_offered"> => s.item ?? { no: "not_offered" }),
   };
 }
 
-export const actionStateOf = (row: BoardRow): ActionState => ({
+const actionStateOf = (row: BoardRow, item: ItemKey | null): ActionState => ({
   stage: row.stage,
   attempt: row.attempt,
   stopRequested: row.stopRequested,
@@ -161,6 +177,7 @@ export const actionStateOf = (row: BoardRow): ActionState => ({
   merging: row.merging,
   watch: row.watch && { state: row.watch.state, retried: row.watch.retried },
   retryOpen: row.retry !== null,
+  item,
 });
 
 function watchAttention(watch: WatchRow, now: Date): Attention | null {
@@ -190,21 +207,23 @@ export function attentionOf(row: BoardRow, now: Date): Attention | null {
   if (row.stopRequested && !terminal) return { kind: "stopping" };
   if (row.stage === "failed" && row.stageCause === "closed") return { kind: "closed" };
   if (row.stage === "failed" && outcome && OUTCOMES[outcome].state !== "done") return { kind: "failed", outcome };
-  if (row.stage === "waiting" && row.question) return { kind: "question", text: row.question };
-  if (row.stage === "waiting" && row.prFailure) return { kind: "pr_failed", reason: row.prFailure };
+  if (row.stage === "waiting" && row.question) return { kind: "question", ...row.question };
+  if (row.stage === "waiting" && row.prFailure && row.turn) return { kind: "pr_failed", reason: row.prFailure, turn: row.turn.id };
   if (row.stage === "queued" && !row.turn) return { kind: "slot" };
-  if (outcome === "interrupted" && !terminal) return { kind: "interrupted" };
+  if (outcome === "interrupted" && row.turn && !terminal) return { kind: "interrupted", turn: row.turn.id };
   if (row.stage === "merged") return row.watch ? watchAttention(row.watch, now) : null;
   if (row.stage !== "pr" || row.observed?.state !== "open") return null;
   if (row.merging) return { kind: "merging" };
   const decision = row.decision;
-  if (decision?.outcome === "would_merge") return { kind: "would_merge" };
-  const reason = decision?.outcome === "handover" ? (decision.blockers[0] ?? decision.reasons[0]) : undefined;
-  return reason ? { kind: "handover", reason } : null;
+  if (!decision) return null;
+  if (decision.outcome === "would_merge") return { kind: "would_merge", headSha: decision.headSha };
+  const reason = decision.outcome === "handover" ? (decision.blockers[0] ?? decision.reasons[0]) : undefined;
+  return reason ? { kind: "handover", reason, headSha: decision.headSha } : null;
 }
 
 export function boardCard(full: BoardRow, now: Date = new Date()): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, stageCause: _c, decision: _d, merging: _m, watch: _w, retry: _r, ...row } = full;
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
-  return { ...row, live, attention: attentionOf(full, now), ci: ciOf(full), acts: actionStateOf(full) };
+  const card = { ...row, live, attention: attentionOf(full, now), ci: ciOf(full) };
+  return { ...card, acts: actionStateOf(full, dismissibleItemOf(card)) };
 }

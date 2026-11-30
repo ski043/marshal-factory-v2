@@ -6,6 +6,7 @@ import {
   attemptRetryRefused,
   attemptRetryRequested,
   attemptStarted,
+  attentionDismissed,
   baseRefreshed,
   controlRequested,
   effectFailed,
@@ -66,6 +67,7 @@ export const ATTEMPT_RESET = {
   decision: null,
   merging: null,
   retry: null,
+  dismissedItem: null,
 } as const satisfies Partial<typeof jobs.$inferInsert>;
 
 export const JOB_WIDE = ["id", "source", "key", "title", "repo", "stage", "stageAt", "stageEventId", "attempt", "task"] as const satisfies readonly (keyof typeof jobs.$inferInsert)[];
@@ -175,6 +177,11 @@ const jobsProjection: Projection = {
       case attemptRetryRequested.type: {
         const { from, note, by, request_id } = attemptRetryRequested.payload.parse(event.payload);
         await tx.update(jobs).set({ retry: { requestId: request_id, from, note, by } }).where(ofCurrentAttempt(JobId.parse(event.job), from));
+        return;
+      }
+      case attentionDismissed.type: {
+        const { attempt, item_key } = attentionDismissed.payload.parse(event.payload);
+        await tx.update(jobs).set({ dismissedItem: item_key }).where(ofCurrentAttempt(JobId.parse(event.job), attempt));
         return;
       }
       case attemptRetryRefused.type: {
