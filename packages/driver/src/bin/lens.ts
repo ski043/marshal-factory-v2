@@ -55,17 +55,11 @@ interface GitOptions {
 }
 interface Git {
   (args: string[], opts?: GitOptions): Buffer;
-  /** At most `max` bytes of stdout, and whether git had more. */
   capped(args: string[], max: number): { bytes: Buffer; cut: boolean };
 }
 
 const asUser = (user: AgentUser | null) => (user ? { uid: user.uid, gid: user.gid } : {});
 
-/**
- * Root writes only inside its own mkdtemp, which the agent can neither list nor write. The agent uid owns one
- * directory in it, `index.d`, for git's index and its lock. Root never opens, chowns or deletes anything inside
- * `index.d`: the agent empties it, and root removes it with rmdir, which follows no link.
- */
 function scratchRepo(workspace: string, user: AgentUser | null) {
   const dir = mkdtempSync(`${tmpdir()}/factory-lens-`);
   mkdirSync(`${dir}/refs`, { mode: 0o755 });
@@ -240,7 +234,6 @@ interface Hunk {
   header: string;
   lines: { kind: "add" | "del" | "ctx"; text: string }[];
 }
-/** `file` when the file passed fileDiffBytes, `total` when the whole diff passed diffBytes. */
 type Cut = "file" | "total" | null;
 interface FileDiff {
   hunks: Hunk[];
@@ -353,7 +346,6 @@ function unquote(text: string): string | null {
   return null;
 }
 
-/** The path of a block's `diff --git a/<path> b/<path>` line. With renames off, both sides name the same path. */
 function headerPath(block: string): string | null {
   const line = block.slice(0, block.indexOf("\n"));
   if (line.startsWith('"')) {
@@ -368,8 +360,7 @@ const kib = (bytes: number) => `${Math.round(bytes / 1_024)} KiB`;
 
 interface Patch {
   blocks: ReadonlyMap<string, string[]>;
-  /** The path whose block the cap cut short. */
-  partial: string | null;
+  cutShort: string | null;
   cut: boolean;
   skipped: ReadonlySet<string>;
 }
@@ -383,14 +374,14 @@ function patchOf(git: Git, probe: () => string[], paths: readonly string[], max:
   });
   const text = value.bytes.toString("utf8");
   const blocks = new Map<string, string[]>();
-  let partial: string | null = null;
+  let cutShort: string | null = null;
   for (const block of (value.cut ? text.slice(0, text.lastIndexOf("\n") + 1) : text).split(/^diff --git /m).slice(1)) {
     const path = headerPath(block);
     if (path === null) continue;
     blocks.set(path, [...(blocks.get(path) ?? []), block]);
-    partial = value.cut ? path : null;
+    cutShort = value.cut ? path : null;
   }
-  return { blocks, partial, cut: value.cut, skipped };
+  return { blocks, cutShort, cut: value.cut, skipped };
 }
 
 function trackedDiff(entry: Raw, patch: Patch, max: number, budget: Budget): FileDiff {
@@ -399,7 +390,7 @@ function trackedDiff(entry: Raw, patch: Patch, max: number, budget: Budget): Fil
   const blocks = patch.blocks.get(entry.path);
   if (blocks === undefined) return patch.cut ? { ...EMPTY, cut: "total" } : only({ reason: "unreadable", detail: "git printed no patch for it" });
   const parsed = hunksOf(blocks, max, budget);
-  return entry.path === patch.partial ? { ...parsed, cut: parsed.cut ?? "total" } : parsed;
+  return entry.path === patch.cutShort ? { ...parsed, cut: parsed.cut ?? "total" } : parsed;
 }
 
 function diff(git: Git, probe: () => string[], req: Extract<InspectRequest, { verb: "diff" }>, user: AgentUser | null, timings: Timings) {

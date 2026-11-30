@@ -41,7 +41,6 @@ const TreeView = z.strictObject({ rev: Rev, entries: z.array(TreeEntry), truncat
 const FileView = z.strictObject({ path: z.string(), rev: Rev, size: z.number().int().nonnegative(), text: z.string(), truncated: z.boolean() });
 export type DiffView = z.infer<typeof DiffView>;
 export type DiffFile = z.infer<typeof DiffFile>;
-export type DiffNotice = z.infer<typeof Notice>;
 export type TreeView = z.infer<typeof TreeView>;
 export type TreeEntry = z.infer<typeof TreeEntry>;
 export type FileView = z.infer<typeof FileView>;
@@ -101,7 +100,6 @@ export function inspectorCommand(script: InspectorScript, slot: LensSlot, reques
 
 const clean = (text: string) => scrubText(sanitizeDisplay(text));
 
-/** A file's lines are scrubbed as one text, so a secret across lines is redacted on each of them. */
 function cleanFileDiff(file: DiffFile): DiffFile {
   const texts = scrubLines(file.hunks.flatMap((hunk) => hunk.lines.map((line) => line.text)));
   let at = 0;
