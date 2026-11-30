@@ -12,12 +12,14 @@ import {
   type ControlKind,
   controlOf,
   type DecisionRow,
+  DEFAULT_JOB_HARNESS,
   type EffectResult,
   type FailureCause,
   factoryQuestionId,
   isFailureCause,
   isAfter,
   JOB_START,
+  type JobHarness,
   type JobCursor,
   OUTCOMES,
   parseCursor,
@@ -153,6 +155,7 @@ export type GivenAnswer = Omit<Answer, "questionId">;
 /** The job-wide fields and the current attempt's. attempt.started resets every field of the current attempt (contract §0). */
 export interface JobView {
   title: string | null;
+  harness: JobHarness;
   repo: string | null;
   prompt: string | null;
   stage: Stage;
@@ -198,7 +201,7 @@ const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watc
 
 const attemptReset = (): Partial<JobView> => ({ driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, harness: DEFAULT_JOB_HARNESS, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const retryAnswered = (view: JobView, requestId: string): boolean => view.retryRefused?.requestId === requestId;
 
@@ -391,6 +394,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
   switch (event.type) {
     case "job.claimed":
       view.title = event.payload.title;
+      view.harness = { harness: event.payload.harness, model: event.payload.model };
       view.repo = event.payload.repo;
       return add({ key, at, kind: "queued", title: event.payload.title, repo: event.payload.repo });
     case "job.stage_changed":

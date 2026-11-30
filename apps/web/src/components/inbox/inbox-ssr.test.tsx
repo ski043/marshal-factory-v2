@@ -14,6 +14,7 @@ const failedAgo = (n: number, age: number): BoardCard => ({
   id: JobId.parse(`dashboard:00000000-0000-4000-8000-00000000000${n}`),
   key: `d-job${n}`,
   title: `Failed ${n}`,
+  harness: "claude",
   repo: RepoFullName.parse("acme/web"),
   stage: "failed",
   stageAt: new Date(READ_AT - age),

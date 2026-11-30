@@ -15,10 +15,16 @@ const at = (event: FeedEvent["event"], stream: FeedEvent["stream"] = "turn"): Fe
   return { cursor: `100-${seq}`, at: new Date(1_700_000_000_000 + seq).toISOString(), stream, turn: stream === "job" ? null : TURN, streamVersion: seq, source: "web", event };
 };
 const claimed = () => [
-  at({ type: "job.claimed", payload: { key: "d-abc", title: "Create hello.txt", repo: RepoFullName.parse("acme/web") } }, "job"),
+  at({ type: "job.claimed", payload: { key: "d-abc", title: "Create hello.txt", repo: RepoFullName.parse("acme/web"), harness: "claude", model: null } }, "job"),
   at({ type: "turn.requested", payload: { turn_id: TURN, n: 1, kind: "start", prompt: "Create hello.txt\nwith a greeting", model: null } }, "attempt"),
 ];
 const part = (id: string, n: number, text: string) => at({ type: "agent.message", payload: { message_id: id, part: n, role: "assistant", text } });
+
+test("job.claimed gives the view the job's harness and model, and a view before it reads Claude on its default", () => {
+  expect(EMPTY_VIEW.harness).toEqual({ harness: "claude", model: null });
+  const codex = at({ type: "job.claimed", payload: { key: "d-abc", title: "Create hello.txt", repo: RepoFullName.parse("acme/web"), harness: "codex", model: "gpt-6.2-sol" } }, "job");
+  expect(foldFeed(EMPTY_VIEW, [codex]).harness).toEqual({ harness: "codex", model: "gpt-6.2-sol" });
+});
 
 describe("questions", () => {
   const move = (from: "triage" | "implementing" | "waiting", to: "implementing" | "waiting" | "queued", cause: "report" | "pr_result" | "resume", moveId = `${cause}:x`) =>

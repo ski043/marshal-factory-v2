@@ -16,6 +16,7 @@ const card = (over: Partial<BoardCard> = {}): BoardCard => ({
   id: JobId.parse("dashboard:00000000-0000-4000-8000-000000000001"),
   key: "d-job1",
   title: "Rename MAX_ITEMS",
+  harness: "claude",
   repo: RepoFullName.parse("acme/web"),
   stage: "pr",
   stageAt: since,

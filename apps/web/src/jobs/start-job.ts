@@ -1,14 +1,26 @@
-import type { Principal, RepoFullName, TaskStarter } from "@factory/core";
-import { type Claimed, claimJob, type Db, kickJob, kickWaitingJobs, reviveTurn } from "@factory/db";
+import { HARNESS_IDS, HARNESSES, isProviderId, offersModel, type Principal, type RepoFullName, type TaskStarter } from "@factory/core";
+import { type Claimed, claimJob, connectionMethod, type Db, kickJob, kickWaitingJobs, reviveTurn } from "@factory/db";
 import { TASK_MAX } from "@factory/events";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 
-export const NewJobForm = z.object({
-  submissionId: z.uuid(),
-  task: z.string().trim().min(1, "Describe the task first.").max(TASK_MAX, `Keep the task to ${TASK_MAX.toLocaleString("en-US")} characters or fewer.`),
-});
+export const NewJobForm = z
+  .object({
+    submissionId: z.uuid(),
+    task: z.string().trim().min(1, "Describe the task first.").max(TASK_MAX, `Keep the task to ${TASK_MAX.toLocaleString("en-US")} characters or fewer.`),
+    harness: z.enum(HARNESS_IDS, "Pick a harness.").default("claude"),
+    model: z
+      .string()
+      .nullish()
+      .transform((model) => model || null),
+  })
+  .refine((form) => offersModel(form.harness, form.model), { message: "That harness does not offer this model. Pick one from the list.", path: ["model"] });
 export type NewJobForm = z.infer<typeof NewJobForm>;
+
+export async function notConnected(db: Db, form: NewJobForm): Promise<string | null> {
+  if (!isProviderId(form.harness) || (await connectionMethod(db, form.harness))) return null;
+  return `${HARNESSES[form.harness].label} is not connected. Connect it on the Connect page first.`;
+}
 
 export interface StartJobDeps {
   db: Db;
@@ -25,7 +37,7 @@ function externalIdOf(submissionId: string, task: string): string {
 
 export async function startJob(deps: StartJobDeps, me: Principal, form: NewJobForm): Promise<Claimed> {
   const externalId = externalIdOf(form.submissionId, form.task);
-  const claimed = await claimJob(deps.db, { source: "dashboard", externalId, task: form.task, repo: deps.repo, claimedBy: me.actor }, deps.maxRunning);
+  const claimed = await claimJob(deps.db, { source: "dashboard", externalId, task: form.task, repo: deps.repo, claimedBy: me.actor, harness: form.harness, model: form.model }, deps.maxRunning);
   try {
     const tasks = await deps.tasks();
     if (claimed.turn) await reviveTurn(deps.db, tasks, claimed.turn);

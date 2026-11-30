@@ -6,16 +6,21 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
+import { HARNESS_IDS, HARNESSES, type HarnessId, isProviderId, type ProviderId } from "@factory/core";
 import { TASK_MAX } from "@factory/events";
 import { type ActionState, createJob } from "../../jobs/actions";
 
 // Ids this tab has submitted. A soft Back remounts the form with the server's old id, so it must not reuse one.
 const spent = new Set<string>();
 
-export function NewJobForm({ submissionId: rendered, repo }: { submissionId: string; repo: string }) {
+const usable = (harness: HarnessId, connected: readonly ProviderId[]) => !isProviderId(harness) || connected.includes(harness);
+
+export function NewJobForm({ submissionId: rendered, repo, connected }: { submissionId: string; repo: string; connected: readonly ProviderId[] }) {
   const [submissionId, setSubmissionId] = useState(() => (spent.has(rendered) ? crypto.randomUUID() : rendered));
+  const [harness, setHarness] = useState<HarnessId>("claude");
   const [state, action, pending] = useActionState((previous: ActionState, form: FormData) => {
     spent.add(String(form.get("submissionId")));
     return createJob(previous, form);
@@ -54,6 +59,29 @@ export function NewJobForm({ submissionId: rendered, repo }: { submissionId: str
               />
               {state.error ? <FieldError>{state.error}</FieldError> : null}
             </Field>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field>
+                <FieldLabel htmlFor="harness">Harness</FieldLabel>
+                <NativeSelect id="harness" name="harness" className="w-full" value={harness} onChange={(event) => setHarness(event.target.value as HarnessId)}>
+                  {HARNESS_IDS.map((id) => (
+                    <NativeSelectOption key={id} value={id} disabled={!usable(id, connected)}>
+                      {usable(id, connected) ? HARNESSES[id].label : `${HARNESSES[id].label} (not connected)`}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="model">Model</FieldLabel>
+                <NativeSelect key={harness} id="model" name="model" className="w-full" defaultValue="">
+                  <NativeSelectOption value="">Default</NativeSelectOption>
+                  {HARNESSES[harness].models.map((model) => (
+                    <NativeSelectOption key={model.id} value={model.id}>
+                      {model.label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+            </div>
             <Field orientation="horizontal">
               <FieldLabel className="w-auto shrink-0">Repository</FieldLabel>
               <Badge variant="outline" className="font-mono">

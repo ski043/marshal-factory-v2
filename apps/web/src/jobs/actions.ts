@@ -7,7 +7,7 @@ import { z } from "zod";
 import { jobPath } from "./paths";
 import { commandMessage, dismissMessage, driverMessage, NO_TEXT, retryJobMessage } from "./refusals";
 import { retryPr as retry } from "./retry-pr";
-import { NewJobForm, startJob } from "./start-job";
+import { NewJobForm, notConnected, startJob } from "./start-job";
 import { requirePrincipal } from "../principal";
 import { db, demoRepo, tasks } from "../services";
 
@@ -17,8 +17,10 @@ const log = (msg: string, fields: Record<string, unknown>) => console.error(JSON
 
 export async function createJob(_previous: ActionState, form: FormData): Promise<ActionState> {
   const me = await requirePrincipal();
-  const draft = NewJobForm.safeParse({ submissionId: form.get("submissionId"), task: form.get("task") });
+  const draft = NewJobForm.safeParse({ submissionId: form.get("submissionId"), task: form.get("task"), harness: form.get("harness") ?? undefined, model: form.get("model") });
   if (!draft.success) return { error: draft.error.issues[0]?.message ?? "The form is incomplete." };
+  const refused = await notConnected(db().db, draft.data);
+  if (refused) return { error: refused };
   const claimed = await startJob({ db: db().db, tasks, repo: demoRepo(), maxRunning: maxRunningJobs(process.env), log }, me, draft.data);
   redirect(jobPath(claimed.job));
 }

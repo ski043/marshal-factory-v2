@@ -1,6 +1,6 @@
 "use client";
 
-import { isAfter, isTerminalTurn, JOB_START, jobActions, parseCursor } from "@factory/core";
+import { harnessLine, isAfter, isTerminalTurn, JOB_START, jobActions, parseCursor } from "@factory/core";
 import { ChevronUpIcon, GitPullRequestIcon } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
 import { JobActivity } from "@/components/activity/job-activity";
@@ -17,7 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { cn } from "@/lib/utils";
-import { formatUsd, outcomeText, STATE_TEXT } from "../../../../live/format";
+import { costText, formatUsd, outcomeText, STATE_TEXT } from "../../../../live/format";
 import { actsOf, jobCost, jobTotal, type JobView, latestTurn, openQuestion, type TurnSummary } from "../../../../live/timeline";
 import type { FeedStatus } from "../../../../live/use-event-source";
 import { useJobFeed } from "../../../../live/use-job-feed";
@@ -61,9 +61,10 @@ function Header({ job, view, status }: { job: string; view: JobView; status: Fee
         {view.attempt > 1 ? <span className="font-medium text-foreground">Attempt {view.attempt}</span> : null}
         {!turn && view.stage === "queued" ? <WaitingForSlot /> : <TurnStatus turn={turn} repo={view.repo} />}
         <span className="tabular-nums">
-          {cost === null ? "No cost yet" : formatUsd(cost)}
+          {costText(cost, view.harness.harness)}
           {view.attempt > 1 && total !== null ? <span title="Every attempt's turns"> · {formatUsd(total)} in total</span> : null}
         </span>
+        <span className="font-medium text-foreground">{harnessLine(view.harness)}</span>
         {view.repo ? (
           <Badge variant="outline" className="font-mono">
             {view.repo}
