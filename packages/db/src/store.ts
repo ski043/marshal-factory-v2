@@ -86,7 +86,7 @@ const insert = (stream: string, job: JobId | null, event: NewEvent, payload: str
   returning seq, tx::text as tx, stream, stream_version as "streamVersion", job, type, version, source,
             idempotency_key as "idempotencyKey", payload, created_at as "createdAt"`;
 
-const OWNERS: ReadonlyMap<string, string> = new Map([
+export const OWNERS: ReadonlyMap<string, string> = new Map([
   ...[sandboxReserved, sandboxAttached, workspacePrepared, turnStarted, turnEnded, prDispatched].map((spec) => [spec.type, "recordTurnFact"] as const),
   ...[jobStageChanged, jobStageRefused].map((spec) => [spec.type, "moveStage"] as const),
   ...[prOpened, prFailed].map((spec) => [spec.type, "recordPrResult"] as const),

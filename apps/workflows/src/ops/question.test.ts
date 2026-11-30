@@ -1,5 +1,5 @@
 import { agentQuestionId, RepoFullName, reportMoveId, SandboxId, SnapshotId, type TaskStarter } from "@factory/core";
-import { appendTurnLines, claimJob, createDatabase, type Database, loadTurnProgress, moveStage, recordTurnFact, type TurnFact } from "@factory/db";
+import { appendTurnLines, claimJob, createDatabase, type Database, loadTurnProgress, moveStage, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
@@ -16,6 +16,9 @@ describeDb("jobState and smokeAnswer on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 4);
+    await pg.db.insert(schema.users).values({ id: "owner1", name: "Octo Cat", email: "octocat@example.test", githubLogin: "octocat" });
+    await pg.db.insert(schema.accounts).values({ id: "acc1", userId: "owner1", providerId: "github", accountId: "583231" });
+    await pg.db.insert(schema.ownerBinding).values({ githubId: "583231", githubLogin: "octocat" });
   });
   afterAll(async () => {
     await pg?.end();
@@ -74,7 +77,7 @@ describeDb("jobState and smokeAnswer on Postgres", () => {
       requestId: tab,
       ok: false,
       refusal: "already_answered",
-      answer: { questionId: w.question, option: 1, text: "keep it short", by: "ops" },
+      answer: { questionId: w.question, option: 1, text: "keep it short", by: "user:owner1" },
     });
     expect(() => AnswerInput.parse({ job: w.job, questionId: w.question })).toThrow("Pick an option or write an answer.");
   });

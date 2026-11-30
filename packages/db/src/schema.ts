@@ -1,10 +1,14 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
 import type { BaseSnapshotBuildId, ChecksAtHead, DecisionRow, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
 import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core";
 
 /** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
+/** The human types as a SQL literal list. The partial index and listActivity share it, so the planner can prove the index covers the query. */
+export const HUMAN_TYPE_LIST = sql.raw(HUMAN_TYPES.map((type) => `'${type}'`).join(", "));
+
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
 
 export const events = pgTable(
@@ -24,6 +28,7 @@ export const events = pgTable(
   },
   (t) => [unique("events_stream_version").on(t.stream, t.streamVersion), index("events_job_order").on(t.job, t.tx, t.seq).where(sql`${t.job} is not null`),
     index("events_deliveries").on(t.seq).where(sql`${t.type} = 'delivery.recorded'`),
+    index("events_activity").on(t.seq).where(sql`${t.type} in (${HUMAN_TYPE_LIST})`),
   ],
 );
 

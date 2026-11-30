@@ -1,6 +1,6 @@
 import { ANSWER_TEXT_MAX, AttemptNumber, type ControlState, ControlRequest, controlOf, JobId, QuestionId, steerApplied, type TaskStarter, TurnId, type TurnView } from "@factory/core";
 import { controlReceived, driverFinished, promptSent, sessionReady } from "@factory/events";
-import { attemptStream, controlIntent, type Db, loadJobProgress, otherLiveJobs, prStateOf, questionOf, readStream, schema, submitIntent, turnHome } from "@factory/db";
+import { attemptStream, controlIntent, type Db, loadJobProgress, otherLiveJobs, ownerPrincipal, prStateOf, questionOf, readStream, schema, submitIntent, turnHome } from "@factory/db";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -122,17 +122,24 @@ export const ControlOpsInput = z
   })
   .refine((c) => (c.job === undefined) !== (c.turn === undefined), { message: "Name a job or a turn, not both." });
 
-/** The job page's controlJob action after requireOwner, with "ops" as the owner. */
+/** The person an ops task acts for: the bound owner, who alone holds the Render API key that runs it. */
+export async function opsPrincipal(db: Db) {
+  const owner = await ownerPrincipal(db);
+  if (!owner) throw new Error("The owner has not signed in yet, so an ops task has no principal to act as.");
+  return owner;
+}
+
+/** The job page's controlJob action after requirePrincipal, acting as the owner. */
 export async function smokeControl(db: Db, tasks: TaskStarter, input: z.infer<typeof ControlOpsInput>) {
   const job = await jobOf(db, input.job ? { job: input.job } : { turn: input.turn as TurnId });
   const request = ControlRequest.parse({ action: input.action, requestId: input.requestId, ...(input.action === "message" ? { text: input.text ?? "" } : {}) });
-  const result = await submitIntent(db, async () => tasks, job, controlIntent(request, "ops"));
+  const result = await submitIntent(db, async () => tasks, await opsPrincipal(db), job, controlIntent(request));
   return { job, action: input.action, requestId: input.requestId, ...result };
 }
 
 export async function smokeAnswer(db: Db, tasks: TaskStarter, input: z.infer<typeof AnswerInput>) {
   const job = await jobOf(db, input);
   const { questionId, option, text, requestId } = input;
-  const result = await submitIntent(db, async () => tasks, job, { kind: "answer", questionId, option, text, by: "ops", requestId });
+  const result = await submitIntent(db, async () => tasks, await opsPrincipal(db), job, { kind: "answer", questionId, option, text, requestId });
   return { job, questionId, requestId, ...result };
 }

@@ -1,0 +1,83 @@
+import { actorOf, type JobId, RepoFullName } from "@factory/core";
+import { HUMAN_TYPES } from "@factory/events";
+import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { activityQuery, listActivity } from "./activity";
+import { ownerPrincipal, resolveActors } from "./actors";
+import { recordIntent } from "./intents";
+import { claimJob } from "./jobs";
+import { migrate } from "./migrate";
+import { createDatabase, type Database } from "./pool";
+import { accounts, ownerBinding, users } from "./schema";
+import { OWNERS } from "./store";
+
+describe("the activity catalog", () => {
+  test("every event type owned by recordIntent has an ACTIVITY row", () => {
+    const intents = [...OWNERS].filter(([, owner]) => owner === "recordIntent").map(([type]) => type);
+    expect(intents.length).toBeGreaterThan(0);
+    for (const type of intents) expect(HUMAN_TYPES as readonly string[], type).toContain(type);
+  });
+});
+
+describeDb("activity on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  const OWNER = actorOf("owner1");
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 4);
+    await pg.db.insert(users).values({ id: "owner1", name: "Octo Cat", email: "octocat@example.test", githubLogin: "octocat" });
+    await pg.db.insert(accounts).values({ id: "acc1", userId: "owner1", providerId: "github", accountId: "583231" });
+    await pg.db.insert(ownerBinding).values({ githubId: "583231", githubLogin: "octocat" });
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const file = async (task: string, by: string) =>
+    started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: RepoFullName.parse("acme/web"), claimedBy: by }, NO_LIMIT));
+
+  test("listActivity pages newest first across jobs, and the plan uses the partial index", async () => {
+    const a = await file("Add a README", "octocat");
+    const b = await file("Fix the footer", OWNER);
+    expect(await recordIntent(pg.db, OWNER, a.job, { kind: "steer", text: "Use tabs.", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, b.job, { kind: "interrupt", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, a.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+
+    const first = await listActivity(pg.db, { limit: 3 });
+    const row = (e: { job: JobId; action: string; actor: string }) => [e.job, e.action, e.actor];
+    expect(first.entries.map(row)).toEqual([
+      [a.job, "stopped", OWNER],
+      [b.job, "interrupted", OWNER],
+      [a.job, "steered", OWNER],
+    ]);
+    expect(first.next).not.toBeNull();
+    const second = await listActivity(pg.db, { before: first.next!, limit: 3 });
+    expect(second.entries.map(row)).toEqual([
+      [b.job, "filed", OWNER],
+      [a.job, "filed", "octocat"],
+    ]);
+    expect(second.next).toBeNull();
+    expect(new Set([...first.actors, ...second.actors])).toEqual(new Set([OWNER, "octocat"]));
+
+    const plan = await pg.db.transaction(async (tx) => {
+      await tx.execute(sql`set local enable_seqscan = off`);
+      const { rows } = await tx.execute<{ "QUERY PLAN": string }>(sql`explain ${activityQuery({ limit: 50 })}`);
+      return rows.map((r) => r["QUERY PLAN"]).join("\n");
+    });
+    expect(plan).toContain("events_activity");
+  });
+
+  test("resolveActors leaves a legacy login as written", async () => {
+    expect(await resolveActors(pg.db, [OWNER, "hubot", "factory", actorOf("gone")])).toEqual({ [OWNER]: "octocat", hubot: "hubot", factory: "factory", "user:gone": "user:gone" });
+  });
+
+  test("ownerPrincipal is the bound owner's user, the one ops tasks act as", async () => {
+    expect(await ownerPrincipal(pg.db)).toEqual({ id: "owner1", actor: OWNER, login: "octocat", role: "owner" });
+  });
+});
+

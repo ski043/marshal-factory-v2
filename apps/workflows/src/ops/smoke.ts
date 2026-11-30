@@ -3,6 +3,7 @@ import { claimJob, type Db, dispatchTurn, kickJob, kickWaitingJobs } from "@fact
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { parseSelfKill } from "../turn/crash";
+import { opsPrincipal } from "./question";
 
 export const DEMO_REPO = "ski043/marshal-factory-demo";
 
@@ -21,7 +22,7 @@ export const SmokeInput = z.strictObject({
 });
 
 export async function smokeTurn(db: Db, tasks: TaskStarter, input: z.infer<typeof SmokeInput>, maxRunning: number) {
-  const draft = { source: "dashboard", externalId: randomUUID(), task: input.prompt, repo: input.repo ?? RepoFullName.parse(DEMO_REPO), claimedBy: "ops", model: input.model ?? null } as const;
+  const draft = { source: "dashboard", externalId: randomUUID(), task: input.prompt, repo: input.repo ?? RepoFullName.parse(DEMO_REPO), claimedBy: (await opsPrincipal(db)).actor, model: input.model ?? null } as const;
   const claimed = await claimJob(db, draft, maxRunning);
   if (!claimed.turn) {
     const kicked = await kickJob(tasks, claimed.job, { cause: "claim", id: claimed.job });

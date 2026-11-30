@@ -122,4 +122,12 @@ describe("server actions check the owner first", () => {
     expect(await actionErrors(`"use server";\n${gate}export async function act() { const owner = await requireOwner(); return owner; }`)).toEqual([]);
     expect(await actionErrors("export async function helper() { return 1; }")).toEqual([]);
   });
+
+  test("an action that starts with await requirePrincipal() passes, and one with neither gate fails", async () => {
+    const principal = 'import { requirePrincipal } from "../principal";\n';
+    expect(await actionErrors(`"use server";\n${principal}export async function act() { const me = await requirePrincipal(); return me; }`)).toEqual([]);
+    expect(await actionErrors(`"use server";\n${principal}export const act = async () => { await requirePrincipal(); return 1; };`)).toEqual([]);
+    expect(await actionErrors(`"use server";\n${principal}export async function act() { const x = 1; await requirePrincipal(); return x; }`)).toContain("factory/actions-require-owner");
+    expect(await actionErrors('"use server";\nexport async function act() { await requireSomethingElse(); return 1; }')).toContain("factory/actions-require-owner");
+  });
 });

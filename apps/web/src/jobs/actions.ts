@@ -7,7 +7,7 @@ import { z } from "zod";
 import { jobPath } from "./paths";
 import { retryPr as retry } from "./retry-pr";
 import { NewJobForm, startJob } from "./start-job";
-import { requireOwner } from "../owner";
+import { requirePrincipal } from "../principal";
 import { db, demoRepo, tasks } from "../services";
 
 export type ActionState = { error: string | null };
@@ -15,19 +15,19 @@ export type ActionState = { error: string | null };
 const log = (msg: string, fields: Record<string, unknown>) => console.error(JSON.stringify({ level: "warn", component: "web", msg, ...fields }));
 
 export async function createJob(_previous: ActionState, form: FormData): Promise<ActionState> {
-  const owner = await requireOwner();
+  const me = await requirePrincipal();
   const draft = NewJobForm.safeParse({ submissionId: form.get("submissionId"), task: form.get("task") });
   if (!draft.success) return { error: draft.error.issues[0]?.message ?? "The form is incomplete." };
-  const claimed = await startJob({ db: db().db, tasks, repo: demoRepo(), maxRunning: maxRunningJobs(process.env), log }, owner, draft.data);
+  const claimed = await startJob({ db: db().db, tasks, repo: demoRepo(), maxRunning: maxRunningJobs(process.env), log }, me, draft.data);
   redirect(jobPath(claimed.job));
 }
 
 export async function retryPr(_previous: ActionState, form: FormData): Promise<ActionState> {
-  const owner = await requireOwner();
+  const me = await requirePrincipal();
   const turn = TurnId.safeParse(form.get("turn"));
   if (!turn.success) return { error: "No turn to retry." };
   try {
-    const result = await retry({ db: db().db, tasks }, turn.data, owner.githubLogin);
+    const result = await retry({ db: db().db, tasks }, turn.data, me);
     return { error: result.kind === "refused" ? result.reason : null };
   } catch (error) {
     log("retryPr failed", { turn: turn.data, error: error instanceof Error ? error.message : String(error) });
@@ -51,7 +51,7 @@ const AnswerForm = z.strictObject({
 });
 
 export async function answerQuestion(_previous: AnswerState, form: FormData): Promise<AnswerState> {
-  const owner = await requireOwner();
+  const me = await requirePrincipal();
   const input = AnswerForm.safeParse({
     job: form.get("job"),
     question: form.get("question"),
@@ -64,7 +64,7 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
   const text = input.data.text.trim();
   if (option === null && !text) return { kind: "error", message: "Pick an option or write an answer." };
   try {
-    const result = await submitIntent(db().db, tasks, job, { kind: "answer", questionId: question, option, text, by: owner.githubLogin, requestId });
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "answer", questionId: question, option, text, requestId });
     if (result.ok) return { kind: "recorded" };
     switch (result.refusal) {
       case "already_answered": {
@@ -97,12 +97,12 @@ const NO_CONTROL_TEXT: Partial<Record<Stage, string>> = {
 };
 
 export async function controlJob(_previous: ControlFormState, form: FormData): Promise<ControlFormState> {
-  const owner = await requireOwner();
+  const me = await requirePrincipal();
   const job = JobId.safeParse(form.get("job"));
   const request = ControlRequest.safeParse({ action: form.get("action"), requestId: form.get("requestId"), ...(form.get("action") === "message" ? { text: String(form.get("text") ?? "") } : {}) });
   if (!job.success || !request.success) return { kind: "error", message: request.error?.issues[0]?.message ?? "The control is incomplete." };
   try {
-    const result = await submitIntent(db().db, tasks, job.data, controlIntent(request.data, owner.githubLogin));
+    const result = await submitIntent(db().db, tasks, me, job.data, controlIntent(request.data));
     if (result.ok) return { kind: "recorded", requestId: request.data.requestId };
     switch (result.refusal) {
       case "already_stopped":
@@ -123,12 +123,12 @@ export type MergeFormState = { kind: "idle" } | { kind: "recorded" } | { kind: "
 const MergeForm = z.strictObject({ job: JobId, headSha: z.string().regex(/^[0-9a-f]{40}$/), requestId: z.uuid() });
 
 export async function approveMerge(_previous: MergeFormState, form: FormData): Promise<MergeFormState> {
-  const owner = await requireOwner();
+  const me = await requirePrincipal();
   const input = MergeForm.safeParse({ job: form.get("job"), headSha: form.get("headSha"), requestId: form.get("requestId") });
   if (!input.success) return { kind: "error", message: "The merge request is incomplete." };
   const { job, headSha, requestId } = input.data;
   try {
-    const result = await submitIntent(db().db, tasks, job, { kind: "approve_merge", headSha, by: owner.githubLogin, requestId });
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "approve_merge", headSha, requestId });
     if (result.ok) return { kind: "recorded" };
     if (result.refusal === "already_stopped") return { kind: "error", message: "The job is being stopped." };
     if (result.refusal === "not_allowed" && "merge" in result && result.merge === "head_moved") return { kind: "error", message: "The PR's head moved. Merge is offered again once the factory decides at the new head." };
@@ -144,12 +144,12 @@ export type RevertFormState = { kind: "idle" } | { kind: "recorded" } | { kind: 
 const RevertForm = z.strictObject({ job: JobId, requestId: z.uuid() });
 
 export async function retryRevert(_previous: RevertFormState, form: FormData): Promise<RevertFormState> {
-  const owner = await requireOwner();
+  const me = await requirePrincipal();
   const input = RevertForm.safeParse({ job: form.get("job"), requestId: form.get("requestId") });
   if (!input.success) return { kind: "error", message: "The retry request is incomplete." };
   const { job, requestId } = input.data;
   try {
-    const result = await submitIntent(db().db, tasks, job, { kind: "retry_revert", by: owner.githubLogin, requestId });
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "retry_revert", requestId });
     if (result.ok) return { kind: "recorded" };
     if (result.refusal === "not_allowed" && "revert" in result && result.revert === "already_retried") return { kind: "error", message: "The revert was already retried once." };
     return { kind: "error", message: "Retry revert is offered only after a revert failed." };

@@ -1,4 +1,4 @@
-import { type Effect, mergeEffectId, RepoFullName, SandboxId, settleMoveId, SnapshotId } from "@factory/core";
+import { actorOf, type Effect, mergeEffectId, RepoFullName, SandboxId, settleMoveId, SnapshotId } from "@factory/core";
 import { sandboxReleased } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -15,6 +15,8 @@ import { retryFailedJob } from "./retry-fixture";
 import { moveStage } from "./stage";
 import { jobStream } from "./streams";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
+
+const OWNER = actorOf("owner");
 
 const sandboxId = SandboxId.parse("sbx-prog1");
 
@@ -90,10 +92,10 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
   test("a stop, a steer and an interrupt of attempt 1 are absent from attempt 2's progress", async () => {
     const c = await claim("Controls");
     for (const intent of [
-      { kind: "steer", text: "Use tabs.", by: "owner", requestId: randomUUID() },
-      { kind: "interrupt", by: "owner", requestId: randomUUID() },
-      { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" },
-    ] as const) expect(await recordIntent(pg.db, c.job, intent)).toMatchObject({ ok: true });
+      { kind: "steer", text: "Use tabs.", requestId: randomUUID() },
+      { kind: "interrupt", requestId: randomUUID() },
+      { kind: "stop", requestId: randomUUID(), reason: "owner" },
+    ] as const) expect(await recordIntent(pg.db, OWNER, c.job, intent)).toMatchObject({ ok: true });
     const first = await loadJobProgress(pg.db, c.job, NO_LIMIT);
     expect(first.intents.stop).not.toBeNull();
     expect(first.intents.controls.map((control) => control.kind)).toEqual(["steer", "interrupt"]);
@@ -105,7 +107,7 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
     expect(second.intents.stop, "attempt 1's stop would settle attempt 2 failed before its first turn").toBeNull();
     expect(second.intents.controls, "attempt 1's steer would be sent again").toEqual([]);
 
-    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "owner", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
     expect((await loadJobProgress(pg.db, c.job, NO_LIMIT)).intents.stop, "attempt 2's own stop").not.toBeNull();
   });
 

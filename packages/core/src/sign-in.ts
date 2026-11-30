@@ -1,7 +1,7 @@
+import type { Role } from "./actors";
+
 export const OWNER_LOGIN_SETTING = "FACTORY_OWNER_GITHUB_LOGIN";
 export const OWNER_ID_SETTING = "FACTORY_OWNER_GITHUB_ID";
-
-export type Role = "owner";
 
 export type GitHubAccount = { id: string; login: string };
 

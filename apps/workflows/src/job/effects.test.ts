@@ -1,4 +1,4 @@
-import { commentEffectId, type Effect, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
+import { actorOf, commentEffectId, type Effect, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
 import { type Claimed, claimJob, createDatabase, type Database, loadJobProgress, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { jobCommentMarker, prReader, revertMarker } from "@factory/github";
@@ -11,6 +11,8 @@ import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
 import { EFFECTS } from "./effects";
 import { observePr } from "./observe";
+
+const OWNER = actorOf("owner");
 
 const HEAD = "d".repeat(40);
 const sandboxId = SandboxId.parse("sbx-effects1");
@@ -78,8 +80,8 @@ describeDb("the merge, revert and comment effects", () => {
     const [decided] = (await jobFacts(c, "merge.decided")).map((e) => e.payload);
     expect(decided, "no assessment is a policy reason only, so Merge is offered").toMatchObject({ head_sha: HEAD, outcome: "handover", blockers: [] });
     const requestId = randomUUID();
-    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId })).toMatchObject({ ok: true });
-    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() }), "a second press while the first is open").toMatchObject({ ok: false, refusal: "not_allowed" });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "approve_merge", headSha: HEAD, requestId })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "approve_merge", headSha: HEAD, requestId: randomUUID() }), "a second press while the first is open").toMatchObject({ ok: false, refusal: "not_allowed" });
 
     const crashing = { ...deps, crash: (point: string) => (point === "after-github-merge" ? Promise.reject(new Crashed(point)) : undefined) };
     await expect(advanceJob(crashing, { job: c.job })).rejects.toBeInstanceOf(Crashed);
@@ -111,7 +113,7 @@ describeDb("the merge, revert and comment effects", () => {
     const later = { ...deps, clock: () => new Date(Date.now() + 10 * 60_000), log: (msg: string, fields?: Record<string, unknown>) => void (msg === "github.reads" && gets.push(fields?.gets as number)) };
     await advanceJob(later, { job: c.job });
     expect((await jobFacts(c, "merge.decided")).map((e) => e.payload)).toMatchObject([{ outcome: "handover", blockers: [], reasons: [NO_CI, "The agent didn't report an assessment."] }]);
-    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "approve_merge", headSha: HEAD, requestId: randomUUID() })).toMatchObject({ ok: true });
     gets.length = 0;
     expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "watch" });
     expect(github.merges, "the full read with the rules leaves room for the merge").toHaveLength(1);
@@ -123,13 +125,13 @@ describeDb("the merge, revert and comment effects", () => {
     let ahead = 0;
     const at = { ...deps, clock: () => new Date(Date.now() + ahead) };
     await advanceJob(at, { job: c.job });
-    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "approve_merge", headSha: HEAD, requestId: randomUUID() })).toMatchObject({ ok: true });
     const [wake] = await pg.db.select({ hintedAt: schema.jobWakes.hintedAt }).from(schema.jobWakes).where(eq(schema.jobWakes.job, c.job));
     expect(wake?.hintedAt, "the press hints the job, so its merge follows a read taken after it").not.toBeNull();
     github.mergeFailures.push(502);
     await advanceJob(at, { job: c.job });
     expect((await jobFacts(c, "effect.failed")).map((e) => e.payload)).toMatchObject([{ attempt: 1, next_at: expect.any(String) }]);
-    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "jan", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
     ahead = 60 * 60_000;
     await advanceJob(at, { job: c.job });
     await advanceJob(at, { job: c.job });
@@ -145,12 +147,12 @@ describeDb("the merge, revert and comment effects", () => {
     let ahead = 0;
     const at = { ...deps, clock: () => new Date(Date.now() + ahead) };
     await advanceJob(at, { job: c.job });
-    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "approve_merge", headSha: HEAD, requestId: randomUUID() })).toMatchObject({ ok: true });
     github.lostMergeAnswers.push(502);
     await advanceJob(at, { job: c.job });
     expect(github.merges, "GitHub merged though it answered 502").toHaveLength(1);
     expect(await jobFacts(c, "merge.recorded")).toHaveLength(0);
-    expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "jan", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
     ahead = 60 * 60_000;
     await advanceJob(at, { job: c.job });
     await advanceJob(at, { job: c.job });
@@ -173,7 +175,7 @@ describeDb("the merge, revert and comment effects", () => {
           try {
             return await r.merge(...args);
           } catch (error) {
-            expect(await recordIntent(pg.db, c.job, { kind: "stop", by: "jan", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+            expect(await recordIntent(pg.db, OWNER, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
             throw error;
           }
         },
@@ -181,7 +183,7 @@ describeDb("the merge, revert and comment effects", () => {
     };
     const at = { ...deps, prReader: stopDuringPut, clock: () => new Date(Date.now() + ahead) };
     await advanceJob(at, { job: c.job });
-    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "approve_merge", headSha: HEAD, requestId: randomUUID() })).toMatchObject({ ok: true });
     github.lostMergeAnswers.push(502);
     await advanceJob(at, { job: c.job });
     expect(github.merges, "GitHub merged though it answered 502").toHaveLength(1);
@@ -252,7 +254,7 @@ describeDb("the merge, revert and comment effects", () => {
     github.files.set(1, [{ filename: "hello.txt", additions: 1, deletions: 0 }]);
     const mainBefore = github.refs.get(`${repo}#main`) ?? "";
     await advanceJob(deps, { job: c.job });
-    expect(await recordIntent(pg.db, c.job, { kind: "approve_merge", headSha: HEAD, by: "jan", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "approve_merge", headSha: HEAD, requestId: randomUUID() })).toMatchObject({ ok: true });
     expect(await advanceJob(deps, { job: c.job }), "the merge run cannot afford main's read too, so it waits for the next").toMatchObject({ waiting: "watch" });
     const mergeSha = github.merges[0]?.sha ?? "";
     expect(github.commits.get(mergeSha)?.parents[0], "the fake lands the squash on main").toBe(mainBefore);
@@ -304,8 +306,8 @@ describeDb("the merge, revert and comment effects", () => {
     expect(await advanceJob(deps, { job: c.job }), "no automatic retry").toMatchObject({ waiting: "settled" });
 
     const requestId = randomUUID();
-    expect(await recordIntent(pg.db, c.job, { kind: "retry_revert", by: "jan", requestId })).toMatchObject({ ok: true });
-    expect(await recordIntent(pg.db, c.job, { kind: "retry_revert", by: "jan", requestId: randomUUID() }), "one retry per merge").toMatchObject({ ok: false, refusal: "not_allowed", revert: "already_retried" });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "retry_revert", requestId })).toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "retry_revert", requestId: randomUUID() }), "one retry per merge").toMatchObject({ ok: false, refusal: "not_allowed", revert: "already_retried" });
     for (let run = 0; run < 3 && (await watchEnds(c)).length === 1; run++) await advanceJob(deps, { job: c.job });
     expect((await watchEnds(c)).at(-1)).toMatchObject({ state: "reverted", retry: true, revert_number: 3 });
     expect([reverts(github, mergeId).map((pr) => pr.number), reverts(github, mergeId, true).map((pr) => pr.number)], "the retry opens a fresh revert PR").toEqual([[2], [3]]);

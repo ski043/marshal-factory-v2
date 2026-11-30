@@ -1,10 +1,10 @@
-import { agentQuestionId, factoryEventId, factoryQuestionId, type JobId, RepoFullName, reportMoveId, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
+import { actorOf, agentQuestionId, factoryEventId, factoryQuestionId, type JobId, principalOf, RepoFullName, reportMoveId, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
 import { type ParsedLine, prFailed } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
-import { recordIntent } from "./intents";
+import { recordIntent, submitIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
@@ -17,6 +17,8 @@ import { insertEvents } from "./store";
 import { attemptStream, jobStream } from "./streams";
 import { appendTurnLines } from "./turn-log";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
+
+const OWNER = actorOf("owner");
 
 const sandboxId = SandboxId.parse("sbx-intent1");
 
@@ -56,7 +58,7 @@ describeDb("recordIntent answers on Postgres", () => {
     return { ...c, question: agentQuestionId(c.turn as TurnId, 2) };
   }
 
-  const answer = (option: number | null, text: string) => ({ kind: "answer" as const, option, text, by: "owner", requestId: randomUUID() });
+  const answer = (option: number | null, text: string) => ({ kind: "answer" as const, option, text, requestId: randomUUID() });
   const answers = async (job: JobId) => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "answer.recorded");
 
   test("a second answer returns already_answered with the first text", async () => {
@@ -64,14 +66,14 @@ describeDb("recordIntent answers on Postgres", () => {
     const [row] = await pg.db.select({ stage: jobs.stage, question: jobs.question }).from(jobs).where(eq(jobs.id, w.job));
     expect(row).toMatchObject({ stage: "waiting", question: { id: w.question, source: "agent", options: ["max_items", "limit"] } });
 
-    const first = await recordIntent(pg.db, w.job, { ...answer(1, "keep it short"), questionId: w.question });
+    const first = await recordIntent(pg.db, OWNER, w.job, { ...answer(1, "keep it short"), questionId: w.question });
     expect(first).toEqual({ ok: true, intent: `answer:${w.job}:${w.question}` });
-    const second = await recordIntent(pg.db, w.job, { ...answer(0, "the other one"), questionId: w.question });
-    expect(second).toEqual({ ok: false, refusal: "already_answered", answer: { questionId: w.question, option: 1, text: "keep it short", by: "owner" } });
+    const second = await recordIntent(pg.db, OWNER, w.job, { ...answer(0, "the other one"), questionId: w.question });
+    expect(second).toEqual({ ok: false, refusal: "already_answered", answer: { questionId: w.question, option: 1, text: "keep it short", by: "user:owner" } });
     expect(await answers(w.job)).toHaveLength(1);
 
     const racing = await waitingJob();
-    const both = await Promise.all([0, 1].map((option) => recordIntent(pg.db, racing.job, { ...answer(option, ""), questionId: racing.question })));
+    const both = await Promise.all([0, 1].map((option) => recordIntent(pg.db, OWNER, racing.job, { ...answer(option, ""), questionId: racing.question })));
     expect(both.filter((r) => r.ok), "two tabs answering at once record one answer").toHaveLength(1);
     expect(both.filter((r) => !r.ok && r.refusal === "already_answered")).toHaveLength(1);
     expect(await answers(racing.job)).toHaveLength(1);
@@ -80,21 +82,21 @@ describeDb("recordIntent answers on Postgres", () => {
   test("an answer after the stage left waiting is question_closed", async () => {
     const w = await waitingJob();
     expect(await pg.db.transaction((tx) => moveStage(tx, w.job, { stage: "implementing", at: new Date(), eventId: reportMoveId(w.turn, 9) }))).toMatchObject({ outcome: "apply" });
-    expect(await recordIntent(pg.db, w.job, { ...answer(0, ""), questionId: w.question })).toEqual({ ok: false, refusal: "question_closed" });
+    expect(await recordIntent(pg.db, OWNER, w.job, { ...answer(0, ""), questionId: w.question })).toEqual({ ok: false, refusal: "question_closed" });
     expect(await answers(w.job)).toEqual([]);
 
     const other = await waitingJob();
     const [row] = await pg.db.select({ stage: jobs.stage }).from(jobs).where(eq(jobs.id, other.job));
     expect(row?.stage).toBe("waiting");
     const stale = agentQuestionId(other.turn as TurnId, 1);
-    expect(await recordIntent(pg.db, other.job, { ...answer(0, ""), questionId: stale }), "a question that is not the open one is closed").toEqual({ ok: false, refusal: "question_closed" });
+    expect(await recordIntent(pg.db, OWNER, other.job, { ...answer(0, ""), questionId: stale }), "a question that is not the open one is closed").toEqual({ ok: false, refusal: "question_closed" });
   });
 
   test("an option the question never offered is refused as not_an_option and records nothing", async () => {
     const w = await waitingJob();
-    expect(await recordIntent(pg.db, w.job, { ...answer(2, ""), questionId: w.question })).toEqual({ ok: false, refusal: "not_an_option" });
+    expect(await recordIntent(pg.db, OWNER, w.job, { ...answer(2, ""), questionId: w.question })).toEqual({ ok: false, refusal: "not_an_option" });
     expect(await answers(w.job)).toEqual([]);
-    expect(await recordIntent(pg.db, w.job, { ...answer(1, ""), questionId: w.question }), "the question stays open for a real option").toMatchObject({ ok: true });
+    expect(await recordIntent(pg.db, OWNER, w.job, { ...answer(1, ""), questionId: w.question }), "the question stays open for a real option").toMatchObject({ ok: true });
 
     const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Explain", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
     await pg.db.transaction(async (tx) => {
@@ -102,63 +104,63 @@ describeDb("recordIntent answers on Postgres", () => {
       await moveStage(tx, c.job, { stage: "waiting", at: row!.createdAt, eventId: factoryEventId("pr_result", "waiting", c.turn) });
     });
     const refusal = { ...answer(0, ""), questionId: factoryQuestionId(c.turn) };
-    expect(await recordIntent(pg.db, c.job, refusal), "the factory's question offers no options").toEqual({ ok: false, refusal: "not_an_option" });
+    expect(await recordIntent(pg.db, OWNER, c.job, refusal), "the factory's question offers no options").toEqual({ ok: false, refusal: "not_an_option" });
   });
 
   describe("controls", () => {
     const claim = async () => started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
     const controls = async (job: JobId) => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "control.requested");
-    const stop = () => ({ kind: "stop" as const, by: "owner", requestId: randomUUID(), reason: "owner" as const });
+    const stop = () => ({ kind: "stop" as const, requestId: randomUUID(), reason: "owner" as const });
 
     test("a second stop returns the first intent", async () => {
       const c = await claim();
-      const first = await recordIntent(pg.db, c.job, stop());
+      const first = await recordIntent(pg.db, OWNER, c.job, stop());
       expect(first).toEqual({ ok: true, intent: `control-stop:${c.job}` });
-      expect(await recordIntent(pg.db, c.job, stop()), "a double click with a new request id").toEqual(first);
-      const racing = await Promise.all([stop(), stop(), { kind: "stop" as const, by: "factory", requestId: null, reason: "pr_closed" as const }].map((s) => recordIntent(pg.db, c.job, s)));
+      expect(await recordIntent(pg.db, OWNER, c.job, stop()), "a double click with a new request id").toEqual(first);
+      const racing = await Promise.all([stop(), stop(), { kind: "stop" as const, requestId: null, reason: "pr_closed" as const }].map((s) => recordIntent(pg.db, OWNER, c.job, s)));
       expect(racing).toEqual([first, first, first]);
       const [row] = await controls(c.job);
       expect(await controls(c.job), "one stop per job, ever, and the first reason wins").toHaveLength(1);
-      expect(row?.payload).toMatchObject({ kind: "stop", reason: "owner", by: "owner" });
+      expect(row?.payload).toMatchObject({ kind: "stop", reason: "owner", by: "user:owner" });
       expect((await pg.db.select({ at: jobs.stopRequestedAt }).from(jobs).where(eq(jobs.id, c.job)))[0]?.at).toEqual(row!.createdAt);
     });
 
     test("attempt 1's stop key is still control-stop:<job>, and attempt 2's is control-stop-a2:<job> and writes", async () => {
       const c = await claim();
-      expect(await recordIntent(pg.db, c.job, stop())).toEqual({ ok: true, intent: `control-stop:${c.job}` });
+      expect(await recordIntent(pg.db, OWNER, c.job, stop())).toEqual({ ok: true, intent: `control-stop:${c.job}` });
       await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", c.job, 1) }));
       await retryFailedJob(pg.db, c.job);
-      expect(await recordIntent(pg.db, c.job, { kind: "steer", text: "Use tabs.", by: "owner", requestId: randomUUID() }), "attempt 1's stop does not stop attempt 2").toMatchObject({ ok: true });
-      expect(await recordIntent(pg.db, c.job, stop())).toEqual({ ok: true, intent: `control-stop-a2:${c.job}` });
+      expect(await recordIntent(pg.db, OWNER, c.job, { kind: "steer", text: "Use tabs.", requestId: randomUUID() }), "attempt 1's stop does not stop attempt 2").toMatchObject({ ok: true });
+      expect(await recordIntent(pg.db, OWNER, c.job, stop())).toEqual({ ok: true, intent: `control-stop-a2:${c.job}` });
       const stops = (await controls(c.job)).filter((e) => (e.payload as { kind: string }).kind === "stop");
       expect(stops.map((e) => e.idempotencyKey)).toEqual([`control-stop:${c.job}`, `control-stop-a2:${c.job}`]);
       expect(stops[0]!.payload, "attempt 1 stays unstamped").not.toHaveProperty("attempt");
       expect(stops[1]!.payload).toMatchObject({ attempt: 2 });
       expect((await pg.db.select({ at: jobs.stopRequestedAt }).from(jobs).where(eq(jobs.id, c.job)))[0]?.at).toEqual(stops[1]!.createdAt);
-      expect(await recordIntent(pg.db, c.job, stop()), "a second stop of attempt 2 returns the first").toEqual({ ok: true, intent: `control-stop-a2:${c.job}` });
+      expect(await recordIntent(pg.db, OWNER, c.job, stop()), "a second stop of attempt 2 returns the first").toEqual({ ok: true, intent: `control-stop-a2:${c.job}` });
     });
 
     test("a control id carries the time it was recorded under the job lock, so the driver applies controls in the order they were recorded", async () => {
       const c = await claim();
       const requestIds = [randomUUID(), randomUUID(), randomUUID()];
-      for (const requestId of requestIds) expect(await recordIntent(pg.db, c.job, { kind: "steer", text: "Use two spaces.", by: "owner", requestId })).toMatchObject({ ok: true });
+      for (const requestId of requestIds) expect(await recordIntent(pg.db, OWNER, c.job, { kind: "steer", text: "Use two spaces.", requestId })).toMatchObject({ ok: true });
       const rows = await controls(c.job);
       const ids = rows.map((r) => (r.payload as { control_id: string }).control_id);
       expect([...ids].sort(), "name order is the order the controls were recorded in").toEqual(ids);
       for (const [i, row] of rows.entries()) expect(Number(ids[i]!.slice(0, 13)), "the id's time is read in the recording transaction").toBeGreaterThanOrEqual(row.createdAt.getTime());
-      expect(await recordIntent(pg.db, c.job, { kind: "steer", text: "again", by: "owner", requestId: requestIds[0]! }), "a retried request records nothing new").toEqual({ ok: true, intent: `control:${c.job}:${requestIds[0]}` });
+      expect(await recordIntent(pg.db, OWNER, c.job, { kind: "steer", text: "again", requestId: requestIds[0]! }), "a retried request records nothing new").toEqual({ ok: true, intent: `control:${c.job}:${requestIds[0]}` });
       expect(await controls(c.job)).toHaveLength(3);
     });
 
     test("a waiting or stopped job takes no steer or interrupt, and a terminal job takes no stop", async () => {
       const w = await waitingJob();
-      expect(await recordIntent(pg.db, w.job, { kind: "steer", text: "go", by: "owner", requestId: randomUUID() })).toEqual({ ok: false, refusal: "no_control", stage: "waiting" });
-      expect(await recordIntent(pg.db, w.job, stop()), "a waiting job can still be stopped").toMatchObject({ ok: true });
-      expect(await recordIntent(pg.db, w.job, { kind: "interrupt", by: "owner", requestId: randomUUID() })).toEqual({ ok: false, refusal: "already_stopped" });
+      expect(await recordIntent(pg.db, OWNER, w.job, { kind: "steer", text: "go", requestId: randomUUID() })).toEqual({ ok: false, refusal: "no_control", stage: "waiting" });
+      expect(await recordIntent(pg.db, OWNER, w.job, stop()), "a waiting job can still be stopped").toMatchObject({ ok: true });
+      expect(await recordIntent(pg.db, OWNER, w.job, { kind: "interrupt", requestId: randomUUID() })).toEqual({ ok: false, refusal: "already_stopped" });
 
       const c = await claim();
       await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: factoryEventId("turn_failed", c.turn) }));
-      expect(await recordIntent(pg.db, c.job, stop())).toEqual({ ok: false, refusal: "no_control", stage: "failed" });
+      expect(await recordIntent(pg.db, OWNER, c.job, stop())).toEqual({ ok: false, refusal: "no_control", stage: "failed" });
       expect(await controls(c.job)).toEqual([]);
     });
   });
@@ -183,7 +185,7 @@ describeDb("recordIntent merge approvals on Postgres", () => {
     await pg.db.update(jobs).set({ stage: "pr", prState: "open", decision: { headSha: HEAD, outcome: blockers.length ? "handover" : "would_merge", blockers, reasons: [] } }).where(eq(jobs.id, c.job));
     return c;
   }
-  const approve = (job: JobId, requestId = randomUUID(), headSha = HEAD) => recordIntent(pg.db, job, { kind: "approve_merge", headSha, by: "jan", requestId });
+  const approve = (job: JobId, requestId = randomUUID(), headSha = HEAD) => recordIntent(pg.db, OWNER, job, { kind: "approve_merge", headSha, requestId });
   const approvals = async (job: JobId) => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "merge.approved");
 
   test("a second approval while the first is open returns not_allowed", async () => {
@@ -231,12 +233,42 @@ describeDb("recordIntent beside the reactor on Postgres", () => {
     const verdict = { outcome: "handover" as const, blockers: [], reasons: ["Autonomy is off."], waitingOn: [] };
     const fact = recordJobFact(pg.db, p, { kind: "merge_decided", headSha: "a".repeat(40), verdict, fingerprint: "0123456789abcdef" });
     await Bun.sleep(150);
-    const intent = recordIntent(pg.db, c.job, { kind: "steer", text: "Keep it short.", by: "owner", requestId: randomUUID() });
+    const intent = recordIntent(pg.db, OWNER, c.job, { kind: "steer", text: "Keep it short.", requestId: randomUUID() });
     const [decided, steered] = await Promise.all([fact, intent]);
     expect(steered).toMatchObject({ ok: true });
     expect(["recorded", "conflict"], "a deadlock victim reloads like a lost version race").toContain(decided);
     const types = (await readStream(pg.db, jobStream(c.job))).map((e) => e.type);
     expect(types.filter((t) => t === "control.requested")).toHaveLength(1);
     expect(types.filter((t) => t === "merge.decided")).toHaveLength(decided === "recorded" ? 1 : 0);
+  });
+});
+
+describeDb("submitIntent with two principals on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 6);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  test("in a two-principal world a member's intent writes user:<member id>", async () => {
+    const owner = principalOf({ id: "owner1", githubLogin: "octocat" }, "owner");
+    const member = principalOf({ id: "member1", githubLogin: "hubot" }, "member");
+    const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: owner.actor }, NO_LIMIT));
+    const noTasks = () => Promise.reject(new Error("no Render in this test"));
+    expect(await submitIntent(pg.db, noTasks, member, c.job, { kind: "steer", text: "Use tabs.", requestId: randomUUID() })).toMatchObject({ ok: true, kicked: false });
+    expect(await submitIntent(pg.db, noTasks, owner, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
+    const stream = await readStream(pg.db, jobStream(c.job));
+    const controls = stream.filter((e) => e.type === "control.requested").map((e) => e.payload as { kind: string; by: string });
+    expect(controls.map((p) => [p.kind, p.by])).toEqual([
+      ["steer", "user:member1"],
+      ["stop", "user:owner1"],
+    ]);
+    expect(stream.find((e) => e.type === "job.claimed")?.source, "the person who filed the job").toBe("user:owner1");
   });
 });

@@ -1,4 +1,4 @@
-import type { TaskStarter, TurnId } from "@factory/core";
+import type { Principal, TaskStarter, TurnId } from "@factory/core";
 import { PR_FAILURE_HINTS } from "@factory/events";
 import { type Db, isLatestTurn, type PrRetryBlock, submitIntent, turnHome, UnknownTurn } from "@factory/db";
 import { randomUUID } from "node:crypto";
@@ -28,11 +28,11 @@ function blockText(block: PrRetryBlock): string {
   }
 }
 
-export async function retryPr(deps: RetryPrDeps, turn: TurnId, by: string): Promise<RetryPrResult> {
+export async function retryPr(deps: RetryPrDeps, turn: TurnId, me: Principal): Promise<RetryPrResult> {
   const home = await turnHome(deps.db, turn).catch((error: unknown) => (error instanceof UnknownTurn ? null : Promise.reject(error)));
   if (!home) return refused("This job has no such turn.");
   if (!(await isLatestTurn(deps.db, turn))) return refused(SUPERSEDED);
-  const submitted = await submitIntent(deps.db, deps.tasks, home.job, { kind: "retry_pr", turn, by, requestId: randomUUID() });
+  const submitted = await submitIntent(deps.db, deps.tasks, me, home.job, { kind: "retry_pr", turn, requestId: randomUUID() });
   if (submitted.ok) return { kind: "retrying" };
   if (submitted.refusal === "already_stopped") return refused("The job is stopped, so it opens no new PR.");
   return refused(submitted.refusal === "not_allowed" && "block" in submitted ? blockText(submitted.block) : "This job has no such turn.");

@@ -48,11 +48,12 @@ const WEB_DYNAMIC = [
   { selector: "CallExpression[callee.name='require']", message: WEB_BY_NAME },
 ];
 
-const ACTION_GATE = "A server action is a public endpoint: its first statement must be `await requireOwner()`.";
+const ACTION_GATE = "A server action is a public endpoint: its first statement must be `await requirePrincipal()` or `await requireOwner()`.";
+const GATES = new Set(["requirePrincipal", "requireOwner"]);
 
 const isOwnerCheck = (statement) => {
   const expression = statement?.type === "VariableDeclaration" ? statement.declarations[0]?.init : statement?.type === "ExpressionStatement" ? statement.expression : null;
-  return expression?.type === "AwaitExpression" && expression.argument.type === "CallExpression" && expression.argument.callee.name === "requireOwner";
+  return expression?.type === "AwaitExpression" && expression.argument.type === "CallExpression" && GATES.has(expression.argument.callee.name);
 };
 
 const actionsRequireOwner = {
