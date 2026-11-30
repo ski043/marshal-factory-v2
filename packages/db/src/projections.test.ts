@@ -1,5 +1,5 @@
 import { AttemptNumber, SandboxId, factoryEventId, type JobId, jobId, reportMoveId, settleMoveId, type StageMove, TurnId } from "@factory/core";
-import { attemptStarted, baseRefreshed, jobClaimed, jobStageChanged, prFailed, prOpened, sandboxAttached, workspacePrepared } from "@factory/events";
+import { attemptStarted, attentionDismissed, baseRefreshed, jobClaimed, jobStageChanged, prFailed, prOpened, sandboxAttached, workspacePrepared } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -72,6 +72,7 @@ describeDb("jobs projection", () => {
       decision: null,
       merging: null,
       retry: null,
+      dismissedItem: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);
@@ -265,6 +266,20 @@ describeDb("jobs projection", () => {
       ]),
     );
     expect(await row(id)).toEqual(before);
+  });
+
+  test("db:rebuild reproduces jobs.dismissed_item, and attempt 1's late dismiss changes no row", async () => {
+    const { id } = await retriedJob();
+    const dismissed = (attempt: number, item_key: string) => ({ type: attentionDismissed, source, payload: { attempt, item_key, by: "user:owner", request_id: randomUUID() }, idempotencyKey: `dismiss:${id}:${item_key}` });
+    await pg.db.transaction((tx) => insertEvents(tx, jobStream(id), [dismissed(1, `failed:${id}#1:stop:${id}#1`)]));
+    expect((await row(id))?.dismissedItem, "attempt 2 shows its own item").toBeNull();
+    const key = `review:${id}#2:${"b".repeat(40)}`;
+    await pg.db.transaction((tx) => insertEvents(tx, jobStream(id), [dismissed(2, key)]));
+    expect((await row(id))?.dismissedItem).toBe(key as never);
+
+    await pg.db.update(jobs).set({ dismissedItem: null }).where(eq(jobs.id, id));
+    await rebuild(pg.db);
+    expect((await row(id))?.dismissedItem, "db:rebuild").toBe(key as never);
   });
 
   test("db:rebuild equals the live projection with an attempt 2 in the log", async () => {

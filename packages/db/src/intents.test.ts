@@ -1,9 +1,10 @@
-import { actorOf, agentQuestionId, factoryEventId, factoryQuestionId, type JobId, principalOf, RepoFullName, reportMoveId, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
+import { actorOf, agentQuestionId, boardCard, factoryEventId, inboxItemOf, ItemKey, jobActions, factoryQuestionId, type JobId, principalOf, RepoFullName, reportMoveId, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
 import { type ParsedLine, prFailed } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
+import { loadBoardRow } from "./board";
 import { recordIntent, submitIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { claimJob } from "./jobs";
@@ -162,6 +163,40 @@ describeDb("recordIntent answers on Postgres", () => {
       await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: factoryEventId("turn_failed", c.turn) }));
       expect(await recordIntent(pg.db, OWNER, c.job, stop())).toEqual({ ok: false, refusal: "no_control", stage: "failed" });
       expect(await controls(c.job)).toEqual([]);
+    });
+  });
+
+  describe("dismiss", () => {
+    const dismissals = async (job: JobId) => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "attention.dismissed");
+    const card = async (job: JobId) => boardCard((await loadBoardRow(pg.db, job))!);
+    const dismiss = (itemKey: string) => ({ kind: "dismiss" as const, itemKey: ItemKey.parse(itemKey), requestId: randomUUID() });
+
+    test("dismiss with a stale item key returns item_changed", async () => {
+      const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
+      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", c.job, 1) }));
+      const first = (await card(c.job)).acts.item!;
+      expect(first).toBe(ItemKey.parse(`failed:${c.job}#1:stop:${c.job}#1`));
+      await retryFailedJob(pg.db, c.job);
+      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", c.job, 2) }));
+      const second = (await card(c.job)).acts.item!;
+
+      expect(await recordIntent(pg.db, OWNER, c.job, dismiss(first)), "attempt 1's item is gone").toEqual({ ok: false, refusal: "item_changed" });
+      expect(await dismissals(c.job)).toEqual([]);
+
+      const recorded = await recordIntent(pg.db, OWNER, c.job, dismiss(second));
+      expect(recorded).toEqual({ ok: true, intent: `dismiss:${c.job}:${second}` });
+      expect(await recordIntent(pg.db, OWNER, c.job, dismiss(second)), "a second press returns the first").toEqual(recorded);
+      expect((await dismissals(c.job)).map((e) => e.payload)).toEqual([expect.objectContaining({ attempt: 2, item_key: second, by: OWNER.actor })]);
+      expect(inboxItemOf(await card(c.job)), "the dismissed item is hidden").toBeNull();
+      expect(jobActions((await card(c.job)).acts, OWNER).retryJob, "and Retry is still offered on the job").toBe(true);
+    });
+
+    test("a question cannot be dismissed", async () => {
+      const w = await waitingJob();
+      const key = `question:${w.job}#1:${w.question}`;
+      expect(inboxItemOf(await card(w.job))?.key).toBe(ItemKey.parse(key));
+      expect(await recordIntent(pg.db, OWNER, w.job, dismiss(key))).toEqual({ ok: false, refusal: "not_allowed", dismiss: "not_offered" });
+      expect(await dismissals(w.job)).toEqual([]);
     });
   });
 });

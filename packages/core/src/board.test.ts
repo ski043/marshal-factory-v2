@@ -2,7 +2,10 @@ import { describe, expect, test } from "bun:test";
 import { type ActionState, BOARD_COLUMNS, boardCard, type BoardRow, type DecisionRow, jobActions } from "./board";
 import { ROLES } from "./actors";
 import { MAX_ATTEMPTS } from "./retry";
-import { JobId, RepoFullName } from "./ids";
+import { JobId, RepoFullName, TurnId } from "./ids";
+import { agentQuestionId } from "./questions";
+
+const TURN = TurnId.parse("t-0000000000000001");
 import { STAGES } from "./stages";
 
 const row = (over: Partial<BoardRow> = {}): BoardRow => ({
@@ -13,6 +16,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   stage: "implementing",
   stageAt: new Date("2026-11-26T10:00:00Z"),
   stageCause: null,
+  stageEventId: null,
   attempt: 1,
   costUsd: 0.12,
   pr: null,
@@ -26,6 +30,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   merging: null,
   watch: null,
   retry: null,
+  dismissedItem: null,
   ...over,
 });
 
@@ -40,6 +45,7 @@ const state = (over: Partial<ActionState> = {}): ActionState => ({
   merging: null,
   watch: null,
   retryOpen: false,
+  item: null,
   ...over,
 });
 
@@ -51,43 +57,41 @@ describe("the board", () => {
   });
 
   test("a pending or running turn is live; an ended one is not", () => {
-    expect(boardCard(row({ turn: { kind: "start", state: "running", outcome: null, since } })).live).toEqual({ kind: "start", state: "running", since });
-    expect(boardCard(row({ turn: { kind: "start", state: "pending", outcome: null, since } })).live).toEqual({ kind: "start", state: "pending", since });
-    expect(boardCard(row({ turn: { kind: "start", state: "done", outcome: "done", since } })).live).toBeNull();
+    expect(boardCard(row({ turn: { id: TURN, kind: "start", state: "running", outcome: null, since } })).live).toEqual({ kind: "start", state: "running", since });
+    expect(boardCard(row({ turn: { id: TURN, kind: "start", state: "pending", outcome: null, since } })).live).toEqual({ kind: "start", state: "pending", since });
+    expect(boardCard(row({ turn: { id: TURN, kind: "start", state: "done", outcome: "done", since } })).live).toBeNull();
   });
 
   test("a failed job whose last turn failed needs attention with that outcome; a done turn or a working stage needs none", () => {
-    expect(boardCard(row({ stage: "failed", turn: { kind: "start", state: "failed", outcome: "failed_sandbox", since } })).attention).toEqual({ kind: "failed", outcome: "failed_sandbox" });
-    expect(boardCard(row({ stage: "failed", turn: { kind: "start", state: "done", outcome: "done", since } })).attention).toBeNull();
-    expect(boardCard(row({ stage: "implementing", turn: { kind: "start", state: "failed", outcome: "failed_agent", since } })).attention).toBeNull();
+    expect(boardCard(row({ stage: "failed", turn: { id: TURN, kind: "start", state: "failed", outcome: "failed_sandbox", since } })).attention).toEqual({ kind: "failed", outcome: "failed_sandbox" });
+    expect(boardCard(row({ stage: "failed", turn: { id: TURN, kind: "start", state: "done", outcome: "done", since } })).attention).toBeNull();
+    expect(boardCard(row({ stage: "implementing", turn: { id: TURN, kind: "start", state: "failed", outcome: "failed_agent", since } })).attention).toBeNull();
   });
 
   test("a waiting job whose latest turn's PR failed needs attention with the reason; the same failure at another stage needs none", () => {
-    const done = { kind: "start", state: "done", outcome: "done", since } as const;
-    expect(boardCard(row({ stage: "waiting", turn: done, prFailure: "not_installed" })).attention).toEqual({ kind: "pr_failed", reason: "not_installed" });
+    const done = { id: TURN, kind: "start", state: "done", outcome: "done", since } as const;
+    const noChanges = { id: agentQuestionId(TURN, 1), text: "No PR: the turn changed no files", options: [] };
+    expect(boardCard(row({ stage: "waiting", turn: done, prFailure: "not_installed" })).attention).toEqual({ kind: "pr_failed", reason: "not_installed", turn: TURN });
     expect(boardCard(row({ stage: "pr", turn: done, prFailure: "not_installed" })).attention).toBeNull();
-    expect(boardCard(row({ stage: "waiting", turn: done, prFailure: "no_changes", question: "No PR: the turn changed no files" })).attention, "an open question wins over its PR failure").toEqual({
-      kind: "question",
-      text: "No PR: the turn changed no files",
-    });
-    expect(boardCard(row({ stage: "queued", turn: done, question: "Which name?" })).attention, "a question shows only while the job waits").toBeNull();
+    expect(boardCard(row({ stage: "waiting", turn: done, prFailure: "no_changes", question: noChanges })).attention, "an open question wins over its PR failure").toEqual({ kind: "question", ...noChanges });
+    expect(boardCard(row({ stage: "queued", turn: done, question: { ...noChanges, text: "Which name?" } })).attention, "a question shows only while the job waits").toBeNull();
     expect(boardCard(row({ stage: "waiting", turn: done })).attention).toBeNull();
   });
 
   test("the card carries no turn row, only live, attention, CI and the state jobActions reads", () => {
-    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "costUsd", "id", "key", "live", "pr", "repo", "stage", "stageAt", "title"]);
+    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "costUsd", "id", "key", "live", "dismissedItem", "pr", "repo", "stage", "stageAt", "stageCause", "stageEventId", "title"].sort());
   });
 
   test("a queued job with no turn is waiting for a slot; once it has a turn it is not", () => {
     expect(boardCard(row({ stage: "queued" })).attention).toEqual({ kind: "slot" });
-    expect(boardCard(row({ stage: "queued", turn: { kind: "start", state: "pending", outcome: null, since } })).attention).toBeNull();
+    expect(boardCard(row({ stage: "queued", turn: { id: TURN, kind: "start", state: "pending", outcome: null, since } })).attention).toBeNull();
   });
 
   test("a stop shows Stopping until the job is terminal, and an interrupted turn of a working job shows Interrupted", () => {
-    const interrupted = { kind: "start", state: "cancelled", outcome: "interrupted", since } as const;
+    const interrupted = { id: TURN, kind: "start", state: "cancelled", outcome: "interrupted", since } as const;
     expect(boardCard(row({ stopRequested: true, turn: { ...interrupted, state: "running", outcome: null } })).attention).toEqual({ kind: "stopping" });
     expect(boardCard(row({ stopRequested: true, stage: "failed", turn: { ...interrupted, outcome: "cancelled" } })).attention).toEqual({ kind: "failed", outcome: "cancelled" });
-    expect(boardCard(row({ turn: interrupted })).attention).toEqual({ kind: "interrupted" });
+    expect(boardCard(row({ turn: interrupted })).attention).toEqual({ kind: "interrupted", turn: TURN });
     expect(boardCard(row({ stage: "merged", turn: interrupted })).attention).toBeNull();
   });
 
@@ -102,10 +106,10 @@ describe("the board", () => {
     type Checks = NonNullable<BoardRow["observed"]>["checks"];
     const missing: Checks = { kind: "missing_permission", grant: "checksRead", needs: ["statuses"], detail: "422" };
     const handover: DecisionRow = { headSha: "a".repeat(40), outcome: "handover", blockers: ["The App needs Commit statuses read."], reasons: ["The agent didn't report an assessment."] };
-    expect([at(missing).ci, at(missing, handover).attention]).toEqual([null, { kind: "handover", reason: "The App needs Commit statuses read." }]);
+    expect([at(missing).ci, at(missing, handover).attention]).toEqual([null, { kind: "handover", reason: "The App needs Commit statuses read.", headSha: "a".repeat(40) }]);
     const green: Checks = { kind: "read", value: { kind: "success", names: ["test"] } };
-    expect(at(green, { headSha: "a".repeat(40), outcome: "handover", blockers: [], reasons: ["No CI ran on this repo. A human must review."] }).attention).toEqual({ kind: "handover", reason: "No CI ran on this repo. A human must review." });
-    expect(at(green, { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] }).attention).toEqual({ kind: "would_merge" });
+    expect(at(green, { headSha: "a".repeat(40), outcome: "handover", blockers: [], reasons: ["No CI ran on this repo. A human must review."] }).attention).toEqual({ kind: "handover", reason: "No CI ran on this repo. A human must review.", headSha: "a".repeat(40) });
+    expect(at(green, { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] }).attention).toEqual({ kind: "would_merge", headSha: "a".repeat(40) });
     expect(at(green, { headSha: "a".repeat(40), outcome: "pending", blockers: ["Checks are still running on the latest commit."], reasons: [] }).attention, "pending is no handover").toBeNull();
     expect(boardCard(row({ stage: "pr", pr, observed: observed(green), decision: { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] }, merging: "merge:j:a:r1" })).attention).toEqual({ kind: "merging" });
     expect(boardCard(row({ stage: "implementing", pr, observed: observed(green), decision: handover })).attention, "a loop turn at work shows no handover").toBeNull();
@@ -124,7 +128,7 @@ describe("the board", () => {
   });
 
   test("a job the PR-closed ladder failed shows Closed on GitHub, and a merged job shows no CI", () => {
-    const closed = boardCard(row({ stage: "failed", stageCause: "closed", turn: { kind: "start", state: "done", outcome: "interrupted", since } }));
+    const closed = boardCard(row({ stage: "failed", stageCause: "closed", turn: { id: TURN, kind: "start", state: "done", outcome: "interrupted", since } }));
     expect(closed.attention).toEqual({ kind: "closed" });
     expect(boardCard(row({ stage: "merged", observed: { state: "merged", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true, mergeable: "unknown" } })).ci).toBeNull();
   });
@@ -171,7 +175,7 @@ describe("the board", () => {
     const card = boardCard(row({ stage: "queued", attempt: 2, costUsd: 1.75, stopRequested: true, retry: null, turn: null }));
     expect(card.attempt).toBe(2);
     expect(card.costUsd, "the cost of every attempt's turns").toBe(1.75);
-    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false });
+    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, item: null });
     const open = boardCard(row({ stage: "failed", retry: { requestId: crypto.randomUUID(), from: 1, note: "use the v2 API", by: "user:owner" } }));
     expect(open.acts.retryOpen).toBe(true);
     expect(jobActions(open.acts, OWNER).retryJob).toEqual({ no: "retry_open" });
