@@ -30,7 +30,7 @@ import { z } from "zod";
 
 export { ChangeSetRefused };
 export type { ChangeLimits, ControlMessage, ReapResult, StartResult };
-export { authSecretValues, CHANGE_LIMITS, CREDS_ROOT, FACTORY_ROOT, loginFilePath, secretValuesOf, type TurnAuth, TurnInput, turnPaths } from "./protocol";
+export { authSecretValues, CHANGE_LIMITS, CREDS_ROOT, FACTORY_ROOT, LOGIN_FILE_ABSENT, LoginText, readLoginFileCommand, secretValuesOf, type TurnAuth, TurnInput, turnPaths } from "./protocol";
 export type HostStart = StartResult | { kind: "gone" };
 export { DRIVER_PROTOCOL, FOLLOW_SEGMENT_MS } from "./protocol";
 export type TurnInputFields = Omit<TurnInput, "protocol">;

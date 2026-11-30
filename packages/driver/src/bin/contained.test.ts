@@ -1,4 +1,4 @@
-import { TurnId } from "@factory/core";
+import { type ProviderId, TurnId } from "@factory/core";
 import { type AgentEvent, parseLine } from "@factory/events";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { BUILD_SCRIPT } from "../../scripts/build";
-import { CREDS_ROOT, DRIVER_PROTOCOL, type TurnInput, turnPaths } from "../protocol";
+import { CREDS_ROOT, DRIVER_PROTOCOL, LOGIN_FILE_ABSENT, readLoginFileCommand, type TurnInput, turnPaths } from "../protocol";
 import { HOSTILE_AGENT } from "./fixtures/root";
 import { TURN_LIMITS } from "./limits";
 
@@ -181,6 +181,26 @@ describe("the agent contained by Linux rlimits as its own user, with the driver 
     expect(next.at(-1)).toMatchObject({ type: "driver.finished", payload: { stop: "end_turn" } });
     expect(inContainer("stat -c '%U %a %s' /opt/shared")).toBe(before);
     expect(inContainer(`ls -A ${CREDS_ROOT}/codex`).trim()).toBe("auth.json");
+  }, 60_000);
+
+  test("root reads a login file back as runner, so a link the agent plants never reaches a file only root can read", async () => {
+    inContainer("echo root-only > /opt/secret && chmod 600 /opt/secret && install -d -m 0700 /opt/secret-dir && echo root-only > /opt/secret-dir/auth.json");
+    const login = JSON.stringify({ tokens: { access_token: `at-${"z".repeat(40)}` } });
+    const readBack = (provider: ProviderId) => {
+      const read = spawnSync("docker", ["exec", container, "sh", "-c", readLoginFileCommand(CREDS_ROOT, provider, "runner")], { encoding: "utf8" });
+      return { status: read.status, stdout: read.stdout };
+    };
+    const fileTurn = async (provider: ProviderId, file: string) => finished((await runHostile("creds", [], [], { harness: provider, auth: { kind: "file", text: login } }, [file])).events, 30_000);
+
+    const codexFile = `${CREDS_ROOT}/codex/auth.json`;
+    await fileTurn("codex", codexFile);
+    expect(readBack("codex"), "the agent's own file").toEqual({ status: 0, stdout: login });
+    asRunner(`ln -sf /opt/secret ${codexFile}`);
+    expect(readBack("codex"), "runner may stat the root file but not open it").toEqual({ status: 1, stdout: "" });
+
+    await fileTurn("cursor", `${CREDS_ROOT}/cursor/cursor/auth.json`);
+    asRunner(`rm -rf ${CREDS_ROOT}/cursor/cursor && ln -s /opt/secret-dir ${CREDS_ROOT}/cursor/cursor`);
+    expect(readBack("cursor"), "a linked dir runner cannot enter reads as no file").toEqual({ status: LOGIN_FILE_ABSENT, stdout: "" });
   }, 60_000);
 
   test("an api_key turn after a file turn finds no login file left from the file turn", async () => {

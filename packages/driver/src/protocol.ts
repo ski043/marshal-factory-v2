@@ -60,12 +60,20 @@ export const CREDS_ROOT = "/factory/creds";
 
 export const LOGIN_FILES: { readonly [P in ProviderId]: string } = { codex: "auth.json", cursor: "cursor/auth.json", grok: "auth.json" };
 
-export const loginFilePath = (credsRoot: string, provider: ProviderId) => `${credsRoot}/${provider}/${LOGIN_FILES[provider]}`;
+const loginFilePath = (credsRoot: string, provider: ProviderId) => `${credsRoot}/${provider}/${LOGIN_FILES[provider]}`;
+
+const LOGIN_TEXT_MAX = 64 * 1024;
+export const LoginText = z.string().min(1).max(LOGIN_TEXT_MAX);
+export const LOGIN_FILE_ABSENT = 3;
+
+/** Runs as the agent's user: the agent owns its creds dir, so root never follows a link it planted there. */
+export const readLoginFileCommand = (credsRoot: string, provider: ProviderId, user: string | null) =>
+  `${user ? `runuser -u ${quote(user)} -- ` : ""}sh -c '[ -f "$1" ] || exit ${LOGIN_FILE_ABSENT}; head -c ${LOGIN_TEXT_MAX + 1} "$1"' sh ${quote(loginFilePath(credsRoot, provider))}`;
 
 export const TurnAuth = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("proxy"), base_url: z.url({ protocol: /^https?$/ }), token: z.string().regex(new RegExp(`^${LLM_TOKEN_PATTERN.source}$`), "expected a turn token") }),
   z.strictObject({ kind: z.literal("api_key"), value: z.string().min(API_KEY_LIMITS.min).max(API_KEY_LIMITS.max) }),
-  z.strictObject({ kind: z.literal("file"), text: z.string().min(1).max(64 * 1024) }),
+  z.strictObject({ kind: z.literal("file"), text: LoginText }),
 ]);
 export type TurnAuth = z.infer<typeof TurnAuth>;
 
