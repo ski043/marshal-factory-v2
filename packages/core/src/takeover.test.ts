@@ -158,6 +158,15 @@ describe("a held job", () => {
     expect(nextJobStep(held(steered), fresh, now), "the driver's own message starts its turn").toMatchObject({ kind: "request_turn", cause: { kind: "steer", control } });
   });
 
+  test("held, an automatic merge in retry at an older head does not block the driver's approved merge at the current head; not held, the old merge runs first", () => {
+    const older = "c".repeat(40);
+    const auto: Effect = { op: "merge_pr", id: mergeEffectId(job, older, "auto"), number: 7, headSha: older, method: "squash", via: "auto", approval: null };
+    const retrying: [EffectId, EffectView] = [auto.id, { effect: auto, state: { state: "retry", attempt: 1, nextAt: stageAt, error: "GitHub answered 502" } }];
+    const approved = atPr(green, { approvals: [{ requestId: "r1", headSha: HEAD, by: ALICE }], effects: new Map([retrying]) });
+    expect(decided(held(approved), read(green), now), "held: the driver's merge at the current head").toMatchObject({ kind: "perform_effect", effect: { op: "merge_pr", via: "owner", headSha: HEAD, approval: "r1" } });
+    expect(decided(approved, read(green), now), "not held: the open automatic merge at the older head, which answers head_moved").toMatchObject({ kind: "perform_effect", effect: { op: "merge_pr", via: "auto", headSha: older } });
+  });
+
   test("world steps run while held: a dead run is revived, a merged PR settles, a stop ends the job, a done turn's PR is dispatched", () => {
     const running = turn({ state: "running", pr: "none", lastFactAt: stageAt });
     const dead = progress({ attempt: { turns: [running] } });
