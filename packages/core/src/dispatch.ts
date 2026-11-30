@@ -61,7 +61,7 @@ export const TASK_ATTEMPT_RETENTION_MS = Math.max(...(Object.keys(RETRY) as Task
 /** `n` counts from 1; Render runs a task 1 + maxRetries times. */
 export const taskAttempt = (task: TaskName, runId: string, n: number): TaskAttempt => ({ runId, last: n > RETRY[task].maxRetries });
 
-export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot" | "wake" | "hint"; id: string };
+export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot" | "wake" | "hint" | "command"; id: string };
 
 /** One advanceJob run per reason: Render returns the first run for a repeated key. */
 export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}:${r.cause}:${r.id}`;
