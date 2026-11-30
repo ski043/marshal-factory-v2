@@ -1,5 +1,5 @@
-import { type AttemptNumber, causeKey, causeOrigin, type JobId, type Stage, type TaskStarter, type TurnCause, type TurnId, type TurnKind, type TurnMove, type TurnOutcome, turnOpensPr } from "@factory/core";
-import { stageReported, turnEnded, turnRequested } from "@factory/events";
+import { type AttemptNumber, causeKey, type CommandId, causeOrigin, type JobId, type Stage, type TaskStarter, type TurnCause, type TurnId, type TurnKind, type TurnMove, type TurnOutcome, turnOpensPr } from "@factory/core";
+import { commandEnded, commandRequested, stageReported, turnEnded, turnRequested } from "@factory/events";
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
 import type { Queryable, Tx } from "./pool";
@@ -29,6 +29,7 @@ export type TurnRequestResult =
   | { kind: "requested"; turn: TurnId; n: number; resume: { sessionId: string } | null }
   | { kind: "already"; turn: TurnId }
   | { kind: "busy"; turn: TurnId }
+  | { kind: "busy"; command: CommandId }
   | { kind: "no_slot" }
   | { kind: "conflict" };
 
@@ -84,8 +85,11 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, m
   const facts = await readStream(tx, stream, 0, 10_000);
   const requested: { turn: TurnId; n: number; cause: string }[] = [];
   const outcomes = new Map<TurnId, TurnOutcome>();
+  const openCommands = new Set<CommandId>();
   for (const fact of facts) {
-    if (fact.type === turnRequested.type) {
+    if (fact.type === commandRequested.type) openCommands.add(commandRequested.payload.parse(fact.payload).id);
+    else if (fact.type === commandEnded.type) openCommands.delete(commandEnded.payload.parse(fact.payload).id);
+    else if (fact.type === turnRequested.type) {
       const { turn_id, n, cause = { kind: "start" } } = turnRequested.payload.parse(fact.payload);
       requested.push({ turn: turn_id, n, cause: causeKey(cause) });
     } else if (fact.type === turnEnded.type) {
@@ -97,6 +101,8 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, m
   const key = causeKey(request.cause);
   const prior = requested.find((t) => t.cause === key);
   if (prior) return { kind: "already", turn: prior.turn };
+  const [command] = openCommands;
+  if (command) return { kind: "busy", command };
   const blocksNextTurn = async (turn: TurnId) => {
     const outcome = outcomes.get(turn);
     const pr = prStateOf(facts, turn);
