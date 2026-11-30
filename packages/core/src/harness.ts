@@ -43,7 +43,7 @@ export const HARNESSES: Record<HarnessId, HarnessSpec> = {
       model("gpt-5.5", "GPT-5.5"),
     ],
     egress: { proxy: [], api_key: ["api.openai.com", "chatgpt.com"], subscription: ["chatgpt.com", "auth.openai.com"] },
-    loginEgress: ["auth.openai.com", "chatgpt.com"],
+    loginEgress: ["auth.openai.com"],
   },
   cursor: {
     id: "cursor",
@@ -69,12 +69,16 @@ export const API_KEY_LIMITS = { min: 8, max: 512 } as const;
 
 export type ApiKeyCheck = { kind: "ok"; key: string } | { kind: "refused"; reason: string };
 
-export function checkApiKey(raw: string): ApiKeyCheck {
+const KEY_PREFIX: Record<ProviderId, string | null> = { codex: "sk-", cursor: null, grok: "xai-" };
+
+export function checkApiKey(provider: ProviderId, raw: string): ApiKeyCheck {
   const key = raw.trim();
   if (key.length === 0) return { kind: "refused", reason: "Paste a key first." };
   if (/\s/.test(key)) return { kind: "refused", reason: "A key has no spaces or line breaks." };
   if (key.length < API_KEY_LIMITS.min) return { kind: "refused", reason: `A key is at least ${API_KEY_LIMITS.min} characters.` };
   if (key.length > API_KEY_LIMITS.max) return { kind: "refused", reason: `A key is at most ${API_KEY_LIMITS.max} characters.` };
+  const prefix = KEY_PREFIX[provider];
+  if (prefix && !key.startsWith(prefix)) return { kind: "refused", reason: `A ${HARNESSES[provider].label} key starts with ${prefix}` };
   return { kind: "ok", key };
 }
 

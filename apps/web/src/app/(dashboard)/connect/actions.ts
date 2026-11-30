@@ -11,7 +11,7 @@ export async function saveApiKey(_previous: KeyFormState, form: FormData): Promi
   const owner = await requireOwner();
   const provider = form.get("provider");
   if (!isProviderId(provider)) return { error: "Unknown provider." };
-  const key = checkApiKey(String(form.get("apiKey") ?? ""));
+  const key = checkApiKey(provider, String(form.get("apiKey") ?? ""));
   if (key.kind === "refused") return { error: key.reason };
   await saveConnection(db().db, sealingKey(), provider, { method: "api_key", apiKey: key.key }, actorOf(owner.id));
   redirect(`${CONNECT_PATH}?result=saved&provider=${provider}`);

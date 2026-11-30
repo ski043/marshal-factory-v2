@@ -23,7 +23,7 @@ describe("the harness registry", () => {
 
 describe("checkApiKey", () => {
   test("trims a pasted key and keeps it whole", () => {
-    expect(checkApiKey("  sk-proj-abcdef123456\n")).toEqual({ kind: "ok", key: "sk-proj-abcdef123456" });
+    expect(checkApiKey("codex", "  sk-proj-abcdef123456\n")).toEqual({ kind: "ok", key: "sk-proj-abcdef123456" });
   });
 
   test.each([
@@ -33,7 +33,13 @@ describe("checkApiKey", () => {
     ["sk-1234", "A key is at least 8 characters."],
     ["k".repeat(513), "A key is at most 512 characters."],
   ])("refuses %p", (raw, reason) => {
-    expect(checkApiKey(raw)).toEqual({ kind: "refused", reason });
+    expect(checkApiKey("cursor", raw)).toEqual({ kind: "refused", reason });
+  });
+
+  test("a Codex key pasted into the Grok card is refused, and Cursor takes any shape", () => {
+    expect(checkApiKey("grok", "sk-proj-abcdef123456")).toEqual({ kind: "refused", reason: "A Grok Build key starts with xai-" });
+    expect(checkApiKey("codex", "xai-abcdef123456")).toEqual({ kind: "refused", reason: "A Codex key starts with sk-" });
+    expect(checkApiKey("cursor", "key_abcdef123456").kind).toBe("ok");
   });
 
   test("the hint holds the last four characters and nothing more of the key", () => {
