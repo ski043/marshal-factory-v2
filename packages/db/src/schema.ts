@@ -1,9 +1,9 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { BaseSnapshotBuildId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RetryRow, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import type { ActorId, BaseSnapshotBuildId, ConnectionMethod, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RetryRow, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
-import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex } from "drizzle-orm/pg-core";
+import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /** The human types as a SQL literal list. The partial index and listActivity share it, so the planner can prove the index covers the query. */
 export const HUMAN_TYPE_LIST = sql.raw(HUMAN_TYPES.map((type) => `'${type}'`).join(", "));
@@ -221,6 +221,36 @@ export const githubApp = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [check("github_app_one_row", sql`${t.singleton}`)],
+);
+
+export const connections = pgTable(
+  "connections",
+  {
+    provider: text("provider").$type<ProviderId>().primaryKey(),
+    method: text("method").$type<ConnectionMethod>().notNull(),
+    secret: text("secret").notNull(),
+    hint: text("hint").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: text("updated_by").$type<ActorId>().notNull(),
+  },
+  (t) => [check("connections_provider", sql`${t.provider} in ('codex', 'cursor', 'grok')`), check("connections_method", sql`${t.method} in ('api_key', 'subscription')`)],
+);
+
+export const connectionLogins = pgTable(
+  "connection_logins",
+  {
+    id: uuid("id").primaryKey(),
+    provider: text("provider").$type<ProviderId>().notNull(),
+    state: text("state").notNull(),
+    url: text("url"),
+    userCode: text("user_code"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    error: text("error"),
+    sandboxId: text("sandbox_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("connection_logins_state", sql`${t.state} in ('starting', 'waiting', 'approved', 'failed', 'expired', 'cancelled')`)],
 );
 
 export const BASE_SNAPSHOT_STATUSES = ["building", "ready", "failed", "gone"] as const;
