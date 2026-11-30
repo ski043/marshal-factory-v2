@@ -1,11 +1,15 @@
-import { boardCard, JOB_LIMITS, inboxItemOf, RepoFullName } from "@factory/core";
-import { createDatabase, type Database, loadBoardRow, readStream, jobStream } from "@factory/db";
+import { actorOf, boardCard, JOB_LIMITS, type JobId, inboxItemOf, RepoFullName } from "@factory/core";
+import { createDatabase, type Database, loadBoardRow, readStream, jobStream, recordIntent, schema } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, NO_LIMIT, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 import { advanceJob } from "../job/advance-job";
 import { noJobCrash } from "../job/crash";
 import { FIXTURE_DETAIL, smokeInbox } from "./smoke-inbox";
+
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
 describeDb("smokeInbox", () => {
   let database: TestDatabase;
@@ -19,28 +23,26 @@ describeDb("smokeInbox", () => {
     await database?.drop();
   });
 
-  test("the fixture is one revert_failed inbox item that the reactor leaves alone", async () => {
-    const { job } = await smokeInbox(pg.db, { repo: RepoFullName.parse("acme/web"), number: 999_999 });
-    const card = boardCard((await loadBoardRow(pg.db, job))!);
-    expect(card.attention).toEqual({ kind: "revert_failed", reason: FIXTURE_DETAIL, retried: false });
-    expect(inboxItemOf(card)?.kind).toBe("revert_failed");
-
-    const before = await readStream(pg.db, jobStream(job));
-    const fail = () => Promise.reject(new Error("the fixture must not reach Render or GitHub"));
-    const result = await advanceJob(
+  const outsideCalls: string[] = [];
+  const outside = (name: string) => () => {
+    outsideCalls.push(name);
+    return Promise.reject(new Error("the fixture must not reach Render or GitHub"));
+  };
+  const advance = (job: JobId) =>
+    advanceJob(
       {
         db: pg.db,
         runId: "trn-fixture",
         autonomy: "auto",
-        tasks: { start: fail, status: fail, cancel: fail },
+        tasks: { start: outside("start"), status: outside("status"), cancel: outside("cancel") },
         maxRunning: NO_LIMIT,
         spendCapUsd: 60,
         keptSandboxMs: JOB_LIMITS.keptSandboxMs,
         llmSettleMs: 0,
-        sandboxes: { terminate: fail },
-        deliverControl: fail,
-        followTurn: fail,
-        prReader: fail,
+        sandboxes: { terminate: outside("terminate") },
+        deliverControl: outside("deliverControl"),
+        followTurn: outside("followTurn"),
+        prReader: outside("prReader"),
         crash: noJobCrash,
         clock: () => new Date(),
         sleep: async () => {},
@@ -48,7 +50,29 @@ describeDb("smokeInbox", () => {
       },
       { job },
     );
-    expect(result).toMatchObject({ waiting: "settled" });
+
+  test("the fixture is one revert_failed inbox item that the reactor leaves alone", async () => {
+    const { job } = await smokeInbox(pg.db, { repo: RepoFullName.parse("acme/web"), number: 999_999 });
+    const card = boardCard((await loadBoardRow(pg.db, job))!);
+    expect(card.attention).toEqual({ kind: "revert_failed", reason: FIXTURE_DETAIL, retried: false });
+    expect(inboxItemOf(card)?.kind).toBe("revert_failed");
+
+    const before = await readStream(pg.db, jobStream(job));
+    expect(await advance(job)).toMatchObject({ waiting: "settled" });
     expect(await readStream(pg.db, jobStream(job)), "the reactor wrote nothing").toEqual(before);
+  });
+
+  test("the fixture's merge has no sha, so a Retry revert on it reaches neither GitHub nor Render, even when its number is a real PR", async () => {
+    outsideCalls.length = 0;
+    const { job } = await smokeInbox(pg.db, { repo: RepoFullName.parse("acme/web"), number: 1 });
+    const [merge] = await pg.db.select().from(schema.merges).where(eq(schema.merges.job, job));
+    expect(merge).toMatchObject({ number: 1, sha: null, via: "factory", watchState: "revert_failed" });
+
+    expect(await recordIntent(pg.db, OWNER, job, { kind: "retry_revert", requestId: randomUUID() })).toMatchObject({ ok: true });
+    const before = await readStream(pg.db, jobStream(job));
+    await advance(job);
+    expect(outsideCalls, "no outside call").toEqual([]);
+    expect(await readStream(pg.db, jobStream(job)), "the reactor wrote nothing").toEqual(before);
+    expect(boardCard((await loadBoardRow(pg.db, job))!).attention, "the card stays at reverting for good").toEqual({ kind: "reverting" });
   });
 });
