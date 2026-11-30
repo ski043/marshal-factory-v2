@@ -1,10 +1,13 @@
 "use client";
 
-import { isAfter, isTerminalTurn, JOB_START, parseCursor } from "@factory/core";
+import { isAfter, isTerminalTurn, JOB_START, jobActions, parseCursor } from "@factory/core";
 import { ChevronUpIcon, GitPullRequestIcon } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useTransition } from "react";
 import { JobActivity } from "@/components/activity/job-activity";
 import { Attempts } from "@/components/job/attempts";
+import { CommandBox } from "@/components/job/command-box";
+import { DriverBar } from "@/components/job/driver-bar";
+import { useMe } from "@/components/me";
 import { RetryPanel } from "@/components/job/retry-form";
 import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
@@ -13,7 +16,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { cn } from "@/lib/utils";
 import { formatUsd, outcomeText, STATE_TEXT } from "../../../../live/format";
-import { jobCost, jobTotal, type JobView, latestTurn, openQuestion, type TurnSummary } from "../../../../live/timeline";
+import { actsOf, jobCost, jobTotal, type JobView, latestTurn, openQuestion, type TurnSummary } from "../../../../live/timeline";
 import type { FeedStatus } from "../../../../live/use-event-source";
 import { useJobFeed } from "../../../../live/use-job-feed";
 import { JobControls, MergePanel, PrControls, QuestionCard } from "./controls";
@@ -47,6 +50,7 @@ function Header({ job, view, status }: { job: string; view: JobView; status: Fee
   const question = openQuestion(view);
   const cost = jobCost(view);
   const total = jobTotal(view);
+  const answer = jobActions(actsOf(view), useMe()).answer;
   return (
     <header className="flex flex-col gap-4">
       <h1 className="text-xl font-semibold tracking-tight text-balance">{view.title}</h1>
@@ -73,8 +77,10 @@ function Header({ job, view, status }: { job: string; view: JobView; status: Fee
           <Connection status={status} />
         </span>
       </div>
+      <DriverBar job={job} view={view} />
+      <CommandBox job={job} view={view} />
       {view.prompt && view.prompt !== view.title ? <p className="rounded-lg bg-muted/60 px-3 py-2 text-sm whitespace-pre-wrap text-muted-foreground">{view.prompt}</p> : null}
-      {question ? <QuestionCard key={question.id} job={job} question={question} answered={view.answers[question.id]} /> : <PrControls view={view} />}
+      {question ? <QuestionCard key={question.id} job={job} question={question} answered={view.answers[question.id]} blocked={answer !== true && answer.no === "held_by" ? answer : null} /> : <PrControls view={view} />}
       <MergePanel job={job} view={view} />
       <RetryPanel job={job} view={view} />
       <Attempts view={view} />

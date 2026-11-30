@@ -9,13 +9,17 @@ const card = (n: number, over: Partial<BoardCard> = {}): BoardCard => ({
   repo: RepoFullName.parse("acme/web"),
   stage: "queued",
   stageAt: new Date("2026-11-26T10:00:00Z"),
+  stageCause: null,
+  stageEventId: null,
+  dismissedItem: null,
+  driver: null,
   attempt: 1,
   costUsd: null,
   pr: null,
   live: null,
   attention: null,
   ci: null,
-  acts: { stage: "queued", attempt: 1, stopRequested: false, prState: null, decision: null, merging: null, watch: null, retryOpen: false },
+  acts: { stage: "queued", attempt: 1, stopRequested: false, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, pushing: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0, sandbox: "none" },
   ...over,
 });
 

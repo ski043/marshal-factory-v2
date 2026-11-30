@@ -1,4 +1,4 @@
-import { actionStateOf, actorOf, AttemptNumber, jobActions, type JobId, RepoFullName, retryRecordOf, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
+import { actorOf, boardCard, AttemptNumber, jobActions, type JobId, RepoFullName, retryRecordOf, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -171,7 +171,7 @@ describeDb("Retry job on Postgres", () => {
     const free = await stopped();
     for (const c of [queued, open, last, free]) {
       const row = (await loadBoardRow(pg.db, c.job))!;
-      const offer = jobActions(actionStateOf(row), OWNER).retryJob;
+      const offer = jobActions(boardCard(row).acts, OWNER).retryJob;
       const result = await recordIntent(pg.db, OWNER, c.job, retry(row.attempt));
       expect(result.ok, `${row.stage} attempt ${row.attempt}`).toBe(offer === true);
       if (offer !== true) expect(result).toMatchObject({ ok: false, refusal: offer.no });

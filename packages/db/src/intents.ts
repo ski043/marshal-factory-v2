@@ -1,14 +1,14 @@
-import { actionStateOf, type Actor, type ActorId, type Answer, AttemptNumber, type BoardRow, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, type JobActions, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, stopKey, type TaskStarter, type TurnId } from "@factory/core";
-import { answerRecorded, attemptIfLater, attemptRetryRequested, controlRequested, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
+import { type Actor, type ActorId, type Answer, AttemptNumber, type BoardRow, boardCard, clipText, COMMAND_LIMITS, scrubText, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, handBackSteer, type ItemKey, type JobActions, type JobId, jobActions, MESSAGE_TEXT_MAX, type No, type QuestionId, type Stage, stopKey, type TaskStarter, type TurnId } from "@factory/core";
+import { answerRecorded, attemptIfLater, attemptRetryRequested, attentionDismissed, commandRequested, controlRequested, driverChanged, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
 import { eq, sql } from "drizzle-orm";
 import { loadBoardRow } from "./board";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db, Tx } from "./pool";
-import { stopRequested } from "./pr";
-import { questionOf } from "./question";
 import { events, jobs } from "./schema";
 import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
-import { jobStream } from "./streams";
+import { commandIdOf } from "./jobs";
+import { streamHead } from "./read";
+import { attemptStream, jobStream } from "./streams";
 import { turnHome, UnknownTurn } from "./turns";
 import { hintJob, kickJob, wakeJob } from "./wakes";
 
@@ -35,6 +35,10 @@ export type Intent =
   | { kind: "approve_merge"; headSha: string; requestId: string }
   | { kind: "retry_revert"; requestId: string }
   | { kind: "retry_job"; from: AttemptNumber; note: string | null; requestId: string }
+  | { kind: "dismiss"; itemKey: ItemKey; requestId: string }
+  | { kind: "take_over"; displaces: ActorId | null; requestId: string }
+  | { kind: "hand_back"; note: string | null; requestId: string }
+  | { kind: "run_command"; text: string; requestId: string }
   | ControlIntent;
 
 export type IntentRefusal =
@@ -43,6 +47,8 @@ export type IntentRefusal =
   | { refusal: "not_allowed"; block: PrRetryBlock }
   | { refusal: "not_allowed"; merge: "not_offered" | "head_moved" }
   | { refusal: "not_allowed"; revert: "not_offered" | "already_retried" }
+  | { refusal: "not_allowed"; dismiss: "not_offered" }
+  | { refusal: "item_changed" }
   | { refusal: "question_closed" }
   | { refusal: "not_an_option" }
   | { refusal: "already_answered"; answer: Answer }
@@ -51,7 +57,17 @@ export type IntentRefusal =
   | { refusal: "not_failed"; stage: Stage }
   | { refusal: "stale_attempt"; attempt: number }
   | { refusal: "too_many_attempts" }
-  | { refusal: "retry_open"; note: string | null };
+  | { refusal: "retry_open"; note: string | null }
+  | { refusal: "held_by"; by: ActorId | null }
+  | { refusal: "not_driver" }
+  | { refusal: "not_held" }
+  | { refusal: "terminal" }
+  | { refusal: "not_started" }
+  | { refusal: "merging" }
+  | { refusal: "command_open" }
+  | { refusal: "turn_live" }
+  | { refusal: "no_sandbox" }
+  | { refusal: "secret_in_command" };
 
 export type IntentResult = { ok: true; intent: string } | ({ ok: false } & IntentRefusal);
 
@@ -62,70 +78,162 @@ const MAX_TRIES = 3;
 export function recordIntent(db: Db, me: Actor, job: JobId, intent: Intent): Promise<IntentResult> {
   switch (intent.kind) {
     case "answer":
-      return recordAnswer(db, me.actor, job, intent);
+      return recordAnswer(db, me, job, intent);
     case "retry_pr":
-      return recordPrRetry(db, me.actor, job, intent);
+      return recordPrRetry(db, me, job, intent);
     case "approve_merge":
       return recordApproval(db, me, job, intent);
     case "retry_revert":
       return recordRevertRetry(db, me, job, intent);
     case "retry_job":
       return recordJobRetry(db, me, job, intent);
+    case "dismiss":
+      return recordDismiss(db, me, job, intent);
+    case "take_over":
+    case "hand_back":
+      return recordDriver(db, me, job, intent);
+    case "run_command":
+      return recordCommand(db, me, job, intent);
     case "steer":
     case "interrupt":
     case "stop":
-      return recordControl(db, me.actor, job, intent);
+      return recordControl(db, me, job, intent);
   }
 }
 
-/** Locks the jobs row, then asks jobActions over the row the board shows, so a refused intent names the reason the page shows. */
 async function gate(tx: Tx, job: JobId, me: Actor): Promise<{ row: BoardRow; can: JobActions } | null> {
   const [locked] = await tx.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, job)).for("update");
   const row = locked ? await loadBoardRow(tx, job) : null;
-  return row ? { row, can: jobActions(actionStateOf(row), me) } : null;
+  return row ? { row, can: jobActions(boardCard(row).acts, me) } : null;
 }
 
-/** A waiting job is answered through its question, and a terminal one has nothing to steer or stop. */
-const CONTROLLABLE: { readonly [K in ControlIntent["kind"]]: ReadonlySet<Stage> } = {
-  steer: STEER_STAGES,
-  interrupt: STEER_STAGES,
-  stop: new Set([...STEER_STAGES, "waiting"]),
-};
+function refusalOf(no: No, row: BoardRow, notOffered: IntentResult = { ok: false, refusal: "no_control", stage: row.stage }): IntentResult {
+  switch (no.no) {
+    case "not_offered":
+      return notOffered;
+    case "stopping":
+      return { ok: false, refusal: "already_stopped" };
+    case "no_control":
+      return { ok: false, refusal: "no_control", stage: row.stage };
+    case "held_by":
+      return { ok: false, refusal: "held_by", by: no.by ?? null };
+    case "not_failed":
+      return { ok: false, refusal: "not_failed", stage: row.stage };
+    case "retry_open":
+      return { ok: false, refusal: "retry_open", note: row.retry?.note ?? null };
+    case "role":
+    case "terminal":
+    case "not_started":
+    case "merging":
+    case "not_driver":
+    case "not_held":
+    case "command_open":
+    case "turn_live":
+    case "no_sandbox":
+    case "too_many_attempts":
+      return { ok: false, refusal: no.no };
+  }
+}
 
-async function recordControl(db: Db, by: ActorId, job: JobId, intent: ControlIntent): Promise<IntentResult> {
+const CONTROL_ACTION = { steer: "steer", interrupt: "interrupt", stop: "stop" } as const satisfies Record<ControlIntent["kind"], keyof JobActions>;
+
+async function recordControl(db: Db, me: Actor, job: JobId, intent: ControlIntent): Promise<IntentResult> {
   return withRetries(() =>
     db.transaction(async (tx): Promise<IntentResult> => {
-      const [row] = await tx.select({ stage: jobs.stage, attempt: jobs.attempt }).from(jobs).where(eq(jobs.id, job)).for("update");
-      if (!row) return { ok: false, refusal: "job_unknown" };
+      const gated = await gate(tx, job, me);
+      if (!gated) return { ok: false, refusal: "job_unknown" };
+      const { row, can } = gated;
       const attempt = AttemptNumber.parse(row.attempt);
       const key = intent.kind === "stop" ? stopKey(job, attempt) : `control:${job}:${intent.requestId}`;
       const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
       if (first) return { ok: true, intent: key };
-      if (intent.kind !== "stop") {
-        const [stopped] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, stopKey(job, attempt)));
-        if (stopped) return { ok: false, refusal: "already_stopped" };
-      }
-      if (!CONTROLLABLE[intent.kind].has(row.stage)) return { ok: false, refusal: "no_control", stage: row.stage };
-      // Read after the row lock, not now()'s transaction start, so id order is the order the controls commit in.
-      const { rows } = await tx.execute<{ now: Date | string }>(sql`select clock_timestamp() as now`);
-      const recordedAt = new Date(rows[0]!.now);
+      const offer = can[CONTROL_ACTION[intent.kind]];
+      if (offer !== true) return refusalOf(offer, row);
       const reason: ControlReason = intent.kind === "stop" ? intent.reason : "owner";
-      const fileKind = reason === "pr_closed" ? "interrupt" : intent.kind;
-      const event: NewEvent = {
-        type: controlRequested,
-        source: reason === "pr_closed" ? "factory" : "web",
-        payload: {
-          control_id: controlIdOf(fileKind, recordedAt, intent.requestId ?? key),
-          kind: intent.kind,
-          text: intent.kind === "steer" ? intent.text : null,
-          reason,
-          by,
-          request_id: intent.requestId,
-          attempt: attemptIfLater(attempt),
-        },
-        idempotencyKey: key,
-      };
+      const event = controlEvent(await clockNow(tx), attempt, me.actor, intent.kind === "steer" ? intent.text : null, intent.kind, reason, intent.requestId, key);
       await insertEvents(tx, jobStream(job), [event]);
+      await wakeJob(tx, job);
+      return { ok: true, intent: key };
+    }),
+  );
+}
+
+/** Read after the row lock, not now()'s transaction start, so id order is the order the controls commit in. */
+async function clockNow(tx: Tx): Promise<Date> {
+  const { rows } = await tx.execute<{ now: Date | string }>(sql`select clock_timestamp() as now`);
+  return new Date(rows[0]!.now);
+}
+
+function controlEvent(recordedAt: Date, attempt: AttemptNumber, by: ActorId, text: string | null, kind: ControlIntent["kind"], reason: ControlReason, requestId: string | null, key: string): NewEvent {
+  const fileKind = reason === "pr_closed" ? "interrupt" : kind;
+  return {
+    type: controlRequested,
+    source: reason === "pr_closed" ? "factory" : "web",
+    payload: { control_id: controlIdOf(fileKind, recordedAt, requestId ?? key), kind, text, reason, by, request_id: requestId, attempt: attemptIfLater(attempt) },
+    idempotencyKey: key,
+  };
+}
+
+async function recordDriver(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "take_over" | "hand_back" }>): Promise<IntentResult> {
+  return withRetries(() =>
+    db.transaction(async (tx): Promise<IntentResult> => {
+      const gated = await gate(tx, job, me);
+      if (!gated) return { ok: false, refusal: "job_unknown" };
+      const { row, can } = gated;
+      const attempt = AttemptNumber.parse(row.attempt);
+      const key = `driver:${job}#${attempt}:${intent.requestId}`;
+      const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
+      if (first) return { ok: true, intent: key };
+      const previous = row.driver?.by ?? null;
+      let change: { how: "take_over" | "hand_back" | "force"; driver: ActorId | null; note: string | null };
+      let steer: string | null = null;
+      if (intent.kind === "take_over") {
+        const offer = can.takeOver;
+        if (offer === true && previous === me.actor) return { ok: true, intent: key };
+        if (offer === "force" && intent.displaces !== previous) return { ok: false, refusal: "held_by", by: previous };
+        if (offer !== true && offer !== "force") return refusalOf(offer, row);
+        change = { how: offer === "force" ? "force" : "take_over", driver: me.actor, note: null };
+      } else {
+        const offer = can.handBack;
+        if (offer !== true && offer !== "force") return refusalOf(offer, row);
+        const handed = handBackSteer(row.stage, intent.note, row.commands.unpushed);
+        if ("refused" in handed) return { ok: false, refusal: "no_control", stage: row.stage };
+        steer = handed.steer;
+        change = { how: offer === "force" ? "force" : "hand_back", driver: null, note: intent.note?.trim() ? intent.note.trim().slice(0, MESSAGE_TEXT_MAX) : null };
+      }
+      const changed: NewEvent = { type: driverChanged, source: "web", payload: { attempt, ...change, previous, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
+      const steered = steer === null ? [] : [controlEvent(await clockNow(tx), attempt, me.actor, steer, "steer", "owner", intent.requestId, `control:${job}:${intent.requestId}`)];
+      await insertEvents(tx, jobStream(job), [changed, ...steered]);
+      await wakeJob(tx, job);
+      return { ok: true, intent: key };
+    }),
+  );
+}
+
+/**
+ * The attempt stream's version is read before the board row, and command.requested is appended against it. A turn requested
+ * after the read conflicts here, and one requested before it is live in the row: a command and a turn never share a sandbox.
+ */
+async function recordCommand(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "run_command" }>): Promise<IntentResult> {
+  return withRetries(() =>
+    db.transaction(async (tx): Promise<IntentResult> => {
+      const [locked] = await tx.select({ attempt: jobs.attempt }).from(jobs).where(eq(jobs.id, job)).for("update");
+      if (!locked) return { ok: false, refusal: "job_unknown" };
+      const attempt = AttemptNumber.parse(locked.attempt);
+      const id = commandIdOf(job, attempt, intent.requestId);
+      const key = `command-requested:${id}`;
+      const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
+      if (first) return { ok: true, intent: key };
+      const stream = attemptStream(job, attempt);
+      const version = await streamHead(tx, stream);
+      const row = await loadBoardRow(tx, job);
+      if (!row) return { ok: false, refusal: "job_unknown" };
+      const offer = jobActions(boardCard(row).acts, me).runCommand;
+      if (offer !== true) return refusalOf(offer, row);
+      if (scrubText(intent.text) !== intent.text) return { ok: false, refusal: "secret_in_command" };
+      const text = clipText(intent.text, COMMAND_LIMITS.textMax);
+      const event: NewEvent = { type: commandRequested, source: "web", payload: { id, text, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
+      await insertEvents(tx, stream, [event], { expectedVersion: version });
       await wakeJob(tx, job);
       return { ok: true, intent: key };
     }),
@@ -141,10 +249,8 @@ async function recordApproval(db: Db, me: Actor, job: JobId, intent: Extract<Int
       const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
       if (first) return { ok: true, intent: key };
       const offer = gated.can.merge;
-      if ("no" in offer) {
-        if (offer.no === "role") return { ok: false, refusal: "role" };
-        return offer.no === "stopping" ? { ok: false, refusal: "already_stopped" } : { ok: false, refusal: "not_allowed", merge: "not_offered" };
-      }
+      const notOffered: IntentResult = { ok: false, refusal: "not_allowed", merge: "not_offered" };
+      if ("no" in offer) return offer.no === "merging" ? notOffered : refusalOf(offer, gated.row, notOffered);
       if (offer.headSha !== intent.headSha) return { ok: false, refusal: "not_allowed", merge: "head_moved" };
       const event: NewEvent = { type: mergeApproved, source: "web", payload: { attempt: gated.row.attempt, head_sha: intent.headSha, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
@@ -165,7 +271,7 @@ async function recordRevertRetry(db: Db, me: Actor, job: JobId, intent: Extract<
       const [first] = await tx.select({ requestId: sql<string>`${events.payload}->>'request_id'` }).from(events).where(eq(events.idempotencyKey, key));
       if (first) return first.requestId === intent.requestId ? { ok: true, intent: key } : { ok: false, refusal: "not_allowed", revert: "already_retried" };
       const offer = gated.can.retryRevert;
-      if (offer !== true) return offer.no === "role" ? { ok: false, refusal: "role" } : { ok: false, refusal: "not_allowed", revert: "not_offered" };
+      if (offer !== true) return refusalOf(offer, gated.row, { ok: false, refusal: "not_allowed", revert: "not_offered" });
       const event: NewEvent = { type: revertRetryRequested, source: "web", payload: { merge_id: mergeId, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
       await wakeJob(tx, job);
@@ -184,7 +290,7 @@ async function recordJobRetry(db: Db, me: Actor, job: JobId, intent: Extract<Int
       const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
       if (first) return { ok: true, intent: key };
       if (row.attempt !== intent.from) return { ok: false, refusal: "stale_attempt", attempt: row.attempt };
-      if (can.retryJob !== true) return retryJobRefusal(can.retryJob.no, row);
+      if (can.retryJob !== true) return refusalOf(can.retryJob, row);
       const event: NewEvent = { type: attemptRetryRequested, source: "web", payload: { from: intent.from, note: intent.note, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
       await wakeJob(tx, job);
@@ -193,55 +299,64 @@ async function recordJobRetry(db: Db, me: Actor, job: JobId, intent: Extract<Int
   );
 }
 
-function retryJobRefusal(no: Exclude<JobActions["retryJob"], true>["no"], row: BoardRow): IntentResult {
-  switch (no) {
-    case "role":
-      return { ok: false, refusal: "role" };
-    case "not_failed":
-      return { ok: false, refusal: "not_failed", stage: row.stage };
-    case "too_many_attempts":
-      return { ok: false, refusal: "too_many_attempts" };
-    case "retry_open":
-      return { ok: false, refusal: "retry_open", note: row.retry?.note ?? null };
-  }
+async function recordDismiss(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "dismiss" }>): Promise<IntentResult> {
+  const key = `dismiss:${job}:${intent.itemKey}`;
+  return withRetries(() =>
+    db.transaction(async (tx): Promise<IntentResult> => {
+      const gated = await gate(tx, job, me);
+      if (!gated) return { ok: false, refusal: "job_unknown" };
+      const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
+      if (first) return { ok: true, intent: key };
+      const offer = gated.can.dismiss;
+      if (typeof offer !== "string") return refusalOf(offer, gated.row, { ok: false, refusal: "not_allowed", dismiss: "not_offered" });
+      if (offer !== intent.itemKey) return { ok: false, refusal: "item_changed" };
+      const event: NewEvent = { type: attentionDismissed, source: "web", payload: { attempt: gated.row.attempt, item_key: intent.itemKey, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
+      await insertEvents(tx, jobStream(job), [event]);
+      return { ok: true, intent: key };
+    }),
+  );
 }
 
-async function recordPrRetry(db: Db, by: ActorId, job: JobId, intent: Extract<Intent, { kind: "retry_pr" }>): Promise<IntentResult> {
+async function recordPrRetry(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "retry_pr" }>): Promise<IntentResult> {
   const home = await turnHome(db, intent.turn).catch((error: unknown) => (error instanceof UnknownTurn ? null : Promise.reject(error)));
   if (home?.job !== job) return { ok: false, refusal: "job_unknown" };
   const block = await prRetryBlock(db, intent.turn);
-  if (block) return { ok: false, refusal: "not_allowed", block };
-  if (await stopRequested(db, job)) return { ok: false, refusal: "already_stopped" };
-
   const key = `retry-pr:${job}:${intent.requestId}`;
-  const event = { type: prRetryRequested, source: "web", payload: { turn_id: intent.turn, by, request_id: intent.requestId }, idempotencyKey: key };
-  return withRetries(async () => {
-    await db.transaction(async (tx) => {
+  const event = { type: prRetryRequested, source: "web", payload: { turn_id: intent.turn, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
+  return withRetries(() =>
+    db.transaction(async (tx): Promise<IntentResult> => {
+      const gated = await gate(tx, job, me);
+      if (!gated) return { ok: false, refusal: "job_unknown" };
+      if (gated.can.retryPr !== true) return refusalOf(gated.can.retryPr, gated.row);
+      if (block) return { ok: false, refusal: "not_allowed", block };
+      if (gated.row.stopRequested) return { ok: false, refusal: "already_stopped" };
       const [row] = await insertEvents(tx, jobStream(job), [event]);
       if (row?.inserted) await wakeJob(tx, job);
-    });
-    return { ok: true, intent: key };
-  });
+      return { ok: true, intent: key };
+    }),
+  );
 }
 
-async function recordAnswer(db: Db, by: ActorId, job: JobId, intent: Extract<Intent, { kind: "answer" }>): Promise<IntentResult> {
+async function recordAnswer(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "answer" }>): Promise<IntentResult> {
   const key = `answer:${job}:${intent.questionId}`;
   const event: NewEvent = {
     type: answerRecorded,
     source: "web",
-    payload: { question_id: intent.questionId, option: intent.option, text: intent.text, by, request_id: intent.requestId },
+    payload: { question_id: intent.questionId, option: intent.option, text: intent.text, by: me.actor, request_id: intent.requestId },
     idempotencyKey: key,
   };
   return withRetries(() =>
     db.transaction(async (tx): Promise<IntentResult> => {
-      const [row] = await tx.select({ stage: jobs.stage, question: jobs.question }).from(jobs).where(eq(jobs.id, job)).for("update");
-      if (!row) return { ok: false, refusal: "job_unknown" };
+      const gated = await gate(tx, job, me);
+      if (!gated) return { ok: false, refusal: "job_unknown" };
       const [first] = await tx.select({ payload: events.payload }).from(events).where(eq(events.idempotencyKey, key));
       if (first) {
         const { question_id, option, text, by: answeredBy } = answerRecorded.payload.parse(first.payload);
         return { ok: false, refusal: "already_answered", answer: { questionId: question_id, option, text, by: answeredBy } };
       }
-      const open = row.stage === "waiting" ? questionOf(row.question) : null;
+      const offer = gated.can.answer;
+      if (offer !== true) return refusalOf(offer, gated.row, { ok: false, refusal: "question_closed" });
+      const open = gated.row.question;
       if (open?.id !== intent.questionId) return { ok: false, refusal: "question_closed" };
       if (intent.option !== null && intent.option >= open.options.length) return { ok: false, refusal: "not_an_option" };
       await insertEvents(tx, jobStream(job), [event]);

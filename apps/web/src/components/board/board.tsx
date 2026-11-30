@@ -1,9 +1,9 @@
 "use client";
 
-import { BOARD_COLUMNS, type BoardCard } from "@factory/core";
+import { BOARD_COLUMNS } from "@factory/core";
 import { LayoutGroup, MotionConfig } from "motion/react";
 import { cn } from "@/lib/utils";
-import { useBoardFeed } from "../../live/use-board-feed";
+import { useBoard } from "../../live/board-provider";
 import type { FeedStatus } from "../../live/use-event-source";
 import { useNow } from "../../live/use-now";
 import { Column } from "./column";
@@ -25,8 +25,8 @@ export function LiveDot({ status }: { status: FeedStatus }) {
   );
 }
 
-export function Board({ initial }: { initial: BoardCard[] }) {
-  const { cards, movedAt, status } = useBoardFeed(initial);
+export function Board() {
+  const { cards, movedAt, status } = useBoard();
   const now = useNow();
   const columns = BOARD_COLUMNS.filter((stage) => stage !== "failed" || cards.some((card) => card.stage === "failed"));
   return (

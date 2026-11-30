@@ -11,6 +11,7 @@ import {
   FilePenIcon,
   FlagIcon,
   GitPullRequestIcon,
+  HandIcon,
   InfoIcon,
   ListChecksIcon,
   type LucideIcon,
@@ -20,6 +21,7 @@ import {
   SearchIcon,
   SquareIcon,
   TerminalIcon,
+  UndoDotIcon,
   WrenchIcon,
   XCircleIcon,
 } from "lucide-react";
@@ -123,6 +125,33 @@ function Control({ item }: { item: Of<"control"> }) {
         ))}
       </ol>
       {control.phase === "recorded" ? <StillWaiting since={item.at} /> : null}
+    </Row>
+  );
+}
+
+function DriverChange({ item }: { item: Of<"driver"> }) {
+  const who = <Who actor={item.by} className="text-muted-foreground" />;
+  const text =
+    item.driver !== null ? (
+      item.previous && item.previous !== item.by ? (
+        <>
+          {who} took over from <Who actor={item.previous} className="text-muted-foreground" />. The factory starts nothing on its own.
+        </>
+      ) : (
+        <>{who} took over. The factory starts nothing on its own.</>
+      )
+    ) : item.previous && item.previous !== item.by ? (
+      <>
+        {who} handed back <Who actor={item.previous} className="text-muted-foreground" />
+        &rsquo;s hold. The factory picks the job up from here.
+      </>
+    ) : (
+      <>{who} handed back. The factory picks the job up from here.</>
+    );
+  return (
+    <Row icon={item.driver !== null ? HandIcon : UndoDotIcon} tone="muted" at={item.at}>
+      <span className="text-muted-foreground">{text}</span>
+      {item.note ? <blockquote className="border-l-2 border-foreground/20 pl-3 leading-relaxed break-words whitespace-pre-wrap">{item.note}</blockquote> : null}
     </Row>
   );
 }
@@ -381,6 +410,8 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
       );
     case "control":
       return <Control item={item} />;
+    case "driver":
+      return <DriverChange item={item} />;
     case "notice":
       return (
         <Row icon={item.level === "error" ? XCircleIcon : item.level === "warn" ? AlertTriangleIcon : InfoIcon} tone={item.level === "error" ? "destructive" : item.level === "warn" ? "warning" : "muted"} at={item.at}>

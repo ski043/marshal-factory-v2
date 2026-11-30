@@ -1,6 +1,12 @@
 import {
   type ActionState,
+  ActorId,
   agentQuestionId,
+  type CommandFact,
+  type CommandId,
+  type CommandOutcome,
+  commandsOf,
+  endsHold,
   type Answer,
   answerText,
   type ControlKind,
@@ -17,6 +23,7 @@ import {
   parseCursor,
   type Question,
   reportMoveId,
+  sanitizeDisplay,
   type QuestionId,
   type RetryRecord,
   type RetryRow,
@@ -53,7 +60,16 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "control"; control: ControlView }
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string; actor?: string }
   | ({ kind: "attempt"; n: number } & AttemptStart)
+  | { kind: "driver"; how: DriverHow; by: string; driver: string | null; previous: string | null; note: string | null }
 );
+
+export type DriverHow = "take_over" | "hand_back" | "force";
+
+export interface DriverView {
+  by: ActorId;
+  since: string;
+  how: Exclude<DriverHow, "hand_back">;
+}
 
 export interface AttemptStart {
   by: string;
@@ -92,6 +108,9 @@ export type TurnPrResult = { kind: "failed"; reason: StoredPrFailure } | { kind:
 export interface TurnPr {
   result: TurnPrResult | null;
   retrying: boolean;
+  /** Each openPr run settles once, and a run may settle before its dispatch is recorded, so the counts say whether one is in flight. */
+  dispatches: number;
+  failures: number;
 }
 
 export interface TurnSummary {
@@ -102,6 +121,30 @@ export interface TurnSummary {
   costUsd: number | null;
   pr: TurnPr | null;
 }
+
+export type CommandChunk = { seq: number; stream: "out" | "err"; text: string };
+
+export type CommandPhase = { kind: "requested" } | { kind: "running"; runId: string } | { kind: "ended"; outcome: CommandOutcome; exitCode: number | null; bytes: number; truncated: boolean };
+
+/** One command of the current attempt, with its output in seq order. */
+export interface CommandRun {
+  id: CommandId;
+  text: string;
+  by: string;
+  requestId: string;
+  at: string;
+  phase: CommandPhase;
+  output: CommandChunk[];
+}
+
+/** The current attempt's sandbox facts, read as the board reads its attempts row. */
+export interface SandboxFacts {
+  attached: boolean;
+  prepared: boolean;
+  released: boolean;
+}
+
+const NO_SANDBOX: SandboxFacts = { attached: false, prepared: false, released: false };
 
 export type OpenQuestion = Omit<Question, "askedAt">;
 
@@ -130,6 +173,10 @@ export interface JobView {
   turns: TurnSummary[];
   pr: { number: number; url: string } | null;
   merge: MergeView;
+  driver: DriverView | null;
+  commandFacts: CommandFact[];
+  commands: CommandRun[];
+  sandbox: SandboxFacts;
   activity: Activity[];
   items: TimelineItem[];
   hasOlder: boolean;
@@ -149,13 +196,41 @@ export interface MergeView {
 
 const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watch: null };
 
-const attemptReset = (): Partial<JobView> => ({ prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
+const attemptReset = (): Partial<JobView> => ({ driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const retryAnswered = (view: JobView, requestId: string): boolean => view.retryRefused?.requestId === requestId;
 
-export const actsOf = (view: JobView): ActionState => ({ stage: view.stage, attempt: view.attempt, stopRequested: stopOf(view) !== null, ...view.merge, retryOpen: view.retry !== null });
+export const driverOfView = (view: JobView): DriverView | null => (endsHold(view.stage) ? null : view.driver);
+
+export function actsOf(view: JobView): ActionState {
+  const commands = commandsOf(view.commandFacts);
+  return {
+    stage: view.stage,
+    attempt: view.attempt,
+    stopRequested: stopOf(view) !== null,
+    ...view.merge,
+    retryOpen: view.retry !== null,
+    dismissible: null,
+    turns: view.turns.length,
+    live: view.turns.some((t) => t.state === "pending" || t.state === "running"),
+    pushing: prInFlight(view.turns.at(-1)?.pr),
+    question: openQuestion(view) !== null,
+    driver: driverOfView(view)?.by ?? null,
+    commandOpen: commands.open !== null,
+    commandsUnpushed: commands.unpushed.length,
+    sandbox: sandboxOf(view),
+  };
+}
+
+const prInFlight = (pr: TurnPr | null | undefined) => pr !== null && pr !== undefined && pr.result?.kind !== "opened" && pr.dispatches > pr.failures;
+
+function sandboxOf(view: JobView): ActionState["sandbox"] {
+  const { attached, prepared, released } = view.sandbox;
+  if (!attached || !prepared || released) return "none";
+  return view.stage === "failed" ? "kept" : "attached";
+}
 
 export const TIMELINE_WINDOW = 200;
 export const MESSAGE_TEXT_MAX = 64_000;
@@ -242,7 +317,7 @@ export function foldFeed(view: JobView, events: readonly FeedEvent[], window: Fo
     return true;
   });
   if (fresh.length === 0) return view;
-  const next: JobView = { ...view, answers: { ...view.answers }, controls: { ...view.controls }, received: { ...view.received }, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
+  const next: JobView = { ...view, commandFacts: [...view.commandFacts], commands: [...view.commands], answers: { ...view.answers }, controls: { ...view.controls }, received: { ...view.received }, turns: view.turns.map((t) => ({ ...t })), items: [...view.items], rowKeyBySlot: { ...view.rowKeyBySlot }, unloadedUpdates: [...view.unloadedUpdates] };
   const before = window.onlyBefore === undefined ? undefined : cursorOf(window.onlyBefore);
   // A windowed fold runs on the server, and every older page it hands out is folded through its cursor or a later one.
   const serverFold = window.keepNewest !== undefined;
@@ -298,13 +373,17 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
   const notice = (level: "info" | "warn" | "error", text: string) => add({ key, at, kind: "notice", turn, level, text });
   const setPr = (id: TurnId, change: Partial<TurnPr>) => {
     const t = summary(id);
-    if (t) t.pr = { result: null, retrying: false, ...t.pr, ...change };
+    if (t) t.pr = { result: null, retrying: false, dispatches: 0, failures: 0, ...t.pr, ...change };
   };
   /** The row changes from its own control, so an older page whose view never saw control.requested still updates it. */
   const setControl = (id: string, change: (c: ControlView) => ControlView) => {
     const control = view.controls[id];
     if (control) view.controls[id] = change(control);
     update(`control:${id}`, (item) => (item.kind === "control" ? { ...item, control: change(item.control) } : item));
+  };
+  const setCommand = (id: CommandId, change: (c: CommandRun) => CommandRun) => {
+    const index = view.commands.findIndex((c) => c.id === id);
+    if (index >= 0) view.commands[index] = change(view.commands[index]!);
   };
   const advance = (phase: "delivered" | "applied", appliedAs: ControlView["appliedAs"] = null) => (c: ControlView): ControlView =>
     c.phase === "applied" || (phase === "delivered" && c.phase !== "recorded") ? c : { ...c, phase, appliedAs };
@@ -332,6 +411,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       const control = cause ? controlOf(cause) : null;
       if (control) setControl(control, advance("applied", "turn"));
       view.prompt ??= event.payload.prompt;
+      view.commandFacts.push({ kind: "turn_requested", turn: event.payload.turn_id });
       view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, pr: null });
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: event.payload.n, mark: { phase: "requested", prompt: event.payload.prompt } });
     }
@@ -351,6 +431,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     }
     case "pr.dispatched": {
       const { turn_id, generation = 1 } = event.payload;
+      setPr(turn_id, { dispatches: (summary(turn_id)?.pr?.dispatches ?? 0) + 1 });
       if (generation === 1) return;
       setPr(turn_id, { retrying: true });
       return add({ key, at, kind: "notice", turn: turn_id, level: "info", text: "Retrying the PR." });
@@ -429,16 +510,19 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "notice", turn: null, level: "info", actor: event.payload.by, text: "pressed Retry revert." });
     }
     case "sandbox.released":
+      if (event.payload.attempt === view.attempt) view.sandbox = { ...view.sandbox, released: true };
       return add({ key, at, kind: "notice", turn: null, level: "info", text: "The sandbox was released." });
     case "pr.opened": {
       const { turn_id, number, url } = event.payload;
       view.pr = { number, url };
+      view.commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: null });
       setPr(turn_id, { result: { kind: "opened" }, retrying: false });
       return add({ key, at, kind: "pr_opened", turn: turn_id, number, url });
     }
     case "pr.failed": {
       const { turn_id, reason, detail } = event.payload;
-      setPr(turn_id, { result: { kind: "failed", reason }, retrying: false });
+      view.commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: reason });
+      setPr(turn_id, { result: { kind: "failed", reason }, retrying: false, failures: (summary(turn_id)?.pr?.failures ?? 0) + 1 });
       const text = prFailureQuestion(reason, detail);
       if (text) view.question = { id: factoryQuestionId(turn_id), source: "factory", text, options: [], turn: turn_id };
       return add({ key, at, kind: "pr_failed", turn: turn_id, reason, detail });
@@ -527,16 +611,41 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       view.retryRefused = refusal;
       return add({ key, at, kind: "notice", turn: null, level: "warn", text: `Retry job was refused. ${retryRefusedText(refusal)}` });
     }
-    case "driver.changed":
+    case "driver.changed": {
+      const { attempt, how, driver, previous, note, by } = event.payload;
+      if (attempt !== view.attempt) return;
+      view.driver = driver === null || how === "hand_back" ? null : { by: ActorId.parse(driver), since: at, how };
+      return add({ key, at, kind: "driver", how, by, driver, previous, note });
+    }
+    case "command.requested": {
+      const { id, text, by, request_id } = event.payload;
+      view.commandFacts.push({ kind: "command_requested", id, text, by });
+      view.commands.push({ id, text: sanitizeDisplay(text), by, requestId: request_id, at, phase: { kind: "requested" }, output: [] });
+      return;
+    }
+    case "command.started": {
+      const { id, run_id } = event.payload;
+      view.commandFacts.push({ kind: "command_started", id, runId: run_id });
+      return setCommand(id, (c) => (c.phase.kind === "requested" ? { ...c, phase: { kind: "running", runId: run_id } } : c));
+    }
+    case "command.output": {
+      const { id, seq, stream, text } = event.payload;
+      return setCommand(id, (c) => (c.output.some((chunk) => chunk.seq === seq) ? c : { ...c, output: [...c.output, { seq, stream, text }].sort((a, b) => a.seq - b.seq) }));
+    }
+    case "command.ended": {
+      const { id, outcome, exit_code, bytes, truncated } = event.payload;
+      view.commandFacts.push({ kind: "command_ended", id, outcome, exitCode: exit_code });
+      return setCommand(id, (c) => ({ ...c, phase: { kind: "ended", outcome, exitCode: exit_code, bytes, truncated } }));
+    }
+    case "sandbox.attached":
+      view.sandbox = { ...view.sandbox, attached: true };
+      return;
+    case "workspace.prepared":
+      view.sandbox = { ...view.sandbox, prepared: true };
+      return;
     case "attention.dismissed":
-    case "command.requested":
-    case "command.started":
-    case "command.ended":
-    case "command.output":
     case "delivery.recorded":
     case "sandbox.reserved":
-    case "sandbox.attached":
-    case "workspace.prepared":
       return;
     case "base.refreshed":
       return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "info", text: `Fetched main at ${event.payload.base_sha.slice(0, 7)} so the agent can merge it.` });

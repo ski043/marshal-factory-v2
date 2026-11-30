@@ -1,6 +1,6 @@
-import { type BoardCard, JobId, RepoFullName } from "@factory/core";
+import { ActorId, type BoardCard, DRIVER_IDLE_MS, inboxOf, JobId, QuestionId, RepoFullName } from "@factory/core";
 import { expect, test } from "bun:test";
-import { type BoardState, foldBoard } from "./use-board-feed";
+import { badgeOf, type BoardState, foldBoard } from "./use-board-feed";
 
 const card = (n: number, over: Partial<BoardCard> = {}): BoardCard => ({
   id: JobId.parse(`dashboard:00000000-0000-4000-8000-00000000000${n}`),
@@ -9,13 +9,17 @@ const card = (n: number, over: Partial<BoardCard> = {}): BoardCard => ({
   repo: RepoFullName.parse("acme/web"),
   stage: "queued",
   stageAt: new Date(`2026-11-26T10:0${n}:00Z`),
+  stageCause: null,
+  stageEventId: null,
+  dismissedItem: null,
+  driver: null,
   attempt: 1,
   costUsd: null,
   pr: null,
   live: null,
   attention: null,
   ci: null,
-  acts: { stage: "queued", attempt: 1, stopRequested: false, prState: null, decision: null, merging: null, watch: null, retryOpen: false },
+  acts: { stage: "queued", attempt: 1, stopRequested: false, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, pushing: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0, sandbox: "none" },
   ...over,
 });
 const wire = (c: BoardCard) => JSON.parse(JSON.stringify(c)) as BoardCard;
@@ -40,4 +44,33 @@ test("frames keep one card per job, newest stage move first, and mark only stage
 
   state = foldBoard(state, { type: "remove", ids: [b.id] }, 5);
   expect(state.cards.map((c) => c.id)).toEqual([a.id]);
+});
+
+test("the badge count equals inboxOf over the same feed and drops when a card leaves", () => {
+  const failed = card(1, { stage: "failed", stageCause: "stop", stageEventId: "stop:job-1" });
+  const asking = card(2, { stage: "waiting", attention: { kind: "question", id: QuestionId.parse("q:t-1:1"), text: "Which name?", options: [] } });
+  const quiet = card(3);
+  let state = foldBoard(empty, { type: "snapshot", cards: [failed, asking, quiet].map(wire) }, 1);
+  expect(badgeOf(state, new Date())).toBe(inboxOf(state.cards, new Date()).length);
+  expect(inboxOf(state.cards, new Date()).map((item) => item.kind)).toEqual(["question", "failed"]);
+  expect(badgeOf(state, new Date())).toBe(2);
+
+  const key = inboxOf(state.cards, new Date()).find((item) => item.kind === "failed")!.key;
+  state = foldBoard(state, { type: "upsert", cards: [wire({ ...failed, dismissedItem: key })] }, 2);
+  expect(badgeOf(state, new Date()), "a dismissed item leaves the badge").toBe(1);
+
+  state = foldBoard(state, { type: "remove", ids: [asking.id] }, 3);
+  expect(badgeOf(state, new Date()), "a card that leaves the board takes its item with it").toBe(0);
+});
+
+test("a hold crossing DRIVER_IDLE_MS raises the badge at the same now the list shows its held_idle item, with no new frame", () => {
+  const by = ActorId.parse("user:me");
+  const since = new Date("2026-11-30T08:00:00Z");
+  const held = card(1, { stage: "pr", driver: { by, since, activeAt: since }, attention: { kind: "taken_over", by, since, activeAt: since } });
+  const state = foldBoard(empty, { type: "snapshot", cards: [wire(held)] }, 1);
+  const before = new Date(since.getTime() + DRIVER_IDLE_MS - 1_000);
+  const after = new Date(since.getTime() + DRIVER_IDLE_MS);
+  expect([badgeOf(state, before), inboxOf(state.cards, before).length]).toEqual([0, 0]);
+  expect(inboxOf(state.cards, after).map((item) => item.kind)).toEqual(["held_idle"]);
+  expect(badgeOf(state, after)).toBe(1);
 });
