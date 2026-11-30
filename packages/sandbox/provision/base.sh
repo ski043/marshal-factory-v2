@@ -6,6 +6,13 @@ set -euo pipefail
 BUN_VERSION=1.4.5
 CLAUDE_AGENT_ACP_VERSION=0.110.1
 ACP_SDK_VERSION=2.9.1
+CODEX_ACP_VERSION=2.12.1
+GROK_VERSION=1.0.92
+GROK_SHA256=add4d201dbf2c0bd6077a36feb55a76939de30bae48dbb06f16b2307d38ceacb
+CURSOR_AGENT_VERSION=2026.11.22-e9042b2
+CURSOR_AGENT_URL=https://downloads.cursor.com/lab/$CURSOR_AGENT_VERSION/linux/x64/agent-cli-package.tar.gz
+CURSOR_AGENT_SHA256=7663b1c5d1b56e095ef8e23bef38d66df6cfd665c4873470214e0e411f0f97b3
+CURSOR_AGENT_DIR=/opt/cursor-agent/$CURSOR_AGENT_VERSION
 NODE_MAJOR_MIN=22
 RUNNER=runner
 FACTORY_DIR=/opt/factory
@@ -13,6 +20,8 @@ WORKSPACE_DIR=/workspace
 AGENT_TASKS=4096
 AGENT_FILE_BYTES=1073741824
 AGENT_OPEN_FILES=8192
+# .codex holds an installation_id that every job would share.
+AGENT_HOME_STATE=(.codex .grok .cursor .config/cursor .cache/cursor-compile-cache)
 
 log() { printf 'base: %s\n' "$*" >&2; }
 fail() {
@@ -23,6 +32,36 @@ have() { command -v "$1" >/dev/null 2>&1; }
 # runuser keeps root's cwd, and node refuses to start where it can't read the nearest package.json.
 as_runner() { (cd "$WORKSPACE_DIR" && runuser -u "$RUNNER" -- "$@"); }
 npm_quiet() { npm --no-fund --no-audit --no-update-notifier --loglevel=error "$@"; }
+
+check_sha256() {
+	local got
+	got=$(sha256sum "$1" | cut -d' ' -f1)
+	[ "$got" = "$2" ] && return
+	log "$1 has sha256 $got, want $2"
+	return 1
+}
+
+unpack_grok() {
+	local br=$1 want=$2 dest=$3
+	mkdir -p "$(dirname "$dest")"
+	node -e 'const fs = require("node:fs");
+fs.writeFileSync(process.argv[2], require("node:zlib").brotliDecompressSync(fs.readFileSync(process.argv[1])), { mode: 0o755 });' "$br" "$dest.part"
+	if ! check_sha256 "$dest.part" "$want"; then
+		rm -f "$dest.part"
+		fail "refusing $br"
+	fi
+	mv -f "$dest.part" "$dest"
+}
+
+unpack_cursor() {
+	local tarball=$1 want=$2 dest=$3
+	check_sha256 "$tarball" "$want" || fail "refusing $tarball"
+	rm -rf "$dest"
+	mkdir -p "$dest"
+	tar -xzf "$tarball" -C "$dest" --strip-components=1 --no-same-owner
+}
+
+home_dirs() { printf '%s\n' /root "$(getent passwd "$RUNNER" | cut -d: -f6)"; }
 
 install() {
 	[ "$(id -u)" = 0 ] || fail "install must run as root"
@@ -43,9 +82,22 @@ install() {
 	write_manifest
 	log "npm ci --ignore-scripts in $FACTORY_DIR"
 	npm_quiet ci --prefix "$FACTORY_DIR" --ignore-scripts >&2
+	rm -rf /root/.npm/_cacache
 	# Bun's postinstall links its platform binary; it is the one install script that runs, pinned by the lockfile.
 	(cd "$FACTORY_DIR/node_modules/bun" && node install.js) >&2
-	for bin in bun bunx claude-agent-acp; do ln -sfn "$FACTORY_DIR/node_modules/.bin/$bin" "/usr/local/bin/$bin"; done
+	for bin in bun bunx claude-agent-acp codex-acp codex; do ln -sfn "$FACTORY_DIR/node_modules/.bin/$bin" "/usr/local/bin/$bin"; done
+	unpack_grok "$FACTORY_DIR/node_modules/@xai-official/grok-linux-x64/bin/grok.br" "$GROK_SHA256" "$FACTORY_DIR/grok/grok-$GROK_VERSION"
+	ln -sfn "$FACTORY_DIR/grok/grok-$GROK_VERSION" /usr/local/bin/grok
+
+	local tarball
+	tarball=$(mktemp)
+	log "download $CURSOR_AGENT_URL"
+	curl -fsSL --proto =https -o "$tarball" "$CURSOR_AGENT_URL"
+	unpack_cursor "$tarball" "$CURSOR_AGENT_SHA256" "$CURSOR_AGENT_DIR"
+	rm -f "$tarball"
+	chown -R root:root "$CURSOR_AGENT_DIR"
+	chmod -R a+rX,go-w "$(dirname "$CURSOR_AGENT_DIR")"
+	ln -sfn "$CURSOR_AGENT_DIR/cursor-agent" /usr/local/bin/agent
 
 	id -u "$RUNNER" >/dev/null 2>&1 || useradd --create-home --user-group --shell /bin/bash "$RUNNER"
 	mkdir -p "$WORKSPACE_DIR"
@@ -55,6 +107,11 @@ install() {
 	# Render's base image ships files under /usr/local (e.g. bin/doppler) that the runner can write; root runs from there.
 	chown -hR root:root /usr/local
 	chmod -R go-w /usr/local
+
+	local home state
+	for home in $(home_dirs); do
+		for state in "${AGENT_HOME_STATE[@]}"; do rm -rf "${home:?}/$state"; done
+	done
 }
 
 runner_writable() { as_runner test -w "$1"; }
@@ -66,7 +123,7 @@ verify_containment() {
 	for dir in "${dirs[@]}" "$(npm prefix --global)" "$(npm root --global)"; do
 		if [ -e "$dir" ] && runner_writable "$dir"; then fail "$dir, on root's PATH or npm's global prefix, is writable by $RUNNER"; fi
 	done
-	found=$(as_runner find "$FACTORY_DIR" /usr/local -writable -print -quit 2>/dev/null) || true
+	found=$(as_runner find "$FACTORY_DIR" "$(dirname "$CURSOR_AGENT_DIR")" /usr/local -writable -print -quit 2>/dev/null) || true
 	[ -z "$found" ] || fail "$found is writable by $RUNNER"
 	if as_runner sudo -n true >/dev/null 2>&1; then fail "$RUNNER can sudo"; fi
 	for group in $(id -nG "$RUNNER"); do
@@ -94,12 +151,21 @@ verify_limits() {
 
 package_version() { node -p "require(process.argv[1]).version" "$1/package.json" 2>/dev/null; }
 
+verify_no_agent_state() {
+	local home state
+	for home in $(home_dirs); do
+		for state in "${AGENT_HOME_STATE[@]}"; do
+			[ ! -e "$home/$state" ] || fail "$home/$state would ship in the snapshot"
+		done
+	done
+}
+
 verify() {
 	local missing="" tool
-	for tool in node npm git bun claude-agent-acp runuser prlimit; do have "$tool" || missing="$missing $tool"; done
+	for tool in node npm git bun claude-agent-acp codex-acp codex agent grok runuser prlimit; do have "$tool" || missing="$missing $tool"; done
 	[ -z "$missing" ] || fail "missing tools:$missing"
 
-	local node_version bun_version git_version acp_version sdk_version runner_uid
+	local node_version bun_version git_version acp_version sdk_version codex_acp_version cursor_version grok_version runner_uid probe_home
 	node_version=$(node -p 'process.versions.node')
 	[ "${node_version%%.*}" -ge "$NODE_MAJOR_MIN" ] || fail "node $node_version is older than $NODE_MAJOR_MIN"
 	bun_version=$(bun --version)
@@ -109,6 +175,8 @@ verify() {
 	[ "$acp_version" = "$CLAUDE_AGENT_ACP_VERSION" ] || fail "claude-agent-acp is $acp_version, want $CLAUDE_AGENT_ACP_VERSION"
 	sdk_version=$(package_version "$FACTORY_DIR/node_modules/@agentclientprotocol/sdk") || fail "@agentclientprotocol/sdk is not installed in $FACTORY_DIR"
 	[ "$sdk_version" = "$ACP_SDK_VERSION" ] || fail "@agentclientprotocol/sdk is $sdk_version, want $ACP_SDK_VERSION"
+	codex_acp_version=$(package_version "$FACTORY_DIR/node_modules/@agentclientprotocol/codex-acp") || fail "codex-acp is not installed in $FACTORY_DIR"
+	[ "$codex_acp_version" = "$CODEX_ACP_VERSION" ] || fail "codex-acp is $codex_acp_version, want $CODEX_ACP_VERSION"
 
 	runner_uid=$(id -u "$RUNNER" 2>/dev/null) || fail "user $RUNNER is missing"
 	[ "$runner_uid" != 0 ] || fail "$RUNNER is root"
@@ -116,19 +184,28 @@ verify() {
 	as_runner test -w "$WORKSPACE_DIR" || fail "$WORKSPACE_DIR is not writable by $RUNNER"
 	! as_runner test -w "$FACTORY_DIR" || fail "$FACTORY_DIR is writable by $RUNNER"
 	as_runner bun --version >/dev/null || fail "$RUNNER cannot run bun"
+	# The agents write per-user state on any run, so runner probes them from a home that is thrown away.
+	probe_home=$(as_runner mktemp -d)
+	as_runner env HOME="$probe_home" TMPDIR="$probe_home" CODEX_HOME="$probe_home/codex" codex --version >/dev/null || fail "$RUNNER cannot run codex"
+	cursor_version=$(as_runner env HOME="$probe_home" TMPDIR="$probe_home" agent --version) || fail "$RUNNER cannot run agent"
+	[ "$cursor_version" = "$CURSOR_AGENT_VERSION" ] || fail "agent is $cursor_version, want $CURSOR_AGENT_VERSION"
+	grok_version=$(as_runner env HOME="$probe_home" TMPDIR="$probe_home" GROK_DISABLE_AUTOUPDATER=1 grok --version | cut -d' ' -f2) || fail "$RUNNER cannot run grok"
+	[ "$grok_version" = "$GROK_VERSION" ] || fail "grok is $grok_version, want $GROK_VERSION"
+	rm -rf "$probe_home"
 	as_runner node -e "require('$FACTORY_DIR/node_modules/@agentclientprotocol/sdk/package.json')" ||
 		fail "$RUNNER cannot read @agentclientprotocol/sdk"
 	verify_containment
 	verify_limits
+	verify_no_agent_state
 
-	node -e 'const [node, bun, git, claudeAgentAcp, acpSdk, runnerUid] = process.argv.slice(1);
-console.log(JSON.stringify({ node, bun, git, claudeAgentAcp, acpSdk, runnerUid: Number(runnerUid) }));' \
-		"$node_version" "$bun_version" "$git_version" "$acp_version" "$sdk_version" "$runner_uid"
+	node -e 'const [node, bun, git, claudeAgentAcp, acpSdk, codexAcp, cursorAgent, grok, runnerUid] = process.argv.slice(1);
+console.log(JSON.stringify({ node, bun, git, claudeAgentAcp, acpSdk, codexAcp, cursorAgent, grok, runnerUid: Number(runnerUid) }));' \
+		"$node_version" "$bun_version" "$git_version" "$acp_version" "$sdk_version" "$codex_acp_version" "$cursor_version" "$grok_version" "$runner_uid"
 }
 
 write_manifest() {
 	cat >"$FACTORY_DIR/package.json" <<JSON
-{ "private": true, "type": "module", "dependencies": { "@agentclientprotocol/claude-agent-acp": "$CLAUDE_AGENT_ACP_VERSION", "@agentclientprotocol/sdk": "$ACP_SDK_VERSION", "bun": "$BUN_VERSION" } }
+{ "private": true, "type": "module", "dependencies": { "@agentclientprotocol/claude-agent-acp": "$CLAUDE_AGENT_ACP_VERSION", "@agentclientprotocol/codex-acp": "$CODEX_ACP_VERSION", "@agentclientprotocol/sdk": "$ACP_SDK_VERSION", "@xai-official/grok": "$GROK_VERSION", "@xai-official/grok-linux-x64": "$GROK_VERSION", "bun": "$BUN_VERSION" } }
 JSON
 	cat >"$FACTORY_DIR/package-lock.json" <<'LOCK'
 {
@@ -139,7 +216,10 @@ JSON
     "": {
       "dependencies": {
         "@agentclientprotocol/claude-agent-acp": "0.110.1",
+        "@agentclientprotocol/codex-acp": "2.12.1",
         "@agentclientprotocol/sdk": "2.9.1",
+        "@xai-official/grok": "1.0.92",
+        "@xai-official/grok-linux-x64": "1.0.92",
         "bun": "1.4.5"
       }
     },
@@ -159,6 +239,24 @@ JSON
       },
       "engines": {
         "node": ">=22"
+      }
+    },
+    "node_modules/@agentclientprotocol/codex-acp": {
+      "version": "2.12.1",
+      "resolved": "https://registry.npmjs.org/@agentclientprotocol/codex-acp/-/codex-acp-2.12.1.tgz",
+      "integrity": "sha512-4RGVK+bI2T7kkcfzj4hkmCtX1bVmoXB1nR2IXmzX9KVCXUY6cj9clHkyuGQBuIs2swr9Tf0AdWcY+5fQaYHpZQ==",
+      "license": "Apache-2.0",
+      "dependencies": {
+        "@agentclientprotocol/sdk": "~2.9.1",
+        "@openai/codex": "^0.172.0",
+        "cross-spawn": "^7.0.6",
+        "diff": "^9.0.0",
+        "open": "^11.0.1",
+        "vscode-jsonrpc": "^9.0.1",
+        "zod": "^4.0.0"
+      },
+      "bin": {
+        "codex-acp": "dist/index.js"
       }
     },
     "node_modules/@agentclientprotocol/sdk": {
@@ -362,6 +460,12 @@ JSON
         "hono": "^4 || ^5.0.0-0"
       }
     },
+    "node_modules/@iarna/toml": {
+      "version": "3.0.0",
+      "resolved": "https://registry.npmjs.org/@iarna/toml/-/toml-3.0.0.tgz",
+      "integrity": "sha512-td6ZUkz2oS3VeleBcN+m//Q6HlCFCPrnI0FZhrt/h4XqLEdOyYp2u21nd8MdsR+WJy5r9PTDaHTDDfhf4H4l6Q==",
+      "license": "ISC"
+    },
     "node_modules/@modelcontextprotocol/sdk": {
       "version": "1.32.2",
       "resolved": "https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.2.tgz",
@@ -401,6 +505,128 @@ JSON
         "zod": {
           "optional": false
         }
+      }
+    },
+    "node_modules/@openai/codex": {
+      "version": "0.172.0",
+      "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0.tgz",
+      "integrity": "sha512-yHf/6wbw4Zvha2M2ylDhDrU9FgfKLYgV6xSzSjlz3gxQNsiVLkXo+fPGwBqvP0A5geLtZs9wAbq+1v7+ZVWJ0g==",
+      "license": "Apache-2.0",
+      "bin": {
+        "codex": "bin/codex.js"
+      },
+      "engines": {
+        "node": ">=16"
+      },
+      "optionalDependencies": {
+        "@openai/codex-darwin-arm64": "npm:@openai/codex@0.172.0-darwin-arm64",
+        "@openai/codex-darwin-x64": "npm:@openai/codex@0.172.0-darwin-x64",
+        "@openai/codex-linux-arm64": "npm:@openai/codex@0.172.0-linux-arm64",
+        "@openai/codex-linux-x64": "npm:@openai/codex@0.172.0-linux-x64",
+        "@openai/codex-win32-arm64": "npm:@openai/codex@0.172.0-win32-arm64",
+        "@openai/codex-win32-x64": "npm:@openai/codex@0.172.0-win32-x64"
+      }
+    },
+    "node_modules/@openai/codex-darwin-arm64": {
+      "name": "@openai/codex",
+      "version": "0.172.0-darwin-arm64",
+      "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-darwin-arm64.tgz",
+      "integrity": "sha512-B239wE7pGeOmjylfqLymDIwuL4QgQR7pQZc5phHpZ3t8UVkno9AS3dNPEprm7AzZHw3kf2I6Uf+uOFfjGegELQ==",
+      "cpu": [
+        "arm64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "darwin"
+      ],
+      "engines": {
+        "node": ">=16"
+      }
+    },
+    "node_modules/@openai/codex-darwin-x64": {
+      "name": "@openai/codex",
+      "version": "0.172.0-darwin-x64",
+      "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-darwin-x64.tgz",
+      "integrity": "sha512-hrL9NQwH9E0WqK8Yofqe6fipE1XDSXx/C2fwSOagXdTRcjYXOrfQ9fSCKaKZXr/xm43ATdsRSjGGAn8IJhGmhA==",
+      "cpu": [
+        "x64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "darwin"
+      ],
+      "engines": {
+        "node": ">=16"
+      }
+    },
+    "node_modules/@openai/codex-linux-arm64": {
+      "name": "@openai/codex",
+      "version": "0.172.0-linux-arm64",
+      "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-linux-arm64.tgz",
+      "integrity": "sha512-qLH5VdeTkPlknWgKkU11IlGMyyxKXp9vcj65libT3Zp4P3Kt7gEbK4YDXlDBqWtA09+fGnIUpWERs6BaNo86DA==",
+      "cpu": [
+        "arm64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "linux"
+      ],
+      "engines": {
+        "node": ">=16"
+      }
+    },
+    "node_modules/@openai/codex-linux-x64": {
+      "name": "@openai/codex",
+      "version": "0.172.0-linux-x64",
+      "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-linux-x64.tgz",
+      "integrity": "sha512-YJq6Wz3PFXV5LZ0OQc3/o+gpM3pLmQ/8n8uM2zF/m0O/8zED+uSPT8Ln1KGRrqR8Q6eon9YdWlhueAunVTZ+eg==",
+      "cpu": [
+        "x64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "linux"
+      ],
+      "engines": {
+        "node": ">=16"
+      }
+    },
+    "node_modules/@openai/codex-win32-arm64": {
+      "name": "@openai/codex",
+      "version": "0.172.0-win32-arm64",
+      "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-win32-arm64.tgz",
+      "integrity": "sha512-lO+hS8rLV3xS5ZZZCBVfPTAqpI1VENId12qhzZ1jNPUBSzKQBOGKs+GHNplak1RHXXXpgK9UHkPQ3A2IvQ8lJg==",
+      "cpu": [
+        "arm64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "win32"
+      ],
+      "engines": {
+        "node": ">=16"
+      }
+    },
+    "node_modules/@openai/codex-win32-x64": {
+      "name": "@openai/codex",
+      "version": "0.172.0-win32-x64",
+      "resolved": "https://registry.npmjs.org/@openai/codex/-/codex-0.172.0-win32-x64.tgz",
+      "integrity": "sha512-48pULjlTwpBZ/TfbOnpnmloHaTQAYELbaiKHEX7qmrtLFIcnPigaNN3omyetPdAuvrRXrmNFRlKfvQme19ZmRA==",
+      "cpu": [
+        "x64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "win32"
+      ],
+      "engines": {
+        "node": ">=16"
       }
     },
     "node_modules/@opentelemetry/api": {
@@ -588,6 +814,116 @@ JSON
       "license": "MIT",
       "peer": true
     },
+    "node_modules/@xai-official/grok": {
+      "version": "1.0.92",
+      "resolved": "https://registry.npmjs.org/@xai-official/grok/-/grok-1.0.92.tgz",
+      "integrity": "sha512-tLFJjet/By28ylFusdhM+KXA5wlWxYBkhptW6sUbnuPicmROj23f57IIeWULK+VlKIA0pARkI4GKfdjwB1ol3w==",
+      "cpu": [
+        "arm64",
+        "x64"
+      ],
+      "hasInstallScript": true,
+      "license": "Apache-2.0",
+      "os": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "dependencies": {
+        "@iarna/toml": "^3.0.0"
+      },
+      "bin": {
+        "grok": "bin/grok"
+      },
+      "engines": {
+        "node": ">=20"
+      },
+      "optionalDependencies": {
+        "@xai-official/grok-darwin-arm64": "1.0.92",
+        "@xai-official/grok-darwin-x64": "1.0.92",
+        "@xai-official/grok-linux-arm64": "1.0.92",
+        "@xai-official/grok-linux-x64": "1.0.92",
+        "@xai-official/grok-win32-arm64": "1.0.92",
+        "@xai-official/grok-win32-x64": "1.0.92"
+      }
+    },
+    "node_modules/@xai-official/grok-darwin-arm64": {
+      "version": "1.0.92",
+      "resolved": "https://registry.npmjs.org/@xai-official/grok-darwin-arm64/-/grok-darwin-arm64-1.0.92.tgz",
+      "integrity": "sha512-sWqlpZz9xHMOfRa66iHBDkSG6BjRrEBSqALpVaCvuQZ/s3ZeME3+1YUXi1JLfq9DY5j0po6Yi34cf9791yqygg==",
+      "cpu": [
+        "arm64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "darwin"
+      ]
+    },
+    "node_modules/@xai-official/grok-darwin-x64": {
+      "version": "1.0.92",
+      "resolved": "https://registry.npmjs.org/@xai-official/grok-darwin-x64/-/grok-darwin-x64-1.0.92.tgz",
+      "integrity": "sha512-v6kY1zqEcIwI5my2IrrOi49eet2s0rVc7Wb2ygeBIUAUZAO45SZVFfRi8UD/wuk8YTF2EHcnczXp8KoEvmQH5Q==",
+      "cpu": [
+        "x64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "darwin"
+      ]
+    },
+    "node_modules/@xai-official/grok-linux-arm64": {
+      "version": "1.0.92",
+      "resolved": "https://registry.npmjs.org/@xai-official/grok-linux-arm64/-/grok-linux-arm64-1.0.92.tgz",
+      "integrity": "sha512-46QIUxdE7OP98cVzxEcMOZ8+aFUudQaOi/Wt7btE83xjpnHt2NbOGCNRLteAn5cAvIOJ+xF2hBpYdw8kVzB+Ug==",
+      "cpu": [
+        "arm64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "linux"
+      ]
+    },
+    "node_modules/@xai-official/grok-linux-x64": {
+      "version": "1.0.92",
+      "resolved": "https://registry.npmjs.org/@xai-official/grok-linux-x64/-/grok-linux-x64-1.0.92.tgz",
+      "integrity": "sha512-qwls1sZya5yZorl7QcSvICMfANANRUSnCHMLJozAGZrmwwXeuBScJEHijNF5sjrDb3o+ivO0u65vtQNeLPesCA==",
+      "cpu": [
+        "x64"
+      ],
+      "license": "Apache-2.0",
+      "os": [
+        "linux"
+      ]
+    },
+    "node_modules/@xai-official/grok-win32-arm64": {
+      "version": "1.0.92",
+      "resolved": "https://registry.npmjs.org/@xai-official/grok-win32-arm64/-/grok-win32-arm64-1.0.92.tgz",
+      "integrity": "sha512-B7VpUeXjYLqjooy30v5WuzFlqxvViSrsD70+u2P9atu0Fkys0cvcWzo8qt3UHTm9szMkAaFaC+Ir6rewI/Pukg==",
+      "cpu": [
+        "arm64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "win32"
+      ]
+    },
+    "node_modules/@xai-official/grok-win32-x64": {
+      "version": "1.0.92",
+      "resolved": "https://registry.npmjs.org/@xai-official/grok-win32-x64/-/grok-win32-x64-1.0.92.tgz",
+      "integrity": "sha512-BK+5YW14gMdiMYwJFhJgjgxmkp/R44KFJpzR021Vka1V8xiHx1OJekA+IOmY2GhDLaNg5mibpwmL0BClVILLpg==",
+      "cpu": [
+        "x64"
+      ],
+      "license": "Apache-2.0",
+      "optional": true,
+      "os": [
+        "win32"
+      ]
+    },
     "node_modules/accepts": {
       "version": "2.0.0",
       "resolved": "https://registry.npmjs.org/accepts/-/accepts-2.0.0.tgz",
@@ -712,6 +1048,21 @@ JSON
         "@oven/bun-windows-x64": "1.4.5"
       }
     },
+    "node_modules/bundle-name": {
+      "version": "4.1.1",
+      "resolved": "https://registry.npmjs.org/bundle-name/-/bundle-name-4.1.1.tgz",
+      "integrity": "sha512-DdH81/zPLVS11EUgWq3tEu/xn+EzljlMYooDNdzWEnFha3R3NBMpMV1UqYIpjYHV/SgpFKMIX1Oh7o06SjM/oA==",
+      "license": "MIT",
+      "dependencies": {
+        "run-applescript": "^7.0.0"
+      },
+      "engines": {
+        "node": ">=18"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
+      }
+    },
     "node_modules/bytes": {
       "version": "3.1.2",
       "resolved": "https://registry.npmjs.org/bytes/-/bytes-3.1.2.tgz",
@@ -820,7 +1171,6 @@ JSON
       "resolved": "https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz",
       "integrity": "sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA==",
       "license": "MIT",
-      "peer": true,
       "dependencies": {
         "path-key": "^3.1.0",
         "shebang-command": "^2.0.0",
@@ -846,6 +1196,46 @@ JSON
         "supports-color": {
           "optional": true
         }
+      }
+    },
+    "node_modules/default-browser": {
+      "version": "5.5.1",
+      "resolved": "https://registry.npmjs.org/default-browser/-/default-browser-5.5.1.tgz",
+      "integrity": "sha512-m1pAzaJgZ/gssEqlOhJkPJp8Xly7QyW6xcrkUa2KKcDeDSEMP7X8xipU3snUcfisTQx0w1AGae+9UtJSfVnXGw==",
+      "license": "MIT",
+      "dependencies": {
+        "bundle-name": "^4.1.0",
+        "default-browser-id": "^5.0.0"
+      },
+      "engines": {
+        "node": ">=18"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
+      }
+    },
+    "node_modules/default-browser-id": {
+      "version": "5.0.1",
+      "resolved": "https://registry.npmjs.org/default-browser-id/-/default-browser-id-5.0.1.tgz",
+      "integrity": "sha512-x1VCxdX4t+8wVfd1so/9w+vQ4vx7lKd2Qp5tDRutErwmR85OgmfX7RlLRMWafRMY7hbEiXIbudNrjOAPa/hL8Q==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=18"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
+      }
+    },
+    "node_modules/define-lazy-prop": {
+      "version": "3.0.0",
+      "resolved": "https://registry.npmjs.org/define-lazy-prop/-/define-lazy-prop-3.0.0.tgz",
+      "integrity": "sha512-N+MeXYoqr3pOgn8xfyRPREN7gHakLYjhsHhWGT3fWAiL4IkAt0iDw14QiiEm2bE30c5XX5q0FtAA3CK5f9/BUg==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=12"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
       }
     },
     "node_modules/depd": {
@@ -1290,6 +1680,51 @@ JSON
         "node": ">= 0.10"
       }
     },
+    "node_modules/is-docker": {
+      "version": "3.0.0",
+      "resolved": "https://registry.npmjs.org/is-docker/-/is-docker-3.0.0.tgz",
+      "integrity": "sha512-eljcgEDlEns/7AXFosB5K/2nCM4P7FQPkGc/DWLy5rmFEWvZayGrik1d9/QIY5nJ4f9YsVvBkA6kJpHn9rISdQ==",
+      "license": "MIT",
+      "bin": {
+        "is-docker": "cli.js"
+      },
+      "engines": {
+        "node": "^12.20.0 || ^14.13.1 || >=16.0.0"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
+      }
+    },
+    "node_modules/is-in-ssh": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/is-in-ssh/-/is-in-ssh-1.0.0.tgz",
+      "integrity": "sha512-jYa6Q9rH90kR1vKB6NM7qqd1mge3Fx4Dhw5TVlK1MUBqhEOuCagrEHMevNuCcbECmXZ0ThXkRm+Ymr51HwEPAw==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=20"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
+      }
+    },
+    "node_modules/is-inside-container": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/is-inside-container/-/is-inside-container-1.0.0.tgz",
+      "integrity": "sha512-KIYLCCJghfHZxqjYBE7rEy0OBuTd5xCHS7tHVgvCLkx7StIoaxwNW3hCALgEUjFfeRk+MG/Qxmp/vtETEF3tRA==",
+      "license": "MIT",
+      "dependencies": {
+        "is-docker": "^3.0.0"
+      },
+      "bin": {
+        "is-inside-container": "cli.js"
+      },
+      "engines": {
+        "node": ">=14.16"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
+      }
+    },
     "node_modules/is-promise": {
       "version": "4.0.0",
       "resolved": "https://registry.npmjs.org/is-promise/-/is-promise-4.0.0.tgz",
@@ -1297,12 +1732,26 @@ JSON
       "license": "MIT",
       "peer": true
     },
+    "node_modules/is-wsl": {
+      "version": "3.1.1",
+      "resolved": "https://registry.npmjs.org/is-wsl/-/is-wsl-3.1.1.tgz",
+      "integrity": "sha512-e6rvdUCiQCAuumZslxRJWR/Doq4VpPR82kqclvcS0efgt430SlGIk05vdCN58+VrzgtIcfNODjozVielycD4Sw==",
+      "license": "MIT",
+      "dependencies": {
+        "is-inside-container": "^1.0.0"
+      },
+      "engines": {
+        "node": ">=16"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
+      }
+    },
     "node_modules/isexe": {
       "version": "2.0.0",
       "resolved": "https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz",
       "integrity": "sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==",
-      "license": "ISC",
-      "peer": true
+      "license": "ISC"
     },
     "node_modules/jose": {
       "version": "6.2.18",
@@ -1494,6 +1943,26 @@ JSON
         "wrappy": "1"
       }
     },
+    "node_modules/open": {
+      "version": "11.0.4",
+      "resolved": "https://registry.npmjs.org/open/-/open-11.0.4.tgz",
+      "integrity": "sha512-++Zlftm0kVLPmzC06t6epuWmcRMDbI4z5P3NNX979WA/k23+NtSOynEGzsVfZwguKw2mi5umVgnBlJQMwRz4Pg==",
+      "license": "MIT",
+      "dependencies": {
+        "default-browser": "^5.5.1",
+        "define-lazy-prop": "^3.0.0",
+        "is-in-ssh": "^1.0.0",
+        "is-inside-container": "^1.0.0",
+        "powershell-utils": "^0.2.1",
+        "wsl-utils": "^1.0.0"
+      },
+      "engines": {
+        "node": ">=20"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
+      }
+    },
     "node_modules/parseurl": {
       "version": "1.3.3",
       "resolved": "https://registry.npmjs.org/parseurl/-/parseurl-1.3.3.tgz",
@@ -1509,7 +1978,6 @@ JSON
       "resolved": "https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz",
       "integrity": "sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q==",
       "license": "MIT",
-      "peer": true,
       "engines": {
         "node": ">=8"
       }
@@ -1533,6 +2001,18 @@ JSON
       "peer": true,
       "engines": {
         "node": ">=16.20.0"
+      }
+    },
+    "node_modules/powershell-utils": {
+      "version": "0.2.1",
+      "resolved": "https://registry.npmjs.org/powershell-utils/-/powershell-utils-0.2.1.tgz",
+      "integrity": "sha512-C+y9x90UElAddDZmV4qOx9W53B61PO7cIqWz2dQsWlwswuq4mr8NEwytdGKboYbQlGZ3awrkTeNvcZiZNHnQ8A==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=20"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
       }
     },
     "node_modules/proxy-addr": {
@@ -1631,6 +2111,18 @@ JSON
         "url": "https://opencollective.com/express"
       }
     },
+    "node_modules/run-applescript": {
+      "version": "7.1.0",
+      "resolved": "https://registry.npmjs.org/run-applescript/-/run-applescript-7.1.0.tgz",
+      "integrity": "sha512-DPe5pVFaAsinSaV6QjQ6gdiedWDcRCbUuiQfQa2wmWV7+xC9bGulGI8+TdRmoFkAPaBXk8CrAbnlY2ISniJ47Q==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=18"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
+      }
+    },
     "node_modules/safer-buffer": {
       "version": "2.1.2",
       "resolved": "https://registry.npmjs.org/safer-buffer/-/safer-buffer-2.1.2.tgz",
@@ -1697,7 +2189,6 @@ JSON
       "resolved": "https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz",
       "integrity": "sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA==",
       "license": "MIT",
-      "peer": true,
       "dependencies": {
         "shebang-regex": "^3.0.0"
       },
@@ -1710,7 +2201,6 @@ JSON
       "resolved": "https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz",
       "integrity": "sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==",
       "license": "MIT",
-      "peer": true,
       "engines": {
         "node": ">=8"
       }
@@ -1882,12 +2372,20 @@ JSON
         "node": ">= 0.8"
       }
     },
+    "node_modules/vscode-jsonrpc": {
+      "version": "9.0.3",
+      "resolved": "https://registry.npmjs.org/vscode-jsonrpc/-/vscode-jsonrpc-9.0.3.tgz",
+      "integrity": "sha512-qETYf9PCl1lVfwR+oBmMfc4vP2nqLNA35ABxorw3j06+xlKRgDVxbLgKm4Y/xPL0YWdeDjLoI4ImICIT3nB0zQ==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=14.0.0"
+      }
+    },
     "node_modules/which": {
       "version": "2.0.2",
       "resolved": "https://registry.npmjs.org/which/-/which-2.0.2.tgz",
       "integrity": "sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA==",
       "license": "ISC",
-      "peer": true,
       "dependencies": {
         "isexe": "^2.0.0"
       },
@@ -1904,6 +2402,22 @@ JSON
       "integrity": "sha512-l4Sp/DRseor9wL6EvV2+TuQn63dMkPjZ/sp9XkghTEbV9KlPS1xUsZ3u7/IQO4wxtcFB4bgpQPRcR3QCvezPcQ==",
       "license": "ISC",
       "peer": true
+    },
+    "node_modules/wsl-utils": {
+      "version": "1.0.1",
+      "resolved": "https://registry.npmjs.org/wsl-utils/-/wsl-utils-1.0.1.tgz",
+      "integrity": "sha512-c16PKLIRxBYpR3jSWsdS7SFp0COm5SOQdiFjY818dYFHJbMGuLBszpF07LBWmOS1uzrHa9VGdynsEgoeKy0oOQ==",
+      "license": "MIT",
+      "dependencies": {
+        "is-wsl": "^3.1.0",
+        "powershell-utils": "^0.2.0"
+      },
+      "engines": {
+        "node": ">=20"
+      },
+      "funding": {
+        "url": "https://github.com/sponsors/sindresorhus"
+      }
     },
     "node_modules/zod": {
       "version": "4.6.7",
@@ -1929,8 +2443,10 @@ JSON
 LOCK
 }
 
-case "${1:-}" in
-install) install ;;
-verify) verify ;;
-*) fail "usage: base.sh install|verify" ;;
-esac
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+	case "${1:-}" in
+	install) install ;;
+	verify) verify ;;
+	*) fail "usage: base.sh install|verify" ;;
+	esac
+fi

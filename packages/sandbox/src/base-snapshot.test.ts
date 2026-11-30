@@ -8,10 +8,10 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { BASE_SCRIPT_PATH, baseProvision, BUILD_LEASE, buildBaseSnapshot, BUILDER_EGRESS, provision } from "./base-snapshot";
+import { BASE_SCRIPT_PATH, baseProvision, BUILD_LEASE, buildBaseSnapshot, BUILDER_EGRESS, provision, ToolVersions } from "./base-snapshot";
 import { ExecFailed, SandboxClient } from "./client";
 
-const VERSIONS = { node: "24.22.1", bun: "1.4.5", git: "2.39.5", claudeAgentAcp: "0.110.1", acpSdk: "2.9.1", runnerUid: 1000 };
+const VERSIONS = { node: "24.22.1", bun: "1.4.5", git: "2.39.5", claudeAgentAcp: "0.110.1", acpSdk: "2.9.1", codexAcp: "2.12.1", cursorAgent: "2026.11.22-e9042b2", grok: "1.0.92", runnerUid: 1000 };
 const SCRIPT = fileURLToPath(new URL("../provision/base.sh", import.meta.url));
 
 test("base.sh parses, and its sha256 is the provision hash", () => {
@@ -19,6 +19,12 @@ test("base.sh parses, and its sha256 is the provision hash", () => {
   const script = readFileSync(SCRIPT, "utf8");
   expect(baseProvision().hash).toBe(ProvisionHash.parse(createHash("sha256").update(script).digest("hex")));
   expect(provision(`${script}\n`).hash).not.toBe(baseProvision().hash);
+});
+
+test("ToolVersions refuses a verify line without codexAcp", () => {
+  expect(ToolVersions.safeParse(VERSIONS).success).toBe(true);
+  const { codexAcp: _, ...withoutCodex } = VERSIONS;
+  expect(ToolVersions.safeParse(withoutCodex).success).toBe(false);
 });
 
 describeDb("buildBaseSnapshot", () => {
