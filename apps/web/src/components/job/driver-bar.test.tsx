@@ -70,11 +70,15 @@ describe("the driver bar", () => {
 });
 
 describe("the hand back's command notice", () => {
-  test("names the commands since the turn and what pushes them, at waiting the answer, and says nothing with none", () => {
-    expect(commandsNotice({ stage: "pr", commandsSinceTurn: 2, commandsUnpushed: 2 })).toBe("You ran 2 commands. Handing back starts a turn that pushes your changes.");
-    expect(commandsNotice({ stage: "waiting", commandsSinceTurn: 1, commandsUnpushed: 1 })).toBe("You ran 1 command. The answer to the open question starts the turn that pushes them.");
-    expect(commandsNotice({ stage: "pr", commandsSinceTurn: 0, commandsUnpushed: 1 })).toContain("not pushed yet");
-    expect(commandsNotice({ stage: "pr", commandsSinceTurn: 0, commandsUnpushed: 0 })).toBeNull();
+  test("names the unpushed commands and what pushes them: the hand back's turn, the answer at waiting, or the live turn, and says nothing with none", () => {
+    expect(commandsNotice({ stage: "pr", live: false, commandsUnpushed: 2 })).toBe("You ran 2 commands. Handing back starts a turn that pushes your changes.");
+    expect(commandsNotice({ stage: "waiting", live: false, commandsUnpushed: 1 })).toBe("You ran 1 command. The answer to the open question starts the turn that pushes them.");
+    expect(commandsNotice({ stage: "implementing", live: true, commandsUnpushed: 1 })).toContain("The turn under way pushes them");
+    expect(commandsNotice({ stage: "pr", live: false, commandsUnpushed: 0 })).toBeNull();
+  });
+
+  test("a command whose steer turn was interrupted before it pushed: no turn is live, so the notice says the hand back starts the turn that pushes it", () => {
+    expect(commandsNotice({ stage: "pr", live: false, commandsUnpushed: 1 })).toBe("You ran 1 command. Handing back starts a turn that pushes your changes.");
   });
 });
 

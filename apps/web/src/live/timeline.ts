@@ -188,7 +188,6 @@ export function actsOf(view: JobView): ActionState {
     question: openQuestion(view) !== null,
     driver: driverOfView(view)?.by ?? null,
     commandOpen: commands.open,
-    commandsSinceTurn: commands.sinceTurn.length,
     commandsUnpushed: commands.unpushed.length,
   };
 }

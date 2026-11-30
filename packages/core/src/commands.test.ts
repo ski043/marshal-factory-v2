@@ -12,29 +12,28 @@ const ended = (id: CommandId, exitCode: number | null = 0): CommandFact => ({ ki
 const C1_ENDED: EndedCommand = { id: C1, text: "npm test", by: "user:owner", outcome: "ok", exitCode: 0 };
 
 describe("the command fold over an attempt stream", () => {
-  test("an attempt with no command has nothing open, nothing since the turn and nothing unpushed", () => {
+  test("an attempt with no command has nothing open and nothing unpushed", () => {
     expect(commandsOf([{ kind: "turn_requested", turn: T1 }, { kind: "pr_settled", turn: T1, failure: null }])).toEqual(NO_COMMANDS);
   });
 
   test("a requested command with no end is open, and is not yet counted as ended", () => {
-    expect(commandsOf([{ kind: "turn_requested", turn: T1 }, requested(C1)])).toEqual({ open: true, sinceTurn: [], unpushed: [] });
+    expect(commandsOf([{ kind: "turn_requested", turn: T1 }, requested(C1)])).toEqual({ open: true, unpushed: [] });
   });
 
-  test("commands that ended after the latest turn request are since the turn, with their text, author and exit code", () => {
+  test("commands that ended after the latest turn's push are unpushed, with their text, author and exit code", () => {
     const view = commandsOf([{ kind: "turn_requested", turn: T1 }, { kind: "pr_settled", turn: T1, failure: null }, requested(C1, "git status"), ended(C1), requested(C2, "npm test"), ended(C2, 1)]);
     expect(view.open).toBe(false);
     const both: EndedCommand[] = [
       { id: C1, text: "git status", by: "user:owner", outcome: "ok", exitCode: 0 },
       { id: C2, text: "npm test", by: "user:owner", outcome: "exit_nonzero", exitCode: 1 },
     ];
-    expect(view.sinceTurn).toEqual(both);
     expect(view.unpushed).toEqual(both);
   });
 
-  test("a turn requested after a command clears sinceTurn at once, and unpushed only once that turn's PR settles", () => {
+  test("a turn requested after a command does not push it; its PR settling does", () => {
     const base: CommandFact[] = [{ kind: "turn_requested", turn: T1 }, { kind: "pr_settled", turn: T1, failure: null }, requested(C1), ended(C1), { kind: "turn_requested", turn: T2 }];
-    expect(commandsOf(base), "the turn is requested but has not pushed").toEqual({ open: false, sinceTurn: [], unpushed: [C1_ENDED] });
-    expect(commandsOf([...base, { kind: "pr_settled", turn: T2, failure: null }])).toEqual({ open: false, sinceTurn: [], unpushed: [] });
+    expect(commandsOf(base), "the turn is requested but has not pushed").toEqual({ open: false, unpushed: [C1_ENDED] });
+    expect(commandsOf([...base, { kind: "pr_settled", turn: T2, failure: null }])).toEqual({ open: false, unpushed: [] });
   });
 
   test("a later turn's PR pushes the commands when it opens or finds no change, and not when it fails any other way", () => {

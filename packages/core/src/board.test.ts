@@ -55,7 +55,6 @@ const state = (over: Partial<ActionState> = {}): ActionState => ({
   question: false,
   driver: null,
   commandOpen: false,
-  commandsSinceTurn: 0,
   commandsUnpushed: 0,
   ...over,
 });
@@ -186,7 +185,7 @@ describe("the board", () => {
     const card = boardCard(row({ stage: "queued", attempt: 2, costUsd: 1.75, stopRequested: true, retry: null, turn: null }));
     expect(card.attempt).toBe(2);
     expect(card.costUsd, "the cost of every attempt's turns").toBe(1.75);
-    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, question: false, driver: null, commandOpen: false, commandsSinceTurn: 0, commandsUnpushed: 0 });
+    expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0 });
     const open = boardCard(row({ stage: "failed", retry: { requestId: crypto.randomUUID(), from: 1, note: "use the v2 API", by: "user:owner" } }));
     expect(open.acts.retryOpen).toBe(true);
     expect(jobActions(open.acts, OWNER).retryJob).toEqual({ no: "retry_open" });
@@ -264,8 +263,8 @@ describe("takeover in jobActions", () => {
     expect(boardCard(row({ driver, stopRequested: true })).attention).toEqual({ kind: "stopping" });
     expect(boardCard(row({ driver, stage: "pr", observed: { state: "open", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true, mergeable: "mergeable" }, decision: { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] } })).attention).toMatchObject({ kind: "taken_over" });
     const ran = { id: CommandId.parse(`cmd_${"a".repeat(24)}`), text: "npm test", by: "user:alice", outcome: "ok", exitCode: 0 } as const;
-    const card = boardCard(row({ driver, turns: 2, commands: { open: true, sinceTurn: [], unpushed: [ran, ran, ran] } }));
+    const card = boardCard(row({ driver, turns: 2, commands: { open: true, unpushed: [ran, ran, ran] } }));
     expect(card.driver).toEqual(driver);
-    expect(card.acts).toMatchObject({ driver: driver.by, turns: 2, commandOpen: true, commandsSinceTurn: 0, commandsUnpushed: 3 });
+    expect(card.acts).toMatchObject({ driver: driver.by, turns: 2, commandOpen: true, commandsUnpushed: 3 });
   });
 });

@@ -131,7 +131,6 @@ export interface ActionState {
   question: boolean;
   driver: ActorId | null;
   commandOpen: boolean;
-  commandsSinceTurn: number;
   commandsUnpushed: number;
 }
 
@@ -256,7 +255,6 @@ const actionStateOf = (row: BoardRow, dismissible: ItemKey | null): ActionState 
   question: row.question !== null,
   driver: row.driver?.by ?? null,
   commandOpen: row.commands.open,
-  commandsSinceTurn: row.commands.sinceTurn.length,
   commandsUnpushed: row.commands.unpushed.length,
 });
 

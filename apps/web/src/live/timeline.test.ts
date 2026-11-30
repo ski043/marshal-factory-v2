@@ -462,12 +462,12 @@ describe("takeover", () => {
     const TURN2 = TurnId.parse("turn_b");
     const base = foldFeed(EMPTY_VIEW, [...claimed(), changed("take_over", ME, null, ME)]);
     const asked = foldFeed(base, [at({ type: "command.requested", payload: { id: C1, text: "bun test", by: ME, request_id: crypto.randomUUID() } }, "attempt")]);
-    expect(actsOf(asked)).toMatchObject({ commandOpen: true, commandsSinceTurn: 0, commandsUnpushed: 0 });
+    expect(actsOf(asked)).toMatchObject({ commandOpen: true, commandsUnpushed: 0 });
     const ended = foldFeed(asked, [at({ type: "command.ended", payload: { id: C1, outcome: "ok", exit_code: 0, bytes: 10, truncated: false } }, "attempt")]);
-    expect(actsOf(ended)).toMatchObject({ commandOpen: false, commandsSinceTurn: 1, commandsUnpushed: 1 });
+    expect(actsOf(ended)).toMatchObject({ commandOpen: false, commandsUnpushed: 1 });
     const turn = foldFeed(ended, [{ ...at({ type: "turn.requested", payload: { turn_id: TURN2, n: 2, kind: "steer", prompt: "push it", model: null } }, "attempt"), turn: TURN2 }]);
-    expect(actsOf(turn), "requesting a turn does not push the edits").toMatchObject({ commandsSinceTurn: 0, commandsUnpushed: 1 });
+    expect(actsOf(turn), "requesting a turn does not push the edits").toMatchObject({ commandsUnpushed: 1 });
     const pushed = foldFeed(turn, [at({ type: "pr.opened", payload: { turn_id: TURN2, number: 7, url: "https://github.com/acme/web/pull/7", head_sha: "e".repeat(40) } }, "attempt")]);
-    expect(actsOf(pushed)).toMatchObject({ commandsSinceTurn: 0, commandsUnpushed: 0 });
+    expect(actsOf(pushed)).toMatchObject({ commandsUnpushed: 0 });
   });
 });

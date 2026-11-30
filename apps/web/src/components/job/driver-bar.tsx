@@ -27,14 +27,12 @@ import { Reason } from "./reason";
 const commands = (n: number) => (n === 1 ? "1 command" : `${n} commands`);
 
 /** What a hand back does with the driver's command edits (contract §3.4). Null when there are none. */
-export function commandsNotice(acts: Pick<ActionState, "stage" | "commandsSinceTurn" | "commandsUnpushed">): string | null {
-  if (acts.commandsSinceTurn > 0) {
-    return acts.stage === "waiting"
-      ? `You ran ${commands(acts.commandsSinceTurn)}. The answer to the open question starts the turn that pushes them.`
-      : `You ran ${commands(acts.commandsSinceTurn)}. Handing back starts a turn that pushes your changes.`;
-  }
-  if (acts.commandsUnpushed > 0) return `The changes of ${commands(acts.commandsUnpushed)} are not pushed yet. The turn under way pushes them, and the factory merges nothing on its own until it has.`;
-  return null;
+export function commandsNotice(acts: Pick<ActionState, "stage" | "live" | "commandsUnpushed">): string | null {
+  const n = acts.commandsUnpushed;
+  if (n === 0) return null;
+  if (acts.stage === "waiting") return `You ran ${commands(n)}. The answer to the open question starts the turn that pushes them.`;
+  if (acts.live) return `The changes of ${commands(n)} are not pushed yet. The turn under way pushes them, and the factory merges nothing on its own until it has.`;
+  return `You ran ${commands(n)}. Handing back starts a turn that pushes your changes.`;
 }
 
 function CommandsNotice({ text }: { text: string }) {

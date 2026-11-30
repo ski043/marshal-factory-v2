@@ -27,16 +27,15 @@ export interface EndedCommand {
 }
 
 /**
- * `sinceTurn` ended after the attempt's latest turn request. `unpushed` ended with no later-requested turn whose PR has pushed
- * them since: a hand back steers with them, the answer prompt quotes them, and they hold the automatic merge (contract §3.4).
+ * `unpushed` ended with no later-requested turn whose PR has pushed them since: a hand back steers with them, the answer prompt
+ * quotes them, and they hold the automatic merge (contract §3.4).
  */
 export interface CommandsView {
   open: boolean;
-  sinceTurn: readonly EndedCommand[];
   unpushed: readonly EndedCommand[];
 }
 
-export const NO_COMMANDS: CommandsView = { open: false, sinceTurn: [], unpushed: [] };
+export const NO_COMMANDS: CommandsView = { open: false, unpushed: [] };
 
 export function commandsOf(facts: readonly CommandFact[]): CommandsView {
   const requested = new Map<CommandId, { text: string; by: string }>();
@@ -63,11 +62,9 @@ export function commandsOf(facts: readonly CommandFact[]): CommandsView {
       }
     }
   });
-  const latestTurn = turns.at(-1)?.at ?? -1;
   const pushed = (end: number) => turns.some((t) => t.at > end && pushedBy.has(t.turn));
   return {
     open: requested.size > 0,
-    sinceTurn: ended.filter((e) => e.at > latestTurn).map((e) => e.command),
     unpushed: ended.filter((e) => !pushed(e.at)).map((e) => e.command),
   };
 }
