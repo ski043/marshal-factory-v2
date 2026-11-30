@@ -31,7 +31,8 @@ export async function startLogin(form: FormData): Promise<void> {
   const owner = await requireOwner();
   const provider = form.get("provider");
   if (!isProviderId(provider)) redirect(CONNECT_PATH);
-  const { login } = await openLogin(db().db, provider, randomUUID(), new Date());
+  const { login, created } = await openLogin(db().db, provider, randomUUID(), new Date());
+  if (!created) redirect(CONNECT_PATH);
   try {
     await (await tasks()).start("connectLogin", [{ login: login.id, provider, actor: actorOf(owner.id) }], connectLoginKey(login.id));
   } catch (error) {
