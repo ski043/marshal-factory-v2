@@ -110,6 +110,25 @@ describe("the inbox", () => {
     expect(again?.key).not.toBe(first.key);
   });
 
+  test("an idle and a pr_failed item key on the turn, a revert_failed item on the merge id, so a new instance after a dismiss is a new item", () => {
+    const LATER = TurnId.parse("t-0000000000000008");
+    const ended = (id: TurnId, outcome: "interrupted" | "done") => ({ id, kind: "steer" as const, state: "done" as const, outcome, since });
+    const idle = (id: TurnId, dismissedItem: ItemKey | null = null) => inboxItemOf(boardCard(row({ turn: ended(id, "interrupted"), dismissedItem })));
+    const prFailed = (id: TurnId, dismissedItem: ItemKey | null = null) => inboxItemOf(boardCard(row({ stage: "waiting", prFailure: "not_installed", turn: ended(id, "done"), dismissedItem })));
+    const watch = { at: since, state: "revert_failed" as const, detail: "FORBIDDEN", revertNumber: null, retried: false };
+    const revert = (attempt: number) => inboxItemOf(boardCard(row({ stage: "merged", attempt, watch })));
+
+    expect([idle(TURN)?.key, prFailed(TURN)?.key, revert(1)?.key, revert(2)?.key]).toEqual([
+      ItemKey.parse(`idle:${JOB}#1:${TURN}`),
+      ItemKey.parse(`question:${JOB}#1:${TURN}`),
+      ItemKey.parse(`revert_failed:${JOB}#1:${JOB}#1`),
+      ItemKey.parse(`revert_failed:${JOB}#2:${JOB}#2`),
+    ]);
+    expect(idle(TURN, idle(TURN)!.key), "a dismissed interruption is hidden").toBeNull();
+    expect(idle(LATER, idle(TURN)!.key)?.key, "a new interruption comes back").toBe(ItemKey.parse(`idle:${JOB}#1:${LATER}`));
+    expect(prFailed(LATER, prFailed(TURN)!.key)?.key, "a new PR failure comes back").toBe(ItemKey.parse(`question:${JOB}#1:${LATER}`));
+  });
+
   test("inboxOf sorts by rank and then by age", () => {
     const at = (iso: string) => new Date(iso);
     const card = (id: string, attention: Attention, stageAt: Date) => withAttention(attention, { id: JobId.parse(`dashboard:00000000-0000-4000-8000-00000000000${id}`), stageAt });
