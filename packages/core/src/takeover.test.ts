@@ -207,7 +207,7 @@ describe("hand back", () => {
 
     const question = { id: agentQuestionId(TurnId.parse("turn_1"), 2), source: "agent" as const, text: "Which name?", options: ["max_items", "limit"], turn: TurnId.parse("turn_1"), askedAt: stageAt };
     const waiting = (sinceTurn: EndedCommand[]) =>
-      progress({ job: { stage: "waiting" }, question, intents: { prRetries: [], answers: new Map([[question.id, { questionId: question.id, option: 1, text: "", by: ALICE }]]), controls: [], stop: null }, commands: { open: false, sinceTurn, unpushed: sinceTurn.length } });
+      progress({ job: { stage: "waiting" }, question, intents: { prRetries: [], answers: new Map([[question.id, { questionId: question.id, option: 1, text: "", by: ALICE }]]), controls: [], stop: null }, commands: { open: false, sinceTurn, unpushed: sinceTurn } });
     const step = nextJobStep(waiting(ran), fresh, now);
     expect(step).toMatchObject({ kind: "request_turn", cause: { kind: "answer" } });
     const prompt = step.kind === "request_turn" ? step.prompt : "";

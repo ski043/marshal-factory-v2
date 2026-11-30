@@ -257,7 +257,7 @@ const actionStateOf = (row: BoardRow, dismissible: ItemKey | null): ActionState 
   driver: row.driver?.by ?? null,
   commandOpen: row.commands.open,
   commandsSinceTurn: row.commands.sinceTurn.length,
-  commandsUnpushed: row.commands.unpushed,
+  commandsUnpushed: row.commands.unpushed.length,
 });
 
 function watchAttention(watch: WatchRow, now: Date): Attention | null {

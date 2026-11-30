@@ -98,7 +98,7 @@ export function originOf(step: JobStep): Origin {
 }
 
 /** A steer is refused at waiting, so a note there is too; the open question's answer turn carries the commands instead. */
-export function handBackSteer(stage: Stage, note: string | null, sinceTurn: readonly EndedCommand[]): { steer: string | null } | { refused: "no_control" } {
+export function handBackSteer(stage: Stage, note: string | null, unpushed: readonly EndedCommand[]): { steer: string | null } | { refused: "no_control" } {
   if (stage === "waiting") return note?.trim() ? { refused: "no_control" } : { steer: null };
-  return { steer: handBackText(note, sinceTurn) };
+  return { steer: handBackText(note, unpushed) };
 }

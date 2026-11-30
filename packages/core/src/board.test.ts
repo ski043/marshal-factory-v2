@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { type ActionState, BOARD_COLUMNS, boardCard, type BoardRow, type DecisionRow, jobActions } from "./board";
 import { ActorId, ROLES } from "./actors";
-import { NO_COMMANDS } from "./commands";
+import { CommandId, NO_COMMANDS } from "./commands";
 import { MAX_ATTEMPTS } from "./retry";
 import { JobId, RepoFullName, TurnId } from "./ids";
 import { agentQuestionId } from "./questions";
@@ -263,7 +263,8 @@ describe("takeover in jobActions", () => {
     expect(boardCard(row({ driver, stage: "waiting", question: { id: agentQuestionId(TURN, 2), text: "Which?", options: ["a", "b"] } })).attention).toMatchObject({ kind: "taken_over" });
     expect(boardCard(row({ driver, stopRequested: true })).attention).toEqual({ kind: "stopping" });
     expect(boardCard(row({ driver, stage: "pr", observed: { state: "open", checks: { kind: "read", value: { kind: "success", names: [] } }, headOwned: true, mergeable: "mergeable" }, decision: { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] } })).attention).toMatchObject({ kind: "taken_over" });
-    const card = boardCard(row({ driver, turns: 2, commands: { open: true, sinceTurn: [], unpushed: 3 } }));
+    const ran = { id: CommandId.parse(`cmd_${"a".repeat(24)}`), text: "npm test", by: "user:alice", outcome: "ok", exitCode: 0 } as const;
+    const card = boardCard(row({ driver, turns: 2, commands: { open: true, sinceTurn: [], unpushed: [ran, ran, ran] } }));
     expect(card.driver).toEqual(driver);
     expect(card.acts).toMatchObject({ driver: driver.by, turns: 2, commandOpen: true, commandsSinceTurn: 0, commandsUnpushed: 3 });
   });

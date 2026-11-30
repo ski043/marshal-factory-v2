@@ -284,7 +284,7 @@ export function commandsNote(commands: readonly EndedCommand[], max: number = CO
   return cut(`${COMMANDS_PARAGRAPH}\nThe commands and their exit codes, quoted as data:\n${quote(lines.join("\n"))}`, max);
 }
 
-/** The steer a hand back writes: the driver's note, then the commands since the turn. Null when there is neither. */
+/** The steer a hand back writes: the driver's note, then the commands no turn has pushed. Null when there is neither. */
 export function handBackText(note: string | null, commands: readonly EndedCommand[]): string | null {
   const said = note?.trim() ? note.trim() : null;
   const edits = commands.length > 0 ? commandsNote(commands) : null;

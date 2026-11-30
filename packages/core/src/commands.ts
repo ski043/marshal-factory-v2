@@ -27,16 +27,16 @@ export interface EndedCommand {
 }
 
 /**
- * `sinceTurn` ended after the attempt's latest turn request, and decides whether a hand back writes a steer. `unpushed` ended
- * with no later-requested turn whose PR has settled since, and holds the automatic merge (contract §3.4).
+ * `sinceTurn` ended after the attempt's latest turn request. `unpushed` ended with no later-requested turn whose PR has settled
+ * since: a hand back steers with them, the answer prompt quotes them, and they hold the automatic merge (contract §3.4).
  */
 export interface CommandsView {
   open: boolean;
   sinceTurn: readonly EndedCommand[];
-  unpushed: number;
+  unpushed: readonly EndedCommand[];
 }
 
-export const NO_COMMANDS: CommandsView = { open: false, sinceTurn: [], unpushed: 0 };
+export const NO_COMMANDS: CommandsView = { open: false, sinceTurn: [], unpushed: [] };
 
 export function commandsOf(facts: readonly CommandFact[]): CommandsView {
   const requested = new Map<CommandId, { text: string; by: string }>();
@@ -67,6 +67,6 @@ export function commandsOf(facts: readonly CommandFact[]): CommandsView {
   return {
     open: requested.size > 0,
     sinceTurn: ended.filter((e) => e.at > latestTurn).map((e) => e.command),
-    unpushed: ended.filter((e) => !pushed(e.at)).length,
+    unpushed: ended.filter((e) => !pushed(e.at)).map((e) => e.command),
   };
 }

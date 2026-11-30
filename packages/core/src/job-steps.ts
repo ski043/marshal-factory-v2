@@ -394,7 +394,7 @@ export function decideQuestion(p: JobProgress, _reads: RunMemory, now: Date): Jo
     kind: "request_turn",
     kindOf: "answer",
     cause: { kind: "answer", question: question.id },
-    prompt: composeTurnPrompt({ kind: "answer", question, answer, job: turnOrigin(p), commands: p.commands.sinceTurn }),
+    prompt: composeTurnPrompt({ kind: "answer", question, answer, job: turnOrigin(p), commands: p.commands.unpushed }),
     move: { stage: "queued", eventId: factoryEventId("resume", question.id) },
   };
 }
@@ -665,7 +665,7 @@ function wantedMerge(p: JobProgress, read: PrObservation | null): Effect | null 
 
 /** Command edits the driver left unpushed, or an owner steer with no turn yet: the old head must not merge on its own (contract §3.4). */
 const editsWaitForATurn = (p: JobProgress) =>
-  p.commands.unpushed > 0 || p.intents.controls.some((c) => c.kind === "steer" && c.reason === "owner" && !c.settled && !steerApplied(c, p.attempt.turns));
+  p.commands.unpushed.length > 0 || p.intents.controls.some((c) => c.kind === "steer" && c.reason === "owner" && !c.settled && !steerApplied(c, p.attempt.turns));
 
 export function wantedComment(p: JobProgress): Extract<Effect, { op: "pr_comment" }> | null {
   if (!p.pr) return null;

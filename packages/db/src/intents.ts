@@ -188,7 +188,7 @@ async function recordDriver(db: Db, me: Actor, job: JobId, intent: Extract<Inten
       } else {
         const offer = can.handBack;
         if (offer !== true && offer !== "force") return refusalOf(offer, row);
-        const handed = handBackSteer(row.stage, intent.note, row.commands.sinceTurn);
+        const handed = handBackSteer(row.stage, intent.note, row.commands.unpushed);
         if ("refused" in handed) return { ok: false, refusal: "no_control", stage: row.stage };
         steer = handed.steer;
         change = { how: offer === "force" ? "force" : "hand_back", driver: null, note: intent.note?.trim() ? intent.note.trim().slice(0, MESSAGE_TEXT_MAX) : null };
