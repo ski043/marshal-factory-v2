@@ -1,4 +1,4 @@
-import { composeTurnPrompt, EVIDENCE_MAX, type EvidenceNeed, GITHUB_READS, RepoFullName } from "@factory/core";
+import { AttemptNumber, composeTurnPrompt, EVIDENCE_MAX, type EvidenceNeed, GITHUB_READS, RepoFullName } from "@factory/core";
 import { TASK_MAX } from "@factory/events";
 import { gitHubApp, prReader } from "@factory/github";
 import { FakeGitHub } from "@factory/testing";
@@ -26,7 +26,7 @@ beforeEach(async () => {
 
 const reader = () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch);
 const ciNeed = (failed: { name: string; runId: number | null }[]): EvidenceNeed => ({ kind: "ci", key: `ci_fix:${head}`, number: 1, head, failed });
-const job = { task: "Create hello.txt", branch: "factory/FAC-1" };
+const job = { task: "Create hello.txt", branch: "factory/FAC-1", attempt: { n: AttemptNumber.parse(1), branch: "factory/FAC-1", retry: null } };
 
 function prompt(evidence: Awaited<ReturnType<typeof collectEvidence>>) {
   if (evidence.kind !== "ci") throw new Error("expected CI evidence");
@@ -92,7 +92,7 @@ test("three checks at the 4 000-character cap and a long task fit the turn promp
   const unread = Array.from({ length: 47 }, (_, i) => ({ name: `${"x".repeat(190)}${i}`, runId: null }));
   const evidence = await collectEvidence(reader(), repo, ciNeed([...failed, ...unread]));
   if (evidence.kind !== "ci") throw new Error("expected CI evidence");
-  const text = composeTurnPrompt({ kind: "ci_fix", head, loop: { pr: 1, round: 3, of: 3 }, evidence: evidence.ci, job: { task: "t".repeat(TASK_MAX), branch: job.branch } });
+  const text = composeTurnPrompt({ kind: "ci_fix", head, loop: { pr: 1, round: 3, of: 3 }, evidence: evidence.ci, job: { ...job, task: "t".repeat(TASK_MAX) } });
   expect(evidence.ci.checks.every((c) => c.excerpt.length <= EVIDENCE_MAX.check)).toBe(true);
   expect(text.length).toBeLessThanOrEqual(TASK_MAX);
 });
@@ -102,7 +102,7 @@ test("a review with a long body and 20 long inline comments fits the turn prompt
   const need: EvidenceNeed = { kind: "review", key: "changes:review:9", number: 1, review: { id: 9, by: "j".repeat(200), human: true, state: "changes_requested", at: new Date().toISOString(), body: "b ".repeat(500) } };
   const evidence = await collectEvidence(reader(), repo, need);
   if (evidence.kind !== "review") throw new Error("expected review evidence");
-  const text = composeTurnPrompt({ kind: "review", loop: { pr: 1, round: 5, of: 5 }, evidence: evidence.review, job: { task: "t".repeat(TASK_MAX), branch: job.branch } });
+  const text = composeTurnPrompt({ kind: "review", loop: { pr: 1, round: 5, of: 5 }, evidence: evidence.review, job: { ...job, task: "t".repeat(TASK_MAX) } });
   expect(text.length).toBeLessThanOrEqual(TASK_MAX);
 });
 

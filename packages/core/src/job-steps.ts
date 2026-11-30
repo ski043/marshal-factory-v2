@@ -1,14 +1,15 @@
 import type { MergeAssessment } from "./assessment";
 import type { ControlId, ControlKind } from "./controls";
-import { commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, revertEffectId, revertMergeEffectId } from "./effects";
-import type { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
+import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, revertEffectId, revertMergeEffectId } from "./effects";
+import { AttemptNumber, type JobId, type RepoFullName, type SandboxId, type TurnId } from "./ids";
 import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeMethod, type MergeVerdict, refusedReason } from "./merge-decision";
 import { clipText, type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
 import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
-import { type CiEvidence, composeTurnPrompt, EVIDENCE_MAX, type ReviewEvidence, reviewEvidenceOf } from "./prompts";
+import { type AttemptBrief, type CiEvidence, composeStartPrompt, composeTurnPrompt, EVIDENCE_MAX, type ReviewEvidence, reviewEvidenceOf, type TurnOrigin } from "./prompts";
 import type { Answer, Question, QuestionId } from "./questions";
-import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnState } from "./turns";
+import { briefOf, type RetryRecord, retryRecordOf, type RetryRequest } from "./retry";
+import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
 import { type ComparedCommit, comparedCommitOf, decideWatch, type MainObservation, WATCH, WATCH_DETAIL_MAX, type WatchEnd, watchUntil } from "./watch";
 
 export const JOB_LIMITS = {
@@ -76,6 +77,7 @@ export interface TurnView {
   cause: TurnCause;
   controls: readonly { id: string; receivedSeq: number }[];
   lastSteerPromptSeq: number | null;
+  outcome: TurnOutcome | null;
 }
 
 export type ControlReason = "owner" | "pr_closed";
@@ -100,6 +102,7 @@ export interface PrRetry {
 
 export interface PrView {
   number: number;
+  url: string;
   ownedHeads: ReadonlySet<string>;
   headSeenAt: ReadonlyMap<string, Date>;
   observed: { fingerprint: string; state: PrSnapshot["state"]; author: string } | null;
@@ -142,9 +145,11 @@ export interface MergeView {
 }
 
 export interface JobProgress {
-  job: { id: JobId; repo: RepoFullName; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
+  job: { id: JobId; key: string; repo: RepoFullName; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
   wake: { version: number; hintedAt: Date | null };
-  attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; turns: readonly TurnView[] };
+  /** `retry` is what attempt.started carried: null for attempt 1. */
+  attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; retry: RetryRecord | null; turns: readonly TurnView[] };
+  retry: RetryRequest | null;
   live: TurnView | null;
   question: Question | null;
   intents: {
@@ -155,10 +160,11 @@ export interface JobProgress {
     stop: ControlState | null;
   };
   capacity: { ahead: number; max: number };
-  spend: { usd: number; capUsd: number };
+  /** `usd` is the current attempt's, which the loop cap checks. `jobUsd` is every attempt's, shown and never checked. */
+  spend: { usd: number; capUsd: number; jobUsd: number };
   pr: PrView | null;
   merge: MergeView | null;
-  policy: { autonomy: Autonomy };
+  policy: { autonomy: Autonomy; keptSandboxMs: number };
   decision: RecordedDecision | null;
   approvals: readonly MergeApproval[];
   effects: ReadonlyMap<EffectId, EffectView>;
@@ -246,7 +252,11 @@ export type ReactorFact =
   | { kind: "pr_observed"; observation: PrObservation; fingerprint: string; headOwned: boolean }
   | { kind: "human_merge"; observation: PrObservation }
   | { kind: "merge_decided"; headSha: string; verdict: MergeVerdict; fingerprint: string }
-  | ({ kind: "watch_ended"; mergeId: string } & WatchEnded);
+  | ({ kind: "watch_ended"; mergeId: string } & WatchEnded)
+  | { kind: "attempt_opened"; record: RetryRecord }
+  | { kind: "retry_refused"; requestId: string; reason: RetryRefusal; detail: string };
+
+export type RetryRefusal = "pr_not_owned" | "close_refused" | "close_failed";
 
 type Wait = Extract<JobStep, { kind: "wait" }>;
 
@@ -260,8 +270,7 @@ export function decideRelease(p: JobProgress, now: Date): JobStep | null {
   if (hasStartedTurn(p) || released || sandbox.state !== "attached") return null;
   if (p.job.stage === "merged") return { kind: "release", sandboxId: sandbox.sandboxId };
   if (p.job.stage !== "failed") return null;
-  if (p.job.stageCause !== "turn_failed" || p.intents.stop) return { kind: "release", sandboxId: sandbox.sandboxId };
-  const until = new Date(p.job.stageAt.getTime() + JOB_LIMITS.keptSandboxMs);
+  const until = new Date(p.job.stageAt.getTime() + p.policy.keptSandboxMs);
   return now < until ? wait(until, "kept_sandbox") : { kind: "release", sandboxId: sandbox.sandboxId };
 }
 
@@ -297,10 +306,53 @@ export function decidePrRetry(p: JobProgress, reads: RunMemory): JobStep | null 
   return { kind: "revive_pr", turn: latest.id, requestId: newest.requestId };
 }
 
+/**
+ * Retry job (contract §2): attempt n + 1 never starts beside an open PR of attempt n, so the reactor closes that PR
+ * first, and a close it cannot make spends the request, not the job. Runs after decideSettle, which reads the PR and
+ * records a human merge before this decides anything.
+ */
+export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const request = p.retry;
+  if (!request || p.job.stage !== "failed") return null;
+  if (hasStartedTurn(p)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "turn");
+  const pushing = waitForPr(p, request.at, reads, now);
+  if (pushing) return pushing;
+  const refuse = (reason: RetryRefusal, detail: string): JobStep => ({ kind: "record", fact: { kind: "retry_refused", requestId: request.requestId, reason, detail: clipText(detail, RETRY_DETAIL_MAX) } });
+  const open = (closedBy: "factory" | "human" | null): JobStep => ({ kind: "record", fact: { kind: "attempt_opened", record: retryRecordOf(p, closedBy) } });
+  const close = [...p.effects.values()].find((v) => v.effect.op === "close_pr" && v.effect.id === closeEffectId(p.job.id, v.effect.number, request.requestId));
+  if (close) {
+    if (close.state.state === "gave_up") return refuse("close_failed", close.state.error);
+    if (close.state.state !== "done") return wait(close.state.state === "retry" ? close.state.nextAt : close.state.leaseUntil, "effect");
+    const result = close.state.result;
+    if (result.kind === "closed") return open("factory");
+    if (result.kind === "already_closed") return open("human");
+    if (result.kind === "refused") return refuse("close_refused", result.reasons.join(" "));
+    return null;
+  }
+  if ([...p.effects.values()].some(isOpenEffect)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
+  if (!p.pr) return open(null);
+  if (reads.prUnreadable) return wait(later(now, reads.prUnreadable.retryMs), "pr");
+  const read = currentRead(p, reads);
+  if (!read || read.number !== p.pr.number || read.state === "merged") return null;
+  if (read.state === "closed") return open("human");
+  if (!p.pr.ownedHeads.has(read.headSha)) return refuse("pr_not_owned", `#${read.number} has commits the factory did not push (head ${read.headSha.slice(0, 7)}). Close it on GitHub, then press Retry again.`);
+  if (!affordableGets(reads, EFFECT_GETS.close_pr)) return wait(later(now, JOB_LIMITS.busyPrPollMs), "effect");
+  const n = AttemptNumber.parse(p.attempt.n + 1);
+  const effect: EffectOf<"close_pr"> = { op: "close_pr", id: closeEffectId(p.job.id, read.number, request.requestId), number: read.number, headSha: read.headSha, reason: "superseded", byAttempt: n };
+  return { kind: "perform_effect", effect, attempt: 1, fresh: true, gate: null };
+}
+
+const RETRY_DETAIL_MAX = 500;
+
+const attemptBriefOf = (p: JobProgress): AttemptBrief => ({ n: p.attempt.n, branch: p.job.branch, retry: p.attempt.retry && briefOf(p.attempt.retry, p.attempt.n, p.job.key) });
+
+/** The job's task, branch and attempt as every later prompt quotes them when a session could not load. */
+const turnOrigin = (p: JobProgress): TurnOrigin => ({ task: p.job.task, branch: p.job.branch, attempt: attemptBriefOf(p) });
+
 export function decideStart(p: JobProgress, now: Date): JobStep | null {
   if (p.job.stage !== "queued" || p.attempt.turns.length > 0) return null;
   if (p.capacity.ahead >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
-  return { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: p.job.task, move: null };
+  return { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: composeStartPrompt(p.job, attemptBriefOf(p)), move: null };
 }
 
 export function decideQuestion(p: JobProgress, now: Date): JobStep | null {
@@ -313,7 +365,7 @@ export function decideQuestion(p: JobProgress, now: Date): JobStep | null {
     kind: "request_turn",
     kindOf: "answer",
     cause: { kind: "answer", question: question.id },
-    prompt: composeTurnPrompt({ kind: "answer", question, answer, job: { task: p.job.task, branch: p.job.branch } }),
+    prompt: composeTurnPrompt({ kind: "answer", question, answer, job: turnOrigin(p) }),
     move: { stage: "queued", eventId: factoryEventId("resume", question.id) },
   };
 }
@@ -351,7 +403,7 @@ export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep
     return { kind: "follow_turn", turn: live.id, until: new Date(abandonAt) };
   }
   if (!isTerminal(p)) {
-    const prWait = waitForPrBeforeStop(p, stop, reads, now);
+    const prWait = waitForPr(p, stop.requestedAt, reads, now);
     if (prWait) return prWait;
     return { kind: "record", fact: { kind: "job_settled", cause: stop.reason === "owner" ? "stop" : "closed" } };
   }
@@ -360,16 +412,16 @@ export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep
 }
 
 /**
- * No new effect starts after a stop, but one in flight finishes first (contract §3.4): an openPr run already
+ * No new effect starts after a stop or a retry, but one in flight finishes first (contract §3.4): an openPr run already
  * dispatched, or a done turn whose runTurn run is still alive and may dispatch one. Either may still push from the
- * sandbox, which the release after job_settled would cut off. A run that is over, or lost, holds nothing up.
+ * sandbox, which a release or a superseding close would race. A run that is over, or lost, holds nothing up.
  */
-function waitForPrBeforeStop(p: JobProgress, stop: ControlState, reads: RunMemory, now: Date): JobStep | null {
+function waitForPr(p: JobProgress, since: Date, reads: RunMemory, now: Date): JobStep | null {
   const latest = p.attempt.turns.at(-1);
   if (latest?.state !== "done") return null;
   const poll = wait(new Date(now.getTime() + JOB_LIMITS.pendingTurnPollMs), "turn");
   // pr.pushing can land before pr.dispatched names the run; give that push the abandon window, not forever.
-  if (latest.pr === "dispatched" && !latest.prRunId) return now.getTime() < stop.requestedAt.getTime() + JOB_LIMITS.stoppedTurnAbandonMs ? poll : null;
+  if (latest.pr === "dispatched" && !latest.prRunId) return now.getTime() < since.getTime() + JOB_LIMITS.stoppedTurnAbandonMs ? poll : null;
   const pending = latest.pr === "dispatched" ? latest.prRunId : latest.pr === "none" && p.job.stage !== "waiting" ? (latest.dispatch?.runId ?? null) : null;
   if (!pending) return null;
   const run = reads.runs.get(pending);
@@ -405,7 +457,7 @@ export function decideControl(p: JobProgress, now: Date): JobStep | null {
     const latest = p.attempt.turns.at(-1);
     if (!latest || p.job.stage === "waiting" || (latest.state === "done" && (latest.pr === "none" || latest.pr === "dispatched"))) return null;
     if (p.capacity.ahead >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
-    const prompt = composeTurnPrompt({ kind: "steer", message: control.text ?? "", job: { task: p.job.task, branch: p.job.branch } });
+    const prompt = composeTurnPrompt({ kind: "steer", message: control.text ?? "", job: turnOrigin(p) });
     return p.job.stage === "pr"
       ? { kind: "request_turn", kindOf: "changes", cause: { kind: "changes", from: "owner", control: control.id }, prompt, move: { stage: "implementing", eventId: factoryEventId("changes", "owner", control.id) } }
       : { kind: "request_turn", kindOf: "steer", cause: { kind: "steer", control: control.id }, prompt, move: null };
@@ -671,7 +723,7 @@ export function loopReasons(p: JobProgress, read: PrObservation): string[] {
   const failing = read.checks.kind === "read" && read.checks.value.kind === "failure" ? read.checks.value.failed.map((f) => f.name) : null;
   const conflicting = read.mergeable === "conflicting";
   const reasons: string[] = [];
-  if (p.spend.usd >= p.spend.capUsd) reasons.push(`This job has spent ${usd(p.spend.usd)}, at or over its ${usd(p.spend.capUsd)} cap.`);
+  if (p.spend.usd >= p.spend.capUsd) reasons.push(`This attempt has spent ${usd(p.spend.usd)}, at or over its ${usd(p.spend.capUsd)} cap.`);
   if (p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt) reasons.push(`This attempt reached ${JOB_LIMITS.turnsPerAttempt} turns.`);
   if (failing && hadRoundAt(p, "ci_fix", head)) reasons.push(`CI still fails at ${head.slice(0, 7)}, which already had its fix round: ${failing.join(", ")}`);
   else if (roundsOf(p.attempt.turns, "ci_fix") >= ROUNDS.ci_fix) reasons.push(failing ? ciGaveUp(failing) : `The CI fix loop used all ${ROUNDS.ci_fix} rounds.`);
@@ -698,7 +750,6 @@ function requestWithEvidence(p: JobProgress, reads: RunMemory, now: Date, plan: 
   return { kind: "request_turn", kindOf: plan.kindOf, cause: plan.cause, prompt, move: plan.move };
 }
 
-const originOf = (p: JobProgress) => ({ task: p.job.task, branch: p.job.branch });
 
 function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now: Date): JobStep | null {
   if (read.checks.kind !== "read" || read.checks.value.kind !== "failure") return null;
@@ -715,7 +766,7 @@ function decideCiFix(p: JobProgress, read: PrObservation, reads: RunMemory, now:
     need: { kind: "ci", key: causeKey(cause), number: read.number, head, failed },
     compose: (evidence, unavailable) => {
       const ci = evidence?.kind === "ci" ? evidence.ci : { checks: [], unread: [], unavailable };
-      return composeTurnPrompt({ kind: "ci_fix", head, loop, evidence: ci, job: originOf(p) });
+      return composeTurnPrompt({ kind: "ci_fix", head, loop, evidence: ci, job: turnOrigin(p) });
     },
   });
 }
@@ -730,7 +781,7 @@ function decideConflict(p: JobProgress, read: PrObservation, now: Date): JobStep
     kind: "request_turn",
     kindOf: "conflict",
     cause: { kind: "conflict", head, round },
-    prompt: composeTurnPrompt({ kind: "conflict", loop: { pr: read.number, round, of: JOB_LIMITS.conflictRounds }, job: originOf(p) }),
+    prompt: composeTurnPrompt({ kind: "conflict", loop: { pr: read.number, round, of: JOB_LIMITS.conflictRounds }, job: turnOrigin(p) }),
     move: { stage: "implementing", eventId: factoryEventId("conflict", head) },
   };
 }
@@ -770,7 +821,7 @@ function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now
     need: { kind: "review", key: causeKey(cause), number: read.number, review },
     compose: (evidence, unavailable) => {
       const quoted = evidence?.kind === "review" ? evidence.review : reviewEvidenceOf(review, [], unavailable);
-      return composeTurnPrompt({ kind: "review", loop, evidence: quoted, job: originOf(p) });
+      return composeTurnPrompt({ kind: "review", loop, evidence: quoted, job: turnOrigin(p) });
     },
   });
 }
@@ -785,6 +836,7 @@ export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobSte
     () => decidePrDispatch(p, reads),
     () => decidePrRetry(p, reads),
     () => decideSettle(p, reads, now),
+    () => decideRetry(p, reads, now),
     () => decideQuestion(p, now),
     () => decideStart(p, now),
     () => decidePr(p, reads, now),

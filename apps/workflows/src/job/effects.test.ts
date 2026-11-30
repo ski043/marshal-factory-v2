@@ -1,4 +1,4 @@
-import { actorOf, commentEffectId, type Effect, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
+import { actorOf, commentEffectId, JOB_LIMITS, type Effect, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
 import { type Claimed, claimJob, createDatabase, type Database, loadJobProgress, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { jobCommentMarker, prReader, revertMarker } from "@factory/github";
@@ -58,6 +58,7 @@ describeDb("the merge, revert and comment effects", () => {
       tasks: { start: async () => ({ runId: "trn-x" }), status: async () => "succeeded", cancel: async () => "canceled" },
       maxRunning: NO_LIMIT,
       spendCapUsd: 60,
+      keptSandboxMs: JOB_LIMITS.keptSandboxMs,
       llmSettleMs: 0,
       sandboxes: { terminate: async () => {} },
       deliverControl: async () => {},

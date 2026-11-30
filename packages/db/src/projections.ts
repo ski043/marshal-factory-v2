@@ -3,6 +3,8 @@ import { agentQuestionId, type AttemptNumber, attemptOfMergeId, canTurnTransitio
 import {
   agentUsage,
   attemptOf,
+  attemptRetryRefused,
+  attemptRetryRequested,
   attemptStarted,
   baseRefreshed,
   controlRequested,
@@ -63,6 +65,7 @@ export const ATTEMPT_RESET = {
   rounds: NO_ROUNDS,
   decision: null,
   merging: null,
+  retry: null,
 } as const satisfies Partial<typeof jobs.$inferInsert>;
 
 export const JOB_WIDE = ["id", "source", "key", "title", "repo", "stage", "stageAt", "stageEventId", "attempt", "task"] as const satisfies readonly (keyof typeof jobs.$inferInsert)[];
@@ -167,6 +170,19 @@ const jobsProjection: Projection = {
         const question = { id: factoryQuestionId(turn_id), source: "factory", text, options: [], turn: turn_id, askedAt: event.createdAt } as const;
         const { job, attempt } = attemptKey(event);
         await tx.update(jobs).set({ question: questionRow(question) }).where(ofCurrentAttempt(job, attempt));
+        return;
+      }
+      case attemptRetryRequested.type: {
+        const { from, note, by, request_id } = attemptRetryRequested.payload.parse(event.payload);
+        await tx.update(jobs).set({ retry: { requestId: request_id, from, note, by } }).where(ofCurrentAttempt(JobId.parse(event.job), from));
+        return;
+      }
+      case attemptRetryRefused.type: {
+        const { from, request_id } = attemptRetryRefused.payload.parse(event.payload);
+        await tx
+          .update(jobs)
+          .set({ retry: null })
+          .where(and(ofCurrentAttempt(JobId.parse(event.job), from), sql`${jobs.retry}->>'requestId' = ${request_id}`));
         return;
       }
     }

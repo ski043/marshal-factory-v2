@@ -18,7 +18,7 @@ export async function smokeFollowUp(db: Db, tasks: TaskStarter, input: z.infer<t
     const p = await loadTurnProgress(db, input.turn);
     const [job] = await db.select({ task: schema.jobs.task, title: schema.jobs.title }).from(schema.jobs).where(eq(schema.jobs.id, p.job.id));
     if (!job) throw new Error(`job ${p.job.id} has no row`);
-    const prompt = composeTurnPrompt({ kind: "steer", message: input.prompt, job: { task: job.task ?? job.title, branch: attemptBranch(p.job.key, p.attempt) } });
+    const prompt = composeTurnPrompt({ kind: "steer", message: input.prompt, job: { task: job.task ?? job.title, branch: attemptBranch(p.job.key, p.attempt), attempt: { n: p.attempt, branch: attemptBranch(p.job.key, p.attempt), retry: null } } });
     const result = await db.transaction((tx) =>
       requestTurn(
         tx,

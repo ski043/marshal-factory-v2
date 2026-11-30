@@ -44,7 +44,7 @@ describeDb("reconcile against Postgres", () => {
     await pg.db.delete(schema.jobWakes);
   });
 
-  function world(clock: () => Date, maxRunning = NO_LIMIT, reactorsStart: Promise<void> = Promise.resolve()) {
+  function world(clock: () => Date, maxRunning = NO_LIMIT, reactorsStart: Promise<void> = Promise.resolve(), keptMs: number = JOB_LIMITS.keptSandboxMs) {
     const runs = new Map<string, Promise<unknown>>();
     const starts: { task: TaskName; key: string }[] = [];
     const terminated: SandboxId[] = [];
@@ -59,7 +59,7 @@ describeDb("reconcile against Postgres", () => {
       status: async (): Promise<RunStatus> => "running",
       cancel: async () => "canceled" as const,
     };
-    const job: JobDeps = { db: pg.db, runId: "trn-test", autonomy: "auto", tasks, maxRunning, spendCapUsd: 60, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, followTurn: async () => {}, prReader: async () => null, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
+    const job: JobDeps = { db: pg.db, runId: "trn-test", autonomy: "auto", tasks, maxRunning, spendCapUsd: 60, keptSandboxMs: keptMs, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, followTurn: async () => {}, prReader: async () => null, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
     const sandboxes = new SandboxClient(api, { pollMs: 0 });
     const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, clock, log: () => {} };
     return { deps, starts, terminated, api, sandboxes };
@@ -121,14 +121,14 @@ describeDb("reconcile against Postgres", () => {
     expect(queued.turn).toBeNull();
     const now = new Date();
     await advanceJob(
-      { db: pg.db, runId: "trn-test", autonomy: "auto", tasks: world(() => now).deps.tasks, maxRunning: full, spendCapUsd: 60, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, deliverControl: async () => {}, followTurn: async () => {}, prReader: async () => null, crash: noJobCrash, clock: () => now, sleep: async () => {}, log: () => {} },
+      { db: pg.db, runId: "trn-test", autonomy: "auto", tasks: world(() => now).deps.tasks, maxRunning: full, spendCapUsd: 60, keptSandboxMs: JOB_LIMITS.keptSandboxMs, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, deliverControl: async () => {}, followTurn: async () => {}, prReader: async () => null, crash: noJobCrash, clock: () => now, sleep: async () => {}, log: () => {} },
       { job: queued.job },
     );
     expect((await wakeOf(queued.job))?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.slotPollMs);
     await record(holder.turn, [{ kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
 
     const tick = new Date(now.getTime() + JOB_LIMITS.slotPollMs + 1_000);
-    const w = world(() => tick, full);
+    const w = world(() => tick, full, Promise.resolve(), 0);
     await reconcile(w.deps, { at: OFF_MINUTE(tick).toISOString() });
     const kicked = new Set(kicks(w.starts).map((key) => key.split(":wake:")[0]));
     for (const job of [stopped.job, pr.job, queued.job]) expect(kicked).toContain(`advanceJob:${job}`);
@@ -142,7 +142,7 @@ describeDb("reconcile against Postgres", () => {
     await record(c.turn, [...attached, { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null }]);
     const at = OFF_MINUTE(new Date()).toISOString();
     const hold = Promise.withResolvers<void>();
-    const w = world(() => new Date(), NO_LIMIT, hold.promise);
+    const w = world(() => new Date(), NO_LIMIT, hold.promise, 0);
     const ticks = Promise.all([reconcile(w.deps, { at }), reconcile(w.deps, { at })]);
     for (let i = 0; i < 400 && kicks(w.starts).length < 2; i++) await Bun.sleep(5);
     hold.resolve();

@@ -12,6 +12,7 @@ export interface JobDeps {
   tasks: TaskStarter;
   maxRunning: number;
   spendCapUsd: number;
+  keptSandboxMs: number;
   llmSettleMs: number;
   sandboxes: Pick<SandboxClient, "terminate">;
   deliverControl: (sandboxId: SandboxId, turn: TurnId, message: ControlMessage) => Promise<void>;

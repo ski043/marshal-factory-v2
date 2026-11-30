@@ -1,5 +1,5 @@
-import { type ActorId, type Answer, AttemptNumber, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, stopKey, type Principal, type TaskStarter, type TurnId } from "@factory/core";
-import { answerRecorded, attemptIfLater, controlRequested, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
+import { type ActorId, type Answer, AttemptNumber, MAX_ATTEMPTS, mergeIdOf, type ControlReason, type ControlRequest, controlIdOf, type JobId, jobActions, type QuestionId, type Stage, STEER_STAGES, stopKey, type Principal, type TaskStarter, type TurnId } from "@factory/core";
+import { answerRecorded, attemptIfLater, attemptRetryRequested, controlRequested, mergeApproved, prRetryRequested, revertRetryRequested } from "@factory/events";
 import { and, eq, sql } from "drizzle-orm";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db } from "./pool";
@@ -33,6 +33,7 @@ export type Intent =
   | { kind: "answer"; questionId: QuestionId; option: number | null; text: string; requestId: string }
   | { kind: "approve_merge"; headSha: string; requestId: string }
   | { kind: "retry_revert"; requestId: string }
+  | { kind: "retry_job"; from: AttemptNumber; note: string | null; requestId: string }
   | ControlIntent;
 
 export type IntentRefusal =
@@ -44,7 +45,11 @@ export type IntentRefusal =
   | { refusal: "not_an_option" }
   | { refusal: "already_answered"; answer: Answer }
   | { refusal: "no_control"; stage: Stage }
-  | { refusal: "already_stopped" };
+  | { refusal: "already_stopped" }
+  | { refusal: "not_failed"; stage: Stage }
+  | { refusal: "stale_attempt"; attempt: number }
+  | { refusal: "too_many_attempts" }
+  | { refusal: "retry_open"; note: string | null };
 
 export type IntentResult = { ok: true; intent: string } | ({ ok: false } & IntentRefusal);
 
@@ -62,6 +67,8 @@ export function recordIntent(db: Db, by: ActorId, job: JobId, intent: Intent): P
       return recordApproval(db, by, job, intent);
     case "retry_revert":
       return recordRevertRetry(db, by, job, intent);
+    case "retry_job":
+      return recordJobRetry(db, by, job, intent);
     case "steer":
     case "interrupt":
     case "stop":
@@ -153,6 +160,27 @@ async function recordRevertRetry(db: Db, by: ActorId, job: JobId, intent: Extrac
       const [merge] = await tx.select({ state: merges.watchState, via: merges.via }).from(merges).where(and(eq(merges.job, job), eq(merges.attempt, row.attempt)));
       if (merge?.via !== "factory" || merge.state !== "revert_failed") return { ok: false, refusal: "not_allowed", revert: "not_offered" };
       const event: NewEvent = { type: revertRetryRequested, source: "web", payload: { merge_id: mergeId, by, request_id: intent.requestId }, idempotencyKey: key };
+      await insertEvents(tx, jobStream(job), [event]);
+      await wakeJob(tx, job);
+      return { ok: true, intent: key };
+    }),
+  );
+}
+
+/** One open request per failed attempt. The reactor starts the attempt: web never does, so none starts beside a live effect. */
+async function recordJobRetry(db: Db, by: ActorId, job: JobId, intent: Extract<Intent, { kind: "retry_job" }>): Promise<IntentResult> {
+  const key = `retry-job:${job}#${intent.from}:${intent.requestId}`;
+  return withRetries(() =>
+    db.transaction(async (tx): Promise<IntentResult> => {
+      const [row] = await tx.select({ stage: jobs.stage, attempt: jobs.attempt, retry: jobs.retry }).from(jobs).where(eq(jobs.id, job)).for("update");
+      if (!row) return { ok: false, refusal: "job_unknown" };
+      const [first] = await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key));
+      if (first) return { ok: true, intent: key };
+      if (row.attempt !== intent.from) return { ok: false, refusal: "stale_attempt", attempt: row.attempt };
+      if (row.stage !== "failed") return { ok: false, refusal: "not_failed", stage: row.stage };
+      if (row.attempt >= MAX_ATTEMPTS) return { ok: false, refusal: "too_many_attempts" };
+      if (row.retry) return { ok: false, refusal: "retry_open", note: row.retry.note };
+      const event: NewEvent = { type: attemptRetryRequested, source: "web", payload: { from: intent.from, note: intent.note, by, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
       await wakeJob(tx, job);
       return { ok: true, intent: key };

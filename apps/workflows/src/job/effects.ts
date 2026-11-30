@@ -228,5 +228,5 @@ export async function performEffect(deps: JobDeps, p: JobProgress, step: Extract
   }
   const finished = await finishEffect(deps.db, p, effect, attempt, storable(result));
   log("reactor finished an effect", { result, finished, ms: deps.clock().getTime() - started, githubGets: reader.reads().gets });
-  return { ...reads, githubGets: reader.reads().gets, pr: result.kind === "head_moved" ? null : reads.pr };
+  return { ...reads, githubGets: reader.reads().gets, pr: result.kind === "head_moved" || effect.op === "close_pr" ? null : reads.pr };
 }

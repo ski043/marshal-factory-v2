@@ -93,6 +93,14 @@ export function jobSpendCapUsd(env: Record<string, string | undefined>, fallback
   return env[SPEND_CAP_SETTING] && Number.isFinite(value) && value >= 0 ? value : fallback;
 }
 
+const KEPT_SANDBOX_SETTING = "FACTORY_KEPT_SANDBOX_MS";
+
+/** How long a failed attempt's sandbox is kept. A live check shortens it to watch the sweep; production keeps 3 days. */
+export function keptSandboxMs(env: Record<string, string | undefined>, fallback: number): number {
+  const value = Number(env[KEPT_SANDBOX_SETTING]);
+  return env[KEPT_SANDBOX_SETTING] && Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
 export function maxRunningJobs(env: Record<string, string | undefined>): number {
   const value = Number(env[MAX_RUNNING_SETTING]);
   return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_MAX_RUNNING;

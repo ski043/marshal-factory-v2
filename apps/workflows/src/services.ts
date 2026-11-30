@@ -1,4 +1,4 @@
-import { factoryAutonomy, JOB_LIMITS, jobSpendCapUsd, LLM_TOKEN_PATTERN, maxRunningJobs, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
+import { factoryAutonomy, JOB_LIMITS, jobSpendCapUsd, keptSandboxMs, LLM_TOKEN_PATTERN, maxRunningJobs, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
 import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnToken, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { driverHost } from "@factory/driver/host";
@@ -158,6 +158,7 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
       tasks,
       maxRunning: maxRunningJobs(env),
       spendCapUsd: jobSpendCapUsd(env, JOB_LIMITS.jobSpendUsd),
+      keptSandboxMs: keptSandboxMs(env, JOB_LIMITS.keptSandboxMs),
       llmSettleMs: LLM_SETTLE_MS,
       sandboxes,
       deliverControl: (sandboxId, turn, message) => driverHost(sandboxes, sandboxId).control(turn, message),

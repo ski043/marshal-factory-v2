@@ -56,6 +56,7 @@ describeDb("advanceJob against Postgres", () => {
       tasks,
       maxRunning: NO_LIMIT,
       spendCapUsd: 60,
+      keptSandboxMs: 0,
       llmSettleMs: 0,
       sandboxes: { terminate: async (id) => void terminated.push(id) },
       deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),
@@ -96,10 +97,11 @@ describeDb("advanceJob against Postgres", () => {
     expect(wake?.wakeAt).toBeNull();
   });
 
-  test("a turn_failed job keeps its sandbox and schedules its release at stage_at + 3 days", async () => {
+  test.each(["failed_agent", "cancelled"] as const)("a job whose turn ended %s keeps its sandbox and schedules its release at stage_at + 3 days", async (outcome) => {
     const c = await claim();
-    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
-    const { deps: d, terminated } = deps();
+    await record(c.turn, [...attached, { kind: "turn_ended", outcome, lastSeq: 0, costUsd: null }]);
+    const { deps: base, terminated } = deps();
+    const d = { ...base, keptSandboxMs: JOB_LIMITS.keptSandboxMs };
     expect(await advanceJob(d, { job: c.job })).toMatchObject({ waiting: "kept_sandbox" });
     expect(terminated).toEqual([]);
     const [job] = await pg.db.select({ stageAt: schema.jobs.stageAt }).from(schema.jobs).where(eq(schema.jobs.id, c.job));
@@ -154,7 +156,7 @@ describeDb("advanceJob against Postgres", () => {
     const { deps: d, tasks } = deps(fakeRender((runId) => (cancelled.has(runId) ? "canceled" : "running")));
     await dispatchTurn(pg.db, tasks, c.turn);
     await record(c.turn, attached);
-    const later = { ...d, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) };
+    const later = { ...d, keptSandboxMs: JOB_LIMITS.keptSandboxMs, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) };
 
     expect(await advanceJob(d, { job: c.job }), "a turn that just spoke is left alone").toMatchObject({ waiting: "turn", steps: 0 });
     expect(await advanceJob(later, { job: c.job })).toMatchObject({ waiting: "turn" });

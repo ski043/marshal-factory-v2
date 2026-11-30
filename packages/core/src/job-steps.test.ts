@@ -5,9 +5,10 @@ import { type CheckState, type ChecksAtHead, fingerprintOf, type PrObservation }
 import type { MainObservation } from "./watch";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { type ControlState, decideEffects, freshRunMemory, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
+import { type ControlState, decideEffects, decideRetry, freshRunMemory, loopLimitOf, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
 import type { MergeAssessment } from "./assessment";
-import { commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
+import { RetryRecord } from "./retry";
+import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
 import { FOREIGN_HEAD } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
 
@@ -17,7 +18,7 @@ const stageAt = new Date("2026-11-26T10:00:00Z");
 const fresh: RunMemory = freshRunMemory();
 
 function turn(over: Partial<TurnView> = {}): TurnView {
-  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, requestedAt: stageAt, lastFactAt: stageAt, pr: "opened", prDispatchSeq: null, prRunId: null, cause: { kind: "start" }, controls: [], lastSteerPromptSeq: null, ...over };
+  return { id: turnId, n: 1, state: "done", dispatch: { generation: 1, runId: "trn-1" }, requestedAt: stageAt, lastFactAt: stageAt, pr: "opened", prDispatchSeq: null, prRunId: null, cause: { kind: "start" }, controls: [], lastSteerPromptSeq: null, outcome: null, ...over };
 }
 
 type Over = {
@@ -33,22 +34,24 @@ type Over = {
   approvals?: JobProgress["approvals"];
   effects?: JobProgress["effects"];
   autonomy?: JobProgress["policy"]["autonomy"];
+  retry?: JobProgress["retry"];
 };
 
 function progress(over: Over = {}): JobProgress {
   const turns = over.attempt?.turns ?? [turn()];
   return {
-    job: { id: JobId.parse("dashboard:j1"), repo: RepoFullName.parse("ski043/marshal-factory-demo"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
+    job: { id: JobId.parse("dashboard:j1"), key: "d-j1", repo: RepoFullName.parse("ski043/marshal-factory-demo"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
     wake: { version: 2, hintedAt: null },
-    attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, ...over.attempt, turns },
+    attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, retry: null, ...over.attempt, turns },
+    retry: over.retry ?? null,
     live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
     question: over.question ?? null,
     intents: { prRetries: [], answers: new Map(), controls: [], stop: null, ...over.intents },
     capacity: over.capacity ?? { ahead: 0, max: 3 },
-    spend: over.spend ?? { usd: 0, capUsd: JOB_LIMITS.jobSpendUsd },
+    spend: over.spend ?? { usd: 0, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 0 },
     pr: over.pr ?? null,
     merge: over.merge ?? null,
-    policy: { autonomy: over.autonomy ?? "trial" },
+    policy: { autonomy: over.autonomy ?? "trial", keptSandboxMs: JOB_LIMITS.keptSandboxMs },
     decision: over.decision ?? null,
     approvals: over.approvals ?? [],
     effects: over.effects ?? new Map(),
@@ -81,9 +84,15 @@ describe("nextJobStep", () => {
     expect(nextJobStep({ ...failed, attempt: { ...failed.attempt, released: true } }, fresh, until)).toEqual({ kind: "wait", until: null, on: "settled" });
   });
 
-  test("a stopped job releases its sandbox at once", () => {
-    const stopped = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { turns: [turn({ state: "cancelled" })] } });
-    expect(nextJobStep(stopped, fresh, after(1_000))).toEqual({ kind: "release", sandboxId });
+  test("a failed job of any cause keeps its sandbox until stageAt + 3 days, and a shorter kept window is honoured", () => {
+    for (const stageCause of ["stop", "closed", "turn_failed"] as const) {
+      const failed = progress({ job: { stage: "failed", stageCause }, attempt: { turns: [turn({ state: "cancelled" })] }, intents: stageCause === "stop" ? { stop: stopControl } : {} });
+      expect(nextJobStep(failed, fresh, after(1_000)), stageCause).toEqual({ kind: "wait", until: after(JOB_LIMITS.keptSandboxMs), on: "kept_sandbox" });
+      expect(nextJobStep(failed, fresh, after(JOB_LIMITS.keptSandboxMs)), stageCause).toEqual({ kind: "release", sandboxId });
+    }
+    const short = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { turns: [turn({ state: "cancelled" })] } });
+    const tenMinutes = { ...short, policy: { ...short.policy, keptSandboxMs: 600_000 } };
+    expect(nextJobStep(tenMinutes, fresh, after(600_000))).toEqual({ kind: "release", sandboxId });
   });
 
   test("a job that is not terminal keeps its sandbox, and a terminal job with a live turn waits for it", () => {
@@ -109,7 +118,7 @@ describe("nextJobStep", () => {
     expect(nextJobStep(progress({ attempt: { turns: [undispatched, later] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
     const stopped = progress({ job: { stage: "failed", stageCause: "stop" }, attempt: { released: true, turns: [undispatched] } });
     expect(nextJobStep(stopped, fresh, after(1_000)), "a terminal job opens no PR, after its sandbox is released or before").toEqual({ kind: "wait", until: null, on: "settled" });
-    expect(nextJobStep({ ...stopped, attempt: { ...stopped.attempt, released: false } }, fresh, after(1_000))).toEqual({ kind: "release", sandboxId });
+    expect(nextJobStep({ ...stopped, attempt: { ...stopped.attempt, released: false } }, fresh, after(1_000))).toEqual({ kind: "wait", until: after(JOB_LIMITS.keptSandboxMs), on: "kept_sandbox" });
   });
 
   test("a pending turn with no dispatch dispatches", () => {
@@ -160,7 +169,7 @@ describe("nextJobStep", () => {
     const stopped = { stage: "failed", stageCause: "stop" } as const;
     const released = { released: true };
     expect(nextJobStep(progress({ job: stopped, attempt: { ...released, turns: [turn(), pending] } }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
-    expect(nextJobStep(progress({ job: stopped, attempt: { turns: [turn(), pending] } }), fresh, after(1_000)), "an undispatched turn holds no sandbox").toEqual({ kind: "release", sandboxId });
+    expect(nextJobStep(progress({ job: stopped, attempt: { turns: [turn(), pending] } }), fresh, after(1_000)), "an undispatched turn does not hold the kept sandbox up").toEqual({ kind: "wait", until: after(JOB_LIMITS.keptSandboxMs), on: "kept_sandbox" });
     const retries = { prRetries: [{ requestId: "r1", turn: turnId, seq: 50 }] };
     const failedPr = turn({ pr: "failed", prDispatchSeq: 40 });
     expect(nextJobStep(progress({ job: stopped, attempt: { ...released, turns: [failedPr] }, intents: retries }), fresh, after(1_000))).toEqual({ kind: "wait", until: null, on: "settled" });
@@ -388,8 +397,8 @@ describe("nextJobStep", () => {
         );
         const stopped = { stage: "failed", stageCause: "stop", stageAt: now } as const;
         expect(ladder({ job: stopped, intents: { controls: [steer] }, attempt: { turns: [interrupted] } }), "a queued steer settles superseded_by_stop").toEqual(record({ kind: "control_settled", control: steer.id, result: "superseded_by_stop" }));
-        expect(ladder({ job: stopped, attempt: { turns: [interrupted] } }), "a stopped job's sandbox is released at once").toEqual({ kind: "release", sandboxId });
-        expect(ladder({ job: { ...stopped, stageCause: "turn_failed" }, attempt: { turns: [turn({ state: "failed" })] } }), "a stop keeps no sandbox, even after a failed turn").toEqual({ kind: "release", sandboxId });
+        expect(ladder({ job: stopped, attempt: { turns: [interrupted] } }), "a stopped job keeps its sandbox 3 days").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.keptSandboxMs), on: "kept_sandbox" });
+        expect(ladder({ job: { ...stopped, stageCause: "turn_failed" }, attempt: { turns: [turn({ state: "failed" })] } }), "so does a stop after a failed turn").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.keptSandboxMs), on: "kept_sandbox" });
         expect(ladder({ job: stopped, attempt: { released: true, turns: [interrupted] } })).toEqual({ kind: "wait", until: null, on: "settled" });
         expect(ladder({ attempt: { turns: [running] }, intents: { controls: [steer] } }, cancelled), "the stop goes ahead of a queued steer").toEqual({ kind: "deliver_control", control: stop, turn: turnId, sandboxId });
       });
@@ -409,7 +418,7 @@ describe("nextJobStep", () => {
 
 const HEAD = "a".repeat(40);
 const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
-const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, ownedHeads: new Set([HEAD]), headSeenAt: new Map([[HEAD, stageAt]]), observed: null, assessments: new Map([[HEAD, confident]]), ...over });
+const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, url: "https://github.com/ski043/marshal-factory-demo/pull/7", ownedHeads: new Set([HEAD]), headSeenAt: new Map([[HEAD, stageAt]]), observed: null, assessments: new Map([[HEAD, confident]]), ...over });
 
 function observation(over: Partial<PrObservation> = {}): PrObservation {
   return {
@@ -610,14 +619,14 @@ describe("the CI fix and review loops", () => {
   });
 
   test("spend over $60 hands over", () => {
-    const over = atPr(red(), { spend: { usd: 60.5, capUsd: JOB_LIMITS.jobSpendUsd } });
-    expect(nextJobStep(over, read(red()), now)).toMatchObject(handover(["A check failed on the latest commit."], "This job has spent $60.50, at or over its $60 cap."));
-    expect(nextJobStep(atPr(red(), { spend: { usd: 59.99, capUsd: JOB_LIMITS.jobSpendUsd } }), read(red()), now)).toMatchObject({ kind: "collect_evidence" });
-    expect(nextJobStep(atPr(red(), { spend: { usd: 0.4, capUsd: 0.25 } }), read(red()), now), "a lower cap from the run's ops").toMatchObject(
-      handover(["A check failed on the latest commit."], "This job has spent $0.40, at or over its $0.25 cap."),
+    const over = atPr(red(), { spend: { usd: 60.5, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 60.5 } });
+    expect(nextJobStep(over, read(red()), now)).toMatchObject(handover(["A check failed on the latest commit."], "This attempt has spent $60.50, at or over its $60 cap."));
+    expect(nextJobStep(atPr(red(), { spend: { usd: 59.99, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 59.99 } }), read(red()), now)).toMatchObject({ kind: "collect_evidence" });
+    expect(nextJobStep(atPr(red(), { spend: { usd: 0.4, capUsd: 0.25, jobUsd: 0.4 } }), read(red()), now), "a lower cap from the run's ops").toMatchObject(
+      handover(["A check failed on the latest commit."], "This attempt has spent $0.40, at or over its $0.25 cap."),
     );
     const review = observation({ reviews: [{ id: 9, by: "jan", human: true, state: "changes_requested", at: after(1_000).toISOString(), body: "Rename it." }] });
-    expect(nextJobStep(atPr(review, { spend: { usd: 61, capUsd: JOB_LIMITS.jobSpendUsd } }), read(review), now), "the cap stops review turns too").toMatchObject(
+    expect(nextJobStep(atPr(review, { spend: { usd: 61, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 61 } }), read(review), now), "the cap stops review turns too").toMatchObject(
       handover(expect.arrayContaining(["A reviewer requested changes: jan."]), expect.stringContaining("$60 cap")),
     );
   });
@@ -794,5 +803,114 @@ describe("the watch after a factory merge", () => {
     const green = observation({ checks: { kind: "read", value: { kind: "success", names: ["test"] } } });
     const p = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(green)), autonomy: "auto" });
     expect(nextJobStep(p, { ...fresh, pr: green }, after(JOB_LIMITS.freshHeadMs + 60_000))).toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "merge" } } });
+  });
+});
+
+const stopControl: ControlState = { id: controlIdOf("stop", stageAt, "s0"), kind: "stop", text: null, reason: "owner", requestedAt: stageAt, delivered: null, settled: null };
+
+describe("decideRetry", () => {
+  const requestId = "11111111-1111-4111-8111-111111111111";
+  const request = { requestId, from: AttemptNumber.parse(1), note: "Use the v2 API.", by: "user:u1", at: after(60_000) };
+  const now = after(120_000);
+  const open = observation();
+  const stopped = (over: Over = {}) =>
+    progress({
+      job: { stage: "failed", stageCause: "stop" },
+      attempt: { turns: [turn({ state: "cancelled", outcome: "cancelled" })] },
+      intents: { stop: stopControl },
+      pr: prView(recorded(open)),
+      spend: { usd: 2.5, capUsd: 60, jobUsd: 2.5 },
+      retry: request,
+      ...over,
+    });
+  const closeId = closeEffectId("dashboard:j1", 7, requestId);
+  const closeEffect: Effect = { op: "close_pr", id: closeId, number: 7, headSha: HEAD, reason: "superseded", byAttempt: AttemptNumber.parse(2) };
+  const withClose = (state: EffectView["state"]): Over => ({ effects: new Map([[closeId, { effect: closeEffect, state }]]) });
+  const done = (result: EffectResult) => withClose({ state: "done", attempt: 1, result });
+  const record = (pr: { closedBy: "factory" | "human" } | null) => RetryRecord.parse({
+    of: 1,
+    by: "user:u1",
+    request_id: requestId,
+    note: "Use the v2 API.",
+    failure: { cause: "stop", outcome: "cancelled", at: stageAt.toISOString() },
+    pr: pr && { number: 7, url: "https://github.com/ski043/marshal-factory-demo/pull/7", closedBy: pr.closedBy },
+    spendUsd: 2.5,
+    keepSandboxUntil: after(JOB_LIMITS.keptSandboxMs).toISOString(),
+  });
+
+  test("row 1: no request, or a stage that is not failed, gives nothing", () => {
+    expect(decideRetry(stopped({ retry: null }), read(open), now)).toBeNull();
+    expect(decideRetry(stopped({ job: { stage: "merged", stageCause: "merged" } }), read(open), now), "a merged job's request is void").toBeNull();
+  });
+
+  test("row 2: a started turn, a live openPr run, or an open effect waits", () => {
+    expect(decideRetry(stopped({ attempt: { turns: [turn({ state: "running" })] } }), read(open), now)).toMatchObject({ kind: "wait", on: "turn" });
+    const pushing = stopped({ attempt: { turns: [turn({ state: "done", pr: "dispatched", prRunId: "trn-pr" })] } });
+    expect(decideRetry(pushing, read(open), now), "the run's state is read first").toEqual({ kind: "check_run", runId: "trn-pr" });
+    expect(decideRetry(pushing, read(open, { runs: new Map([["trn-pr", "running"]]) }), now)).toMatchObject({ kind: "wait", on: "turn" });
+    expect(decideRetry(stopped(withClose({ state: "retry", attempt: 1, nextAt: after(600_000), error: "GitHub 502" })), read(open), now)).toMatchObject({ kind: "wait", on: "effect" });
+  });
+
+  test("rows 3 and 4: the PR is read first, an unreadable PR waits its retry time, and a merged PR is decideSettle's", () => {
+    expect(decideRetry(stopped(), fresh, now)).toBeNull();
+    expect(nextJobStep(stopped(), fresh, now)).toEqual({ kind: "observe_pr", number: 7, only: null });
+    expect(decideRetry(stopped(), { ...fresh, prUnreadable: { reason: "502", retryMs: 60_000 } }, now)).toEqual({ kind: "wait", until: new Date(now.getTime() + 60_000), on: "pr" });
+    const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
+    const human = stopped({ pr: prView(recorded(merged)) });
+    expect(decideRetry(human, read(merged), now)).toBeNull();
+    expect(nextJobStep(human, read(merged), now)).toEqual({ kind: "record", fact: { kind: "human_merge", observation: merged } });
+  });
+
+  test("row 5: an open PR whose head the factory does not own is refused pr_not_owned", () => {
+    const pushed = observation({ headSha: "c".repeat(40) });
+    expect(nextJobStep(stopped({ pr: prView(recorded(pushed)) }), read(pushed), now)).toMatchObject({ kind: "record", fact: { kind: "retry_refused", requestId, reason: "pr_not_owned" } });
+  });
+
+  test("row 6: an owned open PR is closed first, pinned to the head the run read", () => {
+    expect(nextJobStep(stopped(), read(open), now)).toEqual({ kind: "perform_effect", effect: closeEffect, attempt: 1, fresh: true, gate: null });
+    expect(decideRetry(stopped(), read(open, { githubGets: GITHUB_READS.perRun }), now), "over the run's GitHub budget it waits").toMatchObject({ kind: "wait", on: "effect" });
+  });
+
+  test("row 7: a refused close ends the request with GitHub's message, and a close that gave up is close_failed", () => {
+    expect(nextJobStep(stopped(done({ kind: "refused", reasons: ["Resource not accessible by integration"] })), read(open), now)).toEqual({
+      kind: "record",
+      fact: { kind: "retry_refused", requestId, reason: "close_refused", detail: "Resource not accessible by integration" },
+    });
+    expect(nextJobStep(stopped(withClose({ state: "gave_up", attempt: 6, error: "GitHub 502" })), read(open), now)).toEqual({
+      kind: "record",
+      fact: { kind: "retry_refused", requestId, reason: "close_failed", detail: "GitHub 502" },
+    });
+  });
+
+  test("row 8: no PR, a closed PR, or a finished close opens attempt 2 with the retry record", () => {
+    expect(nextJobStep(stopped({ pr: null }), fresh, now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record(null) } });
+    expect(nextJobStep(stopped(done({ kind: "closed", commentId: 9 })), read(open), now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record({ closedBy: "factory" }) } });
+    expect(nextJobStep(stopped(done({ kind: "already_closed" })), read(open), now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record({ closedBy: "human" }) } });
+    const shut = observation({ state: "closed" });
+    expect(nextJobStep(stopped({ pr: prView(recorded(shut)) }), read(shut), now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record({ closedBy: "human" }) } });
+  });
+
+  test("a close that found the PR merged is left to decideSettle, which reads it again", () => {
+    expect(decideRetry(stopped(done({ kind: "already_merged" })), fresh, now)).toBeNull();
+  });
+
+  test("decideStart's prompt for attempt 2 holds the note, the failure and the new branch, and for attempt 1 is the task", () => {
+    const retry = RetryRecord.parse(record({ closedBy: "factory" }));
+    const queued = progress({ job: { stage: "queued", stageCause: "retry", branch: "factory/d-j1-a2" }, attempt: { n: AttemptNumber.parse(2), sandbox: { state: "none", name: "fx-b" }, turns: [], retry } });
+    const step = nextJobStep(queued, fresh, now);
+    expect(step).toMatchObject({ kind: "request_turn", kindOf: "start", cause: { kind: "start" } });
+    const prompt = step.kind === "request_turn" ? step.prompt : "";
+    expect(prompt.startsWith("Create hello.txt\n\n")).toBe(true);
+    expect(prompt).toContain("Attempt 1 ended because the owner stopped it.");
+    expect(prompt).toContain("factory/d-j1-a2");
+    expect(prompt).toContain("> Use the v2 API.");
+    const first = nextJobStep(progress({ job: { stage: "queued", stageCause: null }, attempt: { sandbox: { state: "none", name: "fx-a" }, turns: [] } }), fresh, now);
+    expect(first).toMatchObject({ kind: "request_turn", prompt: "Create hello.txt" });
+  });
+
+  test("the loop cap counts the current attempt's spend only, and the reason says so", () => {
+    const onPr = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(open)) });
+    expect(loopLimitOf({ ...onPr, spend: { usd: 10, capUsd: 60, jobUsd: 70 } }, "ci_fix")).toBe(false);
+    expect(loopReasons({ ...onPr, spend: { usd: 60, capUsd: 60, jobUsd: 90 } }, open)).toContain("This attempt has spent $60, at or over its $60 cap.");
   });
 });
