@@ -21,11 +21,8 @@ export function sanitizeDisplay(text: string): string {
   return text.replace(LONE_SURROGATE, "�").replace(ESCAPES, "").replace(CONTROLS, "").replace(INVISIBLE, marker).split("\n").map(cut).join("\n");
 }
 
-const SHAPES = [
-  TOKEN_FRAGMENT,
-  /\bsk-ant-[A-Za-z0-9_-]+/g,
-  /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g,
-];
+export const PEM_BLOCK = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g;
+const SHAPES = [TOKEN_FRAGMENT, /\bsk-ant-[A-Za-z0-9_-]+/g, PEM_BLOCK];
 const ASSIGNMENT = /\b([A-Z][A-Z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g;
 
 const redactLines = (match: string) => match.replace(/[^\n]+/g, REDACTED);

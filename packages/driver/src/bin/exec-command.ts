@@ -6,7 +6,6 @@ import { constants } from "node:os";
 import type { AgentUser } from "./shell";
 
 export const KILL_GRACE_SECONDS = 5;
-/** Exit codes of the verb's own refusals, before anything runs. */
 export const EXEC_REFUSED = { notADirectory: 2, asRoot: 3, alreadyRan: 4 } as const;
 const DRAIN_MS = 1_000;
 
@@ -22,7 +21,7 @@ export interface ExecCommand {
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 
-/** `<id> <workspace> <base64 text> [--wall-ms <n>]`. Production never passes --wall-ms. */
+/** Only tests pass --wall-ms. */
 export function parseExecCommand(argv: readonly string[]): ExecCommand {
   const [id, workspace, encoded, flag, wall] = argv;
   if (!workspace?.startsWith("/")) throw new Error("exec-command needs an absolute workspace");
@@ -31,7 +30,6 @@ export function parseExecCommand(argv: readonly string[]): ExecCommand {
   return { id: CommandId.parse(id), workspace, text: Buffer.from(encoded, "base64").toString("utf8"), wallMs: wall ? Number(wall) : COMMAND_LIMITS.wallMs };
 }
 
-/** Runs the text once under `timeout -k`, as the agent uid with PATH and HOME only, and resolves with its exit code. */
 export function execCommand(command: ExecCommand, user: AgentUser | null, ran: string): Promise<number> {
   if ((user?.uid ?? process.getuid?.()) === 0) {
     process.stderr.write("exec-command never runs as root\n");
@@ -68,7 +66,7 @@ export function execCommand(command: ExecCommand, user: AgentUser | null, ran: s
   });
 }
 
-/** A root-only marker per command: an exec the sandbox API repeats, such as a retried 503 while the stream opened, runs nothing. */
+/** An exec the sandbox API repeats, such as a retried 503 while the stream opened, runs nothing. */
 function claimRun(ran: string, id: CommandId): boolean {
   mkdirSync(ran, { recursive: true, mode: 0o700 });
   try {

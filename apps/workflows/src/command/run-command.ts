@@ -1,4 +1,4 @@
-import { AttemptNumber, COMMAND_LIMITS, CommandId, type CommandOutcome, commandOutcomeOf, DISPLAY_LINE_MAX, JobId, type SandboxId, sanitizeDisplay, scrubText, type TaskStarter } from "@factory/core";
+import { AttemptNumber, COMMAND_LIMITS, CommandId, type CommandOutcome, commandOutcomeOf, DISPLAY_LINE_MAX, JobId, PEM_BLOCK, type SandboxId, sanitizeDisplay, scrubText, type TaskStarter } from "@factory/core";
 import { appendCommandOutput, type CommandChunk, type CommandLifecycle, type CommandRef, type Db, kickJob, loadCommandRun, recordCommandFact } from "@factory/db";
 import { z } from "zod";
 import type { CommandCrashHook } from "./crash";
@@ -21,11 +21,8 @@ export type CommandResult = { id: CommandId; skipped: "unknown" | "ended" } | { 
 
 /** The page needs the first line within 2 s of it being printed. */
 export const FLUSH_MS = 500;
-/** An unterminated line longer than this goes out cut, and the rest of it is dropped up to its newline. */
 const HOLD_CHARS = 8 * DISPLAY_LINE_MAX;
 
-/** Mirrors scrubText's PEM shape, to tell whether released text stopped inside a key. */
-const PEM_BLOCK = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g;
 const PEM_CLOSED = /-----END [A-Z0-9 ]+-----$/;
 const PEM_HELD = "-----BEGIN HELD-----";
 
@@ -34,10 +31,7 @@ const endsInsidePem = (text: string) => {
   return last !== undefined && !PEM_CLOSED.test(last);
 };
 
-/**
- * One stream's text, released whole lines at a time, so a sequence or a secret split across exec chunks is cleaned whole.
- * A key whose END has not arrived yet stays open: the lines after it are redacted until its END line.
- */
+/** Released whole lines at a time, so a sequence or a secret split across exec chunks is cleaned whole. */
 class Lines {
   private tail = "";
   private inPem = false;
@@ -92,7 +86,6 @@ function* piecesOf(text: string, max: number): Generator<string> {
   }
 }
 
-/** Clean output in arrival order, up to COMMAND_LIMITS.outputBytes; past it, output is drained and dropped. */
 class Output {
   private readonly lines = { out: new Lines(), err: new Lines() };
   private pending: CommandChunk[] = [];
@@ -124,10 +117,7 @@ class Output {
   }
 }
 
-/**
- * Runs a requested command once, in the attempt's sandbox, and records its one end. Render never retries this task: a run
- * that dies leaves the command open, and the reactor ends it `lost`.
- */
+/** Render never retries this task: a run that dies leaves the command open, and the reactor ends it `lost`. */
 export async function runCommand(deps: CommandDeps, input: RunCommandInput): Promise<CommandResult> {
   const ref: CommandRef = input;
   const command = await loadCommandRun(deps.db, ref);

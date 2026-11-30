@@ -45,6 +45,8 @@ export function commandMessage(refusal: IntentRefusal, driver: string | null): s
     case "command_open":
     case "no_sandbox":
       return commandNoText({ no: refusal.refusal }, null);
+    case "secret_in_command":
+      return "The command holds what looks like a secret, and a command is stored as typed. Read the value from a file or the environment instead.";
     case "job_unknown":
       return "This job does not exist.";
     default:

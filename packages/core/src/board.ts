@@ -222,7 +222,7 @@ function controlAnswer(s: ActionState, me: Me, stages: ReadonlySet<Stage>): true
 
 const STOP_STAGES: ReadonlySet<Stage> = new Set([...STEER_STAGES, "waiting"]);
 
-/** The driver of a held job runs commands, and anyone with the role may on a failed job's kept sandbox: a failed job does not move. */
+/** A failed job does not move, so its kept sandbox takes a command from anyone with the role, with no hold. */
 function runCommandAnswer(s: ActionState, me: Me): true | No<"terminal" | "not_held" | "held_by" | "stopping" | "turn_live" | "command_open" | "no_sandbox"> {
   if (s.stage === "merged") return { no: "terminal" };
   if (s.stage !== "failed") {

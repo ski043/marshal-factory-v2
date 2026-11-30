@@ -94,6 +94,7 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
       case "command_open":
       case "turn_live":
       case "no_sandbox":
+      case "secret_in_command":
         return { kind: "error", message: "This job has no open question." };
       case "held_by":
         return { kind: "error", message: driverMessage(result, await driverName(result)) };

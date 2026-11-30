@@ -26,7 +26,6 @@ export interface EndedCommand {
   exitCode: number | null;
 }
 
-/** Requested until a run is recorded for it, then running. */
 export interface OpenCommand {
   id: CommandId;
   text: string;
@@ -77,7 +76,7 @@ export function commandsOf(facts: readonly CommandFact[]): CommandsView {
   };
 }
 
-/** How long a reactor run waits on a running command before it asks Render whether the run is still alive. */
+/** How long a reactor run waits before it asks Render whether a running command's run is alive. */
 export const COMMAND_POLL_MS = 15_000;
 
 const TIMEOUT_EXITS: ReadonlySet<number> = new Set([124, 137]);

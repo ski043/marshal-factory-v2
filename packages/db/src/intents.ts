@@ -66,7 +66,8 @@ export type IntentRefusal =
   | { refusal: "merging" }
   | { refusal: "command_open" }
   | { refusal: "turn_live" }
-  | { refusal: "no_sandbox" };
+  | { refusal: "no_sandbox" }
+  | { refusal: "secret_in_command" };
 
 export type IntentResult = { ok: true; intent: string } | ({ ok: false } & IntentRefusal);
 
@@ -229,7 +230,8 @@ async function recordCommand(db: Db, me: Actor, job: JobId, intent: Extract<Inte
       if (!row) return { ok: false, refusal: "job_unknown" };
       const offer = jobActions(boardCard(row).acts, me).runCommand;
       if (offer !== true) return refusalOf(offer, row);
-      const text = clipText(scrubText(intent.text), COMMAND_LIMITS.textMax);
+      if (scrubText(intent.text) !== intent.text) return { ok: false, refusal: "secret_in_command" };
+      const text = clipText(intent.text, COMMAND_LIMITS.textMax);
       const event: NewEvent = { type: commandRequested, source: "web", payload: { id, text, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, stream, [event], { expectedVersion: version });
       await wakeJob(tx, job);

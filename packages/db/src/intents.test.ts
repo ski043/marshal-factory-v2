@@ -408,23 +408,23 @@ describeDb("recordIntent answers on Postgres", () => {
       (await readStream(pg.db, attemptStream(job, AttemptNumber.parse(1)))).filter((e) => e.type === commandRequested.type).map((e) => commandRequested.payload.parse(e.payload));
     const fail = (job: JobId) => pg.db.transaction((tx) => moveStage(tx, job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", job, AttemptNumber.parse(1)) }));
 
-    test("is refused for a non-driver, with a live turn and with a second open command, and stores the scrubbed text once", async () => {
+    test("is refused for a non-driver, with a live turn, with a second open command and with a secret in its text, and stores the text once", async () => {
       const c = await waitingJob();
       expect(await run(ALICE, c.job), "no hold").toEqual({ ok: false, refusal: "not_held" });
       expect(await recordIntent(pg.db, ALICE, c.job, { kind: "take_over", force: false, requestId: randomUUID() })).toMatchObject({ ok: true });
       expect(await run(BOB, c.job)).toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
       expect(await run(OWNER, c.job), "an owner does not run commands in another person's hold").toEqual({ ok: false, refusal: "held_by", by: ALICE.actor });
-      const requestId = randomUUID();
       const key = `sk-ant-api03-${"Q".repeat(40)}`;
-      const first = await run(ALICE, c.job, `ANTHROPIC_API_KEY=${key} bun test`, requestId);
+      for (const text of [`ANTHROPIC_API_KEY=${key} bun test`, "X_TOKEN=abcdefghij;cd sub && rm -rf build"]) {
+        expect(await run(ALICE, c.job, text), "redacting would change what runs, so it is refused").toEqual({ ok: false, refusal: "secret_in_command" });
+      }
+      const requestId = randomUUID();
+      const first = await run(ALICE, c.job, "bun test", requestId);
       expect(first).toMatchObject({ ok: true });
       expect(await run(ALICE, c.job, "bun test", requestId), "a resent press returns the first").toEqual(first);
       expect(await run(ALICE, c.job, "git status"), "one command at a time").toEqual({ ok: false, refusal: "command_open" });
       const stored = await requested(c.job);
-      expect(stored).toHaveLength(1);
-      expect(stored[0]!.text).not.toContain(key);
-      expect(stored[0]!.text).toContain("[redacted]");
-      expect(stored[0]!.by).toBe(ALICE.actor);
+      expect(stored.map((s) => ({ text: s.text, by: s.by }))).toEqual([{ text: "bun test", by: ALICE.actor }]);
       expect(await recordIntent(pg.db, ALICE, c.job, { kind: "hand_back", note: null, requestId: randomUUID() }), "no hand back while it runs").toEqual({ ok: false, refusal: "command_open" });
 
       const live = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));

@@ -70,7 +70,7 @@ export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}
 
 export const openPrKey = (turn: TurnId, generation = 1): string => (generation === 1 ? `openPr:${turn}` : `openPr:${turn}:${generation}`);
 
-/** A command runs at most once, so its one run has one key and no generation. */
+/** No generation: a command's run is never started again. */
 export const commandRunKey = (command: CommandId): string => `runCommand:${command}:1`;
 
 export const HINT_BUCKET_MS = 5_000;

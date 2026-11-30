@@ -39,6 +39,7 @@ describe("refusal text", () => {
     expect(commandMessage({ refusal: "already_stopped" }, null)).toBe(commandNoText({ no: "stopping" }, null));
     expect(commandMessage({ refusal: "held_by", by: null }, "octocat")).toBe("octocat has taken over this job. Only they can do this until they hand it back.");
     expect(commandNoText({ no: "held_by" }, "octocat")).toBe(commandMessage({ refusal: "held_by", by: null }, "octocat"));
+    expect(commandMessage({ refusal: "secret_in_command" }, null), "a refused secret says why, not that the job is in the wrong state").toContain("looks like a secret");
     expect(commandMessage({ refusal: "job_unknown" }, null)).toBe("This job does not exist.");
   });
 

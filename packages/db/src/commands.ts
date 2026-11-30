@@ -74,7 +74,6 @@ export interface CommandRun {
   workspace: string | null;
 }
 
-/** What the runCommand task needs before it touches the sandbox. Null when no such command was requested. */
 export async function loadCommandRun(db: Db, command: CommandRef): Promise<CommandRun | null> {
   const rows = await db
     .select({ type: events.type, payload: events.payload })
