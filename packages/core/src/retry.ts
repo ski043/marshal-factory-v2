@@ -78,7 +78,7 @@ function failureText(failure: RetryRecord["failure"]): string {
 
 const isFailureCause = (cause: string | null): cause is FailureCause => FAILURE_CAUSES.includes(cause as FailureCause);
 
-export function retryRecordOf(p: JobProgress, closedBy: "factory" | "human" | null): RetryRecord {
+export function retryRecordOf(p: JobProgress, closed: { number: number; url: string; by: "factory" | "human" } | null): RetryRecord {
   const request = p.retry;
   const cause = p.job.stageCause;
   if (!request || !isFailureCause(cause)) throw new Error(`${p.job.id} has no open retry of a failed attempt`);
@@ -88,7 +88,7 @@ export function retryRecordOf(p: JobProgress, closedBy: "factory" | "human" | nu
     request_id: request.requestId,
     note: request.note,
     failure: { cause, outcome: p.attempt.turns.at(-1)?.outcome ?? null, at: p.job.stageAt.toISOString() },
-    pr: p.pr && closedBy ? { number: p.pr.number, url: p.pr.url, closedBy } : null,
+    pr: closed && { number: closed.number, url: closed.url, closedBy: closed.by },
     spendUsd: p.spend.usd,
     keepSandboxUntil: new Date(p.job.stageAt.getTime() + p.policy.keptSandboxMs).toISOString(),
   };

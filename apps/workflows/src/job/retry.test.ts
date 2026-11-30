@@ -1,5 +1,5 @@
-import { actorOf, AttemptNumber, JOB_LIMITS, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
-import { type Claimed, claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { actorOf, attemptBranch, AttemptNumber, JOB_LIMITS, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
+import { type Claimed, claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrHead, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { prReader, supersededMarker } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -38,20 +38,24 @@ describeDb("Retry job through the reactor", () => {
     { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 },
   ];
 
-  async function stoppedWithPr() {
+  /** With `unrecorded`, openPr pushed and GitHub opened the PR (or did not), and the run died before pr.opened. */
+  async function stoppedWithPr({ unrecorded }: { unrecorded?: { opened: boolean } } = {}) {
     const c: Started<Claimed> = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of attached) expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
-    await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "opened", number: 1, url: "https://github.com/acme/web/pull/1", headSha: HEAD }, "trn-pr-1");
+    const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    const branch = unrecorded ? attemptBranch((await jobRow(c)).key, 1) : "factory/pr-1";
+    if (unrecorded) await recordPrHead(pg.db, handoff, HEAD);
+    else await recordPrResult(pg.db, handoff, { kind: "opened", number: 1, url: "https://github.com/acme/web/pull/1", headSha: HEAD }, "trn-pr-1");
     const github = new FakeGitHub();
     github.seedRepo(repo, { "README.md": "hi\n" });
-    github.refs.set(`${repo}#factory/pr-1`, HEAD);
-    github.pulls.push({ repo, number: 1, head: "factory/pr-1", base: "main", title: "Create hello.txt", body: "", state: "open", merged: null, draft: false, mergeable: true, author: github.bot.name });
+    github.refs.set(`${repo}#${branch}`, HEAD);
+    if (unrecorded?.opened !== false) github.pulls.push({ repo, number: 1, head: branch, base: "main", title: "Create hello.txt", body: "", state: "open", merged: null, draft: false, mergeable: true, author: github.bot.name });
     const starts: string[] = [];
     const deps: JobDeps = {
       db: pg.db,
       runId: "trn-advance-1",
       autonomy: "trial",
-      tasks: { start: async (_task, _args, key) => (starts.push(key), { runId: `trn-${starts.length}` }), status: async () => "running", cancel: async () => "canceled" },
+      tasks: { start: async (_task, _args, key) => (starts.push(key), { runId: `trn-${starts.length}` }), status: async (runId) => (unrecorded && runId === "trn-pr-1" ? "failed" : "running"), cancel: async () => "canceled" },
       maxRunning: NO_LIMIT,
       spendCapUsd: 60,
       keptSandboxMs: JOB_LIMITS.keptSandboxMs,
@@ -135,6 +139,27 @@ describeDb("Retry job through the reactor", () => {
     await advanceJob(deps, { job: c.job });
     expect(await jobRow(c)).toMatchObject({ stage: "queued", attempt: 2 });
     expect((await attempt2(c))[0]?.payload).toMatchObject({ retry: { pr: { number: 1, closedBy: "human" }, note: null } });
+  });
+
+  test("a PR that openPr opened and never recorded is found by its branch and closed before attempt 2 starts", async () => {
+    const { c, github, deps } = await stoppedWithPr({ unrecorded: { opened: true } });
+    expect(await jobRow(c)).toMatchObject({ prNumber: null });
+    expect(await retry(c)).toMatchObject({ ok: true });
+    await advanceJob(deps, { job: c.job });
+    expect(github.pulls[0]?.state, "invariant 18: attempt 2 never starts beside attempt 1's open PR").toBe("closed");
+    expect(superseded(github, c)).toHaveLength(1);
+    expect(await jobRow(c)).toMatchObject({ stage: "queued", attempt: 2 });
+    expect((await attempt2(c))[0]?.payload).toMatchObject({ retry: { pr: { number: 1, url: "https://github.com/acme/web/pull/1", closedBy: "factory" } } });
+  });
+
+  test("a push that died before GitHub opened a PR asks the branch once and starts attempt 2", async () => {
+    const { c, github, deps } = await stoppedWithPr({ unrecorded: { opened: false } });
+    expect(await retry(c)).toMatchObject({ ok: true });
+    await advanceJob(deps, { job: c.job });
+    expect(github.calls.filter((call) => call.method === "GET" && call.path.includes("/pulls?head="))).toHaveLength(1);
+    expect(patches(github)).toHaveLength(0);
+    expect(await jobRow(c)).toMatchObject({ stage: "queued", attempt: 2 });
+    expect((await attempt2(c))[0]?.payload).toMatchObject({ retry: { pr: null } });
   });
 
   test("GitHub refusing the close ends the request with its message, and the job stays failed", async () => {

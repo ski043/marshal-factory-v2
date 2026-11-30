@@ -37,7 +37,7 @@ export const MERGEABILITY_POLL = { everyMs: 5_000, rereads: 3, thenMs: 60_000 } 
  * GitHub requests one reactor run may make (the perf budget), and the most a full read of a PR costs: the installation
  * lookup, the pull, check runs, statuses, reviews, one page of files and the rules. A pull re-read costs one.
  */
-export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * EVIDENCE_MAX.checks, reviewEvidence: 1 } as const;
+export const GITHUB_READS = { perRun: 8, fullObserve: 7, ciEvidence: 1 + 2 * EVIDENCE_MAX.checks, reviewEvidence: 1, branchPr: 1 } as const;
 
 export const MERGE_REVERT_POLL = { reads: 3, everyMs: 5_000 } as const;
 export const MERGE_REVERT_FILE_PAGES = 1;
@@ -102,7 +102,6 @@ export interface PrRetry {
 export interface PrView {
   number: number;
   url: string;
-  ownedHeads: ReadonlySet<string>;
   headSeenAt: ReadonlyMap<string, Date>;
   observed: { fingerprint: string; state: PrSnapshot["state"]; author: string } | null;
   assessments: ReadonlyMap<string, MergeAssessment | null>;
@@ -146,7 +145,16 @@ export interface MergeView {
 export interface JobProgress {
   job: { id: JobId; key: string; repo: RepoFullName; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
   wake: { version: number; hintedAt: Date | null };
-  attempt: { n: AttemptNumber; version: number; sandbox: SandboxSlot; released: boolean; retryRecord: RetryRecord | null; turns: readonly TurnView[] };
+  attempt: {
+    n: AttemptNumber;
+    version: number;
+    sandbox: SandboxSlot;
+    released: boolean;
+    retryRecord: RetryRecord | null;
+    turns: readonly TurnView[];
+    /** Every head the factory pushed to the attempt's branch, whether or not a PR was recorded for it. */
+    ownedHeads: ReadonlySet<string>;
+  };
   retry: RetryRequest | null;
   live: TurnView | null;
   question: Question | null;
@@ -179,6 +187,8 @@ export interface RunMemory {
   unknownRereads: number;
   /** A PR read that failed this run, and when to try again: a minute for a transient failure, the quiet poll otherwise. */
   prUnreadable: { reason: string; retryMs: number } | null;
+  /** The open PR on the attempt's branch, asked when an openPr run may have opened one it never recorded; null before the ask. */
+  branchPr: { found: BranchPr | null } | null;
   /** When this run's last full read of the PR was taken; null before one. */
   prReadAt: Date | null;
   githubGets: number;
@@ -186,6 +196,8 @@ export interface RunMemory {
   main: MainRead | null;
   runId: string;
 }
+
+export type BranchPr = Pick<PrObservation, "number" | "headSha" | "author"> & { state: "open"; url: string };
 
 export type MainRead = { mergeId: string; main: MainObservation; compared: MainObservation | null } | { mergeId: string; failed: string; at: Date };
 
@@ -198,6 +210,7 @@ export const freshRunMemory = (runId = "local"): RunMemory => ({
   pr: null,
   unknownRereads: 0,
   prUnreadable: null,
+  branchPr: null,
   prReadAt: null,
   githubGets: 0,
   evidence: null,
@@ -235,6 +248,7 @@ export type JobStep =
   | { kind: "end_pending_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
   | { kind: "abandon_turn"; turn: TurnId; outcome: "cancelled" | "interrupted" }
   | { kind: "observe_pr"; number: number; only: "mergeability" | null }
+  | { kind: "find_pr"; branch: string }
   | { kind: "observe_main"; mergeId: string; sha: string; compare: ComparedCommit }
   | { kind: "collect_evidence"; need: EvidenceNeed }
   | { kind: "request_stop"; reason: "pr_closed" }
@@ -310,15 +324,15 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
   const pushing = waitForInFlightPr(p, request.at, reads, now);
   if (pushing) return pushing;
   const refuse = (reason: RetryRefusal, detail: string): JobStep => ({ kind: "record", fact: { kind: "retry_refused", requestId: request.requestId, reason, detail: clipText(detail, RETRY_DETAIL_MAX) } });
-  const open = (closedBy: "factory" | "human" | null): JobStep => ({ kind: "record", fact: { kind: "attempt_opened", record: retryRecordOf(p, closedBy) } });
+  const open = (closed: { number: number; by: "factory" | "human" } | null): JobStep => ({ kind: "record", fact: { kind: "attempt_opened", record: retryRecordOf(p, closed && { ...closed, url: pullUrl(p, closed.number) }) } });
   const close = closeOf(p, request.requestId);
   let next: { attempt: number; fresh: boolean } = { attempt: 1, fresh: true };
   if (close) {
     if (close.state.state === "gave_up") return refuse("close_failed", close.state.error);
     if (close.state.state === "done") {
       const result = close.state.result;
-      if (result.kind === "closed") return open("factory");
-      if (result.kind === "already_closed") return open("human");
+      if (result.kind === "closed") return open({ number: close.effect.number, by: "factory" });
+      if (result.kind === "already_closed") return open({ number: close.effect.number, by: "human" });
       if (result.kind === "refused") return refuse("close_refused", result.reasons.join(" "));
       return null;
     }
@@ -327,19 +341,31 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
     if (due.kind === "settled") return null;
     next = due;
   } else if ([...p.effects.values()].some(isOpenEffect)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
-  if (!p.pr) return open(null);
+  const pushedAny = p.attempt.turns.some((t) => t.pr !== "none");
+  if (!p.pr && !pushedAny) return open(null);
   if (reads.prUnreadable) return wait(later(now, reads.prUnreadable.retryMs), "pr");
-  const read = currentRead(p, reads);
-  if (!read || read.number !== p.pr.number) return null;
+  let read: Pick<PrObservation, "number" | "state" | "headSha"> | null;
+  if (p.pr) {
+    read = currentRead(p, reads);
+    if (!read || read.number !== p.pr.number) return null;
+  } else {
+    // An openPr run that died after GitHub opened the PR recorded no pr.opened, so the branch is asked.
+    if (!reads.branchPr) return affordableGets(reads, GITHUB_READS.branchPr) ? { kind: "find_pr", branch: p.job.branch } : wait(later(now, JOB_LIMITS.busyPrPollMs), "pr");
+    read = reads.branchPr.found;
+    if (!read) return open(close ? { number: close.effect.number, by: "human" } : null);
+  }
   if (!close) {
     if (read.state === "merged") return null;
-    if (read.state === "closed") return open("human");
-    if (!p.pr.ownedHeads.has(read.headSha)) return refuse("pr_not_owned", `#${read.number} has commits the factory did not push (head ${read.headSha.slice(0, 7)}). Close it on GitHub, then press Retry again.`);
+    if (read.state === "closed") return open({ number: read.number, by: "human" });
+    if (!p.attempt.ownedHeads.has(read.headSha)) return refuse("pr_not_owned", `#${read.number} has commits the factory did not push (head ${read.headSha.slice(0, 7)}). Close it on GitHub, then press Retry again.`);
   }
   if (!affordableGets(reads, EFFECT_GETS.close_pr)) return wait(later(now, JOB_LIMITS.busyPrPollMs), "effect");
   const effect: EffectOf<"close_pr"> = close?.effect.op === "close_pr" ? close.effect : { op: "close_pr", id: closeEffectId(p.job.id, read.number, request.requestId), number: read.number, headSha: read.headSha, reason: "superseded", byAttempt: AttemptNumber.parse(p.attempt.n + 1) };
   return { kind: "perform_effect", effect, attempt: next.attempt, fresh: next.fresh, gate: null };
 }
+
+/** A PR the attempt never recorded has no url from GitHub; its number names it on github.com. */
+const pullUrl = (p: JobProgress, number: number) => (p.pr?.number === number ? p.pr.url : `https://github.com/${p.job.repo}/pull/${number}`);
 
 const closeOf = (p: JobProgress, requestId: string) => [...p.effects.values()].find((v) => v.effect.op === "close_pr" && v.effect.id === closeEffectId(p.job.id, v.effect.number, requestId));
 
@@ -491,7 +517,7 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
   }
   if (mergeabilityDue(p, read, reads, now)) return { kind: "observe_pr", number: pr.number, only: "mergeability" };
   const fingerprint = fingerprintOf(snapshotOf(read));
-  if (fingerprint !== pr.observed?.fingerprint) return { kind: "record", fact: { kind: "pr_observed", observation: read, fingerprint, headOwned: pr.ownedHeads.has(read.headSha) } };
+  if (fingerprint !== pr.observed?.fingerprint) return { kind: "record", fact: { kind: "pr_observed", observation: read, fingerprint, headOwned: p.attempt.ownedHeads.has(read.headSha) } };
   if (read.state === "merged") return p.merge || openMergeEffect(p) ? null : { kind: "record", fact: { kind: "human_merge", observation: read } };
   if (read.state === "closed") return p.job.stage === "failed" || p.intents.stop ? null : { kind: "request_stop", reason: "pr_closed" };
   return p.job.stage === "pr" ? null : poll(JOB_LIMITS.quietPrPollMs);
@@ -500,7 +526,7 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
 export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const read = currentRead(p, reads);
   if (p.job.stage !== "pr" || !p.pr || !read || read.state !== "open" || p.live || p.intents.stop) return null;
-  if (p.pr.ownedHeads.has(read.headSha) && read.checks.kind === "read") {
+  if (p.attempt.ownedHeads.has(read.headSha) && read.checks.kind === "read") {
     const loop = decideConflict(p, read, now) ?? decideCiFix(p, read, reads, now) ?? decideReview(p, read, reads, now);
     if (loop) return loop;
   }
@@ -510,7 +536,7 @@ export function decidePr(p: JobProgress, reads: RunMemory, now: Date): JobStep |
   if (p.decision?.fingerprint !== fingerprint) return { kind: "record", fact: { kind: "merge_decided", headSha: read.headSha, verdict, fingerprint } };
   if (read.mergeable === "unknown") return wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
   const seenAt = p.pr.headSeenAt.get(read.headSha) ?? read.at;
-  if (p.pr.ownedHeads.has(read.headSha) && read.checks.kind === "read" && read.checks.value.kind === "pending") return wait(later(now, JOB_LIMITS.busyPrPollMs), "ci");
+  if (p.attempt.ownedHeads.has(read.headSha) && read.checks.kind === "read" && read.checks.value.kind === "pending") return wait(later(now, JOB_LIMITS.busyPrPollMs), "ci");
   const quiet = wait(later(now, now.getTime() - seenAt.getTime() < JOB_LIMITS.freshHeadMs ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs), "owner");
   const why = verdict.outcome === "handover" ? (verdict.blockers[0] ?? verdict.reasons[0]) : undefined;
   return why ? { ...quiet, handover: why } : quiet;
@@ -520,7 +546,7 @@ export function mergeInputOf(p: JobProgress, read: PrObservation, now: Date): Me
   const seenAt = p.pr?.headSeenAt.get(read.headSha) ?? read.at;
   return {
     pr: read,
-    headOwned: p.pr?.ownedHeads.has(read.headSha) ?? false,
+    headOwned: p.attempt.ownedHeads.has(read.headSha),
     assessment: p.pr?.assessments.get(read.headSha) ?? null,
     limits: loopReasons(p, read),
     refused: refusedAt(p, read.headSha),

@@ -5,7 +5,7 @@ import { type CheckState, type ChecksAtHead, fingerprintOf, type PrObservation }
 import type { MainObservation } from "./watch";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { type ControlState, decideEffects, decideRetry, freshRunMemory, loopLimitOf, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
+import { type BranchPr, type ControlState, decideEffects, decideRetry, freshRunMemory, loopLimitOf, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, snapshotOf, type TurnView } from "./job-steps";
 import type { MergeAssessment } from "./assessment";
 import { RetryRecord } from "./retry";
 import { RETIRED_CAUSES, STAGE_TRANSITIONS, type StoredCause } from "./stages";
@@ -43,7 +43,7 @@ function progress(over: Over = {}): JobProgress {
   return {
     job: { id: JobId.parse("dashboard:j1"), key: "d-j1", repo: RepoFullName.parse("ski043/marshal-factory-demo"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
     wake: { version: 2, hintedAt: null },
-    attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, retryRecord: null, ...over.attempt, turns },
+    attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, retryRecord: null, ownedHeads: new Set([HEAD]), ...over.attempt, turns },
     retry: over.retry ?? null,
     live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
     question: over.question ?? null,
@@ -419,7 +419,7 @@ describe("nextJobStep", () => {
 
 const HEAD = "a".repeat(40);
 const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
-const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, url: "https://github.com/ski043/marshal-factory-demo/pull/7", ownedHeads: new Set([HEAD]), headSeenAt: new Map([[HEAD, stageAt]]), observed: null, assessments: new Map([[HEAD, confident]]), ...over });
+const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, url: "https://github.com/ski043/marshal-factory-demo/pull/7", headSeenAt: new Map([[HEAD, stageAt]]), observed: null, assessments: new Map([[HEAD, confident]]), ...over });
 
 function observation(over: Partial<PrObservation> = {}): PrObservation {
   return {
@@ -548,7 +548,7 @@ describe("the CI fix and review loops", () => {
   const heads = (n: number) => Array.from({ length: n }, (_, i) => String.fromCharCode(98 + i).repeat(40));
   const ciTurn = (head: string, round: number) => turn({ id: TurnId.parse(`turn_${round + 1}`), n: round + 1, state: "done", pr: "opened", cause: { kind: "ci_fix", head, round } });
   const atPr = (o: PrObservation, over: Over = {}) =>
-    progress({ job: { stage: "pr", stageCause: "pr_result" }, ...over, pr: prView({ ...recorded(o), ownedHeads: new Set([HEAD, ...heads(4)]) }) });
+    progress({ job: { stage: "pr", stageCause: "pr_result" }, ...over, attempt: { ownedHeads: new Set([HEAD, ...heads(4)]), ...over.attempt }, pr: prView(recorded(o)) });
   const ciEvidence: RunMemory["evidence"] = {
     key: `ci_fix:${HEAD}`,
     read: { kind: "ci", ci: { checks: [{ name: untrusted("test", 200, 1), conclusion: untrusted("failure", 50, 1), actionsJob: 41, excerpt: untrusted("FAIL src/app.test.ts", 4_000), note: null }], unread: [], unavailable: null } },
@@ -824,6 +824,7 @@ describe("decideRetry", () => {
       retry: request,
       ...over,
     });
+  const noPr: Over = { pr: null, attempt: { turns: [turn({ state: "cancelled", outcome: "cancelled", pr: "none" })] } };
   const closeId = closeEffectId("dashboard:j1", 7, requestId);
   const closeEffect: Effect = { op: "close_pr", id: closeId, number: 7, headSha: HEAD, reason: "superseded", byAttempt: AttemptNumber.parse(2) };
   const withClose = (state: EffectView["state"]): Over => ({ effects: new Map([[closeId, { effect: closeEffect, state }]]) });
@@ -884,7 +885,7 @@ describe("decideRetry", () => {
   });
 
   test("row 8: no PR, a closed PR, or a finished close opens attempt 2 with the retry record", () => {
-    expect(nextJobStep(stopped({ pr: null }), fresh, now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record(null) } });
+    expect(nextJobStep(stopped(noPr), fresh, now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record(null) } });
     expect(nextJobStep(stopped(done({ kind: "closed", commentId: 9 })), read(open), now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record({ closedBy: "factory" }) } });
     expect(nextJobStep(stopped(done({ kind: "already_closed" })), read(open), now)).toEqual({ kind: "record", fact: { kind: "attempt_opened", record: record({ closedBy: "human" }) } });
     const shut = observation({ state: "closed" });
@@ -903,7 +904,7 @@ describe("decideRetry", () => {
     const failing = Object.values(STAGE_TRANSITIONS).flatMap((by) => Object.entries(by).filter(([, to]) => (to as readonly string[]).includes("failed")).map(([cause]) => cause));
     expect(failing.length).toBeGreaterThan(0);
     for (const cause of new Set([...failing, ...RETIRED_CAUSES])) {
-      const p = stopped({ job: { stage: "failed", stageCause: cause as StoredCause }, pr: null });
+      const p = stopped({ ...noPr, job: { stage: "failed", stageCause: cause as StoredCause } });
       expect(nextJobStep(p, fresh, now), cause).toMatchObject({ kind: "record", fact: { kind: "attempt_opened", record: { failure: { cause } } } });
     }
   });
@@ -927,6 +928,37 @@ describe("decideRetry", () => {
 
     test("while the push may still run, nothing reads or closes", () => {
       expect(nextJobStep(deadPush(), read(open, { runs: new Map([["trn-push", "running"]]) }), now)).toMatchObject({ kind: "wait", on: "turn" });
+    });
+  });
+
+  describe("no PR was recorded, but an openPr run of the attempt ran", () => {
+    const unrecorded = (pr: TurnView["pr"], over: Over = {}) => stopped({ pr: null, attempt: { turns: [turn({ state: "done", outcome: "done", pr, prRunId: "trn-push" })] }, ...over });
+    const dead = { runs: new Map([["trn-push", "failed" as const]]) };
+    const found = (over: Partial<BranchPr> = {}): RunMemory => ({ ...fresh, ...dead, branchPr: { found: { number: 9, url: "https://github.com/ski043/marshal-factory-demo/pull/9", state: "open", headSha: HEAD, author: "marshal-factory[bot]", ...over } } });
+    const closeNine: Effect = { ...closeEffect, id: closeEffectId("dashboard:j1", 9, requestId), number: 9 };
+    const opened = (pr: RetryRecord["pr"]): JobStep => ({ kind: "record", fact: { kind: "attempt_opened", record: { ...record(null), failure: { ...record(null).failure, outcome: "done" }, pr } } });
+
+    test.each(["dispatched", "failed"] as const)("a push that is %s asks the branch for an open PR before attempt 2 opens", (pr) => {
+      expect(nextJobStep(unrecorded(pr), { ...fresh, ...dead }, now)).toEqual({ kind: "find_pr", branch: "factory/d-j1" });
+      expect(nextJobStep(unrecorded(pr), { ...fresh, ...dead, branchPr: { found: null } }, now), "no open PR on the branch").toEqual(opened(null));
+    });
+
+    test("an open PR the factory pushed is closed first, and attempt 2's record names it", () => {
+      expect(nextJobStep(unrecorded("dispatched"), found(), now)).toEqual({ kind: "perform_effect", effect: closeNine, attempt: 1, fresh: true, gate: null });
+      const closed = unrecorded("dispatched", { effects: new Map([[closeNine.id, { effect: closeNine, state: { state: "done", attempt: 1, result: { kind: "closed", commentId: 3 } } }]]) });
+      expect(nextJobStep(closed, { ...fresh, ...dead }, now)).toEqual(opened({ number: 9, url: "https://github.com/ski043/marshal-factory-demo/pull/9", closedBy: "factory" }));
+    });
+
+    test("an open PR with a head the factory did not push is refused pr_not_owned", () => {
+      expect(nextJobStep(unrecorded("dispatched"), found({ headSha: "c".repeat(40) }), now)).toMatchObject({ kind: "record", fact: { kind: "retry_refused", requestId, reason: "pr_not_owned" } });
+    });
+
+    test("an unreadable branch waits its retry time, and a close whose run died asks the branch again", () => {
+      expect(nextJobStep(unrecorded("failed"), { ...fresh, prUnreadable: { reason: "502", retryMs: 60_000 } }, now)).toMatchObject({ kind: "wait", on: "pr" });
+      const dying = unrecorded("failed", { effects: new Map([[closeNine.id, { effect: closeNine, state: { state: "in_flight", attempt: 1, runId: "trn-dead", leaseUntil: after(60_000) } }]]) });
+      expect(nextJobStep(dying, fresh, now)).toEqual({ kind: "find_pr", branch: "factory/d-j1" });
+      expect(nextJobStep(dying, found(), now)).toEqual({ kind: "perform_effect", effect: closeNine, attempt: 2, fresh: true, gate: null });
+      expect(nextJobStep(dying, { ...fresh, branchPr: { found: null } }, now), "the dead run's PATCH landed").toMatchObject({ kind: "record", fact: { kind: "attempt_opened", record: { pr: { number: 9, closedBy: "human" } } } });
     });
   });
 

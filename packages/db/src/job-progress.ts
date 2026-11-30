@@ -280,7 +280,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
       return {
         job: { id: job, key: row.key, repo: RepoFullName.parse(row.repo), task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
         wake: { version: wake?.version ?? 0, hintedAt: wake?.hintedAt ?? null },
-        attempt: { n: attempt, version: attemptVersion, sandbox, released, retryRecord: opened, turns: views },
+        attempt: { n: attempt, version: attemptVersion, sandbox, released, retryRecord: opened, turns: views, ownedHeads },
         retry,
         live,
         question: row.stage === "waiting" ? questionOf(row.question) : null,
@@ -292,7 +292,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
         },
         capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
         spend: { usd: Number(spent?.usd ?? 0), capUsd: spendCapUsd, jobUsd: Number(spent?.jobUsd ?? 0) },
-        pr: prNumber === null ? null : { number: prNumber, url: prUrl, ownedHeads, headSeenAt, observed, assessments },
+        pr: prNumber === null ? null : { number: prNumber, url: prUrl, headSeenAt, observed, assessments },
         merge,
         policy: { autonomy, keptSandboxMs },
         decision,

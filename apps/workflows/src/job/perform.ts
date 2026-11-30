@@ -115,6 +115,8 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
     }
     case "observe_pr":
       return observe(deps, p, step, reads);
+    case "find_pr":
+      return findPr(deps, p, step, reads);
     case "observe_main":
       return observeMain(deps, p, step, reads);
     case "collect_evidence":
@@ -169,13 +171,29 @@ async function observe(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { k
     deps.log("reactor observed the PR", { job: p.job.id, number: step.number, only: step.only, githubGets, ...(pr ? { state: pr.state, headSha: pr.headSha, mergeable: pr.mergeable, checks: pr.checks } : { headMoved: true }) });
     return { ...reads, pr, githubGets, unknownRereads: reads.unknownRereads + (step.only ? 1 : 0), prReadAt: reread ? reads.prReadAt : (pr?.at ?? null) };
   } catch (error) {
-    // A refusal or an outage must not block the job's other steps; anything else is a bug and fails the run loudly.
-    const failure = readFailureOf(error);
-    if (!failure) throw error;
-    const unreadable = { reason: error instanceof Error ? error.message : String(error), retryMs: failure === "outage" ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs };
-    deps.log("reactor cannot read the PR", { job: p.job.id, number: step.number, failure, ...unreadable });
-    return { ...reads, prUnreadable: unreadable, githubGets: reader.reads().gets };
+    return unreadable(deps, p, reader, reads, error, { number: step.number });
   }
+}
+
+async function findPr(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { kind: "find_pr" }>, reads: RunMemory): Promise<RunMemory> {
+  const reader = await deps.prReader();
+  if (!reader) return { ...reads, prUnreadable: { reason: "no GitHub App is set up", retryMs: JOB_LIMITS.quietPrPollMs } };
+  try {
+    const found = await reader.openPullOf(p.job.repo, step.branch);
+    deps.log("reactor asked the branch for an open PR", { job: p.job.id, branch: step.branch, found: found && { number: found.number, headSha: found.headSha } });
+    return { ...reads, branchPr: { found }, githubGets: reader.reads().gets };
+  } catch (error) {
+    return unreadable(deps, p, reader, reads, error, { branch: step.branch });
+  }
+}
+
+/** A refusal or an outage must not block the job's other steps; anything else is a bug and fails the run loudly. */
+function unreadable(deps: JobDeps, p: JobProgress, reader: PrReader, reads: RunMemory, error: unknown, fields: Record<string, unknown>): RunMemory {
+  const failure = readFailureOf(error);
+  if (!failure) throw error;
+  const prUnreadable = { reason: error instanceof Error ? error.message : String(error), retryMs: failure === "outage" ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs };
+  deps.log("reactor cannot read the PR", { job: p.job.id, ...fields, failure, ...prUnreadable });
+  return { ...reads, prUnreadable, githubGets: reader.reads().gets };
 }
 
 const checksAt = async (reader: PrReader, p: JobProgress, sha: string, now: Date): Promise<MainObservation> => mainObservationOf(sha, await reader.checks(p.job.repo, sha), p.merge?.at ?? now, now);

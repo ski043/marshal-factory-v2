@@ -130,18 +130,19 @@ describe("an answer prompt at the schema maxima fits a turn", () => {
     spendUsd: 3.5,
     keepSandboxUntil: "2026-11-29T10:00:00.000Z",
   } as const;
-  const attempts = {
-    "attempt 1": { n: AttemptNumber.parse(1), branch: "factory/d-abc", retry: null },
-    "a retried attempt": { n: two, branch: "factory/d-abc-a2", retry: briefOf(record, two, "d-abc") },
-  };
-  const questions = {
-    agent: { source: "agent", text: lines(SUMMARY_MAX), options: [lines(TITLE_MAX), lines(TITLE_MAX), lines(TITLE_MAX)] },
-    factory: { source: "factory", text: lines(SUMMARY_MAX), options: [] },
-  } as const;
+  const first = { n: AttemptNumber.parse(1), branch: "factory/d-abc", retry: null };
+  const retried = { n: two, branch: "factory/d-abc-a2", retry: briefOf(record, two, "d-abc") };
+  const agentAsked = { source: "agent", text: lines(SUMMARY_MAX), options: [lines(TITLE_MAX), lines(TITLE_MAX), lines(TITLE_MAX)] } as const;
+  const factoryAsked = { source: "factory", text: lines(SUMMARY_MAX), options: [] } as const;
 
-  test.each(Object.keys(attempts).flatMap((attempt) => Object.keys(questions).map((source) => [attempt, source] as const)))("%s, %s question", (attempt, source) => {
-    const job = { task: lines(ORIGIN_TASK_MAX * 2), branch: "factory/d-abc", attempt: attempts[attempt] };
-    const prompt = composeTurnPrompt({ kind: "answer", question: questions[source], answer: { option: source === "agent" ? 2 : null, text: lines(ANSWER_TEXT_MAX) }, job });
+  test.each([
+    ["attempt 1", "agent", first, agentAsked],
+    ["attempt 1", "factory", first, factoryAsked],
+    ["a retried attempt", "agent", retried, agentAsked],
+    ["a retried attempt", "factory", retried, factoryAsked],
+  ] as const)("%s, %s question", (_, __, attempt, question) => {
+    const job = { task: lines(ORIGIN_TASK_MAX * 2), branch: attempt.branch, attempt };
+    const prompt = composeTurnPrompt({ kind: "answer", question, answer: { option: question.source === "agent" ? 2 : null, text: lines(ANSWER_TEXT_MAX) }, job });
     expect(prompt.length, "TASK_MAX is turn.requested's prompt limit less the answer wrapper").toBeLessThanOrEqual(factory.TASK_MAX);
     expect(prompt).toContain("git status and git log first");
     expect(prompt).toEndWith("report waiting with one more concrete question.");

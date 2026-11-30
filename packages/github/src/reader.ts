@@ -1,4 +1,4 @@
-import { type CheckRunFact, clipText, type ReviewComment, type CommitStatuses, type PrSnapshot, type Readable, type ReadGrant, type RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
+import { type BranchPr, type CheckRunFact, clipText, type ReviewComment, type CommitStatuses, type PrSnapshot, type Readable, type ReadGrant, type RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
 import { z } from "zod";
 import { type AppCredentials, type Grant, gitHubApp, GrantMissing } from "./app";
 import { type CloseAnswer, type CloseHooks, closePull } from "./close";
@@ -26,6 +26,8 @@ export interface CheckRunDetail {
 
 export interface PrReader {
   pull(repo: RepoFullName, number: number): Promise<PullRead>;
+  /** The open PR whose head is `branch` in the repository itself, or null. */
+  openPullOf(repo: RepoFullName, branch: string): Promise<BranchPr | null>;
   /** One page of each list; `runsTotal` and `statuses.totalCount` say whether there are more. */
   checks(repo: RepoFullName, sha: string): Promise<Readable<{ runs: CheckRunFact[]; runsTotal: number; statuses: CommitStatuses }>>;
   requiredChecks(repo: RepoFullName, branch: string): Promise<string[]>;
@@ -63,6 +65,7 @@ const Pull = z.object({
   base: z.object({ ref: z.string() }),
   changed_files: z.number().int().nonnegative().nullish(),
 });
+const Listed = z.array(z.object({ number: z.number().int().positive(), html_url: z.string(), head: z.object({ sha: z.string() }), user: z.object({ login: z.string() }) }));
 const CheckRuns = z.object({ total_count: z.number(), check_runs: z.array(z.object({ id: z.number(), name: z.string(), status: z.string(), conclusion: z.string().nullable() })) });
 const Statuses = z.object({ total_count: z.number(), statuses: z.array(z.object({ context: z.string(), state: z.string() })) });
 const Rules = z.array(z.object({ type: z.string(), parameters: z.object({ required_status_checks: z.array(z.object({ context: z.string() })).optional() }).optional() }));
@@ -180,6 +183,11 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
         baseBranch: pull.base.ref,
         title: pull.title,
       };
+    },
+    async openPullOf(repo, branch) {
+      const query = new URLSearchParams({ head: `${repo.slice(0, repo.indexOf("/"))}:${branch}`, state: "open", per_page: "1" });
+      const [pull] = await get(repo, "prRead", `/pulls?${query}`, Listed);
+      return pull ? { number: pull.number, url: pull.html_url, state: "open", headSha: pull.head.sha, author: label(pull.user.login) } : null;
     },
     checks: (repo, sha) =>
       readable(async () => {
