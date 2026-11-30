@@ -15,9 +15,10 @@ const me = await ownerPrincipal(db().db);
 if (!me) throw new Error("no owner is bound yet");
 
 const inbox = async () => {
-  const cards = (await listBoard(db().db)).map((row) => boardCard(row));
-  const items = inboxOf(cards);
-  return { cards, items, badge: badgeOf({ cards }) };
+  const now = new Date();
+  const cards = (await listBoard(db().db, undefined, now)).map((row) => boardCard(row, now));
+  const items = inboxOf(cards, now);
+  return { cards, items, badge: badgeOf({ cards }, now) };
 };
 
 const watched = process.argv.slice(2).filter((arg) => !arg.startsWith("{")).map((job) => JobId.parse(job));
