@@ -60,6 +60,7 @@ describeDb("advanceJob against Postgres", () => {
       llmSettleMs: 0,
       sandboxes: { terminate: async (id) => void terminated.push(id) },
       deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),
+      stopCommand: async () => {},
       followTurn: async () => {},
       prReader,
       crash: noJobCrash,

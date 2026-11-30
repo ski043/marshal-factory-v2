@@ -121,6 +121,11 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       return reads;
     }
     case "end_lost_command": {
+      try {
+        if (step.sandboxId) await deps.stopCommand(step.sandboxId, step.command);
+      } catch (error) {
+        if (classify(error).kind !== "gone") throw error;
+      }
       const recorded = await recordCommandFact(deps.db, { job: p.job.id, attempt: p.attempt.n, id: step.command }, { kind: "ended", outcome: "lost", exitCode: null, bytes: 0, truncated: false }, p.attempt.version);
       deps.log("reactor ended a command whose run is over without its end", { job: p.job.id, command: step.command, recorded });
       return reads;

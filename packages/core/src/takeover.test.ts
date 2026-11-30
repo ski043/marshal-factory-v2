@@ -69,7 +69,7 @@ describe("whom a step is for", () => {
       deliver_control: { steps: [{ kind: "deliver_control", control: { id: control, kind: "steer", text: "go", reason: "owner", requestedAt: stageAt, delivered: null, settled: null }, turn: turnId, sandboxId }], origins: ["human"] },
       dispatch_turn: { steps: [{ kind: "dispatch_turn", turn: turnId }], origins: ["world"] },
       dispatch_command: { steps: [{ kind: "dispatch_command", command: CommandId.parse(`cmd_${"a".repeat(24)}`), sandboxId }], origins: ["human"] },
-      end_lost_command: { steps: [{ kind: "end_lost_command", command: CommandId.parse(`cmd_${"a".repeat(24)}`) }], origins: ["human"] },
+      end_lost_command: { steps: [{ kind: "end_lost_command", command: CommandId.parse(`cmd_${"a".repeat(24)}`), sandboxId }], origins: ["human"] },
       check_run: { steps: [{ kind: "check_run", runId: "trn-1" }], origins: ["world"] },
       revive_turn: { steps: [{ kind: "revive_turn", turn: turnId, runId: "trn-1" }], origins: ["world"] },
       end_lost_turn: { steps: [{ kind: "end_lost_turn", turn: turnId }], origins: ["world"] },

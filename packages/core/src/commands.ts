@@ -64,7 +64,7 @@ export function commandsOf(facts: readonly CommandFact[]): CommandsView {
       case "command_ended": {
         const asked = requested.get(fact.id);
         requested.delete(fact.id);
-        if (asked) ended.push({ command: { id: fact.id, text: asked.text, by: asked.by, outcome: fact.outcome, exitCode: fact.exitCode }, at });
+        if (asked && fact.outcome !== "refused") ended.push({ command: { id: fact.id, text: asked.text, by: asked.by, outcome: fact.outcome, exitCode: fact.exitCode }, at });
         return;
       }
     }

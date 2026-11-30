@@ -259,7 +259,7 @@ export type JobStep =
   | { kind: "cancel_effect"; effect: Effect; attempt: number; reason: string }
   | { kind: "perform_effect"; effect: Effect; attempt: number; fresh: boolean; gate: (MergeInput & { observed: PrObservation }) | null }
   | { kind: "dispatch_command"; command: CommandId; sandboxId: SandboxId }
-  | { kind: "end_lost_command"; command: CommandId }
+  | { kind: "end_lost_command"; command: CommandId; sandboxId: SandboxId | null }
   | { kind: "record"; fact: ReactorFact }
   | { kind: "wait"; until: Date | null; on: WaitReason; handover?: string };
 
@@ -897,19 +897,20 @@ const pushingPr = (p: JobProgress) => p.attempt.turns.at(-1)?.pr === "dispatched
 /** A PR waits only for a running command: a requested one waits for the PR (decideCommand row 1), and the two must not wait on each other. */
 const waitsForCommand = (step: JobStep, command: OpenCommand) => step.kind === "request_turn" || (command.runId !== null && (step.kind === "dispatch_pr" || step.kind === "revive_pr"));
 
-/** A command runs at most once: a run that is over without its command.ended is lost, never started again. */
+const liveSandbox = ({ attempt }: JobProgress): SandboxId | null => (attempt.sandbox.state === "attached" && !attempt.released ? attempt.sandbox.sandboxId : null);
+
 export function decideCommand(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const command = p.commands.open;
   if (!command) return null;
   if (command.runId === null) {
     if (p.live || pushingPr(p)) return wait(later(now, COMMAND_POLL_MS), "turn");
-    const { sandbox, released } = p.attempt;
-    if (sandbox.state !== "attached" || released) return { kind: "record", fact: { kind: "command_ended", command: command.id, outcome: "refused" } };
-    return { kind: "dispatch_command", command: command.id, sandboxId: sandbox.sandboxId };
+    const sandboxId = liveSandbox(p);
+    if (!sandboxId) return { kind: "record", fact: { kind: "command_ended", command: command.id, outcome: "refused" } };
+    return { kind: "dispatch_command", command: command.id, sandboxId };
   }
   const run = reads.runs.get(command.runId);
   if (run === undefined) return { kind: "check_run", runId: command.runId };
-  return RUN_IS_OVER[run] ? { kind: "end_lost_command", command: command.id } : wait(later(now, COMMAND_POLL_MS), "command");
+  return RUN_IS_OVER[run] ? { kind: "end_lost_command", command: command.id, sandboxId: liveSandbox(p) } : wait(later(now, COMMAND_POLL_MS), "command");
 }
 
 type Decide = (p: JobProgress, reads: RunMemory, now: Date) => JobStep | null;

@@ -9,10 +9,14 @@ export type RunCommandInput = z.infer<typeof RunCommandInput>;
 
 export type CommandExec = (sandboxId: SandboxId, command: { id: CommandId; workspace: string; text: string }, onData: (stream: "stdout" | "stderr", data: string) => void) => Promise<number>;
 
+/** Resolves once nothing the command started runs in the sandbox and its id can never start there; throws otherwise. */
+export type CommandStop = (sandboxId: SandboxId, id: CommandId) => Promise<void>;
+
 export interface CommandDeps {
   db: Db;
   tasks: TaskStarter;
   exec: CommandExec;
+  stop: CommandStop;
   crash: CommandCrashHook;
   clock: () => Date;
   log: (msg: string, fields?: Record<string, unknown>) => void;
@@ -23,7 +27,6 @@ export type CommandResult = { id: CommandId; skipped: "unknown" | "ended" } | { 
 /** The page needs the first line within 2 s of it being printed. */
 export const FLUSH_MS = 500;
 
-/** Render never retries this task: a run that dies leaves the command open, and the reactor ends it `lost`. */
 export async function runCommand(deps: CommandDeps, input: RunCommandInput): Promise<CommandResult> {
   const ref: CommandRef = input;
   const command = await loadCommandRun(deps.db, ref);
@@ -70,7 +73,8 @@ export async function runCommand(deps: CommandDeps, input: RunCommandInput): Pro
   if (failed) throw failed.error;
 
   if ("error" in exit) {
-    deps.log("the command's exec failed; the remote process may live on until its timeout", { job: input.job, command: input.id, error: String(exit.error) });
+    deps.log("the command's exec failed; stopping it in the sandbox before it ends lost", { job: input.job, command: input.id, error: String(exit.error) });
+    await deps.stop(command.sandboxId, input.id);
     return end(deps, ref, { outcome: "lost", exitCode: null, chunks: seq, bytes: output.bytes, truncated: output.truncated });
   }
   await deps.crash("after-exit");

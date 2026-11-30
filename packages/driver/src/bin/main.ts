@@ -1,4 +1,4 @@
-import { TurnId } from "@factory/core";
+import { CommandId, TurnId } from "@factory/core";
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -18,7 +18,7 @@ import {
   turnPaths,
 } from "../protocol";
 import { collectChanges, containsBase } from "./changes";
-import { execCommand, parseExecCommand } from "./exec-command";
+import { execCommand, parseExecCommand, stopCommand } from "./exec-command";
 import { agentOf } from "./lens";
 import { claimTurn, ownerState, selfOwner } from "./claim";
 import { CLAUDE, type HarnessProfile } from "./claude";
@@ -179,6 +179,10 @@ async function main(): Promise<void> {
     process.exitCode = await execCommand(parseExecCommand(process.argv.slice(3)), agentOf(process.env), join(root, "commands"));
     return;
   }
+  if (command === "stop-command") {
+    process.exitCode = await stopCommand(CommandId.parse(turnArg), agentOf(process.env), join(root, "commands"));
+    return;
+  }
   const paths = turnPaths(root, TurnId.parse(turnArg));
   switch (command) {
     case "start":
@@ -195,7 +199,7 @@ async function main(): Promise<void> {
     case "changes":
       return void (await print(`${JSON.stringify(changes(paths, flags[0]))}\n`));
     default:
-      process.stderr.write("usage: driver.mjs start|run|follow|reap|changes <turn> [--after <seq> --max-ms <ms>] [<base sha> --max-files <n> --max-bytes <n> --max-file-bytes <n>] | exec-command <id> <workspace> <base64 text>\n");
+      process.stderr.write("usage: driver.mjs start|run|follow|reap|changes <turn> [--after <seq> --max-ms <ms>] [<base sha> --max-files <n> --max-bytes <n> --max-file-bytes <n>] | exec-command <id> <workspace> <base64 text> | stop-command <id>\n");
       process.exitCode = 2;
   }
 }

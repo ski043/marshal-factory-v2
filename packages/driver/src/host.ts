@@ -88,8 +88,10 @@ export interface DriverHost {
   /** The whole log, through the file API: buffered exec keeps only 256 KiB. */
   readLog(turn: TurnId): Promise<string>;
   changes(turn: TurnId, baseSha: string, limits?: ChangeLimits): Promise<{ set: ChangeSet; containsBase: boolean }>;
-  /** Runs a command once as the agent uid and resolves with its exit code. A failed exec throws, and the remote command may live on. */
+  /** Runs a command once as the agent uid and resolves with its exit code. A failed exec throws, and the command may live on until stopCommand. */
   execCommand(id: CommandId, workspace: string, text: string, onData: (stream: "stdout" | "stderr", data: string) => void): Promise<number>;
+  /** Resolves once nothing the command started runs and its id can never start in this sandbox; throws otherwise. */
+  stopCommand(id: CommandId): Promise<void>;
 }
 
 /** Above the wall and the kill grace, so a resume and a slow API still see the exit. */
@@ -227,6 +229,10 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
     async execCommand(id, workspace, text, onData) {
       const command = await invoke("exec-command", id, workspace, Buffer.from(text, "utf8").toString("base64"));
       return sandboxes.execStream(sandboxId, command, { timeoutMs: COMMAND_EXEC_TIMEOUT_MS, onData });
+    },
+
+    async stopCommand(id) {
+      await sh(await invoke("stop-command", id));
     },
   };
 }

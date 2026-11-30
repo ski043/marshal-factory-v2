@@ -1,35 +1,38 @@
-import { COMMAND_LIMITS, DISPLAY_LINE_MAX, PEM_BLOCK, sanitizeDisplay, scrubText } from "@factory/core";
+import { cleanText, COMMAND_LIMITS, DISPLAY_LINE_MAX, endsInsidePem } from "@factory/core";
 import type { CommandChunk } from "@factory/db";
 
 const HOLD_CHARS = 8 * DISPLAY_LINE_MAX;
-
-const PEM_CLOSED = /-----END [A-Z0-9 ]+-----$/;
+const PEM_LOOKBACK = 256;
 const PEM_HELD = "-----BEGIN HELD-----";
 
-const endsInsidePem = (text: string) => {
-  const last = [...text.matchAll(PEM_BLOCK)].at(-1)?.[0];
-  return last !== undefined && !PEM_CLOSED.test(last);
-};
+interface PemState {
+  open: boolean;
+}
 
-/** Released whole lines at a time, so a sequence or a secret split across exec chunks is cleaned whole. */
 class Lines {
   private tail = "";
-  private inPem = false;
-  private dropping = false;
+  private droppingTail: string | null = null;
+
+  constructor(private readonly pem: PemState) {}
 
   push(data: string): string {
     let text = data;
-    if (this.dropping) {
+    if (this.droppingTail !== null) {
       const newline = text.indexOf("\n");
-      if (newline === -1) return "";
-      this.dropping = false;
+      const seen = this.droppingTail + (newline === -1 ? text : text.slice(0, newline));
+      this.pem.open = endsInsidePem(this.held(seen));
+      if (newline === -1) {
+        this.droppingTail = seen.slice(-PEM_LOOKBACK);
+        return "";
+      }
+      this.droppingTail = null;
       text = text.slice(newline);
     }
     this.tail += text;
     const end = this.tail.lastIndexOf("\n") + 1;
     if (end > 0) return this.release(end);
     if (this.tail.length <= HOLD_CHARS) return "";
-    this.dropping = true;
+    this.droppingTail = this.tail.slice(-PEM_LOOKBACK);
     return this.release(this.tail.length);
   }
 
@@ -37,14 +40,17 @@ class Lines {
     return this.release(this.tail.length);
   }
 
+  private held(text: string): string {
+    return this.pem.open ? PEM_HELD + text : text;
+  }
+
   private release(end: number): string {
     const raw = this.tail.slice(0, end);
     this.tail = this.tail.slice(end);
     if (raw === "") return "";
-    const clean = sanitizeDisplay(raw);
-    const scrubbed = this.inPem ? PEM_HELD + clean : clean;
-    this.inPem = endsInsidePem(scrubbed);
-    return scrubText(scrubbed);
+    const text = this.held(raw);
+    this.pem.open = endsInsidePem(text);
+    return cleanText(text);
   }
 }
 
@@ -67,7 +73,8 @@ function* piecesOf(text: string, max: number): Generator<string> {
 }
 
 export class Output {
-  private readonly lines = { out: new Lines(), err: new Lines() };
+  private readonly pem: PemState = { open: false };
+  private readonly lines = { out: new Lines(this.pem), err: new Lines(this.pem) };
   private pending: CommandChunk[] = [];
   bytes = 0;
   truncated = false;

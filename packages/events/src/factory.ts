@@ -368,7 +368,7 @@ export const driverChanged = defineEvent(
 /** A person dismissed the card's current inbox item. Key `dismiss:<job>:<item_key>`. */
 export const attentionDismissed = defineEvent("job", "attention.dismissed", 1, z.strictObject({ attempt: AttemptNumber, item_key: ItemKey, by: name, request_id: z.uuid() }));
 
-/** A person's command for the attempt's sandbox. The text is stored after scrubText. */
+/** A person's command for the attempt's sandbox. A text that scrubText would change is refused, so the stored text is the one that runs. */
 export const commandRequested = defineEvent(
   "attempt",
   "command.requested",

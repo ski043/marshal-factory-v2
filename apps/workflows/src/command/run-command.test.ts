@@ -236,7 +236,7 @@ describeDb("runCommand against Postgres", () => {
     const { tasks } = fakeRender((runId) => (over.has(runId) ? "failed" : "running"));
     expect(await advanceJob(jobDeps(tasks), { job: c.job })).toMatchObject({ waiting: "command" });
     const gone: CommandStop = async () => {
-      throw Object.assign(new Error("sandbox not found"), { status: 404 });
+      throw Object.assign(new Error("sandbox not found"), { statusCode: 404 });
     };
     over.add("trn-1");
     await advanceJob(jobDeps(tasks, gone), { job: c.job });

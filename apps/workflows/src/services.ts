@@ -164,6 +164,7 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
       llmSettleMs: LLM_SETTLE_MS,
       sandboxes,
       deliverControl: (sandboxId, turn, message) => driverHost(sandboxes, sandboxId).control(turn, message),
+      stopCommand: (sandboxId, id) => driverHost(sandboxes, sandboxId).stopCommand(id),
       async followTurn(turn) {
         const deps = await turnDepsOf(database.db, sandboxes, tasks, { crash: noCrash }, env);
         await runTurn(deps, turn, { runId: `advanceJob:${turn}`, last: false });
@@ -189,6 +190,7 @@ export async function withCommandDeps<T>(crash: CommandCrashHook, run: (deps: Co
       db: database.db,
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
       exec: (sandboxId, command, onData) => driverHost(sandboxes, sandboxId).execCommand(command.id, command.workspace, command.text, onData),
+      stop: (sandboxId, id) => driverHost(sandboxes, sandboxId).stopCommand(id),
       crash,
       clock: () => new Date(),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "command", msg, ...fields })),

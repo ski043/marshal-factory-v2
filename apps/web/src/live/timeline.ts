@@ -23,6 +23,7 @@ import {
   parseCursor,
   type Question,
   reportMoveId,
+  sanitizeDisplay,
   type QuestionId,
   type RetryRecord,
   type RetryRow,
@@ -619,7 +620,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "command.requested": {
       const { id, text, by, request_id } = event.payload;
       view.commandFacts.push({ kind: "command_requested", id, text, by });
-      view.commands.push({ id, text, by, requestId: request_id, at, phase: { kind: "requested" }, output: [] });
+      view.commands.push({ id, text: sanitizeDisplay(text), by, requestId: request_id, at, phase: { kind: "requested" }, output: [] });
       return;
     }
     case "command.started": {
