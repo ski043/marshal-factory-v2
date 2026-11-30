@@ -85,7 +85,7 @@ Metrics are a filter: a feature request that moves none of these waits.
 
 - One Render Sandbox per job, started from the repo's warm snapshot.
 - Outbound network limited to an allowlist.
-- The sandbox suspends while it waits and is deleted when the job ends. A sweeper removes any sandbox no job owns.
+- The sandbox suspends while it waits and is deleted when the job ends, except a failed attempt's, which is kept three days. A sweeper removes any sandbox no job owns.
 
 **Repo onboarding**
 
@@ -104,14 +104,14 @@ Metrics are a filter: a feature request that moves none of these waits.
 - Live agent timeline: plans, tool calls, file edits, test results.
 - **Steer:** send a message. The agent stops its current turn and continues with the message, in the same session.
 - **Interrupt.**
-- **Take over / Hand back:** while taken over, the factory stops moving the job forward on its own (no auto-merge, and no automatic CI-fix, conflict or review turns). One person drives at a time, and everyone else watches.
-- **Diff** tab (live `git diff` against the base), **Files** tab (tree and viewer), and a **Command** box (run one command, see its output stream).
+- **Take over / Hand back:** while taken over, the factory stops moving the job forward on its own (no auto-merge, and no automatic CI-fix, conflict or review turns). A stop, a merge or close on GitHub, and a running turn's PR still go through. One person drives at a time, and everyone else watches. A take over waits for a merge already under way.
+- **Diff** tab (`git diff` against the base, read when the tab opens and on Refresh), **Files** tab (tree and viewer), and a **Command** box (run one command as the agent's user, see its output stream). Sandbox text is shown as untrusted, with control characters marked and secrets redacted.
 
 **Team and auth**
 
 - Better Auth with GitHub OAuth and passkeys.
 - Roles: **owner** and **member**. The deployer names the owner's GitHub login at deploy (`FACTORY_OWNER_GITHUB_LOGIN`). That account's first sign-in binds the owner to its GitHub id, so a different account that later takes over the login is refused. The owner invites members.
-- An activity log records who filed, answered, steered, took over, merged, retried or changed settings.
+- An activity log records who filed, answered, steered, took over, ran a command, merged or retried. Settings join it with the first editable setting.
 
 **Notifications**
 
@@ -168,10 +168,10 @@ Metrics are a filter: a feature request that moves none of these waits.
 
 ### 5.4 Steering and takeover
 
-1. A member opens a running job. The timeline and the Diff tab are live.
+1. A member opens a running job. The timeline is live, and the Diff tab shows the agent's edits on Refresh.
 2. **Steer:** they type "use the existing `formatPrice` helper instead". The agent's current turn is cancelled, and the message is delivered in the same session.
 3. **Take over:** the job is marked taken over by that member. Auto-merge and the automatic CI-fix, conflict and review turns pause for it. The member steers turn by turn, browses the Diff and Files tabs, and runs `bun test` in the Command box.
-4. **Hand back:** the factory continues the pipeline from the current stage.
+4. **Hand back:** the factory continues the pipeline from the current stage. A hand back with a note, or after commands that changed files, starts one steer turn that pushes the edits, and nothing merges before that turn's PR settles.
 
 ### 5.5 Failure and retry
 
