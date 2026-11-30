@@ -1,4 +1,4 @@
-import { type HarnessSpec, isLiveLogin, type ProviderId } from "@factory/core";
+import { type HarnessSpec, isLiveLogin, isOpenLoginState, loginDeadline, loginStateAt, type ProviderId } from "@factory/core";
 import type { ConnectionInfo, LoginRow } from "@factory/db";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -38,7 +38,9 @@ function SignIn({ provider, label, login, now }: { provider: ProviderId; label: 
   if (login && isLiveLogin(login, now)) {
     return <LoginPanel login={{ id: login.id, url: login.url, userCode: login.userCode, expiresAt: login.expiresAt?.toISOString() ?? null }} providerLabel={label} note={note} />;
   }
-  const ended = login && (login.state === "failed" || login.state === "expired") && now.getTime() - login.updatedAt.getTime() < ENDED_SHOWN_MS ? login : null;
+  const state = login ? loginStateAt(login, now) : null;
+  const endedAt = login ? (isOpenLoginState(login.state) ? loginDeadline(login) : login.updatedAt) : null;
+  const ended = login && endedAt && (state === "failed" || state === "expired") && now.getTime() - endedAt.getTime() < ENDED_SHOWN_MS ? { state, error: login.error } : null;
   return (
     <form action={startLogin} className="flex flex-col gap-1.5">
       <input type="hidden" name="provider" value={provider} />

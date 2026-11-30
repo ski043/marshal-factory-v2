@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { LOGIN_SPECS, LOGIN_TIMINGS, type Login, loginPrompt, scrubLine, stepLogin } from "./connect-login";
+import { isLiveLogin, LOGIN_SPECS, LOGIN_TIMINGS, type Login, loginPrompt, loginStateAt, scrubLine, stepLogin } from "./connect-login";
 import type { ProviderId } from "./harness";
 
 const E = "\x1b";
@@ -110,6 +110,15 @@ describe("connect-login", () => {
     expect(stepLogin("grok", starting, { kind: "crashed", error: "sandbox create failed" })).toEqual({ state: "failed", error: "sandbox create failed" });
     const cancelled: Login = { state: "cancelled" };
     expect(stepLogin("grok", cancelled, { kind: "exit", code: 0, loginFile: "{}", lastLine: "", at: after(1) })).toBe(cancelled);
+  });
+
+  test("a waiting row past its link's deadline reads as expired, so the card stops polling it", () => {
+    const row = { state: "waiting" as const, createdAt: t0, expiresAt: after(15 * 60_000) };
+    const deadline = 15 * 60_000 + LOGIN_TIMINGS.exitGraceMs;
+    expect(isLiveLogin(row, after(deadline - 1))).toBe(true);
+    expect(isLiveLogin(row, after(deadline))).toBe(false);
+    expect(loginStateAt(row, after(deadline))).toBe("expired");
+    expect(loginStateAt({ state: "starting", createdAt: t0, expiresAt: null }, after(deadline)), "a starting row has no link to expire").toBe("starting");
   });
 
   test("scrubLine keeps one short line", () => {

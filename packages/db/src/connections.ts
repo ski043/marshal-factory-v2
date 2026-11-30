@@ -1,5 +1,5 @@
-import { type ActorId, apiKeyHint, type ConnectionMethod, type LoginState, OPEN_LOGIN_STATES, type OpenLoginState, type ProviderId, SWEEP } from "@factory/core";
-import { and, asc, desc, eq, inArray, lt, sql } from "drizzle-orm";
+import { type ActorId, apiKeyHint, type ConnectionMethod, LOGIN_TIMINGS, type LoginState, OPEN_LOGIN_STATES, type OpenLoginState, type ProviderId, SWEEP } from "@factory/core";
+import { and, asc, desc, eq, inArray, lt, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db, Queryable } from "./pool";
 import { connectionLogins, connections } from "./schema";
@@ -106,10 +106,15 @@ const loginColumns = {
 const isOpen = inArray(connectionLogins.state, [...OPEN_LOGIN_STATES]);
 
 const STALE_LOGIN = "The sign-in stopped without finishing.";
+const EXPIRED_LOGIN = "The sign-in link expired.";
 
 export async function openLogin(db: Db, provider: ProviderId, id: string, now: Date): Promise<{ login: LoginRow; created: boolean }> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`connection_logins:${provider}`}))`);
+    await tx
+      .update(connectionLogins)
+      .set({ state: "expired", error: EXPIRED_LOGIN, updatedAt: now })
+      .where(and(eq(connectionLogins.provider, provider), isOpen, lte(connectionLogins.expiresAt, new Date(now.getTime() - LOGIN_TIMINGS.exitGraceMs))));
     await tx
       .update(connectionLogins)
       .set({ state: "failed", error: STALE_LOGIN, updatedAt: now })

@@ -1,8 +1,8 @@
-import { actorOf } from "@factory/core";
+import { actorOf, LOGIN_TIMINGS } from "@factory/core";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { approveLogin, cancelLogin, deleteConnection, getLogin, listConnections, openLogin, saveConnection, unsealConnection } from "./connections";
+import { approveLogin, cancelLogin, deleteConnection, getLogin, listConnections, markLoginWaiting, openLogin, saveConnection, unsealConnection } from "./connections";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { connectionLogins, connections } from "./schema";
@@ -85,6 +85,20 @@ describeDb("connections on Postgres", () => {
     expect(await approveLogin(pg.db, keys, login.id, AUTH_FILE, owner, new Date())).toBeNull();
     expect(await listConnections(pg.db)).toEqual([]);
     expect(await getLogin(pg.db, login.id)).toMatchObject({ state: "cancelled" });
+  });
+
+  test("a press after a waiting login's link deadline closes it as expired and opens a new one", async () => {
+    const start = new Date();
+    const { login } = await openLogin(pg.db, "codex", randomUUID(), start);
+    const expiresAt = new Date(start.getTime() + 15 * 60_000);
+    expect(await markLoginWaiting(pg.db, login.id, { url: "https://auth.openai.com/codex/device", userCode: "BRQI-SC2DB", expiresAt })).toBe(true);
+
+    const early = await openLogin(pg.db, "codex", randomUUID(), new Date(expiresAt.getTime() + LOGIN_TIMINGS.exitGraceMs - 1));
+    expect(early, "inside the grace the workflow may still approve").toMatchObject({ created: false, login: { id: login.id } });
+
+    const late = await openLogin(pg.db, "codex", randomUUID(), new Date(expiresAt.getTime() + LOGIN_TIMINGS.exitGraceMs));
+    expect(late.created).toBe(true);
+    expect(await getLogin(pg.db, login.id)).toMatchObject({ state: "expired", error: "The sign-in link expired." });
   });
 
   test("db:reseal re-seals a connection under the new key", async () => {

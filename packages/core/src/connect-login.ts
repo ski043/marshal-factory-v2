@@ -8,7 +8,18 @@ export type OpenLoginState = (typeof OPEN_LOGIN_STATES)[number];
 
 export const isOpenLoginState = (state: LoginState): state is OpenLoginState => OPEN_LOGIN_STATES.some((open) => open === state);
 
-export const isLiveLogin = (login: { state: LoginState; createdAt: Date }, now: Date): boolean => isOpenLoginState(login.state) && now.getTime() - login.createdAt.getTime() < SWEEP.loginKeepMs;
+type LoginTimes = { state: LoginState; createdAt: Date; expiresAt: Date | null };
+
+/** When an open login is over even if its task died without closing it: the link's grace for a waiting row, the sandbox's life otherwise. */
+export const loginDeadline = (login: LoginTimes): Date =>
+  login.expiresAt ? new Date(login.expiresAt.getTime() + LOGIN_TIMINGS.exitGraceMs) : new Date(login.createdAt.getTime() + SWEEP.loginKeepMs);
+
+export const loginStateAt = (login: LoginTimes, now: Date): LoginState => {
+  if (!isOpenLoginState(login.state) || now < loginDeadline(login)) return login.state;
+  return login.expiresAt ? "expired" : "failed";
+};
+
+export const isLiveLogin = (login: LoginTimes, now: Date): boolean => isOpenLoginState(loginStateAt(login, now));
 
 export interface LoginPrompt {
   url: string;
