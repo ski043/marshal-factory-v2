@@ -1,5 +1,5 @@
 import type { MergeAssessment } from "./assessment";
-import type { CommandsView } from "./commands";
+import { COMMAND_POLL_MS, type CommandId, type CommandsView } from "./commands";
 import type { ControlId, ControlKind } from "./controls";
 import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, revertEffectId, revertMergeEffectId } from "./effects";
 import { AttemptNumber, type JobId, type RepoFullName, type SandboxId, type TurnId } from "./ids";
@@ -230,7 +230,7 @@ export type Evidence = { kind: "ci"; ci: CiEvidence } | { kind: "review"; review
 
 export type EvidenceRead = { key: string; read: Evidence } | { key: string; failed: "refused" | "outage"; reason: string };
 
-export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr" | "effect" | "watch" | "driver";
+export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr" | "effect" | "watch" | "driver" | "command";
 
 export interface TurnMove {
   stage: Stage;
@@ -258,6 +258,8 @@ export type JobStep =
   | { kind: "request_stop"; reason: "pr_closed" }
   | { kind: "cancel_effect"; effect: Effect; attempt: number; reason: string }
   | { kind: "perform_effect"; effect: Effect; attempt: number; fresh: boolean; gate: (MergeInput & { observed: PrObservation }) | null }
+  | { kind: "dispatch_command"; command: CommandId; sandboxId: SandboxId }
+  | { kind: "end_lost_command"; command: CommandId }
   | { kind: "record"; fact: ReactorFact }
   | { kind: "wait"; until: Date | null; on: WaitReason; handover?: string };
 
@@ -269,7 +271,8 @@ export type ReactorFact =
   | { kind: "merge_decided"; headSha: string; verdict: MergeVerdict; fingerprint: string }
   | ({ kind: "watch_ended"; mergeId: string } & WatchEnded)
   | { kind: "attempt_opened"; record: RetryRecord }
-  | { kind: "retry_refused"; requestId: string; reason: RetryRefusal; detail: string };
+  | { kind: "retry_refused"; requestId: string; reason: RetryRefusal; detail: string }
+  | { kind: "command_ended"; command: CommandId; outcome: "refused" };
 
 export type RetryRefusal = "pr_not_owned" | "close_refused" | "close_failed";
 
@@ -282,7 +285,7 @@ const hasStartedTurn = (p: JobProgress) => p.live !== null && (p.live.state === 
 
 export function decideRelease(p: JobProgress, _reads: RunMemory, now: Date): JobStep | null {
   const { sandbox, released } = p.attempt;
-  if (hasStartedTurn(p) || released || sandbox.state !== "attached") return null;
+  if (hasStartedTurn(p) || p.commands.open || released || sandbox.state !== "attached") return null;
   if (p.job.stage === "merged") return { kind: "release", sandboxId: sandbox.sandboxId };
   if (p.job.stage !== "failed") return null;
   const until = new Date(p.job.stageAt.getTime() + p.policy.keptSandboxMs);
@@ -325,6 +328,7 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
   const request = p.retry;
   if (!request || p.job.stage !== "failed") return null;
   if (hasStartedTurn(p)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "turn");
+  if (p.commands.open) return wait(later(now, COMMAND_POLL_MS), "command");
   const pushing = waitForInFlightPr(p, request.at, reads, now);
   if (pushing) return pushing;
   const refuse = (reason: RetryRefusal, detail: string): JobStep => ({ kind: "record", fact: { kind: "retry_refused", requestId: request.requestId, reason, detail: clipText(detail, RETRY_DETAIL_MAX) } });
@@ -883,6 +887,21 @@ function decideReview(p: JobProgress, read: PrObservation, reads: RunMemory, now
   });
 }
 
+/** A command runs at most once: a run that is over without its command.ended is lost, never started again. */
+export function decideCommand(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const command = p.commands.open;
+  if (!command) return null;
+  if (command.runId === null) {
+    if (p.live) return wait(later(now, COMMAND_POLL_MS), "turn");
+    const { sandbox, released } = p.attempt;
+    if (sandbox.state !== "attached" || released) return { kind: "record", fact: { kind: "command_ended", command: command.id, outcome: "refused" } };
+    return { kind: "dispatch_command", command: command.id, sandboxId: sandbox.sandboxId };
+  }
+  const run = reads.runs.get(command.runId);
+  if (run === undefined) return { kind: "check_run", runId: command.runId };
+  return RUN_IS_OVER[run] ? { kind: "end_lost_command", command: command.id } : wait(later(now, COMMAND_POLL_MS), "command");
+}
+
 type Decide = (p: JobProgress, reads: RunMemory, now: Date) => JobStep | null;
 
 export interface Decider {
@@ -902,6 +921,7 @@ export const DECIDERS: readonly Decider[] = [
   { name: "decideRetry", decide: decideRetry },
   { name: "decideQuestion", decide: decideQuestion },
   { name: "decideStart", decide: decideStart },
+  { name: "decideCommand", decide: decideCommand },
   { name: "decidePr", decide: decidePr, held: decideVerdict },
   { name: "decideEffects", decide: decideEffects, held: decideHumanEffects },
   { name: "decideWatchStep", decide: decideWatchStep },
@@ -919,6 +939,10 @@ export function nextJobStep(p: JobProgress, reads: RunMemory, now: Date): JobSte
     }
     if (held && originOf(step) === "factory") {
       waits.push(wait(null, "driver"));
+      continue;
+    }
+    if (step.kind === "request_turn" && p.commands.open) {
+      waits.push(wait(later(now, COMMAND_POLL_MS), "command"));
       continue;
     }
     return step;
