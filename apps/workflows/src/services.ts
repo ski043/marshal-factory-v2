@@ -1,7 +1,6 @@
 import { factoryAutonomy, HARNESSES, isProviderId, JOB_LIMITS, jobSpendCapUsd, keptSandboxMs, LLM_TOKEN_PATTERN, maxRunningJobs, type ProviderId, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
 import {
   connectionMethod,
-  type ConnectionSecret,
   createDatabase,
   type Database,
   type Db,
@@ -39,19 +38,20 @@ export const jobEgress = (llmBaseUrl: string): NetworkPolicy => ({ type: "allow-
 
 export const llmBaseUrl = (publicUrl: string) => new URL("/api/llm", publicUrl).toString();
 
-export type JobConnection = { provider: ProviderId; secret: ConnectionSecret };
+/** A provider's credential values: those the attempt's turns were handed and the stored connection's, which a write-back may have replaced since. */
+export type HeldCredential = { provider: ProviderId; values: readonly string[] };
 
-export const prSecrets = (keys: SealingKeys, turn: TurnId, connection: JobConnection | null = null): Secret[] => [
+export const prSecrets = (keys: SealingKeys, turn: TurnId, credential: HeldCredential | null = null): Secret[] => [
   { name: "ANTHROPIC_AUTH_TOKEN", value: llmTurnToken(keys, turn) },
   { name: "a turn's model token", pattern: LLM_TOKEN_PATTERN },
-  ...(connection ? authSecretValues(authOf(connection.secret)).map((value) => ({ name: `the ${HARNESSES[connection.provider].label} credential`, value })) : []),
+  ...(credential ? [...new Set(credential.values)].map((value) => ({ name: `the ${HARNESSES[credential.provider].label} credential`, value })) : []),
 ];
 
-async function jobConnection(db: Db, keys: SealingKeys, turn: TurnId): Promise<JobConnection | null> {
+export async function jobPrSecrets(db: Db, keys: SealingKeys, turn: TurnId, held: readonly string[]): Promise<Secret[]> {
   const harness = await harnessOfTurn(db, turn);
-  if (!isProviderId(harness)) return null;
+  if (!isProviderId(harness)) return prSecrets(keys, turn);
   const opened = await unsealConnection(db, keys, harness);
-  return opened && { provider: harness, secret: opened.secret };
+  return prSecrets(keys, turn, { provider: harness, values: [...held, ...(opened ? authSecretValues(authOf(opened.secret)) : [])] });
 }
 
 export const connectionStore = (db: Db, keys: SealingKeys): ConnectionStore => ({
@@ -162,10 +162,10 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
       sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
       driver: {},
-      async pullRequests(turn) {
+      async pullRequests(turn, held) {
         const keys = sealingKeysFrom(env);
         const credentials = await gitHubAppCredentials(database.db, keys);
-        return credentials ? pullRequests(gitHubApp(credentials), fetch, { secrets: prSecrets(keys, turn, await jobConnection(database.db, keys, turn)) }) : null;
+        return credentials ? pullRequests(gitHubApp(credentials), fetch, { secrets: await jobPrSecrets(database.db, keys, turn, held) }) : null;
       },
       prReader: () => readerOf(database.db, env),
       crash: () => {},

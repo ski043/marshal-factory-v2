@@ -1,5 +1,5 @@
-import { AttemptNumber, attemptBranch, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { append, appendTurnLines, claimJob, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, moveStage, readStream, revivePr, schema, sealingKeysFrom, turnHead, turnIdOf } from "@factory/db";
+import { actorOf, AttemptNumber, attemptBranch, type HarnessId, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
+import { append, appendTurnLines, claimJob, saveConnection, unsealConnection, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, moveStage, readStream, revivePr, schema, sealingKeysFrom, turnHead, turnIdOf } from "@factory/db";
 import { type StageReport, turnDispatched, turnRequested } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
@@ -8,7 +8,7 @@ import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox"
 import { describeDb, FAKE_ACP_AGENT, FakeGitHub, freshDatabase, GitHttpRepo, LocalSandboxApi, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { eq } from "drizzle-orm";
 import { auditTurn } from "../ops/audit";
@@ -23,7 +23,7 @@ const credentialFree = (cloneUrl: string) => {
   return url.toString();
 };
 import { runTurn } from "../turn/run-turn";
-import { connectionStore, prSecrets } from "../services";
+import { connectionStore, jobPrSecrets, prSecrets } from "../services";
 import { openPr, OpenPrInput, PR_CRASH_POINTS, type PrCrashPoint, type PrDeps } from "./open-pr";
 import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
 
@@ -31,6 +31,7 @@ const LLM_KEY = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "k".repeat(32) });
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
+const CODEX_FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/codex-fake-login.acp.jsonl`;
 const GROUP = SandboxGroupId.parse("sbg-local000000000000000");
 const REPO = RepoFullName.parse("ski043/marshal-factory-demo");
 const FILES = { "README.md": "hello\n", "src/app.ts": "export {};\n" };
@@ -66,7 +67,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     await database?.drop();
   });
 
-  async function openPrInputAfterTurn(edit: string | readonly string[], github = seededGitHub(), task = "Say hello louder", from = origin) {
+  async function openPrInputAfterTurn(edit: string | readonly string[], github = seededGitHub(), task = "Say hello louder", from = origin, { harness = "claude", fixture = FIXTURE }: { harness?: HarnessId; fixture?: string } = {}) {
     const edits = typeof edit === "string" ? [edit] : edit;
     const counter = `${api.root}/turns-${randomUUID()}`;
     const byTurn = `n=$(cat '${counter}' 2>/dev/null || echo 0); echo $((n + 1)) > '${counter}'; case $n in ${edits.map((e, i) => `${i}) ${e};;`).join(" ")} esac`;
@@ -90,7 +91,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       maxRunning: NO_LIMIT,
       networkPolicy: { type: "allow-all" },
       sandboxEnv: {
-        FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `${byTurn}; exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
+        FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `${byTurn}; exec bun '${FAKE_ACP_AGENT}' '${fixture}'`]),
         FACTORY_AGENT_USER: "",
         FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
         FACTORY_CREDS_ROOT: `${api.root}/factory/creds`,
@@ -105,9 +106,10 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 50, batchMs: 20 },
       log: () => {},
     };
-    const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: REPO, claimedBy: "test" }, NO_LIMIT).then(started);
-    expect((await runTurn(deps, claimed.turn, { runId: "trn-turn", last: false })).outcome).toBe("done");
-    const input = OpenPrInput.parse(starts[0]?.[0]);
+    const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: REPO, claimedBy: "test", harness }, NO_LIMIT).then(started);
+    const { outcome } = await runTurn(deps, claimed.turn, { runId: "trn-turn", last: false });
+    expect(outcome).toBe(harness === "claude" ? "done" : "failed_start");
+    const input = harness === "claude" ? OpenPrInput.parse(starts[0]?.[0]) : { job: claimed.job, attempt: claimed.attempt, turn_id: claimed.turn, request_seq: null };
     const prDeps = (crash: PrDeps["crash"] = () => {}, fetchFn = github.fetch): PrDeps => ({
       db: pg.db,
       tasks: deps.tasks,
@@ -342,6 +344,25 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       const outcome = await openPr(scanned, input, attempt);
       expect(outcome).toEqual({ kind: "failed", reason: "secret_in_changes", detail: "ANTHROPIC_AUTH_TOKEN appears in leak.txt; a turn's model token appears in leak.txt" });
       expect(JSON.stringify(await facts(claimed.job, "pr.failed"))).not.toContain(token);
+      expect(github.calls).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a login file a turn held is scanned for after the write-back sealed a refreshed one",
+    async () => {
+      const held = JSON.stringify({ tokens: { access_token: `at-held-${randomUUID()}`, refresh_token: `rt-held-${randomUUID()}` } });
+      const refreshed = `${api.root}/refreshed-${randomUUID()}.json`;
+      writeFileSync(refreshed, JSON.stringify({ tokens: { access_token: `at-new-${randomUUID()}`, refresh_token: `rt-new-${randomUUID()}` } }));
+      await saveConnection(pg.db, LLM_KEY, "codex", { method: "subscription", authFile: held, signedInAt: new Date() }, actorOf("owner"));
+      const accessToken = (JSON.parse(held) as { tokens: { access_token: string } }).tokens.access_token;
+      const edit = `printf 'HELLO\\n' > README.md; printf 'token=%s\\n' '${accessToken}' > leak.txt; cp '${refreshed}' "$CODEX_HOME/auth.json"`;
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn(edit, seededGitHub(), "Say hello louder", origin, { harness: "codex", fixture: CODEX_FIXTURE });
+      expect((await unsealConnection(pg.db, LLM_KEY, "codex"))?.secret, "the write-back replaced the row").toEqual({ method: "subscription", authFile: readFileSync(refreshed, "utf8") });
+      const scanned: PrDeps = { ...prDeps(), pullRequests: async (turn, held) => pullRequests(gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch }), github.fetch, { secrets: await jobPrSecrets(pg.db, LLM_KEY, turn, held) }) };
+      expect(await openPr(scanned, input, attempt)).toEqual({ kind: "failed", reason: "secret_in_changes", detail: "the Codex credential appears in leak.txt" });
+      expect(JSON.stringify(await facts(claimed.job, "pr.failed"))).not.toContain(accessToken);
       expect(github.calls).toEqual([]);
     },
     TIMEOUT,

@@ -45,13 +45,12 @@ test("the Workflow service needs the proxy's public URL, not the Anthropic key",
   await expect(withTurnDeps({ crash: noCrash }, async () => {}, env)).rejects.toThrow("FACTORY_PUBLIC_URL");
 });
 
-test("prSecrets adds the job's provider credential by the driver's rule: a key whole, a login file's long strings", () => {
+test("prSecrets names each value of the job's provider credential once", () => {
   const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "k".repeat(32) });
   const turn = TurnId.parse("turn_aaaaaaaaaaaaaaaaaaaaaaaa");
   const named = (secrets: ReturnType<typeof prSecrets>) => secrets.flatMap((secret) => ("value" in secret ? [[secret.name, secret.value]] : []));
-  expect(named(prSecrets(keys, turn, { provider: "codex", secret: { method: "api_key", apiKey: "sk-test-p4-5-000000000000" } }))).toContainEqual(["the Codex credential", "sk-test-p4-5-000000000000"]);
-  const login = JSON.stringify({ tokens: { access_token: "at-0000000000000000000000", refresh_token: "rt-0000000000000000000000", account: "short" } });
-  const fromLogin = named(prSecrets(keys, turn, { provider: "grok", secret: { method: "subscription", authFile: login } })).filter(([name]) => name === "the Grok Build credential");
+  const values = ["at-0000000000000000000000", "rt-0000000000000000000000", "at-0000000000000000000000"];
+  const fromLogin = named(prSecrets(keys, turn, { provider: "grok", values })).filter(([name]) => name === "the Grok Build credential");
   expect(fromLogin.map(([, value]) => value)).toEqual(["at-0000000000000000000000", "rt-0000000000000000000000"]);
   expect(named(prSecrets(keys, turn)).map(([name]) => name), "a Claude job adds nothing").toEqual(["ANTHROPIC_AUTH_TOKEN"]);
 });
