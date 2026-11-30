@@ -1,6 +1,6 @@
 import type { SandboxId, TurnId } from "@factory/core";
 import { ChangeSet } from "@factory/github";
-import { type SandboxClient, statusOf } from "@factory/sandbox";
+import { hasEnded, type SandboxClient } from "@factory/sandbox";
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
@@ -101,10 +101,7 @@ const EXIT_TO_END = new Map<number, PlainEnd | "protocol_mismatch">([
 
 const nonce = () => randomBytes(6).toString("hex");
 
-export const isGone = (error: unknown) => {
-  const status = statusOf(error);
-  return status === 404 || status === 410;
-};
+export const isGone = hasEnded;
 
 export interface DriverHostOptions {
   bundle?: DriverBundle;

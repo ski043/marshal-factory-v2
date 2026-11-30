@@ -1,5 +1,5 @@
 import { type SandboxId, sanitizeDisplay, scrubLines, scrubText } from "@factory/core";
-import { type SandboxApi, statusOf } from "@factory/sandbox";
+import { hasEnded, type SandboxApi, statusOf } from "@factory/sandbox";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -147,7 +147,7 @@ async function execOnce(api: SandboxApi, slot: LensSlot, command: string, wallMs
     } catch (error) {
       if (deadline.aborted) return { kind: "failed", refusal: "timeout", detail: `the sandbox did not answer within ${wallMs} ms` };
       const status = statusOf(error);
-      if (status === 404 || status === 410) return { kind: "failed", refusal: "expired", detail: `the sandbox is gone (${status})` };
+      if (hasEnded(error)) return { kind: "failed", refusal: "expired", detail: `the sandbox is gone (${status})` };
       if (status !== undefined && RETRYABLE.includes(status) && attempt < 3) {
         await sleep(500 * (attempt + 1), undefined, { signal: deadline }).catch(() => {});
         continue;

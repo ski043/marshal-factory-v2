@@ -22,3 +22,11 @@ export function statusOf(error: unknown): number | undefined {
   if (typeof error !== "object" || error === null || !("statusCode" in error)) return undefined;
   return typeof error.statusCode === "number" ? error.statusCode : undefined;
 }
+
+/** The SDK answers an exec on a terminated sandbox with a 409 SandboxEndedError, not a 404. */
+export function hasEnded(error: unknown): boolean {
+  const status = statusOf(error);
+  if (status === 404 || status === 410) return true;
+  const ended = typeof error === "object" && error !== null && "sandboxStatus" in error ? error.sandboxStatus : undefined;
+  return ended === "terminated" || ended === "errored";
+}
