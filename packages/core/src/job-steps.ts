@@ -524,7 +524,6 @@ export function decideSettle(p: JobProgress, reads: RunMemory, now: Date): JobSt
   return p.job.stage === "pr" ? null : poll(JOB_LIMITS.quietPrPollMs);
 }
 
-/** The PR a loop or a decision acts on: open at stage pr, read this run, with no live turn and no stop. */
 function prToDecide(p: JobProgress, reads: RunMemory): { pr: PrView; read: PrObservation } | null {
   const read = currentRead(p, reads);
   return p.job.stage !== "pr" || !p.pr || !read || read.state !== "open" || p.live || p.intents.stop ? null : { pr: p.pr, read };

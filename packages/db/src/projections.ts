@@ -82,7 +82,6 @@ export const ofCurrentAttempt = (job: JobId, attempt: AttemptNumber) => and(eq(j
 
 const NO_DRIVER = { driver: null, driverSince: null, driverActiveAt: null } as const;
 
-/** The driver's own action of the current attempt moves driver_active_at, which held_idle measures. */
 const driverActed = (tx: Tx, job: JobId, attempt: AttemptNumber, by: string, at: Date) =>
   tx.update(jobs).set({ driverActiveAt: latest(at) }).where(and(ofCurrentAttempt(job, attempt), eq(jobs.driver, by)));
 
