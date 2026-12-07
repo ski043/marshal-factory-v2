@@ -239,6 +239,27 @@ export const members = pgTable(
   ],
 );
 
+/** Better Auth's passkey model: `publicKey` is the base64 COSE key, `transports` a comma-separated list. */
+export const passkeys = pgTable(
+  "passkeys",
+  {
+    id: text("id").primaryKey(),
+    name: text("name"),
+    publicKey: text("public_key").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    credentialID: text("credential_id").notNull().unique(),
+    counter: integer("counter").notNull(),
+    deviceType: text("device_type").notNull(),
+    backedUp: boolean("backed_up").notNull(),
+    transports: text("transports"),
+    aaguid: text("aaguid"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+  },
+  (t) => [index("passkeys_user").on(t.userId)],
+);
+
 /** Logins can be reassigned on GitHub; ids cannot. */
 export const ownerBinding = pgTable(
   "owner_binding",
@@ -356,7 +377,7 @@ export const llmClosedTurns = pgTable("llm_closed_turns", {
   closedAt: timestamp("closed_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const authTables = { user: users, session: sessions, account: accounts, verification: verifications };
+export const authTables = { user: users, session: sessions, account: accounts, verification: verifications, passkey: passkeys };
 
 /** One row per Workflow task run: how many attempts of it have started, since a plain Render task is not told its attempt number. */
 export const taskAttempts = pgTable(
