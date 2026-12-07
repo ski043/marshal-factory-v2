@@ -109,7 +109,6 @@ describeDb("the Phase 3 crash suite", () => {
       tasks: render.tasks,
       stopCommand: render.stop,
       maxRunning: NO_LIMIT,
-      spendCapUsd: 60,
       keptSandboxMs: JOB_LIMITS.keptSandboxMs,
       llmSettleMs: 0,
       sandboxes: { terminate: async () => {} },

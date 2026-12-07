@@ -96,11 +96,10 @@ const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opene
 export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | Exclude<ReactorFact, { kind: "command_ended" }>;
 
 export interface ProgressPolicy {
-  spendCapUsd?: number;
   keptSandboxMs?: number;
 }
 
-export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendCapUsd = JOB_LIMITS.jobSpendUsd, keptSandboxMs = JOB_LIMITS.keptSandboxMs }: ProgressPolicy = {}): Promise<JobProgress> {
+export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSandboxMs = JOB_LIMITS.keptSandboxMs }: ProgressPolicy = {}): Promise<JobProgress> {
   return db.transaction(
     async (tx) => {
       const [row] = await tx
@@ -333,7 +332,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
           stop: all.find((c) => c.kind === "stop") ?? null,
         },
         capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
-        spend: { usd: Number(spent?.usd ?? 0), capUsd: spendCapUsd, jobUsd: Number(spent?.jobUsd ?? 0) },
+        spend: { usd: Number(spent?.usd ?? 0), jobUsd: Number(spent?.jobUsd ?? 0) },
         pr: prNumber === null ? null : { number: prNumber, url: prUrl, headSeenAt, observed, assessments },
         merge,
         policy: { autonomy: row.autonomy, keptSandboxMs },

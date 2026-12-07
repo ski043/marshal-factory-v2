@@ -11,7 +11,6 @@ export interface JobDeps {
   runId: string;
   tasks: TaskStarter;
   maxRunning: number;
-  spendCapUsd: number;
   keptSandboxMs: number;
   llmSettleMs: number;
   sandboxes: Pick<SandboxClient, "terminate">;

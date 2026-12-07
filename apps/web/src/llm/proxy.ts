@@ -57,7 +57,6 @@ export interface LlmProxyDeps {
   anthropicKey: string;
   upstream: string;
   fetch: typeof fetch;
-  capNanoUsd: number;
   limits: LlmLimits;
   clock: () => Date;
   newId: () => string;
@@ -112,7 +111,6 @@ type ErrorType =
   | "invalid_request_error"
   | "authentication_error"
   | "permission_error"
-  | "billing_error"
   | "not_found_error"
   | "request_too_large"
   | "rate_limit_error"
@@ -122,12 +120,11 @@ type ErrorType =
 const anthropicError = (status: number, type: ErrorType, message: string) => Response.json({ type: "error", error: { type, message } }, { status });
 const invalid = (message: string) => anthropicError(400, "invalid_request_error", message);
 
-/** Measured with the pinned CLI: it retries a 401 for minutes, but stops at once on a 402 or 403. */
+/** Measured with the pinned CLI: it retries a 401 for minutes, but stops at once on a 403. */
 const REFUSALS: { readonly [R in LlmRefusal]: () => Response } = {
   unknown_turn: () => anthropicError(403, "permission_error", "this token's turn is unknown"),
   not_running: () => anthropicError(403, "permission_error", "this token's turn is not running"),
   expired: () => anthropicError(403, "permission_error", "this token's turn is past its deadline"),
-  over_cap: () => anthropicError(402, "billing_error", "this turn has reached its spend cap"),
 };
 
 export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<Response> {
@@ -145,7 +142,7 @@ export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<R
   const beta = betasOf(request.headers).find((b) => !BETAS[endpoint].has(b));
   if (beta) return invalid(`the beta ${beta} is not allowed`);
 
-  const early = await llmTurnRefusal(deps.db, { turn, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
+  const early = await llmTurnRefusal(deps.db, { turn, now: deps.clock() });
   if (early) return refusal(deps, turn, early);
   const slot = openSlot(deps.openCalls, turn, deps.limits);
   if (!slot) return anthropicError(429, "rate_limit_error", `a turn may hold ${deps.limits.maxOpenCallsPerTurn} model calls open at once`);
@@ -156,7 +153,7 @@ export async function handleLlm(request: Request, deps: LlmProxyDeps): Promise<R
     const { call, body } = read;
     const id = deps.newId();
     const reserveNanoUsd = endpoint === "messages" ? llmReserveNanoUsd(call.model, { bodyBytes: body.byteLength, maxTokens: call.maxTokens, fast: call.fast, ...call.media }) : 0;
-    const admission = await admitLlmCall(deps.db, { id, turn, endpoint, model: call.model, reserveNanoUsd, capNanoUsd: deps.capNanoUsd, now: deps.clock() });
+    const admission = await admitLlmCall(deps.db, { id, turn, endpoint, model: call.model, reserveNanoUsd, now: deps.clock() });
     if (admission.kind === "refused") return refusal(deps, turn, admission.reason);
     forwarded = true;
     return await forward(request, deps, { id, turn, model: call.model, endpoint, path, fast: call.fast, reserveNanoUsd }, body, slot);

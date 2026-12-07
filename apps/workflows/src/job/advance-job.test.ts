@@ -55,7 +55,6 @@ describeDb("advanceJob against Postgres", () => {
       runId: "trn-reactor",
       tasks,
       maxRunning: NO_LIMIT,
-      spendCapUsd: 60,
       keptSandboxMs: 0,
       llmSettleMs: 0,
       sandboxes: { terminate: async (id) => void terminated.push(id) },

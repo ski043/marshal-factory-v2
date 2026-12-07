@@ -1,4 +1,4 @@
-import { type TaskStarter, usdToNanoUsd } from "@factory/core";
+import type { TaskStarter } from "@factory/core";
 import { createDatabase, type Database, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { createLens, LENS_LIMITS, type Lens, loadLensScript } from "@factory/driver/lens";
 import { localWorkflowsRequested, renderSandboxApi, renderTasks, resolveWorkspaceId, workflowSlug } from "@factory/sandbox";
@@ -80,15 +80,7 @@ const PING: pg.QueryConfig & { query_timeout: number } = { text: "select 1", que
 
 export const pingDatabase = (pool: pg.Pool) => pool.query(PING);
 
-export const DEFAULT_TURN_SPEND_CAP_USD = 30;
-
 let llm: LlmProxyDeps | undefined;
-
-function turnSpendCapUsd(): number {
-  const cap = Number(process.env.FACTORY_TURN_SPEND_CAP_USD ?? DEFAULT_TURN_SPEND_CAP_USD);
-  if (!(cap > 0)) throw new Error("FACTORY_TURN_SPEND_CAP_USD must be a positive number of dollars");
-  return cap;
-}
 
 export function llmProxyDeps(): LlmProxyDeps {
   llm ??= {
@@ -97,7 +89,6 @@ export function llmProxyDeps(): LlmProxyDeps {
     anthropicKey: env("ANTHROPIC_API_KEY"),
     upstream: "https://api.anthropic.com",
     fetch,
-    capNanoUsd: usdToNanoUsd(turnSpendCapUsd()),
     limits: LLM_LIMITS,
     clock: () => new Date(),
     newId: randomUUID,

@@ -36,7 +36,6 @@ describeDb("smokeInbox", () => {
         runId: "trn-fixture",
         tasks: { start: outside("start"), status: outside("status"), cancel: outside("cancel") },
         maxRunning: NO_LIMIT,
-        spendCapUsd: 60,
         keptSandboxMs: JOB_LIMITS.keptSandboxMs,
         llmSettleMs: 0,
         sandboxes: { terminate: outside("terminate") },

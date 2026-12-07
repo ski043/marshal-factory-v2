@@ -29,7 +29,6 @@ export const JOB_LIMITS = {
   conflictRounds: 3,
   reviewRounds: 5,
   turnsPerAttempt: 15,
-  jobSpendUsd: 60,
 } as const;
 
 /** GitHub answers `mergeable: null` while it computes. */
@@ -167,7 +166,7 @@ export interface JobProgress {
     stop: ControlState | null;
   };
   capacity: { ahead: number; max: number };
-  spend: { usd: number; capUsd: number; jobUsd: number };
+  spend: { usd: number; jobUsd: number };
   pr: PrView | null;
   merge: MergeView | null;
   policy: { autonomy: Autonomy; keptSandboxMs: number };
@@ -771,16 +770,14 @@ export function roundsOf(turns: readonly Pick<TurnView, "cause">[], kind: LoopKi
   return turns.filter((t) => isRoundOf(t.cause, kind)).length;
 }
 
-const usd = (amount: number) => `$${Number.isInteger(amount) ? amount : amount.toFixed(2)}`;
-
 export const REVIEW_GAVE_UP = `The review loop gave up after ${JOB_LIMITS.reviewRounds} rounds.`;
 
 export const CONFLICT_GAVE_UP = `The pull request still conflicts with main after ${JOB_LIMITS.conflictRounds} conflict rounds.`;
 
 export const ciGaveUp = (failing: readonly string[]) => `CI still fails after ${JOB_LIMITS.ciFixRounds} fix rounds${failing.length > 0 ? `: ${failing.join(", ")}` : "."}`;
 
-export const loopLimitOf = (p: Pick<JobProgress, "spend" | "attempt">, kind: LoopKind): boolean =>
-  p.spend.usd >= p.spend.capUsd || p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt || roundsOf(p.attempt.turns, kind) >= ROUNDS[kind];
+export const loopLimitOf = (p: Pick<JobProgress, "attempt">, kind: LoopKind): boolean =>
+  p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt || roundsOf(p.attempt.turns, kind) >= ROUNDS[kind];
 
 const hadRoundAt = (p: JobProgress, kind: "ci_fix" | "conflict", head: string) => p.attempt.turns.some((t) => t.cause.kind === kind && t.cause.head === head);
 
@@ -789,7 +786,6 @@ export function loopReasons(p: JobProgress, read: PrObservation): string[] {
   const failing = read.checks.kind === "read" && read.checks.value.kind === "failure" ? read.checks.value.failed.map((f) => f.name) : null;
   const conflicting = read.mergeable === "conflicting";
   const reasons: string[] = [];
-  if (p.spend.usd >= p.spend.capUsd) reasons.push(`This attempt has spent ${usd(p.spend.usd)}, at or over its ${usd(p.spend.capUsd)} cap.`);
   if (p.attempt.turns.length >= JOB_LIMITS.turnsPerAttempt) reasons.push(`This attempt reached ${JOB_LIMITS.turnsPerAttempt} turns.`);
   if (failing && hadRoundAt(p, "ci_fix", head)) reasons.push(`CI still fails at ${head.slice(0, 7)}, which already had its fix round: ${failing.join(", ")}`);
   else if (roundsOf(p.attempt.turns, "ci_fix") >= ROUNDS.ci_fix) reasons.push(failing ? ciGaveUp(failing) : `The CI fix loop used all ${ROUNDS.ci_fix} rounds.`);

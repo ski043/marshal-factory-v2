@@ -57,7 +57,6 @@ describeDb("Retry job through the reactor", () => {
       runId: "trn-advance-1",
       tasks: { start: async (_task, _args, key) => (starts.push(key), { runId: `trn-${starts.length}` }), status: async (runId) => (unrecorded && runId === "trn-pr-1" ? "failed" : "running"), cancel: async () => "canceled" },
       maxRunning: NO_LIMIT,
-      spendCapUsd: 60,
       keptSandboxMs: JOB_LIMITS.keptSandboxMs,
       llmSettleMs: 0,
       sandboxes: { terminate: async () => {} },
