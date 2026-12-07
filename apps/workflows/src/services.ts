@@ -283,12 +283,14 @@ export async function withGitHubApp<T>(run: (credentials: AppCredentials) => Pro
 export async function withReconcileDeps<T>(run: (deps: ReconcileDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, "DATABASE_URL", "RENDER_API_KEY");
   const apiKey = env.RENDER_API_KEY as string;
+  const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
   try {
     return await run({
       db: database.db,
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
-      sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
+      sandboxes,
+      baseTarget: async () => ({ provisionHash: baseProvision().hash, groupId: await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID) }),
       clock: () => new Date(),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reconcile", msg, ...fields })),
     });
