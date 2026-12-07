@@ -17,6 +17,7 @@ bun test            # needs Docker for Postgres, Redis and node containers
 
 - Run one file or one package with `bun test packages/core` or `bun test path/to/file.test.ts`. Do this while you work, and run the full suite at the end.
 - Without Docker, `SKIP_DB_TESTS=1 bun test` skips the Postgres suites. Point at an existing database with `TEST_DATABASE_URL`.
+- In Claude Code, the stop hook in `.claude/settings.json` runs typecheck and lint when a TypeScript or JavaScript file changed. It blocks the session from stopping until both pass. It does not run tests.
 - `bun run build:web` builds the in-sandbox driver bundle and then the dashboard.
 - Database: `bun run db:generate` after a schema change, then commit the SQL and `meta` under `packages/db/drizzle/`. `db:migrate`, `db:rebuild` and `db:reseal` need `DATABASE_URL`.
 - Runtime environment variables are listed in `render.yaml`. There is no `.env.example`.
