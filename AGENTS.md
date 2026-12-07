@@ -48,7 +48,7 @@ Lint and tests enforce most boundaries, and their messages say what is wrong. Th
 4. **Projections are folds of the event log.** Never write the `jobs`, `attempts` or `turns` tables directly. A stage changes only through `moveStage`. `bun run db:rebuild --check` proves the projections match a replay.
 5. **Every exported server action authorizes first.** Its first statement is `await requireOwner()` or `await requirePrincipal()`. Enforced by the `factory/actions-require-owner` lint rule.
 6. **Code inside the sandbox is untrusted.** `packages/driver/src/bin` must not import `@factory/db` or `@factory/sandbox`, and the dashboard never holds a `SandboxClient` or unseals a credential.
-7. **Pin dependencies exactly.** No `^` or `~` in any `package.json`.
+7. **Pin dependencies exactly.** No `^` or `~` in any `package.json`. Enforced by `tests/version-pins.test.ts`.
 8. **Use the fakes in `packages/testing`** for GitHub, sandboxes, the agent and git. Only the server action tests mock modules, because an action has no deps argument.
 9. **Do not hand-edit generated files.** `packages/db/drizzle/` comes from drizzle-kit, `apps/web/src/components/ui/` comes from the shadcn CLI, and `apps/web/AGENTS.md` comes from `next dev` (it is gitignored and documents Next.js itself).
 10. **Name things instead of commenting them.** Keep a comment only for a reason the code cannot show.

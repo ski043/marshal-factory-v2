@@ -65,7 +65,7 @@ Writes are event-sourced. `append` in `packages/db/src/store.ts` inserts events 
 
 ## Pin dependencies exactly
 
-Write every version in a `package.json` as an exact version, such as `"14.12.0"`, not `^14.12.0` or `~14.12.0`. Every `package.json` follows this today. No test or lint checks it in general. `tests/version-pins.test.ts` checks only that apps/web pins `motion` at `14.12.0`.
+Write every version in a `package.json` as an exact version, such as `"14.12.0"`, not `^14.12.0` or `~14.12.0`. A reference to another workspace package is `workspace:*`. `tests/version-pins.test.ts` enforces this for the root `package.json` and every package under `apps/` and `packages/`.
 
 ## Change the database through a migration
 
