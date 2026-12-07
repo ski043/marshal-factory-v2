@@ -150,8 +150,21 @@ test("filed issues are the open ones carrying the label, pull requests marked; t
   github.labelIssue(repo, 41, { id: 7, login: "first" }, new Date(at - 60_000));
   github.commentAs(41, { id: 8, login: "carol" }, "please", new Date(at - 30_000));
   github.labelIssue(repo, 41, { id: 9, login: "second" }, new Date(at));
-  const timeline = await reader().labelTimeline(repo, 41, "factory");
+  const timeline = await reader().labelTimeline(repo, 41, "factory", 5);
   expect(timeline.labeled).toEqual({ by: { id: 9, login: "second", bot: false }, at: new Date(at).toISOString() });
   expect(timeline.comments).toEqual([expect.objectContaining({ body: "please", author: { id: 8, login: "carol", bot: false, association: "COLLABORATOR" } })]);
-  expect(await reader().issueCommentsSince(repo, 41, new Date(at - 10_000)), "since filters by update time").toEqual([]);
+  expect(await reader().issueCommentsSince(repo, 41, new Date(at - 10_000), 5), "since filters by update time").toEqual({ items: [], pages: 1, complete: true });
+});
+
+test("a timeline past its last read page names no labeler, since a later label may follow; replies page forward from the question", async () => {
+  github.seedIssue(repo, 45);
+  const at = Date.now() - 3_600_000;
+  github.labelIssue(repo, 45, { id: 7, login: "writer" }, new Date(at));
+  for (let i = 0; i < 150; i++) github.commentAs(45, { id: 8, login: "carol" }, `chatter ${i}`, new Date(at + 1_000 + i));
+  github.labelIssue(repo, 45, { id: 9, login: "reader" }, new Date(at + 10_000));
+  expect((await reader().labelTimeline(repo, 45, "factory", 1)).labeled, "one page holds only the earlier labeler").toBeNull();
+  expect((await reader().labelTimeline(repo, 45, "factory", 2)).labeled).toMatchObject({ by: { login: "reader" } });
+  const replies = await reader().issueCommentsSince(repo, 45, new Date(at), 2);
+  expect(replies).toMatchObject({ pages: 2, complete: true });
+  expect(replies.items).toHaveLength(150);
 });

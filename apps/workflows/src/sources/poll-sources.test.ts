@@ -100,7 +100,7 @@ describeDb("the sources poll catches what a missed webhook left behind", () => {
     expect(await claimedBy(1)).toEqual([githubActor(alice.id, alice.login)]);
     await world.poll();
     expect(await claimedBy(1)).toHaveLength(1);
-    expect(world.github.calls.filter((c) => c.path.endsWith("/issues/1/timeline?per_page=100")), "a thread with a job is not looked at again").toHaveLength(1);
+    expect(world.github.calls.filter((c) => c.path.includes("/issues/1/timeline?")), "a thread with a job is not looked at again").toHaveLength(1);
   });
 
   test("a label by someone without repo write is refused with one comment, and a later label by a writer files it", async () => {
@@ -149,6 +149,16 @@ describeDb("the sources poll catches what a missed webhook left behind", () => {
     world.github.commentAs(20, alice, "2) it reads better", after(3));
     await world.poll();
     expect(await stream(w.job, "answer.recorded")).toEqual([expect.objectContaining({ option: 1, text: "it reads better", by: githubActor(alice.id, alice.login) })]);
+  });
+
+  test("issues refused on every tick cannot starve the read of a missed reply", async () => {
+    const w = await waiting(60);
+    world.github.commentAs(60, alice, "1", new Date(w.askedAt.getTime() + 1_000));
+    const asking = (await world.pg.db.select({ id: schema.jobs.id }).from(schema.jobs).where(eq(schema.jobs.stage, "waiting"))).length;
+    // Enough refused issues to spend the whole budget on labeler reads if answers had no share of their own.
+    for (let i = 0; i < 3 * asking + 3; i++) labeledUnheard(61 + i, triager);
+    await world.poll({ maxGets: 1 + 3 * asking, maxNewClaims: 100 });
+    expect(await stream(w.job, "answer.recorded")).toEqual([expect.objectContaining({ option: 0, by: githubActor(alice.id, alice.login) })]);
   });
 
   test("the webhook and the poll for the same event converge on one job, one stop and one answer", async () => {

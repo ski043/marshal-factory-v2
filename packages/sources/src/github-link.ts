@@ -50,13 +50,19 @@ const byKey = <T>(key: (row: T) => string) => (a: T, b: T) => (key(a) < key(b) ?
  */
 async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, log }: ScanOptions, budget: PollBudget): AsyncGenerator<SourceEvent> {
   let gets = 0;
+  let limit = budget.maxGets;
   const unread = { repos: 0, stops: 0, labelers: 0, questions: 0 };
-  const spend = (what: keyof typeof unread) => {
-    if (gets >= budget.maxGets) {
+  const room = () => Math.max(0, Math.min(limit, budget.maxGets) - gets);
+  /** Each later phase gets an even share of what is left, and a phase's unused share rolls on, so a standing cost in one phase cannot starve the next. */
+  const phase = (phasesLeft: number) => {
+    limit = gets + Math.ceil((budget.maxGets - gets) / phasesLeft);
+  };
+  const spend = (what: keyof typeof unread, pages = 1) => {
+    if (room() < pages) {
       unread[what]++;
       return false;
     }
-    gets++;
+    gets += pages;
     return true;
   };
   const tried = async <T>(fields: Record<string, unknown>, read: () => Promise<T>): Promise<T | null> => {
@@ -81,8 +87,26 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
       if (!targets.known.has(jobIdOf(ref))) fresh.push({ ref, issue });
     }
   }
-
   const open = [...targets.open].sort(byKey((o) => o.job));
+
+  // Answers first: a person is waiting on each one.
+  phase(3);
+  for (const { ref, askedAt } of rotated(open.filter((o) => o.askedAt), tick)) {
+    if (!askedAt) continue;
+    const maxPages = room();
+    if (maxPages === 0) {
+      unread.questions++;
+      continue;
+    }
+    const read = await tried({ repo: ref.repo, number: ref.number }, () => client.issueCommentsSince(ref.repo, ref.number, askedAt, maxPages));
+    gets += read?.pages ?? 1;
+    for (const c of read?.items ?? []) {
+      const event = githubIssues.parse({ kind: "comment", repo: ref.repo, number: ref.number, isPr: false, commentId: c.id, body: c.body, createdAt: c.createdAt, author: c.author });
+      if (event.kind === "answer") yield event;
+    }
+  }
+
+  phase(2);
   for (const { ref } of rotated(open, tick)) {
     const list = lists.get(ref.repo);
     if (!list || list.numbers.has(ref.number)) continue;
@@ -91,14 +115,17 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
     yield { kind: "stop", ref, why: "unfiled", by: null };
   }
 
+  phase(1);
   let claims = 0;
   for (const { ref, issue } of rotated(fresh.sort(byKey((f) => jobIdOf(f.ref))), tick)) {
-    if (claims >= budget.maxNewClaims) {
+    const maxPages = room();
+    if (claims >= budget.maxNewClaims || maxPages === 0) {
       unread.labelers++;
       continue;
     }
-    if (!spend("labelers")) continue;
-    const timeline = await tried({ repo: ref.repo, number: ref.number }, () => client.labelTimeline(ref.repo, ref.number, FACTORY_LABEL));
+    const timeline = await tried({ repo: ref.repo, number: ref.number }, () => client.labelTimeline(ref.repo, ref.number, FACTORY_LABEL, maxPages));
+    gets += timeline?.pages ?? 1;
+    // Null when the timeline outran the budget: a later label may name someone else, so only the webhook files it.
     if (!timeline?.labeled) continue;
     const labeledAt = Date.parse(timeline.labeled.at);
     // A refusal answers this labeling already; only a new label asks again.
@@ -108,15 +135,6 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
     if (event.kind !== "file") continue;
     claims++;
     yield event;
-  }
-
-  for (const { ref, askedAt } of rotated(open.filter((o) => o.askedAt), tick)) {
-    if (!askedAt || !spend("questions")) continue;
-    const comments = await tried({ repo: ref.repo, number: ref.number }, () => client.issueCommentsSince(ref.repo, ref.number, askedAt));
-    for (const c of comments ?? []) {
-      const event = githubIssues.parse({ kind: "comment", repo: ref.repo, number: ref.number, isPr: false, commentId: c.id, body: c.body, createdAt: c.createdAt, author: c.author });
-      if (event.kind === "answer") yield event;
-    }
   }
 
   if (Object.values(unread).some((n) => n > 0)) log("poll cut short by its budget", { tick, gets, unread });

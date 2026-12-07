@@ -79,26 +79,48 @@ const Comment = z.object({ id: z.number().int().positive(), body: z.string().nul
 const commentOf = (c: z.infer<typeof Comment>): IssueComment | null =>
   c.user ? { id: c.id, body: c.body ?? "", createdAt: c.created_at, updatedAt: c.updated_at, author: { ...userOf(c.user), association: c.author_association } } : null;
 
-/** One page of the comments updated since `since`, oldest first. */
-export async function issueCommentsSince(call: GrantCall, repo: RepoFullName, number: number, since: Date): Promise<IssueComment[]> {
-  const query = new URLSearchParams({ since: since.toISOString(), per_page: String(ISSUE_PAGE) });
-  const comments = await call(repo, "issueRead", { method: "GET", path: `/issues/${number}/comments?${query}` }, z.array(Comment));
-  return comments.flatMap((c) => commentOf(c) ?? []);
+/** Pages read, and whether the reads reached the end of the list. */
+export interface Paged<T> {
+  items: T[];
+  pages: number;
+  complete: boolean;
+}
+
+async function pagesOf<T>(read: (page: number) => Promise<T[]>, maxPages: number): Promise<Paged<T>> {
+  const items: T[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const got = await read(page);
+    items.push(...got);
+    if (got.length < ISSUE_PAGE) return { items, pages: page, complete: true };
+  }
+  return { items, pages: maxPages, complete: maxPages === 0 };
+}
+
+/** The comments updated since `since`, oldest first, read for at most `maxPages` pages. */
+export async function issueCommentsSince(call: GrantCall, repo: RepoFullName, number: number, since: Date, maxPages: number): Promise<Paged<IssueComment>> {
+  const read = async (page: number) => {
+    const query = new URLSearchParams({ since: since.toISOString(), per_page: String(ISSUE_PAGE), page: String(page) });
+    const comments = await call(repo, "issueRead", { method: "GET", path: `/issues/${number}/comments?${query}` }, z.array(Comment));
+    return comments.flatMap((c) => commentOf(c) ?? []);
+  };
+  return pagesOf(read, maxPages);
 }
 
 export interface LabelTimeline {
-  /** Who added the label last, and when. */
+  /** Who added the label last, and when. Null when the timeline was not read to its end, since a later label may follow. */
   labeled: { by: GitHubUser; at: string } | null;
   comments: IssueComment[];
+  pages: number;
 }
 
 const TimelineItem = z.object({ event: z.string().optional() }).loose();
 const Labeled = z.object({ event: z.literal("labeled"), created_at: z.string(), actor: User.nullable(), label: z.object({ name: z.string() }) });
 const Commented = Comment.extend({ event: z.literal("commented") });
 
-/** The first page of an issue's timeline, oldest first: who added `label` last, and the comments around it. */
-export async function labelTimeline(call: GrantCall, repo: RepoFullName, number: number, label: string): Promise<LabelTimeline> {
-  const items = await call(repo, "issueRead", { method: "GET", path: `/issues/${number}/timeline?per_page=${ISSUE_PAGE}` }, z.array(TimelineItem));
+/** An issue's timeline, oldest first, read for at most `maxPages` pages: who added `label` last, and the comments around it. */
+export async function labelTimeline(call: GrantCall, repo: RepoFullName, number: number, label: string, maxPages: number): Promise<LabelTimeline> {
+  const read = (page: number) => call(repo, "issueRead", { method: "GET", path: `/issues/${number}/timeline?per_page=${ISSUE_PAGE}&page=${page}` }, z.array(TimelineItem));
+  const { items, pages, complete } = await pagesOf(read, maxPages);
   let labeled: LabelTimeline["labeled"] = null;
   const comments: IssueComment[] = [];
   for (const item of items) {
@@ -108,5 +130,5 @@ export async function labelTimeline(call: GrantCall, repo: RepoFullName, number:
     const comment = commented.success ? commentOf(commented.data) : null;
     if (comment) comments.push(comment);
   }
-  return { labeled, comments };
+  return { labeled: complete ? labeled : null, comments, pages };
 }

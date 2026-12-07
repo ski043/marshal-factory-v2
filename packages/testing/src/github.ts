@@ -81,6 +81,13 @@ class Refusal extends Error {
   }
 }
 
+/** GitHub's page window: `per_page` (at most 100, default 30) and a 1-based `page`. */
+function pageOf(query: URLSearchParams): [number, number] {
+  const perPage = Math.min(100, Number(query.get("per_page") ?? 30));
+  const page = Number(query.get("page") ?? 1);
+  return [(page - 1) * perPage, page * perPage];
+}
+
 export class FakeGitHub {
   readonly appId = "424242";
   readonly slug = "marshal-factory-test";
@@ -445,7 +452,7 @@ export class FakeGitHub {
     const commented = this.comments.filter((c) => c.number === number).map((c) => ({ at: (c.createdAt ?? c.updatedAt ?? new Date(0)).getTime(), item: { event: "commented", ...this.commentJson(c) } }));
     return [...labeled, ...commented]
       .sort((a, b) => a.at - b.at)
-      .slice(0, Number(query.get("per_page") ?? 30))
+      .slice(...pageOf(query))
       .map((e) => e.item);
   }
 
@@ -459,11 +466,9 @@ export class FakeGitHub {
     this.authorize(authorization, repo, onIssue ? "issues" : "pull_requests", method === "GET" ? "read" : "write");
     const view = (c: FakeComment) => this.commentJson(c);
     if (listed && method === "GET") {
-      const perPage = Math.min(100, Number(query.get("per_page") ?? 30));
-      const page = Number(query.get("page") ?? 1);
       const since = query.has("since") ? new Date(query.get("since") ?? "") : null;
       const updated = (c: FakeComment) => !since || !c.updatedAt || c.updatedAt >= since;
-      return [200, this.comments.filter((c) => c.number === thread && updated(c)).slice((page - 1) * perPage, page * perPage).map(view)];
+      return [200, this.comments.filter((c) => c.number === thread && updated(c)).slice(...pageOf(query)).map(view)];
     }
     if (listed && method === "POST") {
       const at = new Date(this.now());
