@@ -1,6 +1,6 @@
 import { decideSignIn, describeRefusal, type GitHubAccount, type OwnerBinding, type Principal, principalOf, type SignInDecision, type SignInRefusal } from "@factory/core";
 import { passkey } from "@better-auth/passkey";
-import { type Db, endSessionsOf, hashInviteToken, joinMember, schema, seatFor } from "@factory/db";
+import { type Db, endAccessOf, hashInviteToken, joinMember, schema, seatFor } from "@factory/db";
 import { betterAuth } from "better-auth";
 import { APIError, getOAuthState } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -58,7 +58,7 @@ export async function decideAndRecordSignIn(database: Db, owner: OwnerSettings, 
     }
     if (decision.kind === "bind" && (await compareAndSetBinding(database, binding, decision.binding))) {
       if (binding) console.warn(JSON.stringify({ level: "warn", msg: "owner rebound", from: binding, to: decision.binding }));
-      if (binding && binding.githubId !== decision.binding.githubId) await endSessionsOf(database, binding.githubId);
+      if (binding && binding.githubId !== decision.binding.githubId) await endAccessOf(database, binding.githubId);
       return { kind: "allow", role: decision.role };
     }
     if (attempt === DECIDE_ATTEMPTS) throw new Error("The owner binding or the seat kept changing while signing in.");
