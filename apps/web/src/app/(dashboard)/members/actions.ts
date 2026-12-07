@@ -1,6 +1,7 @@
 "use server";
 
-import { type InviteResult, invitePath, inviteMember, kickJob, removeMember } from "@factory/db";
+import type { JobId } from "@factory/core";
+import { type InviteResult, invitePath, inviteMember, kickJobs, removeMember } from "@factory/db";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { authConfig } from "../../../auth";
@@ -22,7 +23,6 @@ const REFUSED: Record<Extract<InviteResult, { kind: "refused" }>["reason"], stri
   already_member: "That login is already a member.",
 };
 
-/** Invites a login, or gives an open or removed seat a new link. The link is in the result only: it is never stored. */
 export async function invite(_previous: InviteState, form: FormData): Promise<InviteState> {
   const owner = await requireCan("manage_members");
   const input = seatForm(form);
@@ -40,7 +40,15 @@ export async function invite(_previous: InviteState, form: FormData): Promise<In
   }
 }
 
-/** Revokes an invite or removes a member. The removal hands back every job the member drives in its own transaction; the kicks only hurry the reactor. */
+// The removal already handed the jobs back and left their wake rows due, so a failed kick only delays the reactor.
+async function kickBestEffort(jobs: JobId[], requestId: string): Promise<void> {
+  try {
+    await kickJobs(await tasks(), jobs, { cause: "intent", id: requestId });
+  } catch (error) {
+    console.error(JSON.stringify({ level: "warn", component: "web", msg: "could not kick the jobs a removal handed back", error: String(error) }));
+  }
+}
+
 export async function remove(_previous: RemoveState, form: FormData): Promise<RemoveState> {
   const owner = await requireCan("manage_members");
   const input = seatForm(form);
@@ -49,7 +57,6 @@ export async function remove(_previous: RemoveState, form: FormData): Promise<Re
   const result = await removeMember(db().db, { login: input.data.login, by: owner.actor, requestId, now: new Date() });
   revalidatePath(MEMBERS_PATH);
   if (result.kind === "refused") return { kind: "error", message: "That login has no seat." };
-  const starter = await tasks().catch(() => null);
-  if (starter) await Promise.all(result.handedBack.map((job) => kickJob(starter, job, { cause: "intent", id: requestId })));
+  await kickBestEffort(result.handedBack, requestId);
   return { kind: "removed" };
 }

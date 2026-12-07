@@ -4,7 +4,7 @@ import { createDatabase, type Database, hashInviteToken, inviteMember, removeMem
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { type Auth, authConfig, type AuthConfig, authorize, createAuth, deniedPath } from "./auth";
+import { type Auth, authConfig, type AuthConfig, createAuth, decideAndRecordSignIn, deniedPath } from "./auth";
 import { HUBOT, OCTOCAT, signIn } from "./test-sign-in";
 
 const BASE = "http://factory.test";
@@ -222,7 +222,7 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
     try {
       await rival.query("begin");
       await rival.query("insert into owner_binding (github_id, github_login) values ('583231', 'octocat')");
-      const loser = authorize(pg.db, { ownerLogin: "octocat", ownerId: undefined }, { id: "999999", login: "octocat" }, null);
+      const loser = decideAndRecordSignIn(pg.db, { ownerLogin: "octocat", ownerId: undefined }, { id: "999999", login: "octocat" }, null);
       while ((await rival.query("select 1 from pg_locks where not granted")).rowCount === 0) await Bun.sleep(5);
       await rival.query("commit");
       expect(await loser).toMatchObject({ kind: "refuse", refusal: { reason: "owner_account_mismatch" } });

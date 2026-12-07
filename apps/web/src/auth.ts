@@ -38,8 +38,7 @@ export type Authorized = Extract<SignInDecision, { kind: "allow" | "refuse" }>;
 
 export type OwnerSettings = Pick<AuthConfig, "ownerLogin" | "ownerId">;
 
-/** Decides a sign-in and records what it binds: the owner binding, or a seat's join. A write that loses a race decides again on what won. */
-export async function authorize(database: Db, owner: OwnerSettings, account: GitHubAccount, presentedTokenHash: string | null): Promise<Authorized> {
+export async function decideAndRecordSignIn(database: Db, owner: OwnerSettings, account: GitHubAccount, presentedTokenHash: string | null): Promise<Authorized> {
   for (let attempt = 1; ; attempt++) {
     const [binding = null] = await database
       .select({ githubId: schema.ownerBinding.githubId, githubLogin: schema.ownerBinding.githubLogin })
@@ -123,7 +122,7 @@ export function createAuth(config: AuthConfig, database: Db) {
       .from(schema.accounts)
       .where(and(eq(schema.accounts.userId, user.id), eq(schema.accounts.providerId, "github")));
     const decision: Authorized = github
-      ? await authorize(database, config, { id: github.id, login: user.githubLogin }, null)
+      ? await decideAndRecordSignIn(database, config, { id: github.id, login: user.githubLogin }, null)
       : { kind: "refuse", refusal: { reason: "not_invited", githubLogin: user.githubLogin } };
     if (decision.kind === "allow") return { kind: "admitted", principal: principalOf(user, decision.role) };
     await (await betterAuthInstance.$context).internalAdapter.deleteUserSessions(user.id);
@@ -150,7 +149,7 @@ export function createAuth(config: AuthConfig, database: Db) {
       validateUserInfo: async ({ source }) => {
         const account = source.oauth?.providerId === "github" ? githubAccount(source.oauth.profile) : null;
         if (!account) return { error: "github_profile_invalid", errorDescription: "GitHub returned no account id and login." };
-        const decision = await authorize(database, config, account, await presentedInviteHash());
+        const decision = await decideAndRecordSignIn(database, config, account, await presentedInviteHash());
         if (decision.kind === "allow") return;
         return { error: decision.refusal.reason, errorDescription: describeRefusal(decision.refusal) };
       },
