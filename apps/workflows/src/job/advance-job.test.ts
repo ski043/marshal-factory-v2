@@ -53,7 +53,6 @@ describeDb("advanceJob against Postgres", () => {
     const d: JobDeps = {
       db: pg.db,
       runId: "trn-reactor",
-      autonomy: "auto",
       tasks,
       maxRunning: NO_LIMIT,
       spendCapUsd: 60,
