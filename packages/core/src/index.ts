@@ -31,3 +31,4 @@ export * from "./trusted-checks";
 export * from "./turns";
 export * from "./effects";
 export * from "./watch";
+export * from "./setup";
