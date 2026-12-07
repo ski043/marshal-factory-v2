@@ -1,0 +1,94 @@
+#!/bin/sh
+# Starts a disposable local factory: Postgres in Docker, `render workflows dev` with the local service, and `next start`.
+set -eu
+. "$(dirname "$0")/lib.sh"
+
+if [ -f "$VERIFY_ROOT/current/env" ] && { alive "$VERIFY_ROOT/current/web.pid" || alive "$VERIFY_ROOT/current/workflows.pid"; }; then
+  die "a run is already up at $(readlink "$VERIFY_ROOT/current"). Drive it, or stop it with down.sh. One run per checkout: they share apps/web/.next."
+fi
+
+command -v docker >/dev/null || die "docker is not on PATH"
+command -v render >/dev/null || die "the render CLI is not on PATH (brew install render)"
+docker info >/dev/null 2>&1 || die "Docker is not running"
+
+RUN_ID=$(date +%Y%m%d-%H%M%S)
+RUN_DIR="$VERIFY_ROOT/runs/$RUN_ID"
+mkdir -p "$RUN_DIR/logs" "$RUN_DIR/evidence"
+ln -sfn "runs/$RUN_ID" "$VERIFY_ROOT/current"
+cd "$REPO_ROOT"
+
+free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true);'; }
+WEB_PORT=$(free_port)
+WORKFLOWS_PORT=$(free_port)
+[ "$WEB_PORT" != "$WORKFLOWS_PORT" ] || WORKFLOWS_PORT=$(free_port)
+
+PG=factory-verify-$RUN_ID
+docker run -d --rm --name "$PG" --label factory-verify="$RUN_ID" -e POSTGRES_PASSWORD=verify -p 127.0.0.1::5432 postgres:17 >/dev/null
+PG_PORT=$(docker port "$PG" 5432/tcp | head -1 | awk -F: '{print $NF}')
+
+cat >"$RUN_DIR/env" <<EOF
+VERIFY_RUN_ID=$RUN_ID
+VERIFY_PG_CONTAINER=$PG
+VERIFY_WEB_PORT=$WEB_PORT
+VERIFY_WORKFLOWS_PORT=$WORKFLOWS_PORT
+VERIFY_BASE_URL=http://localhost:$WEB_PORT
+VERIFY_GIT_HEAD=$(git rev-parse HEAD)
+VERIFY_GIT_DIRTY=$(git status --porcelain | wc -l | tr -d ' ')
+DATABASE_URL=postgres://postgres:verify@127.0.0.1:$PG_PORT/postgres
+FACTORY_ENCRYPTION_KEY=verify-only-key-$RUN_ID-padding
+RENDER_API_KEY=local-dev
+FACTORY_WORKFLOW_SLUG=local
+RENDER_USE_LOCAL_DEV=true
+RENDER_LOCAL_DEV_URL=http://localhost:$WORKFLOWS_PORT
+BETTER_AUTH_SECRET=verify-only-auth-secret-$RUN_ID
+BETTER_AUTH_URL=http://localhost:$WEB_PORT
+GITHUB_CLIENT_ID=verify-client
+GITHUB_CLIENT_SECRET=verify-secret
+FACTORY_OWNER_GITHUB_LOGIN=octocat
+FACTORY_DEMO_REPO=ski043/marshal-factory-demo
+ANTHROPIC_API_KEY=verify-unused
+FACTORY_LLM_URL=http://127.0.0.1:$WEB_PORT/api/llm
+FACTORY_LOCAL_AGENT_DELAY_MS=${FACTORY_LOCAL_AGENT_DELAY_MS:-400}
+EOF
+[ -z "${FACTORY_LOCAL_FIXTURE:-}" ] || echo "FACTORY_LOCAL_FIXTURE=$FACTORY_LOCAL_FIXTURE" >>"$RUN_DIR/env"
+require_run
+
+echo "verify: run $RUN_ID in $RUN_DIR"
+echo "verify: waiting for Postgres on $PG_PORT"
+migrated=0
+for _ in $(seq 1 60); do
+  if docker exec "$PG" pg_isready -U postgres -q 2>/dev/null && bun run db:migrate >"$RUN_DIR/logs/migrate.log" 2>&1; then
+    migrated=1
+    break
+  fi
+  sleep 1
+done
+[ "$migrated" = 1 ] || die "migrations did not apply. See $RUN_DIR/logs/migrate.log"
+
+echo "verify: building the driver bundle"
+bun run build:driver >"$RUN_DIR/logs/build-driver.log" 2>&1 || die "build:driver failed. See $RUN_DIR/logs/build-driver.log"
+if [ "${VERIFY_SKIP_WEB_BUILD:-0}" != 1 ]; then
+  echo "verify: building the dashboard (about 20 s)"
+  bun run --cwd apps/web build >"$RUN_DIR/logs/build-web.log" 2>&1 || die "next build failed. See $RUN_DIR/logs/build-web.log"
+fi
+
+# set -m gives each background job its own process group, so down.sh can stop the whole tree it started.
+set -m
+render workflows dev --port "$WORKFLOWS_PORT" --env-file "$RUN_DIR/env" -o text --confirm -- bun apps/workflows/src/dev/local.ts \
+  </dev/null >"$RUN_DIR/logs/workflows.log" 2>&1 &
+echo $! >"$RUN_DIR/workflows.pid"
+(cd apps/web && exec bunx next start -p "$WEB_PORT") </dev/null >"$RUN_DIR/logs/web.log" 2>&1 &
+echo $! >"$RUN_DIR/web.pid"
+set +m
+
+for _ in $(seq 1 60); do
+  grep -q "Workflow server listening" "$RUN_DIR/logs/workflows.log" 2>/dev/null && curl -sf "$VERIFY_BASE_URL/api/health" >/dev/null 2>&1 && break
+  alive "$RUN_DIR/workflows.pid" || die "the workflow server exited. See $RUN_DIR/logs/workflows.log"
+  alive "$RUN_DIR/web.pid" || die "the dashboard exited. See $RUN_DIR/logs/web.log"
+  sleep 1
+done
+curl -sf "$VERIFY_BASE_URL/api/health" >/dev/null || die "the dashboard never became healthy. See $RUN_DIR/logs/web.log"
+
+bun "$REPO_ROOT/.claude/skills/verify/scripts/sign-in.ts" "$RUN_DIR/owner.json" >"$RUN_DIR/logs/sign-in.log" 2>&1 || die "owner sign-in failed. See $RUN_DIR/logs/sign-in.log"
+
+echo "verify: up. Dashboard $VERIFY_BASE_URL, workflows :$WORKFLOWS_PORT, evidence in $RUN_DIR/evidence"
