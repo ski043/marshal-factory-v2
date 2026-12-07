@@ -1,0 +1,115 @@
+# Conventions
+
+Status: living reference. Last verified against the code on 2026-12-07.
+
+This page lists the rules that the code alone does not make obvious. A rule marked "enforced by" fails a command when you break it. Every other rule is a judgment call that review catches. For how the system works, read [architecture.md](architecture.md). For the words, read [glossary.md](glossary.md).
+
+## Verify a change with three commands
+
+Run these from the repo root before you push.
+
+| Command | What it runs |
+|---|---|
+| `bun run typecheck` | Two `tsc --noEmit` passes. The root `tsconfig.json` excludes apps/web, so the second pass runs `apps/web/tsconfig.json`. |
+| `bun run lint` | `eslint --max-warnings 0 .`, so a warning fails like an error. |
+| `bun test` | Every `*.test.ts` file. To run one file, use `bun test path/to/file.test.ts`. |
+
+`bun test` needs a running Docker. The suites pull three images.
+
+- `postgres:17`. `packages/testing/src/postgres.ts` starts one throwaway container per test process and removes it when the process exits. Set `TEST_DATABASE_URL` to use a server you already run instead. Set `SKIP_DB_TESTS=1` to skip every `describeDb` suite. Without either, a missing Docker fails the Postgres tests. It does not skip them.
+- `redis:7.4-alpine`, started by `packages/testing/src/redis.ts`. It has no skip flag.
+- `node:24-bookworm-slim`, used by the driver's container tests such as `packages/driver/src/bin/contained.test.ts`. They have no skip flag.
+
+`bunfig.toml` preloads `tests/hermetic-git.ts` before every test file. Git exports `GIT_DIR`, `GIT_WORK_TREE` and similar variables to hooks and to `rebase --exec` children. If a test inherited them, its own git calls would write into this checkout. The preload deletes them. `Bun.spawn` still reads the environment from process start unless it gets `env`, so test code that spawns git passes `env: { ...process.env }`.
+
+## Package boundaries are lint rules
+
+`eslint.config.js` holds every boundary below, and `tests/lint-boundary.test.ts` proves each one refuses what it should and allows what it should. If you change `eslint.config.js`, keep `tests/lint-boundary.test.ts` green, and add a case for the new rule.
+
+| Rule | Scope | Enforced by |
+|---|---|---|
+| Import only `zod` and sibling files. No `process`, `Buffer`, `fetch`, `require` or dynamic `import()`. | `packages/core` | `pureBoundary` in `eslint.config.js` |
+| Same as core, plus `@factory/core`. | `packages/events` | `pureBoundary` |
+| No import of `@factory/db` or `@factory/sandbox`. These bundles run inside the untrusted sandbox. | `packages/driver/src/bin`, `packages/driver/src/report-mcp` | `no-restricted-imports` |
+| No import of `./bin`. The host talks to the driver only through `./protocol`. | `packages/driver/src/host.ts` | `no-restricted-imports` |
+| No `append`, `appendTurnLines`, `recordTurnFact` or `moveStage`. The web app writes events only through `claimJob`, `dispatchTurn` and `reviveTurn`. | `apps/web/src` | `webImports` |
+| No `unseal` or `unsealConnection`. | `apps/web/src` | `webImports` |
+| From `@factory/driver`, only `@factory/driver/lens`. | `apps/web/src` | `webImports` |
+| `@factory/sandbox` only in `apps/web/src/services.ts`, and never `SandboxClient` there. | `apps/web/src` | `webImports` |
+| No relative path into `packages/`. Import by the `@factory` name, so the rules above apply. | `apps/web/src` | `webImports` |
+| No `dangerouslySetInnerHTML`. Untrusted text reaches the page as React text children. | `apps/web/src` | `no-restricted-syntax` |
+| No `getSession` outside `apps/web/src/auth.ts`. Pages call `requireOwner()` from `apps/web/src/owner.ts`. | `apps/web/src` | `no-restricted-syntax` |
+| The first statement of every exported server action is `await requirePrincipal()` or `await requireOwner()`. | `"use server"` modules in `apps/web/src`, except sign-in | `factory/actions-require-owner` |
+
+Test files in apps/web are exempt from the web rules.
+
+## Keep logic pure and wire it at the edge
+
+These rules are judgment. No lint enforces them.
+
+- A logic function takes a deps object instead of importing its clients. `startJob` in `apps/web/src/jobs/start-job.ts` takes `StartJobDeps`. The Workflow reactor takes `JobDeps` from `apps/workflows/src/job/deps.ts`, including `clock` and `sleep`.
+- Read the environment at the edge. `apps/web/src/services.ts` is the web app's composition root. It reads `process.env` and builds the database, the task starter and the Lens. `apps/workflows/src/services.ts` does the same for Workflow tasks.
+- Return a refusal as a typed value. Do not throw it. `retryPr` in `apps/web/src/jobs/retry-pr.ts` returns `{ kind: "refused"; reason }`. `apps/web/src/jobs/refusals.ts` maps each refusal code to the sentence the user reads.
+- A server action returns `ActionState`, which is `{ error: string | null }` in `apps/web/src/jobs/actions.ts`. It calls `redirect` on success.
+- Parse input at a boundary with a zod schema's `safeParse`. Every server action in `apps/web/src/jobs/actions.ts` parses its form data this way.
+- Use the branded ids from `packages/core/src/ids.ts`, such as `JobId` and `SandboxId`, instead of bare strings.
+
+Writes are event-sourced. `append` in `packages/db/src/store.ts` inserts events at the stream's next version. An event with an `idempotencyKey` that already exists is not written again, and the call returns the stored row. Projections such as `jobs` and `turns` are folds over the log, updated in the same transaction, and `db:rebuild` replays them. A job's stage changes only through `moveStage` in `packages/db/src/stage.ts`, which calls `decideStage` from core. The web app writes only through `claimJob`, `dispatchTurn`, `reviveTurn` and the intent functions such as `submitIntent`. Workflow tasks in `apps/workflows` do every other write. See section 4 of [architecture.md](architecture.md) for the full model.
+
+## Test against fakes, next to the code
+
+- A test file sits next to its source as `name.test.ts` and uses `bun:test`.
+- Use the fakes in `packages/testing/src` instead of module mocks. `FakeSandboxApi` and `LocalSandboxApi` stand in for Render Sandbox. `FakeGitHub` stands in for the GitHub API and its webhooks. `GitHttpRepo` serves a real git remote. `FAKE_ACP_AGENT` is a scripted ACP agent. `stallProxy` reproduces a peer that goes silent.
+- Wrap a suite that needs Postgres in `describeDb`. It waits for the shared server outside the test's own 5 s hook budget, and it honors `SKIP_DB_TESTS`. Get a database with `freshDatabase`.
+- The one place that uses `mock.module` is the server action tests, such as `apps/web/src/jobs/actions.test.ts`. They replace the owner gate and the services module because a server action has no deps argument.
+
+## Pin dependencies exactly
+
+Write every version in a `package.json` as an exact version, such as `"14.12.0"`, not `^14.12.0` or `~14.12.0`. Every `package.json` follows this today. No test or lint checks it in general. `tests/version-pins.test.ts` checks only that apps/web pins `motion` at `14.12.0`.
+
+## Change the database through a migration
+
+1. Edit `packages/db/src/schema.ts`.
+2. Run `bun run db:generate`. Drizzle Kit writes a numbered SQL file and a snapshot under `packages/db/drizzle/`.
+3. Commit the SQL file and the `meta/` changes together.
+
+Never edit a migration that has been applied. Add a new one.
+
+The other database scripts run `packages/db/src/cli.ts` and need `DATABASE_URL`.
+
+| Command | What it does |
+|---|---|
+| `bun run db:migrate` | Applies pending migrations. |
+| `bun run db:rebuild` | Truncates the projections and replays them from the event log. |
+| `bun run db:rebuild --check` | Replays into temporary tables, prints the differences as JSON, and exits 1 if any table differs. It writes no stored table. |
+| `bun run db:reseal` | Re-encrypts the GitHub App secrets and the connection secrets under `FACTORY_ENCRYPTION_KEY`. Run it after a key rotation, while `FACTORY_ENCRYPTION_KEY_PREVIOUS` still holds the old key. |
+
+## Do not hand-edit generated files
+
+| Files | Source |
+|---|---|
+| `apps/web/src/components/ui/` | shadcn components. Add or update them with the shadcn CLI, which reads `apps/web/components.json`. |
+| `packages/db/drizzle/` | `bun run db:generate`. ESLint ignores this folder. |
+| The driver's `dist/` folder | `bun run build:driver`. It is gitignored. |
+| `AGENTS.md` and `next-env.d.ts` inside apps/web | `next dev` writes them. Both are gitignored. |
+
+## Write comments for the why only
+
+- Do not write a comment that narrates what the next line does.
+- Prefer a better name to a comment. Commit 3926c15, "refactor: name the turn-spend query's table and drop narrating comments", and commit 61da24e, "refactor(workflows): name the drop watch and the gone snapshot instead of commenting them", show the pattern.
+- Keep a comment when it explains a non-obvious why, such as a platform limit or a race.
+- Write every user-facing string as a full sentence with a period. `NO_TEXT` in `apps/web/src/jobs/refusals.ts` is the model.
+
+## Commit with a scoped Conventional Commit
+
+- Start the subject with a Conventional Commit type (`feat`, `fix`, `refactor`, `test`, `docs`) and scope it by package, app or phase, such as `fix(driver)` or `docs(p4-0)`.
+- Write the subject as a lowercase statement of the behavior after the change. Two real examples:
+  - `fix(inbox): the inbox tests read a fixed now, not the real clock`
+  - `feat(web): the New job form picks a harness and a model`
+- Open pull requests against `main`.
+
+## Run the manual live checks by hand
+
+The scripts `apps/web/scripts/*-check.ts` exercise a feature against a real database and a real sandbox. CI does not run them. Each one loads `apps/web/src/services.ts`, so it needs `DATABASE_URL` and the other variables that file reads. Each prints JSON lines for you to read.
+
+`apps/web/scripts/lens-check.ts` builds a fake owner principal so it can call the Lens route without a session. That shortcut belongs only in the script. Never copy it into app code.
