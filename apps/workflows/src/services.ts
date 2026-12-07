@@ -16,7 +16,7 @@ import { migrate } from "@factory/db/migrate";
 import { authSecretValues, driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, type PrReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
-import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
+import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, webServiceUrl, workflowSlug } from "@factory/sandbox";
 import type { CommandCrashHook } from "./command/crash";
 import type { CommandDeps } from "./command/run-command";
 import type { JobCrashHook } from "./job/crash";
@@ -113,9 +113,9 @@ export interface RunOptions {
   workspace?: WorkspaceSource["mode"];
 }
 
-async function turnDepsOf(db: Db, sandboxes: SandboxClient, tasks: TaskStarter, { crash, workspace = "clone" }: RunOptions, env: Env): Promise<TurnDeps> {
+async function turnDepsOf(db: Db, sandboxes: SandboxClient, tasks: TaskStarter, publicUrl: string, { crash, workspace = "clone" }: RunOptions, env: Env): Promise<TurnDeps> {
   const sealingKeys = sealingKeysFrom(env);
-  const baseUrl = llmBaseUrl(env.FACTORY_PUBLIC_URL as string);
+  const baseUrl = llmBaseUrl(publicUrl);
   return {
     db,
     sandboxes,
@@ -137,15 +137,16 @@ async function turnDepsOf(db: Db, sandboxes: SandboxClient, tasks: TaskStarter, 
   };
 }
 
-const TURN_ENV = ["DATABASE_URL", "RENDER_API_KEY", "FACTORY_PUBLIC_URL", "FACTORY_ENCRYPTION_KEY"] as const;
+const TURN_ENV = ["DATABASE_URL", "RENDER_API_KEY", "FACTORY_ENCRYPTION_KEY"] as const;
 
 export async function withTurnDeps<T>(options: RunOptions, run: (deps: TurnDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, ...TURN_ENV);
   const apiKey = env.RENDER_API_KEY as string;
+  const publicUrl = await webServiceUrl(apiKey, env);
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 3);
   try {
-    return await run(await turnDepsOf(database.db, sandboxes, renderTasks(apiKey, await workflowSlug(apiKey, env)), options, env));
+    return await run(await turnDepsOf(database.db, sandboxes, renderTasks(apiKey, await workflowSlug(apiKey, env)), publicUrl, options, env));
   } finally {
     await database.end();
   }
@@ -235,7 +236,7 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
       db: database.db,
       tasks,
       sandboxes,
-      turnDeps: () => turnDepsOf(database.db, sandboxes, tasks, { crash: noCrash }, env),
+      turnDeps: async () => turnDepsOf(database.db, sandboxes, tasks, await webServiceUrl(apiKey, env), { crash: noCrash }, env),
       prReader: () => readerOf(database.db, env, REACTOR_READ_RETRY),
     };
     return await run(jobDepsOf(wiring, runId, crash, env));
@@ -257,10 +258,11 @@ export async function withCommandDeps<T>(crash: CommandCrashHook, run: (deps: Co
 }
 
 export async function withConfigureWebhookDeps<T>(run: (deps: ConfigureWebhookDeps) => Promise<T>, env: Env = process.env): Promise<T> {
-  required(env, "DATABASE_URL", "FACTORY_ENCRYPTION_KEY", "FACTORY_PUBLIC_URL");
+  required(env, "DATABASE_URL", "RENDER_API_KEY", "FACTORY_ENCRYPTION_KEY");
+  const publicUrl = await webServiceUrl(env.RENDER_API_KEY as string, env);
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
   try {
-    return await run({ db: database.db, keys: sealingKeysFrom(env), publicUrl: env.FACTORY_PUBLIC_URL as string });
+    return await run({ db: database.db, keys: sealingKeysFrom(env), publicUrl });
   } finally {
     await database.end();
   }
