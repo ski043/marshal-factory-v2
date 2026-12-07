@@ -25,14 +25,23 @@ async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<{ i
   return rows.map((r) => ({ id: r.id, watched: r.watched }));
 }
 
-/** `watched` names the hinted jobs that are merged and watching main, which the caller kicks on a coarser bucket. */
-export async function recordDelivery(db: Db, d: Delivery, receivedAt: Date, clock: () => Date = () => new Date()): Promise<{ duplicate: boolean; jobs: JobId[]; watched: JobId[] }> {
+/**
+ * `watched` names the hinted jobs that are merged and watching main, which the caller kicks on a coarser bucket.
+ * `sourceVerdict` is what the caller made of a delivery that hints no job, such as a labeled issue.
+ */
+export async function recordDelivery(
+  db: Db,
+  d: Delivery,
+  receivedAt: Date,
+  clock: () => Date = () => new Date(),
+  sourceVerdict: string | null = null,
+): Promise<{ duplicate: boolean; jobs: JobId[]; watched: JobId[] }> {
   const id = DeliveryId.parse(d.id);
   return db.transaction(async (tx) => {
     const found = d.repo && d.targets ? await jobsFor(tx, d.repo, d.targets) : [];
     const jobs = found.map((j) => j.id);
     const watched = found.filter((j) => j.watched).map((j) => j.id);
-    const verdict = !d.targets ? "ignored" : jobs.length === 0 ? "no job" : `hinted ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"}`;
+    const verdict = !d.targets ? (sourceVerdict ?? "ignored") : jobs.length === 0 ? "no job" : `hinted ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"}`;
     const payload = { event: d.name, verdict, jobs, ms: Math.max(0, clock().getTime() - receivedAt.getTime()), ...(d.reviewState ? { review_state: d.reviewState } : {}) };
     const key = `delivery:github:${id}`;
     const [recorded] = await append(tx, deliveryStream("github", id), [{ type: deliveryRecorded, source: "github", payload, idempotencyKey: key }]);
