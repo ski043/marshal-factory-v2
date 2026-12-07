@@ -45,6 +45,16 @@ function toolsPath(root: string): string {
 
 type Entry = { env: Record<string, string>; name: string | null };
 
+/** A concurrent terminate can remove the file between the listing and the read; that sandbox is gone. */
+function readEntry(path: string): Entry | null {
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as Entry;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+
 /**
  * Like Render, an aborted exec leaves its command running. With `root`, each sandbox is a file under `<root>/sandboxes`,
  * so a later process (the next Workflow task run) finds the same sandboxes and leaves them in place. One file per sandbox
@@ -79,7 +89,8 @@ export class LocalSandboxApi {
     this.env.clear();
     this.names.clear();
     for (const file of readdirSync(this.entries).filter((name) => name.endsWith(".json"))) {
-      const entry = JSON.parse(readFileSync(`${this.entries}/${file}`, "utf8")) as Entry;
+      const entry = readEntry(`${this.entries}/${file}`);
+      if (!entry) continue;
       const id = file.slice(0, -".json".length);
       this.env.set(id, entry.env);
       this.names.set(id, entry.name);

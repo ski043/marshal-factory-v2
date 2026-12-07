@@ -57,6 +57,27 @@ test("concurrent creates from separate processes all survive in a shared root", 
   api.dispose();
 });
 
+test("listing a shared root while other processes terminate sandboxes never fails on a vanished entry", async () => {
+  const root = mkdtempSync(`${tmpdir()}/local-sandbox-shared-`);
+  roots.push(root);
+  const api = new LocalSandboxApi({}, { root });
+  const ids = await Promise.all(Array.from({ length: 200 }, async () => (await api.create({})).id));
+  const module = new URL("./local-sandbox.ts", import.meta.url).pathname;
+  const terminator = Bun.spawn(["bun", "-e", `import { LocalSandboxApi } from ${JSON.stringify(module)}; const api = new LocalSandboxApi({}, { root: ${JSON.stringify(root)} }); for (const id of ${JSON.stringify(ids)}) await api.terminate(id); api.dispose();`], { env: { ...process.env }, stderr: "inherit" });
+  let done = false;
+  const exited = terminator.exited.finally(() => (done = true));
+  let listings = 0;
+  while (!done) {
+    await api.list();
+    listings++;
+    await Bun.sleep(0);
+  }
+  expect(await exited).toBe(0);
+  expect(listings).toBeGreaterThan(0);
+  expect(await api.list()).toHaveLength(0);
+  api.dispose();
+});
+
 test("an instance without a root removes its temporary directory on dispose", () => {
   const api = new LocalSandboxApi();
   expect(existsSync(api.root)).toBe(true);
