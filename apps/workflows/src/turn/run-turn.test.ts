@@ -268,7 +268,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     async () => {
       const crash: CrashHook = async (at) => {
         if (at !== "after-finished-ingested" || (await pg.db.select().from(schema.llmCalls).where(eq(schema.llmCalls.turnId, s.claimed.turn))).length) return;
-        const call = { id: randomUUID(), turn: s.claimed.turn, endpoint: "messages", model: "claude-opus-5-5", reserveNanoUsd: 10, capNanoUsd: 30e9, now: new Date() } as const;
+        const call = { id: randomUUID(), turn: s.claimed.turn, endpoint: "messages", model: "claude-opus-5-5", reserveNanoUsd: 10, now: new Date() } as const;
         expect(await admitLlmCall(pg.db, call)).toEqual({ kind: "admitted" });
         await settleLlmCall(pg.db, call.id, { usage: null, costNanoUsd: 2_500_000, end: "complete", upstreamStatus: 200, now: new Date() });
       };
@@ -287,7 +287,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   test(
     "a call that arrives after turn.ended's cost is summed but before it commits is refused, so the cost holds every admitted call",
     async () => {
-      const llmCall = (turn: TurnId) => ({ id: randomUUID(), turn, endpoint: "messages", model: "claude-opus-5-5", reserveNanoUsd: 10, capNanoUsd: 30e9, now: new Date() }) as const;
+      const llmCall = (turn: TurnId) => ({ id: randomUUID(), turn, endpoint: "messages", model: "claude-opus-5-5", reserveNanoUsd: 10, now: new Date() }) as const;
       const blockedOnTurns = async () => {
         for (;;) {
           const { rows } = await pg.pool.query<{ n: number }>(`select count(*)::int as n from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`);

@@ -138,7 +138,6 @@ export function llmReserveNanoUsd(model: LlmModel, call: LlmCallShape): number {
 }
 
 export const nanoUsdToUsd = (nano: number): number => nano / 1e9;
-export const usdToNanoUsd = (usd: number): number => Math.round(usd * 1e9);
 
 /** The shape of a per-turn LLM token (`sft1.<turn id, base64url>.<HMAC-SHA256, base64url>`), for scans that look for one. */
 export const LLM_TOKEN_PATTERN = /sft1\.[A-Za-z0-9_-]{1,270}\.[A-Za-z0-9_-]{43}/;

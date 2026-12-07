@@ -27,7 +27,7 @@ export function ServerKeyCard({ spec }: { spec: HarnessSpec }) {
         </CardAction>
       </CardHeader>
       <CardContent className="text-muted-foreground">
-        The factory&apos;s server key reaches Claude through the model proxy, which meters every call and enforces the spend cap. There is nothing to connect.
+        The factory&apos;s server key reaches Claude through the model proxy, which meters every call. There is nothing to connect.
       </CardContent>
     </Card>
   );

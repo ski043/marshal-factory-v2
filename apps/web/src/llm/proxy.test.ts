@@ -102,7 +102,6 @@ describeDb("the LLM proxy", () => {
     anthropicKey: REAL_KEY,
     upstream: "https://anthropic.test",
     fetch: upstream.fetch,
-    capNanoUsd: 30e9,
     limits: LLM_LIMITS,
     clock: () => new Date(),
     newId: randomUUID,
@@ -217,18 +216,6 @@ describeDb("the LLM proxy", () => {
       expect(upstream.seen).toEqual([]);
     });
 
-    test("a turn at its spend cap gets 402 billing_error, which the CLI does not retry", async () => {
-      const turn = await runningTurn();
-      const token = llmTurnToken(key, turn);
-      const upstream = fakeAnthropic(streamed());
-      const capped = deps(upstream, { capNanoUsd: 3e9 });
-      await (await handleLlm(message(token), capped)).text();
-      const spent = (await settledCallsOf(turn))[0]?.costNanoUsd ?? 0;
-
-      const after = await handleLlm(message(token), deps(upstream, { capNanoUsd: spent }));
-      expect([after.status, (await after.json()).error.type]).toEqual([402, "billing_error"]);
-      expect(upstream.seen).toHaveLength(1);
-    });
   });
 
   test("a client that goes away mid-stream aborts the upstream call, and the call is billed its reserve, since Anthropic bills output the proxy never saw", async () => {
@@ -258,35 +245,6 @@ describeDb("the LLM proxy", () => {
     expect(call).toMatchObject({ end: "client_gone", usage: { ...NO_LLM_USAGE, input: 1_000, cacheRead: 20_000, output: 1 }, costNanoUsd: reserveOf() });
   });
 
-  const cutAfterStart = () =>
-    new Response(
-      new ReadableStream<Uint8Array>({
-        pull(controller) {
-          controller.enqueue(new TextEncoder().encode(sse([messageStart("claude-opus-5-5"), ["ping", { type: "ping" }]])));
-        },
-      }),
-      { headers: { "content-type": "text/event-stream" } },
-    );
-
-  test("an agent that disconnects after message_start and repeats is stopped by the cap", async () => {
-    const turn = await runningTurn();
-    const token = llmTurnToken(key, turn);
-    const upstream = fakeAnthropic(...Array.from({ length: 10 }, () => cutAfterStart));
-    const capped = deps(upstream, { capNanoUsd: Math.floor(3.5 * reserveOf()) });
-    const statuses: number[] = [];
-    for (let i = 0; i < 10; i += 1) {
-      const response = await handleLlm(message(token), capped);
-      statuses.push(response.status);
-      if (response.body) {
-        const reader = response.body.getReader();
-        await reader.read();
-        await reader.cancel();
-      }
-    }
-    expect(statuses).toEqual([200, 200, 200, 402, 402, 402, 402, 402, 402, 402]);
-    expect(upstream.seen).toHaveLength(3);
-  });
-
   test("a stream that ends without its final usage is billed its reserve", async () => {
     const turn = await runningTurn();
     const noDelta = sse([messageStart("claude-opus-5-5"), ["message_stop", { type: "message_stop" }]]);
@@ -308,19 +266,19 @@ describeDb("the LLM proxy", () => {
     expect(call).toMatchObject({ end, usage: null, costNanoUsd: reserveOf(body) });
   });
 
-  test("a call that bills above its reserve counts in full, and the next call is refused", async () => {
+  test("a call that bills above its reserve counts in full, and a turn far past $30 still gets its next call forwarded and recorded", async () => {
     const turn = await runningTurn();
     const token = llmTurnToken(key, turn);
     const body = { model: "claude-opus-5-5" as const, max_tokens: 10, messages: [] };
-    const usage = { input_tokens: 400_000, output_tokens: 10, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
-    const billed = llmCostNanoUsd("claude-opus-5-5", { ...NO_LLM_USAGE, input: 400_000, output: 10 });
+    const usage = { input_tokens: 400_000, output_tokens: 2_000_000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+    const billed = llmCostNanoUsd("claude-opus-5-5", { ...NO_LLM_USAGE, input: 400_000, output: 2_000_000 });
     expect(billed).toBeGreaterThan(reserveOf(body));
-    const upstream = fakeAnthropic(() => Response.json({ id: "msg_3", type: "message", model: "claude-opus-5-5", content: [], usage }));
-    const capped = deps(upstream, { capNanoUsd: Math.floor(billed / 2) });
-    expect((await handleLlm(message(token, body), capped)).status).toBe(200);
-    expect((await settledCallsOf(turn))[0]?.costNanoUsd).toBe(billed);
-    expect((await handleLlm(message(token, body), capped)).status).toBe(402);
-    expect(upstream.seen).toHaveLength(1);
+    expect(billed, "one call alone spends far past the old $30 turn cap").toBeGreaterThan(30e9);
+    const upstream = fakeAnthropic(...Array.from({ length: 2 }, () => () => Response.json({ id: "msg_3", type: "message", model: "claude-opus-5-5", content: [], usage })));
+    expect((await handleLlm(message(token, body), deps(upstream))).status).toBe(200);
+    expect((await handleLlm(message(token, body), deps(upstream))).status).toBe(200);
+    expect(upstream.seen).toHaveLength(2);
+    expect((await settledCallsOf(turn)).map((call) => call.costNanoUsd)).toEqual([billed, billed]);
   });
 
   test.each([
@@ -499,22 +457,15 @@ describeDb("the LLM proxy", () => {
       expect(call!.costNanoUsd, "a whole 1M context written to the 1 h cache at $8 per million").toBeGreaterThanOrEqual(8e9);
     });
 
-    test("a stream cut before message_start with a base64 image and PDF bills their worst case, and ten of them stop at the cap", async () => {
+    test("a stream cut before message_start with a base64 image and PDF bills their worst case", async () => {
       const turn = await runningTurn();
-      const token = llmTurnToken(key, turn);
       const body = withMedia(1, true);
       const silent = () => new Response(new ReadableStream<Uint8Array>({ pull() {} }), { headers: { "content-type": "text/event-stream" } });
-      const upstream = fakeAnthropic(...Array.from({ length: 10 }, () => silent));
-      const statuses: number[] = [];
-      for (let i = 0; i < 10; i += 1) {
-        const response = await handleLlm(message(token, body), deps(upstream));
-        statuses.push(response.status);
-        await response.body?.cancel();
-      }
-      expect(statuses.filter((status) => status === 200)).toHaveLength(Math.floor(30e9 / mediaReserve(body)));
-      expect(statuses.slice(upstream.seen.length).every((status) => status === 402)).toBe(true);
-      const calls = await settledCallsOf(turn);
-      expect(calls.map((call) => call.costNanoUsd)).toEqual(calls.map(() => mediaReserve(body)));
+      const response = await handleLlm(message(llmTurnToken(key, turn), body), deps(fakeAnthropic(silent)));
+      expect(response.status).toBe(200);
+      await response.body?.cancel();
+      const [call] = await settledCallsOf(turn);
+      expect(call).toMatchObject({ costNanoUsd: mediaReserve(body) });
     });
 
     test("the CLI's Read results (a base64 PDF and image in a tool result, a text document) and its structured-output title call are forwarded", async () => {
@@ -539,7 +490,6 @@ describeDb("the LLM proxy", () => {
       ["a turn that has ended", 403, async (turn: TurnId): Promise<void> => void (await endTurn(turn)), {}],
       ["a turn whose model access is closed", 403, async (turn: TurnId): Promise<void> => void (await closeLlmAccess(pg.db, turn, { settleMs: 0 })), {}],
       ["a turn past its deadline", 403, async () => {}, { clock: () => new Date(deadline.getTime() + 3 * 60_000) }],
-      ["a turn with no cap headroom", 402, async () => {}, { capNanoUsd: 0 }],
     ] as const)("%s", async (_, status, prepare, over) => {
       const turn = await runningTurn();
       await prepare(turn);
