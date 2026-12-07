@@ -122,7 +122,8 @@ export class FakeGitHub {
   readonly mergeFailures: number[] = [];
   /** Statuses the next merge PUTs answer after GitHub merged: the merge landed, the answer was lost. */
   readonly lostMergeAnswers: number[] = [];
-  readonly comments: { id: number; number: number; body: string; type: "User" | "Bot" }[] = [];
+  /** `updatedAt` absent: the comment matches every `since`. */
+  readonly comments: { id: number; number: number; body: string; type: "User" | "Bot"; updatedAt?: Date }[] = [];
   /** Shares its numbers with `pulls`, as GitHub does: seed an issue under a number no pull holds. */
   readonly issues: FakeIssue[] = [];
   /** `<repo>#<login>` to the repository role GitHub answers for that user. Anyone else reads as a non-collaborator. */
@@ -395,16 +396,19 @@ export class FakeGitHub {
     if (listed && method === "GET") {
       const perPage = Math.min(100, Number(query.get("per_page") ?? 30));
       const page = Number(query.get("page") ?? 1);
-      return [200, this.comments.filter((c) => c.number === thread).slice((page - 1) * perPage, page * perPage).map(view)];
+      const since = query.has("since") ? new Date(query.get("since") ?? "") : null;
+      const updated = (c: FakeGitHub["comments"][number]) => !since || !c.updatedAt || c.updatedAt >= since;
+      return [200, this.comments.filter((c) => c.number === thread && updated(c)).slice((page - 1) * perPage, page * perPage).map(view)];
     }
     if (listed && method === "POST") {
-      const comment = { id: 7000 + this.comments.length, number: Number(listed[1]), body: String(body.body), type: "Bot" as const };
+      const comment = { id: 7000 + this.comments.length, number: Number(listed[1]), body: String(body.body), type: "Bot" as const, updatedAt: new Date() };
       this.comments.push(comment);
       return [201, view(comment)];
     }
     if (!target || method !== "PATCH") throw new Refusal(404, "Not Found");
     if (target.type !== "Bot") throw new Refusal(403, "Resource not accessible by integration");
     target.body = String(body.body);
+    target.updatedAt = new Date();
     return [200, view(target)];
   }
 

@@ -11,7 +11,13 @@ const Comment = z.object({ id: z.number().int().positive(), body: z.string().nul
 const PAGE = 100;
 const MAX_PAGES = 10;
 
-/** `issueComment` on a plain issue: the `comment` grant's pull_requests permission reaches only pull request conversations. */
+export interface UpsertOptions {
+  /** `issueComment` on a plain issue: the `comment` grant's pull_requests permission reaches only pull request conversations. */
+  grant?: Extract<Grant, "comment" | "issueComment">;
+  /** Lists only comments updated from then on, so a comment written after it is found on a thread past one page. */
+  since?: Date | null;
+}
+
 export async function upsertComment(
   call: GrantCall,
   repo: RepoFullName,
@@ -19,11 +25,12 @@ export async function upsertComment(
   marker: string,
   body: string,
   botLogin: string,
-  grant: Extract<Grant, "comment" | "issueComment"> = "comment",
+  { grant = "comment", since = null }: UpsertOptions = {},
 ): Promise<{ commentId: number; action: "created" | "edited" }> {
+  const after = since ? `&since=${encodeURIComponent(since.toISOString())}` : "";
   let mine: z.infer<typeof Comment> | undefined;
   for (let page = 1; page <= MAX_PAGES && !mine; page++) {
-    const comments = await call(repo, grant, { method: "GET", path: `/issues/${number}/comments?per_page=${PAGE}&page=${page}` }, z.array(Comment));
+    const comments = await call(repo, grant, { method: "GET", path: `/issues/${number}/comments?per_page=${PAGE}&page=${page}${after}` }, z.array(Comment));
     mine = comments.find((c) => c.user?.login === botLogin && c.body?.includes(marker));
     if (comments.length < PAGE) break;
   }
