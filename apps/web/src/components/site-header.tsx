@@ -1,3 +1,4 @@
+import { can, type Role } from "@factory/core";
 import { ActivityIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, PlugIcon } from "lucide-react";
 import Link from "next/link";
 import { signOut } from "@/app/actions";
@@ -8,7 +9,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 const navLink = buttonVariants({ variant: "ghost", size: "sm" });
 const label = "sr-only sm:not-sr-only";
 
-export function SiteHeader({ login }: { login: string }) {
+export function SiteHeader({ login, role }: { login: string; role: Role }) {
   return (
     <header className="border-b">
       <div className="flex h-12 items-center justify-between gap-2 px-4 sm:gap-4">
@@ -23,18 +24,22 @@ export function SiteHeader({ login }: { login: string }) {
             <ActivityIcon aria-hidden className="sm:hidden" />
             <span className={label}>Activity</span>
           </Link>
-          <Link href="/setup" aria-label="Setup" className={navLink}>
-            <ListChecksIcon aria-hidden className="sm:hidden" />
-            <span className={label}>Setup</span>
-          </Link>
-          <Link href="/connect" aria-label="Connect" className={navLink}>
-            <KeyRoundIcon aria-hidden className="sm:hidden" />
-            <span className={label}>Connect</span>
-          </Link>
-          <Link href="/setup/github-app" aria-label="GitHub App" className={navLink}>
-            <PlugIcon aria-hidden className="sm:hidden" />
-            <span className={label}>GitHub App</span>
-          </Link>
+          {can(role, "change_settings") && (
+            <>
+              <Link href="/setup" aria-label="Setup" className={navLink}>
+                <ListChecksIcon aria-hidden className="sm:hidden" />
+                <span className={label}>Setup</span>
+              </Link>
+              <Link href="/connect" aria-label="Connect" className={navLink}>
+                <KeyRoundIcon aria-hidden className="sm:hidden" />
+                <span className={label}>Connect</span>
+              </Link>
+              <Link href="/setup/github-app" aria-label="GitHub App" className={navLink}>
+                <PlugIcon aria-hidden className="sm:hidden" />
+                <span className={label}>GitHub App</span>
+              </Link>
+            </>
+          )}
           <ThemeToggle />
           <form action={signOut}>
             <Button type="submit" variant="ghost" size="sm" aria-label="Sign out">
