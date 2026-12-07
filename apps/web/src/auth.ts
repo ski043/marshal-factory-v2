@@ -33,7 +33,7 @@ export function authConfig(env: Record<string, string | undefined>): AuthConfig 
 
 const BIND_ATTEMPTS = 3;
 
-export type OwnerDecision = Exclude<SignInDecision, { kind: "bind" }>;
+export type OwnerDecision = Exclude<SignInDecision, { kind: "bind" | "join" }>;
 
 export type OwnerSettings = Pick<AuthConfig, "ownerLogin" | "ownerId">;
 
@@ -42,12 +42,13 @@ export async function authorizeOwner(database: Db, owner: OwnerSettings, account
     const [binding = null] = await database
       .select({ githubId: schema.ownerBinding.githubId, githubLogin: schema.ownerBinding.githubLogin })
       .from(schema.ownerBinding);
-    const decision = decideSignIn({ account, ownerLogin: owner.ownerLogin, pinnedOwnerId: owner.ownerId, binding });
+    const decision = decideSignIn({ account, ownerLogin: owner.ownerLogin, pinnedOwnerId: owner.ownerId, binding, seat: null, presentedTokenHash: null, now: new Date() });
     if (decision.kind === "refuse") {
       const loud = decision.refusal.reason === "owner_account_mismatch";
       const line = { level: loud ? "error" : "warn", msg: "owner refused", reason: decision.refusal.reason, githubId: account.id, githubLogin: account.login, boundGithubId: binding?.githubId };
       (loud ? console.error : console.warn)(JSON.stringify(line));
     }
+    if (decision.kind === "join") throw new Error("A seat cannot join before invites exist.");
     if (decision.kind !== "bind") return decision;
     if (await compareAndSetBinding(database, binding, decision.binding)) {
       if (binding) console.warn(JSON.stringify({ level: "warn", msg: "owner rebound", from: binding, to: decision.binding }));
