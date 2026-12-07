@@ -1,4 +1,4 @@
-import type { Actor, ExternalSource, JobId, QuestionId, RepoFullName, SourceRef, Stage } from "@factory/core";
+import type { Actor, ExternalSource, JobId, RepoFullName, SourceRef } from "@factory/core";
 import type { SourceEvent, SourceUser } from "./events";
 
 export type SourceAct = "file" | "answer" | "stop";
@@ -11,9 +11,20 @@ export interface SourceThread {
   body: string;
 }
 
+/** What the factory already knows of a source's threads, so a scan reads only what could have been missed. */
 export interface PollTargets {
+  /** Enabled repos, the only ones whose threads can file a job. */
   repos: RepoFullName[];
-  open: { job: JobId; ref: SourceRef; stage: Stage; question: { id: QuestionId; askedAt: Date } | null }[];
+  /** A thread with a job, at any stage, never files again. */
+  known: ReadonlySet<JobId>;
+  /** Jobs neither failed, merged nor asked to stop. `askedAt`: when the open question was asked, while the job waits. */
+  open: { job: JobId; ref: SourceRef; askedAt: Date | null }[];
+}
+
+export interface ScanOptions {
+  /** Which tick this is; a scan cut short by its budget starts further along on the next one. */
+  tick: number;
+  log: (msg: string, fields: Record<string, unknown>) => void;
 }
 
 /** The outbound half of a source. It holds source credentials, so only Workflow tasks build one. */
@@ -28,8 +39,9 @@ export interface SourceLink<S extends ExternalSource = ExternalSource> {
    */
   post(ref: SourceRef, marker: string, body: string, since?: Date | null): Promise<{ commentId: number; action: "created" | "edited" }>;
   /** The events the source's current state implies, for threads a missed webhook left behind. A source with no polling backup has none. */
-  scan?(targets: PollTargets): AsyncIterable<SourceEvent>;
+  scan?(targets: PollTargets, options: ScanOptions): AsyncIterable<SourceEvent>;
 }
 
 export * from "./github-link";
 export * from "./ingest";
+export * from "./poll-targets";

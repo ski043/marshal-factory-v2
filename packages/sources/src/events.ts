@@ -15,7 +15,7 @@ export type IgnoreWhy = z.infer<typeof IgnoreWhy>;
 /** JSON-safe, because it travels as a task argument. */
 export const SourceEvent = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("file"), ref: SourceRef, repo: RepoFullName, task: z.string(), by: SourceUser }),
-  z.strictObject({ kind: z.literal("stop"), ref: SourceRef, why: z.enum(["unlabeled", "closed"]), by: SourceUser.nullable() }),
+  z.strictObject({ kind: z.literal("stop"), ref: SourceRef, why: z.enum(["unlabeled", "closed", "unfiled"]), by: SourceUser.nullable() }),
   z.strictObject({ kind: z.literal("answer"), ref: SourceRef, replyId: z.string(), body: z.string(), at: z.iso.datetime({ offset: true }), by: SourceUser }),
   z.strictObject({ kind: z.literal("ignore"), why: IgnoreWhy }),
 ]);
