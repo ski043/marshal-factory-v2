@@ -1298,7 +1298,7 @@ Acceptance source for every row: the step 4 owner, checked by the unit's tests a
 
 ### Step 5 (Workflow turn task, ingest, kill and retry)
 
-Acceptance source for every row: the step 5 owner, checked by the unit's tests (`packages/core/src/turn-step.test.ts`, `packages/db/src/{store,turns}.test.ts`, `apps/workflows/src/turn/{ingest,run-turn}.test.ts`) and the live checks of 2026-11-24 ([spike 02, S6](spikes/02-live-results.md)). Each row keeps the §4 invariants: the stream head is the only cursor, one writer per stream or fact, and effects only for inserted rows.
+Acceptance source for every row: the step 5 owner, checked by the unit's tests (`packages/core/src/turn-step.test.ts`, `packages/db/src/{store,turns}.test.ts`, `apps/workflows/src/turn/{ingest,run-turn}.test.ts`) and the live checks of 2026-11-24 ([spike 02, S6](archive/spikes/02-live-results.md)). Each row keeps the §4 invariants: the stream head is the only cursor, one writer per stream or fact, and effects only for inserted rows.
 
 | Contract | Built | Why |
 |---|---|---|
@@ -1455,7 +1455,7 @@ Guard breaks run once for this unit (each reverted at once):
 
 ## Open questions and risks
 
-- **Settled (step 5 live check, 2026-11-24):** Render retries a task attempt whose process was `SIGKILL`ed. The next attempt starts 3 to 4 s after the kill and resumes the turn from the stream head about 10 s after it. Correctness never depended on it; `reviveTurn` covers a run that is gone for any other reason. ([spike 02, S6](spikes/02-live-results.md))
+- **Settled (step 5 live check, 2026-11-24):** Render retries a task attempt whose process was `SIGKILL`ed. The next attempt starts 3 to 4 s after the kill and resumes the turn from the stream head about 10 s after it. Correctness never depended on it; `reviveTurn` covers a run that is gone for any other reason. ([spike 02, S6](archive/spikes/02-live-results.md))
 - **Settled (step 5 live check):** a run cancelled with `DELETE /task-runs/{id}` is not retried. `reviveTurn` resumes it as the next generation from the stream head.
 - **Settled (step 5 live check), with one observation:** a deploy leaves a running attempt on its old code to the end (2 min 9 s after the new version was ready, no kill, no retry). One long run per turn stays; hops are not needed. Unmeasured: whether Render drains old-version attempts near their timeout.
 - **Settled (operator, 2026-11-24):** a `done` turn with a non-empty diff opens a PR even without `request_pr`. An empty diff moves the job to `waiting`.

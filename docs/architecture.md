@@ -1,6 +1,6 @@
 # Software Factory V2: Architecture
 
-Companion to [prd.md](../prd.md). This document says how V2 is built. Library choices are in [tech-stack.md](tech-stack.md), and V1 reuse is in [v1-port-map.md](v1-port-map.md).
+Companion to [prd.md](../prd.md). This document says how V2 is built. Library choices are in [tech-stack.md](tech-stack.md), and V1 reuse is in [v1-port-map.md](archive/v1-port-map.md).
 
 ## 1. Platform constraints that shape the design
 
@@ -10,7 +10,7 @@ From Render's Sandboxes and Workflows docs (public beta, checked 2026-11-23):
 |---|---|
 | Sandboxes accept **no inbound connections** (no ports, URLs, SSH or tunnels) | Nothing connects into a sandbox. All control goes through `exec` and the file transfer API, started by our services |
 | `exec` streams stdout/stderr and an exit code. There is **no stdin and no PTY** | The agent can't be driven over stdio from outside. An in-sandbox **driver** owns the agent's stdio (§6) |
-| A command keeps running when the `exec` client disconnects, and keeps the sandbox awake past its idle timeout (measured: [spike 02](spikes/02-live-results.md)) | A crashed Workflow task can reattach to a running turn by following its log file |
+| A command keeps running when the `exec` client disconnects, and keeps the sandbox awake past its idle timeout (measured: [spike 02](archive/spikes/02-live-results.md)) | A crashed Workflow task can reattach to a running turn by following its log file |
 | Background processes don't keep a sandbox awake. Suspension freezes them, and they resume on the next exec (measured) | The driver runs detached, and the Workflow task holds a `follow` exec on its log in 10-minute segments, which keeps the sandbox awake while the turn runs |
 | Auto-suspend when idle (default 15 min). Files survive. Resumable for 30 days | Waiting jobs cost nothing. Session state on disk survives |
 | Runtime and filesystem snapshots | Warm image per repo = a filesystem snapshot, restored per job |
@@ -96,7 +96,7 @@ The main tables only. Column-level detail lives in `packages/db/schema.ts`. Ids 
 
 **Event log (adopted from Render's template, `app/db/store.ts`):** `events` is append-only and organized in streams (`job:<id>`, `attempt:<id>`, `turn:<id>`, `command:<id>`, `delivery:<source>:<id>`). Each append takes the stream's next version and can require an `expectedVersion`. A `VersionConflict` means someone else acted first. Tables such as `jobs`, `attempts` and `turns` are **projections**, updated in the same transaction as the append, and `bun run db:rebuild` recreates them by replaying the log. Ownership of a job attempt is fenced by its stream version, so two Workflow runs can never both drive it.
 
-**What needs a human, and who did what, are not tables.** The inbox is `inboxOf(cards, now)` in `core/inbox.ts`, a pure function of the board's cards. `jobs.dismissed_item` holds the one item key a person dismissed, so a new head or a new failure is a new item. A `failed` item leaves the inbox 7 days after the failing move (`INBOX_FAILED_MAX_AGE_MS`), and the job stays on the board. The activity log is a fold over the facts that carry `by` (`HUMAN_TYPES`), read through the partial index `events_activity` by `listActivity`. Each new fact's `by` is an `ActorId` (`user:<id>` or `factory`). Facts stored before Phase 3 carry a GitHub login, which `resolveActors` shows as written ([Phase 3 contract](phase-3-contract.md) §4 and §5).
+**What needs a human, and who did what, are not tables.** The inbox is `inboxOf(cards, now)` in `core/inbox.ts`, a pure function of the board's cards. `jobs.dismissed_item` holds the one item key a person dismissed, so a new head or a new failure is a new item. A `failed` item leaves the inbox 7 days after the failing move (`INBOX_FAILED_MAX_AGE_MS`), and the job stays on the board. The activity log is a fold over the facts that carry `by` (`HUMAN_TYPES`), read through the partial index `events_activity` by `listActivity`. Each new fact's `by` is an `ActorId` (`user:<id>` or `factory`). Facts stored before Phase 3 carry a GitHub login, which `resolveActors` shows as written ([Phase 3 contract](archive/phase-3-contract.md) §4 and §5).
 
 **The one invariant:** `jobs.stage` changes only through `decideStage()` in `core` (V1's `STAGE_TRANSITIONS`, plus a `ci_failed` cause for the CI-fix loop; takeover is the `jobs.driver` column and a filter on the reactor's steps, not a stage move, see §5.5). Each change is applied in the same transaction that inserts its `events` row. The caller runs `decideStage()` and appends `job.stage_changed` only on `apply`; the `jobs` projection applies that event as a fact and never decides again, so a replay reproduces the same rows.
 
@@ -144,7 +144,7 @@ runTurn(turnId)                       loop: load the facts, nextTurnStep (pure, 
   finished           return
 ```
 
-The driver runs detached and writes every event as a numbered line of `/opt/factory/turns/<turn>/events.jsonl`; `follow` is a separate, pure viewer. The log file is the source of truth, and `exec` is only a way to watch it. That's what makes reattaching after a crash cheap and exact (measured in the step 4 live check: an aborted follow and a reattach from the last printed seq gave seq 1..N with no gap and no duplicate). The turn stream's head is the only cursor, so a retried, revived or zombie run resumes from the database, never from the sandbox. Step 5 measured it on Render: a run `SIGKILL`ed right after committing seq 20 was retried and resumed from head 20, a cancelled run was revived from head 8, and in both the stream equalled the log line for line ([spike 02, S6](spikes/02-live-results.md)).
+The driver runs detached and writes every event as a numbered line of `/opt/factory/turns/<turn>/events.jsonl`; `follow` is a separate, pure viewer. The log file is the source of truth, and `exec` is only a way to watch it. That's what makes reattaching after a crash cheap and exact (measured in the step 4 live check: an aborted follow and a reattach from the last printed seq gave seq 1..N with no gap and no duplicate). The turn stream's head is the only cursor, so a retried, revived or zombie run resumes from the database, never from the sandbox. Step 5 measured it on Render: a run `SIGKILL`ed right after committing seq 20 was retried and resumed from head 20, a cancelled run was revived from head 8, and in both the stream equalled the log line for line ([spike 02, S6](archive/spikes/02-live-results.md)).
 
 ### 5.3 Waiting, answers and steering
 
@@ -159,7 +159,7 @@ Every external side effect is a row in `outbox` with an id derived from its caus
 
 ### 5.5 Takeover
 
-[The Phase 3 contract](phase-3-contract.md) §3 and §6.5 are the specification. Built in P3-8 and P3-9:
+[The Phase 3 contract](archive/phase-3-contract.md) §3 and §6.5 are the specification. Built in P3-8 and P3-9:
 
 - **One driver per attempt, no lease.** A take over and a hand back are `driver.changed` facts that `recordIntent` writes under the `jobs` row lock. `jobs.driver` projects the current driver, and a new attempt has none. A forgotten hold stays until someone hands back; after 4 hours the inbox shows it as `held_idle`.
 - **Takeover is a filter, not a state change.** No stage moves and no turn is cancelled. While a job is held, `nextJobStep` returns no step whose `originOf` is `factory` (loop turns, the automatic merge, status comments), and `requestTurn` refuses a factory turn. Steps the world or a human caused still run: a stop, PR settlement, liveness revival and a finished turn's PR.
@@ -169,7 +169,7 @@ Every external side effect is a row in `outbox` with an id derived from its caus
 
 ### 5.6 Retry job
 
-A failed job gets a new attempt on a fresh branch (`factory/<key>-a2`, up to 5 attempts). The owner's `retry_job` intent records `attempt.retry_requested`. The reactor closes the earlier attempt's open PR with a "superseded" comment, then `openAttempt` writes `attempt.started`, the move `failed → queued` (cause `retry`) and the wake in one transaction. Every fold reads only the current attempt's facts, and the spend cap is per attempt. A refused close (a human pushed to the branch, or GitHub said no) ends the request with `attempt.retry_refused`, and the job stays failed. The earlier attempt's sandbox is kept until its `keep_until` for the Diff, Files and Command tabs, and only the sweeper releases it ([Phase 3 contract](phase-3-contract.md) §0 and §2).
+A failed job gets a new attempt on a fresh branch (`factory/<key>-a2`, up to 5 attempts). The owner's `retry_job` intent records `attempt.retry_requested`. The reactor closes the earlier attempt's open PR with a "superseded" comment, then `openAttempt` writes `attempt.started`, the move `failed → queued` (cause `retry`) and the wake in one transaction. Every fold reads only the current attempt's facts, and the spend cap is per attempt. A refused close (a human pushed to the branch, or GitHub said no) ends the request with `attempt.retry_refused`, and the job stays failed. The earlier attempt's sandbox is kept until its `keep_until` for the Diff, Files and Command tabs, and only the sweeper releases it ([Phase 3 contract](archive/phase-3-contract.md) §0 and §2).
 
 ## 6. The sandbox driver
 
@@ -201,7 +201,7 @@ Two bundles, `driver.mjs` and `report-mcp.mjs`, built by `bun run build:driver` 
 | `driver reap <turn>` | Stops the agent's group, the driver, and any process of the agent user |
 | `driver changes <turn> <base sha>` | The bounded candidate tree `openPr` pushes |
 | `driver exec-command <id> <workspace> <base64 text>` | The Command box. Runs the text as the agent's uid with `PATH` and `HOME` only, kills it at 120 s, and streams its output. Claims the id first, so a repeated exec runs nothing |
-| `lens.mjs` (a third bundle, sent inline in one exec) | Diff and Files for web: `diff`, `tree` and `file`. It reads the work tree against the base revision with a throwaway index and leaves the agent's `.git` byte-identical. Web holds only this `Lens`, never a `SandboxClient`, and every reply is cleaned and scrubbed at the parse ([Phase 3 contract](phase-3-contract.md) §6.1 to §6.4) |
+| `lens.mjs` (a third bundle, sent inline in one exec) | Diff and Files for web: `diff`, `tree` and `file`. It reads the work tree against the base revision with a throwaway index and leaves the agent's `.git` byte-identical. Web holds only this `Lens`, never a `SandboxClient`, and every reply is cleaned and scrubbed at the parse ([Phase 3 contract](archive/phase-3-contract.md) §6.1 to §6.4) |
 
 ### 6.3 Talking to the agent (ACP)
 
@@ -210,14 +210,14 @@ Two bundles, `driver.mjs` and `report-mcp.mjs`, built by `bun run build:driver` 
 - Permission requests (`session/request_permission`) are answered by the driver's policy: allow everything inside `/workspace` and `/factory`, and deny anything the playbook forbids. A factory run is a full-autonomy grant (V1 playbook), so no human is asked.
 - `session/update` notifications (plan, agent message chunks, tool calls, diffs) are normalized into factory events.
 
-| Harness | ACP entrypoint | Known quirks ([spike 01](spikes/01-desk-research.md#r3-the-four-agents-over-acp)) |
+| Harness | ACP entrypoint | Known quirks ([spike 01](archive/spikes/01-desk-research.md#r3-the-four-agents-over-acp)) |
 |---|---|---|
 | Claude Code | `@agentclientprotocol/claude-agent-acp` | Default mode is `auto`. Under root, `bypassPermissions` exists only with `IS_SANDBOX=1` and `set_mode` errors otherwise, so the driver sets `IS_SANDBOX=1` and switches mode after `session/new`. Cost is USD and cumulative per session, including across `session/load`. A cancelled turn reports 0 tokens in `usage`; the real counts are in `_meta.quota.model_usage`. The agent finds MCP tools via `ToolSearch`, so `report-mcp` tool descriptions must be clear. Runtime egress: the factory's model proxy only (§8), never `api.anthropic.com`. pstack via `_meta.claudeCode.options.plugins` or `~/.claude` in the image |
-| Codex | `codex-acp` from `@agentclientprotocol/codex-acp` 2.12.1 ([spike 03](spikes/03-codex.md)) | `INITIAL_AGENT_MODE=agent-full-access`, which also survives `session/load`. Tokens only, no cost. Ignores stdin EOF |
-| Cursor | `agent --force --approve-mcps acp` ([spike 04](spikes/04-cursor.md)) | Its ask-question tool arrives as `request_permission` with one allow option per answer, so the driver picks `__ask_question_skip__`. No usage reporting. API key or a browser-link subscription login |
-| Grok Build | `grok agent --always-approve stdio` ([spike 05](spikes/05-grok.md)) | Retries an unreachable model host up to 50 times without failing the prompt, so the driver ends the turn after 5 `retry_state` notifications. Never call ACP `authenticate`. Sessions in `~/.grok/sessions` |
+| Codex | `codex-acp` from `@agentclientprotocol/codex-acp` 2.12.1 ([spike 03](archive/spikes/03-codex.md)) | `INITIAL_AGENT_MODE=agent-full-access`, which also survives `session/load`. Tokens only, no cost. Ignores stdin EOF |
+| Cursor | `agent --force --approve-mcps acp` ([spike 04](archive/spikes/04-cursor.md)) | Its ask-question tool arrives as `request_permission` with one allow option per answer, so the driver picks `__ask_question_skip__`. No usage reporting. API key or a browser-link subscription login |
+| Grok Build | `grok agent --always-approve stdio` ([spike 05](archive/spikes/05-grok.md)) | Retries an unreachable model host up to 50 times without failing the prompt, so the driver ends the turn after 5 `retry_state` notifications. Never call ACP `authenticate`. Sessions in `~/.grok/sessions` |
 
-The driver speaks ACP protocol v1 and always answers permission requests itself. After `session/load` it ignores `session/update` notifications until the load response resolves (that's the replayed history) and only then sends the new prompt. Measured for Claude: `session/cancel` stops a turn in under 0.1 s and the session accepts the next prompt ([spike 02](spikes/02-live-results.md#s3-r3--r8-claude-code-over-acp-in-an-allow-list-sandbox)).
+The driver speaks ACP protocol v1 and always answers permission requests itself. After `session/load` it ignores `session/update` notifications until the load response resolves (that's the replayed history) and only then sends the new prompt. Measured for Claude: `session/cancel` stops a turn in under 0.1 s and the session accepts the next prompt ([spike 02](archive/spikes/02-live-results.md#s3-r3--r8-claude-code-over-acp-in-an-allow-list-sandbox)).
 
 If a harness lacks `session/load`, the driver starts a new session and prepends `resume_context` (V1 behavior): the previous question, the answer, and a summary of what changed in the branch.
 
@@ -227,7 +227,7 @@ If a harness lacks `session/load`, the driver starts a new session and prepends 
 
 ## 7. Live updates
 
-Adopted from Render's template (`app/gateway/hub.ts`, see [port map](v1-port-map.md#borrowed-from-renders-software-factory-template)):
+Adopted from Render's template (`app/gateway/hub.ts`, see [port map](archive/v1-port-map.md#borrowed-from-renders-software-factory-template)):
 
 ```
 driver → events.jsonl → (exec stream) → runTurn → Postgres events (append, versioned)
@@ -253,7 +253,7 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 | Repo check secrets | `repo_secrets`, encrypted | Yes, as env vars for checks |
 | Linear and Slack tokens | `settings`/`connections`, encrypted | **No** |
 
-**Subscription logins** come in two kinds ([spike 01](spikes/01-desk-research.md#r4-subscription-logins-without-stdin)):
+**Subscription logins** come in two kinds ([spike 01](archive/spikes/01-desk-research.md#r4-subscription-logins-without-stdin)):
 
 - **Paste a token: Claude.** The user runs `claude setup-token` once on their own machine and pastes the 1-year token. It's injected as `CLAUDE_CODE_OAUTH_TOKEN`.
 - **Device code: Codex and Grok (`connectLogin`).**
@@ -263,7 +263,7 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
   4. These tokens refresh, so `finishJob` downloads the file again and stores the newer version.
 
   Codex device auth is beta and must be enabled in the user's ChatGPT security settings. The dashboard says so.
-- **Browser link: Cursor.** `agent login` with `NO_OPEN_BROWSER=1` prints a `cursor.com/loginDeepControl` link and polls for about 24 minutes. There is no code to type. The file is `$XDG_CONFIG_HOME/cursor/auth.json` ([spike 04](spikes/04-cursor.md)).
+- **Browser link: Cursor.** `agent login` with `NO_OPEN_BROWSER=1` prints a `cursor.com/loginDeepControl` link and polls for about 24 minutes. There is no code to type. The file is `$XDG_CONFIG_HOME/cursor/auth.json` ([spike 04](archive/spikes/04-cursor.md)).
 
 **The model proxy.** The agent never holds the Anthropic key. Each turn's `input.json` carries `llm: { base_url, token }`. The driver sets `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` from it, so Claude Code sends `Authorization: Bearer <token>` to `https://<web>/api/llm/...`. The route (`apps/web/src/llm/proxy.ts`) admits the call, forwards it to `api.anthropic.com` with the real key, meters the usage, and records it.
 
@@ -348,11 +348,11 @@ The factory pushes its branches to the target repo, not to a fork, so the repo's
 2. Do not give secrets to workflows that run on `push` to `factory/**`. Limit `on: push` to the default branch, or keep secrets out of those jobs.
 3. Treat checks that run on `pull_request` from a `factory/**` branch the same as checks on a stranger's PR: no secret beyond a read-only `GITHUB_TOKEN`.
 
-Fork-based PRs, where the factory pushes to a fork and the target repo runs its CI without secrets, were evaluated for Phase 2 and are not adopted. See [the Phase 2 contract](phase-2-contract.md#11-security-carry-ins). Same-repo branches and the requirements above stay.
+Fork-based PRs, where the factory pushes to a fork and the target repo runs its CI without secrets, were evaluated for Phase 2 and are not adopted. See [the Phase 2 contract](archive/phase-2-contract.md#11-security-carry-ins). Same-repo branches and the requirements above stay.
 
 ## 10. Deployment (`render.yaml` sketch)
 
-Field names checked against the Blueprint spec ([spike 01](spikes/01-desk-research.md)). The deploy-shell subset in the repo's `render.yaml` passes `POST /v1/blueprints/validate`; this sketch is the full target. Workflows take no `plan` field (compute is set per task in code), need a `region`, and support only `node` or `python` runtimes. Bun ships inside Render's native runtimes.
+Field names checked against the Blueprint spec ([spike 01](archive/spikes/01-desk-research.md)). The deploy-shell subset in the repo's `render.yaml` passes `POST /v1/blueprints/validate`; this sketch is the full target. Workflows take no `plan` field (compute is set per task in code), need a `region`, and support only `node` or `python` runtimes. Bun ships inside Render's native runtimes.
 
 ```yaml
 services:
@@ -436,7 +436,7 @@ Not part of V2. The design keeps the door open:
 
 ## 12. Spikes
 
-Run before building the parts that depend on them. Each spike ends with a short written result in `docs/spikes/`. Desk research for all of them is done in [spikes/01-desk-research.md](spikes/01-desk-research.md). Each one still needs a live run.
+Run before building the parts that depend on them. Each spike ends with a short written result in `docs/spikes/`. Desk research for all of them is done in [spikes/01-desk-research.md](archive/spikes/01-desk-research.md). Each one still needs a live run.
 
 Two API facts from that research shape the tasks:
 
@@ -447,8 +447,8 @@ Two API facts from that research shape the tasks:
 |---|---|---|
 | R1 | Can a Workflow task hold an `exec` for a 2 h turn, and can a retried task reattach by following the log? | **Sandbox side confirmed** (540/540 lines across 3 cuts, no gap or duplicate). The Workflow-task kill test runs in Phase 1 |
 | R2 | Snapshot build and restore: time, size, and does the network policy stick? | **Confirmed.** Capture about 8 s for 381 MB (n=1). Restore to first exec 1.39 / 1.40 / 1.59 s min/median/max (n=5, bound by API round trips from Europe). A restore can override the policy |
-| R3 | Each ACP adapter headless in a sandbox: new/load/cancel, MCP injection, usage | **Claude confirmed.** Codex, Cursor and Grok confirmed up to the model call ([spikes 03 to 05](spikes/03-codex.md)). The model-calling checks run as P4-5's live turns ([Phase 4 contract](phase-4-contract.md)) |
+| R3 | Each ACP adapter headless in a sandbox: new/load/cancel, MCP injection, usage | **Claude confirmed.** Codex, Cursor and Grok confirmed up to the model call ([spikes 03 to 05](archive/spikes/03-codex.md)). The model-calling checks run as P4-5's live turns ([Phase 4 contract](archive/phase-4-contract.md)) |
 | R4 | Subscription login without stdin, per provider | **Start confirmed for all three:** Codex and Grok device codes, Cursor a browser link. Approval runs in P4-3 |
-| R5 | Bun on Render web + workflow (+ cron); `@renderinc/sdk` under Bun | **Confirmed for Workflows:** `bun index.ts` starts the service and runs tasks on Bun 1.4.5 ([spike 02](spikes/02-live-results.md#s4-r5--r6-workflow-service-under-bun)). Web and Cron are still checked on first deploy |
+| R5 | Bun on Render web + workflow (+ cron); `@renderinc/sdk` under Bun | **Confirmed for Workflows:** `bun index.ts` starts the service and runs tasks on Bun 1.4.5 ([spike 02](archive/spikes/02-live-results.md#s4-r5--r6-workflow-service-under-bun)). Web and Cron are still checked on first deploy |
 | R6 | Workflows: trigger, status and cancel from web; idempotency keys on trigger | **Confirmed:** an idempotency key dedupes, `DELETE /task-runs/{id}` cancels, and `startTask` from inside a task starts an independent root run |
-| R8 | Egress hosts per harness | **Claude: `api.anthropic.com` only at runtime**, now reached through the factory's proxy, so job sandboxes list the proxy host instead. Snapshot builds add npm and GitHub hosts (builder vs job policy). Codex, Cursor and Grok up to the model call: see the table in the [Phase 4 contract](phase-4-contract.md#what-the-spikes-settled) |
+| R8 | Egress hosts per harness | **Claude: `api.anthropic.com` only at runtime**, now reached through the factory's proxy, so job sandboxes list the proxy host instead. Snapshot builds add npm and GitHub hosts (builder vs job policy). Codex, Cursor and Grok up to the model call: see the table in the [Phase 4 contract](archive/phase-4-contract.md#what-the-spikes-settled) |
