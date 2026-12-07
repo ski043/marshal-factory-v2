@@ -1,4 +1,4 @@
-import { actorOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
+import { actorOf, principalOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
 import { createDatabase, type Database, saveConnection, schema, sealingKeysFrom, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
@@ -11,7 +11,7 @@ let database: Database | undefined;
 
 const idle: TaskStarter = { start: async () => ({ runId: "trn-1" }), status: async (): Promise<RunStatus> => "running", cancel: async () => "canceled" as const };
 
-mock.module("../owner", () => ({ requireOwner: async () => ({ id: "owner1", githubLogin: "octocat" }) }));
+mock.module("../principal", () => ({ requirePrincipal: async () => principalOf({ id: "owner1", githubLogin: "octocat" }, "owner") }));
 mock.module("../services", () => ({
   ...services,
   db: () => {

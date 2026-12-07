@@ -46,7 +46,7 @@ A larger example with a sandbox is `connectLogin` in `apps/workflows/src/connect
    A task that must know whether this run is its last attempt calls `beginTaskAttempt(deps.db, "x", ctx.metadata.taskRunId)` from `@factory/db`, as `runTurn` and `openPr` do.
 
 7. Start the task through a `TaskStarter` with an idempotency key built from the input. A repeated key within 24 hours returns the first run.
-   - From a server action, call `(await tasks()).start("x", [input], key)`. `tasks()` lives in `apps/web/src/services.ts`. The action calls `requireOwner()` or `requirePrincipal()` first, and lint enforces that. See `apps/web/src/app/setup/github-app/actions.ts` (key `configureWebhook:<requestId>`) and `apps/web/src/app/(dashboard)/connect/actions.ts` (key from `connectLoginKey` in `packages/core/src/connect-login.ts`).
+   - From a server action, call `(await tasks()).start("x", [input], key)`. `tasks()` lives in `apps/web/src/services.ts`. The action calls `requirePrincipal()` or `requireCan("<action>")` first, and lint enforces that. See `apps/web/src/app/setup/github-app/actions.ts` (key `configureWebhook:<requestId>`) and `apps/web/src/app/(dashboard)/connect/actions.ts` (key from `connectLoginKey` in `packages/core/src/connect-login.ts`).
    - From the reactor or another task, use `deps.tasks.start`. Put a key helper next to `kickKey` and `openPrKey` in `packages/core/src/dispatch.ts`. `kickJob` in `packages/db/src/wakes.ts` shows the pattern for `advanceJob`.
 
 8. Test the logic function, not the registration.

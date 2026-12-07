@@ -1,7 +1,9 @@
+import { actorOf } from "@factory/core";
 import { migrate } from "@factory/db/migrate";
 import { createDatabase, type Database, schema } from "@factory/db";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { type Auth, authConfig, type AuthConfig, authorizeOwner, createAuth, deniedPath } from "./auth";
 import { HUBOT, OCTOCAT, signIn } from "./test-sign-in";
 
@@ -13,6 +15,14 @@ const CONFIG: AuthConfig = {
   ownerLogin: "Octocat",
   ownerId: undefined,
 };
+
+const STRAY = "stray";
+
+async function insertStray(pg: Database): Promise<void> {
+  const now = new Date();
+  await pg.db.insert(schema.users).values({ id: STRAY, name: "Stray", email: "stray@example.com", emailVerified: true, githubLogin: "stray", createdAt: now, updatedAt: now });
+  await pg.db.insert(schema.sessions).values({ id: "stray-session", token: "stray-token", userId: STRAY, expiresAt: new Date(now.getTime() + 3_600_000), createdAt: now, updatedAt: now });
+}
 
 const CUSTOM_URL = "https://factory.example";
 const RENDER_URL = "https://factory-web.onrender.com";
@@ -169,15 +179,17 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
     expect(await counts()).toEqual({ users: 1, sessions: 1 });
   });
 
-  test("the id pin hands the factory to another account and purges every session of the former owner", async () => {
+  test("the id pin hands the factory to another account and purges every session of the former owner, and only theirs", async () => {
     const former = createAuth(CONFIG, pg.db);
     const { cookie: formerCookie } = await signIn(former, OCTOCAT);
     await signIn(former, OCTOCAT);
+    await insertStray(pg);
     const handedOver = createAuth({ ...CONFIG, ownerLogin: "hubot", ownerId: String(HUBOT.id) }, pg.db);
     const { callback, cookie } = await signIn(handedOver, HUBOT);
     expect(callback.headers.get("location")).toBe("/");
     expect(await binding()).toEqual([{ githubId: "480938", githubLogin: "hubot" }]);
-    expect(await counts()).toEqual({ users: 2, sessions: 1 });
+    expect(await counts()).toEqual({ users: 3, sessions: 2 });
+    expect(await pg.db.select({ id: schema.sessions.id }).from(schema.sessions).where(eq(schema.sessions.userId, STRAY))).toEqual([{ id: "stray-session" }]);
     expect((await handedOver.api.getSession({ headers: new Headers({ cookie }) }))?.user.githubLogin).toBe("hubot");
     expect(await handedOver.api.getSession({ headers: new Headers({ cookie: formerCookie }) })).toBeNull();
   });
@@ -221,11 +233,11 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
   });
 });
 
-describeDb("the per-request owner check", () => {
+describeDb("the per-request admission check", () => {
   let database: TestDatabase;
   let pg: Database;
   const sessionCount = async () => (await pg.db.select().from(schema.sessions)).length;
-  const check = (auth: Auth, cookie: string) => auth.enforceOwner(new Headers({ cookie }));
+  const admit = (auth: Auth, cookie: string) => auth.admit(new Headers({ cookie }));
 
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
@@ -240,14 +252,19 @@ describeDb("the per-request owner check", () => {
     await database?.drop();
   });
 
-  test("passes the owner's session and names the owner", async () => {
+  test("admits the owner's session as a principal with the owner role", async () => {
     const auth = createAuth(CONFIG, pg.db);
     const { cookie } = await signIn(auth, OCTOCAT);
-    expect(await check(auth, cookie)).toMatchObject({ kind: "owner", user: { githubLogin: "octocat" } });
+    const [session] = await pg.db.select({ id: schema.sessions.id, userId: schema.sessions.userId }).from(schema.sessions);
+    expect(await admit(auth, cookie)).toEqual({
+      kind: "admitted",
+      principal: { id: session!.userId, actor: actorOf(session!.userId), login: "octocat", role: "owner" },
+      sessionId: session!.id,
+    });
   });
 
   test("sends a request without a session to sign-in", async () => {
-    expect(await check(createAuth(CONFIG, pg.db), "")).toEqual({ kind: "signed_out" });
+    expect(await admit(createAuth(CONFIG, pg.db), "")).toEqual({ kind: "signed_out" });
   });
 
   test("once the operator changes the owner login, rejects the former owner's next request and deletes all their sessions", async () => {
@@ -257,35 +274,78 @@ describeDb("the per-request owner check", () => {
     expect(await sessionCount()).toBe(2);
 
     const after = createAuth({ ...CONFIG, ownerLogin: "hubot" }, pg.db);
-    expect(await check(after, cookie)).toEqual({ kind: "refused", refusal: { reason: "not_invited", githubLogin: "octocat" } });
+    expect(await admit(after, cookie)).toEqual({ kind: "refused", refusal: { reason: "not_invited", githubLogin: "octocat" } });
     expect(await sessionCount()).toBe(0);
-    expect(await check(after, cookie)).toEqual({ kind: "signed_out" });
+    expect(await admit(after, cookie)).toEqual({ kind: "signed_out" });
   });
 
   test("rejects a session whose GitHub account is no longer the bound one", async () => {
     const auth = createAuth(CONFIG, pg.db);
     const { cookie } = await signIn(auth, OCTOCAT);
     await pg.db.update(schema.ownerBinding).set({ githubId: "999999" });
-    expect(await check(auth, cookie)).toMatchObject({ kind: "refused", refusal: { reason: "owner_account_mismatch" } });
+    expect(await admit(auth, cookie)).toMatchObject({ kind: "refused", refusal: { reason: "owner_account_mismatch" } });
     expect(await sessionCount()).toBe(0);
   });
 
-  test("a rebind on the owner's next request purges the sessions of every other user", async () => {
+  test("a first bind on the owner's next request leaves every other user's sessions alone", async () => {
     const auth = createAuth(CONFIG, pg.db);
     const { cookie } = await signIn(auth, OCTOCAT);
-    const [owner] = await pg.db.select({ userId: schema.sessions.userId }).from(schema.sessions);
-    await pg.db.insert(schema.users).values({ id: "stray", name: "Stray", email: "stray@example.com", emailVerified: true, githubLogin: "stray", createdAt: new Date(), updatedAt: new Date() });
-    await pg.db.insert(schema.sessions).values({ id: "stray-session", token: "stray-token", userId: "stray", expiresAt: new Date(Date.now() + 3_600_000), createdAt: new Date(), updatedAt: new Date() });
+    await insertStray(pg);
     await pg.db.delete(schema.ownerBinding);
-    expect(await check(auth, cookie)).toMatchObject({ kind: "owner" });
-    expect(await pg.db.select({ userId: schema.sessions.userId }).from(schema.sessions)).toEqual([owner!]);
+    expect(await admit(auth, cookie)).toMatchObject({ kind: "admitted" });
+    expect(await sessionCount()).toBe(2);
   });
 
   test("binds the owner from a session that predates the binding", async () => {
     const auth = createAuth(CONFIG, pg.db);
     const { cookie } = await signIn(auth, OCTOCAT);
     await pg.db.delete(schema.ownerBinding);
-    expect(await check(auth, cookie)).toMatchObject({ kind: "owner" });
+    expect(await admit(auth, cookie)).toMatchObject({ kind: "admitted" });
     expect(await pg.db.select({ githubId: schema.ownerBinding.githubId }).from(schema.ownerBinding)).toEqual([{ githubId: "583231" }]);
+  });
+});
+
+describeDb("the session gate", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  const sessionsOf = async (userId: string) => pg.db.select({ id: schema.sessions.id }).from(schema.sessions).where(eq(schema.sessions.userId, userId));
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 2);
+  });
+  afterEach(async () => {
+    await pg.db.delete(schema.users);
+    await pg.db.delete(schema.ownerBinding);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  test("the owner's first sign-in stores their GitHub account before the gate checks the new session", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    const { callback } = await signIn(auth, OCTOCAT);
+    expect(callback.headers.get("location")).toBe("/");
+    const [user] = await pg.db.select({ id: schema.users.id }).from(schema.users);
+    expect(await sessionsOf(user!.id)).toHaveLength(1);
+    expect(await auth.admitUser(user!.id)).toMatchObject({ kind: "admitted", principal: { login: "octocat", role: "owner" } });
+  });
+
+  test("refuses a session for a user who is not admitted, and ends the sessions they already hold", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    await insertStray(pg);
+    expect(await (await auth.$context).internalAdapter.createSession(STRAY)).toBeNull();
+    expect(await sessionsOf(STRAY)).toEqual([]);
+    expect(await auth.admitUser(STRAY)).toEqual({ kind: "refused", refusal: { reason: "not_invited", githubLogin: "stray" } });
+  });
+
+  test("admits a new session for the owner outside the OAuth callback", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    await signIn(auth, OCTOCAT);
+    const [user] = await pg.db.select({ id: schema.users.id }).from(schema.users);
+    const created = await (await auth.$context).internalAdapter.createSession(user!.id);
+    expect(created?.userId).toBe(user!.id);
+    expect(await sessionsOf(user!.id)).toHaveLength(2);
   });
 });

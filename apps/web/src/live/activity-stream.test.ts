@@ -38,6 +38,6 @@ test("the activity stream sends the newest seq once, then only when a wake finds
 });
 
 test("the activity stream refuses a request that is not the owner's", async () => {
-  const response = await streamActivity(new Request("http://factory.test/api/activity/stream"), { isOwner: async () => false, newest: async () => 0, hub: { onAny: () => () => {} } });
+  const response = await streamActivity(new Request("http://factory.test/api/activity/stream"), { isAdmitted: async () => false, newest: async () => 0, hub: { onAny: () => () => {} } });
   expect(response.status).toBe(401);
 });

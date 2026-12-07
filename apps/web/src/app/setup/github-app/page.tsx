@@ -4,7 +4,7 @@ import { type AppConfig, appManifest, gitHubApp, type Installations, installUrl,
 import { randomBytes } from "node:crypto";
 import { authConfig } from "../../../auth";
 import { issueStateNonce, manifestState } from "../../../github-app";
-import { requireOwner } from "../../../owner";
+import { requireCan } from "../../../principal";
 import { db, sealingKey } from "../../../services";
 import { WebhookSection } from "./webhook-section";
 import { type HookState, readHookState } from "../../../github/hook-state";
@@ -23,7 +23,7 @@ const RESULTS: Record<string, string> = {
 };
 
 export default async function GitHubAppSetup({ searchParams }: { searchParams: Promise<{ result?: string | string[] }> }) {
-  const owner = await requireOwner();
+  const owner = await requireCan("change_settings");
   const { result } = await searchParams;
   const notice = typeof result === "string" ? RESULTS[result] : undefined;
   const app = await storedGitHubApp(db().db);
