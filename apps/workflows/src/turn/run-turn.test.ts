@@ -144,9 +144,9 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     ];
   }
 
-  async function settleScratchPr(c: Started<Claimed>) {
+  async function settleScratchPr(c: Pick<Started<Claimed>, "job" | "attempt" | "turn">) {
     const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
-    const [dispatched] = (await readStream(pg.db, `attempt:${c.job}#${c.attempt}`)).filter((e) => e.type === "pr.dispatched");
+    const [dispatched] = (await readStream(pg.db, `attempt:${c.job}#${c.attempt}`)).filter((e) => e.type === "pr.dispatched" && (e.payload as { turn_id: string }).turn_id === c.turn);
     await recordPrResult(pg.db, handoff, { kind: "failed", reason: "scratch_workspace", detail: "the base exists only in the sandbox" }, (dispatched?.payload as { run_id: string }).run_id);
   }
 
@@ -1064,6 +1064,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
           const requested = await pg.db.transaction((tx) => requestTurn(tx, { job: p.job, attempt: { n: p.attempt, version: p.attemptVersion } }, reactor, NO_LIMIT));
           if (requested.kind !== "requested") throw new Error(`expected requested, got ${requested.kind}`);
           await runTurn(s.deps, requested.turn, run(`trn-m-${model}`));
+          await settleScratchPr({ ...s.claimed, turn: requested.turn });
           models.push(inputOf(requested.turn).model);
         }
         expect(models).toEqual(["claude-opus-5-5", "claude-opus-5-5", "claude-haiku-5-5"]);

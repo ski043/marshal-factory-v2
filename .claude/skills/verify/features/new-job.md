@@ -9,7 +9,7 @@ The owner describes a change on `/` and starts a job. The browser lands on the j
 - `job-timeline` streams rows (`Queued`, `Turn 1 requested`, `Turn 1 started in sandbox …`, tool calls, stage reports, `PR requested: …`, the agent's message, `Turn 1 ended: done · $…`). Local.
 - `job-reload` keeps every row after a reload mid-turn and adds no duplicate. Local.
 - `job-reconnect` shows `Reconnecting`, then `Live`, after the network drops under the open stream. Local.
-- `job-pr` turns `PR requested` into a pushed branch and an open PR. Render only, because the local `openPr` is a no-op.
+- `job-pr` turns `PR requested` into a pushed branch and an open PR. Render only. Locally `openPr` settles as `failed: scratch_workspace`, and the job moves to `waiting` with a question.
 
 ## How to get to it (user POV)
 
@@ -33,6 +33,6 @@ Preconditions:
 ## Gotchas
 
 - The local agent is a recording. Every job gets the same rows (`hello.txt`, `report_stage`, `request_pr`) whatever the task says. Prove the pipeline, not the agent's answer.
-- The job stays at `verifying` after the turn, because no local `advanceJob` moves it on.
+- After the turn, the local job moves to `waiting`, because the scratch workspace has no GitHub base to open a PR from. See [Inbox and activity](./inbox-and-activity.md) for the question it asks.
 - A `job.stage_changed` with cause `report` moves the header and adds no row. Count rows against displayed event types, not against every event.
 - `window.__factoryFeedLag` holds the per-event feed latency in every build. Read it with `page.evaluate` when a change could slow the stream.

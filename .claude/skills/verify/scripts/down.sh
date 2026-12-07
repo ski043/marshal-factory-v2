@@ -15,6 +15,16 @@ for name in web workflows; do
   rm -f "$pidfile"
 done
 
+# The driver detaches from the task run that started it, so it outlives both process groups. Its path names this run.
+stray=$(pgrep -f "$FACTORY_LOCAL_SANDBOX_ROOT/" || true)
+if [ -n "$stray" ]; then
+  kill -TERM $stray 2>/dev/null
+  sleep 1
+  kill -KILL $(pgrep -f "$FACTORY_LOCAL_SANDBOX_ROOT/" || true) 2>/dev/null
+  echo "verify: stopped $(echo "$stray" | wc -w | tr -d ' ') sandbox processes"
+fi
+rm -rf "$FACTORY_LOCAL_SANDBOX_ROOT"
+
 docker rm -f -v "$VERIFY_PG_CONTAINER" >/dev/null 2>&1 && echo "verify: removed $VERIFY_PG_CONTAINER"
 rm -f "$RUN_DIR/owner.json"
 [ "$(readlink "$VERIFY_ROOT/current" 2>/dev/null)" = "runs/$VERIFY_RUN_ID" ] && rm -f "$VERIFY_ROOT/current"

@@ -20,16 +20,19 @@ Then drive the app. Every path below is relative to the repo root.
 `up.sh` starts three things.
 
 - Postgres 17 in a throwaway Docker container named `factory-verify-<run-id>`.
-- `render workflows dev` running `apps/workflows/src/dev/local.ts`. It runs the real `runTurn` against `LocalSandboxApi` (a temp directory, not a Render sandbox) and `FAKE_ACP_AGENT`, which replays `packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`. No model is called and nothing costs money.
+- `render workflows dev` running `apps/workflows/src/dev/local.ts`. It registers the real `runTurn`, `reviveTurn`, `revivePr`, `openPr`, `advanceJob` and `runCommand`. Sandboxes are `LocalSandboxApi` directories under `.verify/current/sandbox/`, shared by every task run. The agent is `FAKE_ACP_AGENT`, which replays `packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`. No model is called and nothing costs money.
 - `next start` for `apps/web`, built from the current tree.
 
-The local service registers only the tasks that `render workflows tasks list --local` prints, and `doctor.sh` prints them too. Today that is `runTurn`, `reviveTurn` and `openPr` (a no-op). The dashboard starts a task that is not registered, such as `advanceJob`, and the workflow log shows `Task Not found: local/<task>`. That means:
+The local factory differs from Render in these ways:
 
-- A turn streams, ends, and leaves the job at the stage the agent last reported (`verifying` with the default fixture).
-- Stop, Interrupt, Steer, Take over, Hand back, the Command box, retries, PRs and merges record the person's intent, but nothing acts on it. Stop shows "Stopping" forever.
-- The Diff and Files tabs read a Render sandbox through the Lens and cannot reach a local sandbox.
+- Every turn replays the same recording, whatever the task, answer or steer says. Prove the pipeline, not the agent's work.
+- The workspace is a scratch repo with no GitHub remote. `openPr` settles each PR request as `failed: scratch_workspace`, and the reactor turns that into a question. A job therefore ends turn 1 at `waiting`, with a `Question` item in the Inbox.
+- Answering that question starts a follow-up turn that resumes the same session (`Resumed session …`).
+- A steer reaches the driver (`control.delivered` and `control.received`), but the recording does not apply it. An interrupt ends the turn `interrupted` after the driver's 30 s cancel grace.
+- PRs, CI, merges and reverts never happen, because there is no GitHub. `reconcile`, `connectLogin` and `configureWebhook` are not registered, and the workflow log shows `Task Not found: local/<task>` if the dashboard starts one.
+- The Diff and Files tabs read a Render sandbox through the Lens and answer 500 locally.
 
-Verify those paths only on Render (see Production checks), or after `local.ts` registers the task.
+Verify GitHub, the Lens and real agents on Render (see Production checks).
 
 ## Launch
 
@@ -64,7 +67,10 @@ Ready-made checks. Each exits 0 only when every assertion held, and prints its e
 ```sh
 bun .claude/skills/verify/checks/new-job.ts    # form → job page → live timeline → reload → turn ends → board; no repeated stream versions
 bun .claude/skills/verify/checks/auth-gate.ts  # signed out: pages redirect to /sign-in, streams and Lens answer 401, /api/health is public
+bun .claude/skills/verify/checks/takeover.ts   # question → take over → command → hand back → answer resumes the session → interrupt → stop → activity
 ```
+
+A check waits on visible rows, so its run time follows `FACTORY_LOCAL_AGENT_DELAY_MS`. At the default 400 ms a turn takes about 30 s.
 
 Snapshot any page:
 
@@ -93,7 +99,8 @@ Read the database through `db.sh`, which uses read-only transactions:
 .claude/skills/verify/scripts/db.sh job <job-id>        # the projection row and every event in commit order
 .claude/skills/verify/scripts/db.sh cursors <job-id>    # must print nothing
 .claude/skills/verify/scripts/db.sh rebuild-check       # projections equal a replay of the log
-.claude/skills/verify/scripts/db.sh sql "select …"
+.claude/skills/verify/scripts/db.sh sql "select …"        # a table, for reading
+.claude/skills/verify/scripts/db.sh rows "select …"       # bare rows, for scripts
 ```
 
 Start a local task directly with `render workflows start <task> --local --port "$VERIFY_WORKFLOWS_PORT" --input='[…]' --confirm`. Read task runs in `.verify/current/logs/workflows.log`.
@@ -116,7 +123,7 @@ A proof meets these standards:
 .claude/skills/verify/scripts/down.sh
 ```
 
-It stops the two process groups that `up.sh` started (by their stored ids, never by name), removes the run's Postgres container, deletes the session file, and keeps `.verify/runs/<run-id>/` with its evidence and logs. Run it after every run, failed ones too. `.verify/` is gitignored. Delete old runs by hand.
+It stops the two process groups that `up.sh` started (by their stored ids, never by name), stops the detached drivers and agents whose command line names this run's sandbox directory, removes that directory and the run's Postgres container, deletes the session file, and keeps `.verify/runs/<run-id>/` with its evidence and logs. Run it after every run, failed ones too. `.verify/` is gitignored. Delete old runs by hand.
 
 ## Production checks
 

@@ -55,6 +55,7 @@ FACTORY_DEMO_REPO=ski043/marshal-factory-demo
 ANTHROPIC_API_KEY=verify-unused
 FACTORY_LLM_URL=http://127.0.0.1:$WEB_PORT/api/llm
 FACTORY_LOCAL_AGENT_DELAY_MS=${FACTORY_LOCAL_AGENT_DELAY_MS:-400}
+FACTORY_LOCAL_SANDBOX_ROOT=$RUN_DIR/sandbox
 EOF
 # Tuning knobs at the defaults .env.example documents. FACTORY_TURN_SPEND_CAP_USD reads an empty value as 0 and fails.
 cat >>"$RUN_DIR/env" <<EOF

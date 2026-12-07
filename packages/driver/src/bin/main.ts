@@ -112,10 +112,12 @@ async function run(paths: TurnPaths): Promise<void> {
   });
 }
 
-const workspaceOf = (input: TurnInput) => {
+const inWorkspaceRoot = (path: string) => {
   const workspace = process.env.FACTORY_WORKSPACE_ROOT;
-  return workspace ? input.cwd.replace(/^\/workspace/, workspace) : input.cwd;
+  return workspace ? path.replace(/^\/workspace/, workspace) : path;
 };
+
+const workspaceOf = (input: TurnInput) => inWorkspaceRoot(input.cwd);
 
 const agentUser = (profile: HarnessProfile) => (profile.user === null ? null : lookupUser(profile.user));
 
@@ -179,7 +181,8 @@ async function print(lines: string): Promise<void> {
 
 async function main(): Promise<void> {
   if (command === "exec-command") {
-    process.exitCode = await execCommand(parseExecCommand(process.argv.slice(3)), agentOf(process.env), join(root, "commands"));
+    const parsed = parseExecCommand(process.argv.slice(3));
+    process.exitCode = await execCommand({ ...parsed, workspace: inWorkspaceRoot(parsed.workspace) }, agentOf(process.env), join(root, "commands"));
     return;
   }
   if (command === "stop-command") {

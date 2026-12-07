@@ -2,7 +2,7 @@ import { $ } from "bun";
 import { join } from "node:path";
 import { openDashboard } from "../scripts/drive";
 
-const TURN_BUDGET_MS = 90_000;
+const TURN_BUDGET_MS = 600_000;
 const task = `verify new-job ${new Date().toISOString()}`;
 const db = join(import.meta.dir, "../scripts/db.sh");
 
@@ -31,7 +31,7 @@ try {
   await capture("03-turn-ended", "main");
   note({ step: "turn ended", timelineRows: rows });
 
-  const events = (await $`${db} sql ${`select count(*) from events where job = '${job}'`}`.text()).match(/^\s*(\d+)\s*$/m)?.[1];
+  const events = (await $`${db} rows ${`select count(*) from events where job = '${job}'`}`.text()).trim();
   const repeats = (await $`${db} cursors ${job}`.text()).trim();
   note({ step: "database", events: Number(events), repeatedStreamVersions: repeats === "" ? 0 : repeats.split("\n").length });
   await Bun.write(join(dashboard.evidence, "db-job.txt"), await $`${db} job ${job}`.text());

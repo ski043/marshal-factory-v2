@@ -1,40 +1,52 @@
+import { randomUUID } from "node:crypto";
 import { maxRunningJobs, SandboxGroupId, TurnId } from "@factory/core";
-import { baseSnapshotStore, createDatabase, reviveTurn, beginTaskAttempt, llmTurnToken, sealingKeysFrom } from "@factory/db";
+import { baseSnapshotStore, beginTaskAttempt, createDatabase, llmTurnToken, revivePr, reviveTurn, sealingKeysFrom } from "@factory/db";
 import { loadDriverBundle } from "@factory/driver/host";
 import { baseProvision, renderTasks, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { FAKE_ACP_AGENT, LocalSandboxApi } from "@factory/testing";
 import { task } from "@renderinc/sdk/workflows";
 import { mkdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { noCommandCrash } from "../command/crash";
+import { RunCommandInput, runCommand } from "../command/run-command";
+import { AdvanceInput, advanceJob } from "../job/advance-job";
+import { noJobCrash } from "../job/crash";
+import { OpenPrInput, openPr } from "../pr/open-pr";
+import { commandDepsOf, connectionStore, jobDepsOf, type JobWiring } from "../services";
 import { noCrash } from "../turn/crash";
-import { seedReadyBaseSnapshot } from "./seed-base-snapshot";
 import { TURN_TIMINGS, type TurnDeps } from "../turn/deps";
 import { runTurn } from "../turn/run-turn";
-import { connectionStore } from "../services";
+import { seedReadyBaseSnapshot } from "./seed-base-snapshot";
 
 const REPO_ROOT = fileURLToPath(new URL("../../../../", import.meta.url));
 const FIXTURE = process.env.FACTORY_LOCAL_FIXTURE ?? `${REPO_ROOT}packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`;
 const DELAY_MS = Number(process.env.FACTORY_LOCAL_AGENT_DELAY_MS ?? 400);
 const GROUP = SandboxGroupId.parse("sbg-local000000000000000");
 const DRIVER_DIST = process.env.FACTORY_LOCAL_DRIVER_DIST ?? `${REPO_ROOT}packages/driver/dist`;
+/** Every task run is its own process, so the sandboxes live on disk where the next run finds them. */
+const SANDBOX_ROOT = process.env.FACTORY_LOCAL_SANDBOX_ROOT ?? `${tmpdir()}/factory-local-sandboxes`;
 
 const DEV_ONLY_LLM_KEY = process.env.FACTORY_ENCRYPTION_KEY ?? "local-dev-key-local-dev-key-local";
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("set DATABASE_URL to the local database");
 
-async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T> {
+async function withLocalDeps<T>(run: (deps: TurnDeps, wiring: JobWiring) => Promise<T>): Promise<T> {
   const database = createDatabase(databaseUrl as string, 3);
-  const api = new LocalSandboxApi();
+  const api = new LocalSandboxApi({}, { root: SANDBOX_ROOT });
   mkdirSync(`${api.root}/workspace`, { recursive: true });
   try {
     const hash = baseProvision().hash;
     if (!(await baseSnapshotStore(database).findReady(hash, GROUP))) await seedReadyBaseSnapshot(database, hash, GROUP, "snp-local");
-    return await run({
+    const sandboxes = new SandboxClient(api as unknown as SandboxApi, { pollMs: 50 });
+    const tasks = renderTasks("local-dev", process.env.FACTORY_WORKFLOW_SLUG ?? "local", { localDev: true });
+    const driver = { bundle: loadDriverBundle(DRIVER_DIST), root: `${api.root}/factory`, credsRoot: `${api.root}/factory/creds` };
+    const deps: TurnDeps = {
       db: database.db,
-      sandboxes: new SandboxClient(api as unknown as SandboxApi, { pollMs: 50 }),
+      sandboxes,
       groupId: GROUP,
       provisionHash: hash,
-      tasks: renderTasks("local-dev", process.env.FACTORY_WORKFLOW_SLUG ?? "local", { localDev: true }),
+      tasks,
       maxRunning: maxRunningJobs(process.env),
       networkPolicy: { type: "allow-all" },
       sandboxEnv: {
@@ -45,14 +57,15 @@ async function withLocalDeps<T>(run: (deps: TurnDeps) => Promise<T>): Promise<T>
       },
       llm: { baseUrl: process.env.FACTORY_LLM_URL ?? "http://127.0.0.1:3000/api/llm", tokenFor: (turn) => llmTurnToken(sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: DEV_ONLY_LLM_KEY }), turn), openCallWaitMs: 0 },
       connections: connectionStore(database.db, sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: DEV_ONLY_LLM_KEY })),
-      driver: { bundle: loadDriverBundle(DRIVER_DIST), root: `${api.root}/factory`, credsRoot: `${api.root}/factory/creds` },
+      driver,
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "scratch" },
       crash: noCrash,
       clock: () => new Date(),
       timings: TURN_TIMINGS,
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "turn", msg, ...fields })),
-    });
+    };
+    return await run(deps, { db: database.db, tasks, sandboxes, driver, turnDeps: async () => deps, prReader: async () => null });
   } finally {
     api.dispose();
     await database.end();
@@ -63,4 +76,21 @@ task({ name: "runTurn", plan: "starter" }, (ctx, turnId: string) => withLocalDep
 
 task({ name: "reviveTurn", plan: "starter" }, (_ctx, turnId: string) => withLocalDeps((deps) => reviveTurn(deps.db, deps.tasks, TurnId.parse(turnId))));
 
-task({ name: "openPr", plan: "starter" }, () => ({ skipped: "step 7" }));
+task({ name: "revivePr", plan: "starter" }, (_ctx, turnId: string) => withLocalDeps((deps) => revivePr(deps.db, deps.tasks, TurnId.parse(turnId))));
+
+/** The workspace is a scratch repo with no GitHub remote, so openPr settles every request as failed: scratch_workspace. */
+task({ name: "openPr", plan: "starter" }, (ctx, input: unknown) =>
+  withLocalDeps(async (deps, wiring) =>
+    openPr(
+      { ...wiring, driver: deps.driver, pullRequests: async () => null, crash: () => {}, log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "pr", msg, ...fields })) },
+      OpenPrInput.parse(input),
+      await beginTaskAttempt(deps.db, "openPr", ctx.metadata.taskRunId),
+    ),
+  ),
+);
+
+task({ name: "advanceJob", plan: "starter" }, (ctx, input: unknown) =>
+  withLocalDeps((_deps, wiring) => advanceJob(jobDepsOf(wiring, ctx.metadata.taskRunId ?? `local:${randomUUID()}`, noJobCrash, process.env), AdvanceInput.parse(input))),
+);
+
+task({ name: "runCommand", plan: "starter" }, (_ctx, input: unknown) => withLocalDeps((_deps, wiring) => runCommand(commandDepsOf(wiring, noCommandCrash), RunCommandInput.parse(input))));
