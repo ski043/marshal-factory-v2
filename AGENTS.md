@@ -48,7 +48,7 @@ Lint and tests enforce most boundaries, and their messages say what is wrong. Th
 2. **Workflow tasks move job state.** The dashboard records what a person asked for (an intent), claims jobs and dispatches turns, then hands off. It never imports `append`, `appendTurnLines`, `recordTurnFact` or `moveStage`. Enforced by lint for `apps/web`.
 3. **Every write is idempotent.** `append` in `packages/db/src/store.ts` dedupes by idempotency key and checks the stream version. Turn ids, sandbox names and task keys are derived from their inputs, so a retried task converges on the same rows. Keep that property in any new step.
 4. **Projections are folds of the event log.** Never write the `jobs`, `attempts` or `turns` tables directly. A stage changes only through `moveStage`. `bun run db:rebuild --check` proves the projections match a replay.
-5. **Every exported server action authorizes first.** Its first statement is `await requireOwner()` or `await requirePrincipal()`. Enforced by the `factory/actions-require-owner` lint rule.
+5. **Every exported server action authorizes first.** Its first statement is `await requirePrincipal()` or `await requireCan("<action>")`. Enforced by the `factory/actions-require-principal` lint rule.
 6. **Code inside the sandbox is untrusted.** `packages/driver/src/bin` must not import `@factory/db` or `@factory/sandbox`, and the dashboard never holds a `SandboxClient` or unseals a credential.
 7. **Pin dependencies exactly.** No `^` or `~` in any `package.json`. Enforced by `tests/version-pins.test.ts`.
 8. **Use the fakes in `packages/testing`** for GitHub, sandboxes, the agent and git. Only the server action tests mock modules, because an action has no deps argument.
@@ -76,7 +76,6 @@ Read the doc that matches your task before you change code. Do not read them all
 
 - `bun run typecheck` runs `tsc` twice. A web type error shows only in the second pass.
 - "Driver" means two things. It is the process inside the sandbox, and it is also the person who has taken over a job (`jobs.driver`). The glossary separates them.
-- Live updates use Postgres `LISTEN` and `NOTIFY`. Render provisions a Key Value instance, but no code reads it.
 - `packages/driver/dist` exists only after `bun run build:driver`.
 - The scripts in `apps/web/scripts/*-check.ts` are manual live checks against a real database. `lens-check.ts` skips the owner check on purpose. Never copy that into app code.
 

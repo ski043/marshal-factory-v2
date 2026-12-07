@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { globToRegExp } from "./globs";
-import { buildScript, buildStepOf, canonicalRecipe, logExcerpt, missingEnv, missingSecretsStep, parseCheckResults, parseRecipe, recipeEgress, redactSecrets, SecretValue, secretsFile, setupExcerpt, setupSecretNames, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
+import { buildScript, buildStepOf, canonicalRecipe, logExcerpt, missingEnv, missingSecretsStep, parseCheckResults, parseRecipe, recipeEgress, SETUP_EXCERPT_MAX, redactSecrets, SecretValue, secretsFile, setupExcerpt, setupSecretNames, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
 
 const valid = { system: ["libvips-dev"], runtimes: { node: "22", bun: "1.4.4" }, setup: ["bun install --frozen-lockfile"], checks: { test: "bun test", lint: "bun run lint" } };
 const parsed = parseRecipe(JSON.stringify(valid));
@@ -231,4 +231,19 @@ describe("globs", () => {
     expect(globToRegExp("*.ts").test("a/b.ts")).toBe(false);
     expect(globToRegExp("*.ts").test("b.ts")).toBe(true);
   });
+});
+
+test("a setup excerpt is storable in jsonb: no NUL, no lone surrogate, even where the tail cuts a pair", () => {
+  const recipe = { setup: ["true"], checks: {} };
+  const excerpt = setupExcerpt(`nul\u0000 lone\ud800 ${"😀".repeat(SETUP_EXCERPT_MAX / 2)}a`, recipe);
+  expect(excerpt).not.toMatch(/\u0000|\p{Cs}/u);
+  expect(excerpt.length).toBeLessThanOrEqual(SETUP_EXCERPT_MAX);
+  expect(setupExcerpt("a\u0000b\udc00c", recipe)).toBe("abc");
+});
+
+test("a NUL inside a token cannot split it past the setup excerpt's redaction", () => {
+  const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const excerpt = setupExcerpt(`using ${token.slice(0, 8)}\u0000${token.slice(8)}\nAPI_TOKEN=sec\u0000ret-value`, { setup: ["true"], checks: {}, env: [{ name: "API_TOKEN", purpose: "", required: true }] });
+  expect(excerpt).not.toContain(token);
+  expect(excerpt).not.toContain("secret-value");
 });

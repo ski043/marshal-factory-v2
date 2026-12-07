@@ -24,8 +24,8 @@ const starter: TaskStarter = {
   cancel: async () => "over",
 };
 
-mock.module("../../../owner", () => ({
-  requireOwner: async () => signedIn ?? redirect("/sign-in"),
+mock.module("../../../principal", () => ({
+  requireCan: async () => signedIn ?? redirect("/sign-in"),
 }));
 mock.module("../../../services", () => ({
   ...services,

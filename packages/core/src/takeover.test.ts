@@ -217,6 +217,14 @@ describe("hand back", () => {
     expect("steer" in clipped && (clipped.steer ?? "").length, "the steer fits a control message").toBeLessThanOrEqual(4_000);
   });
 
+  test("a command still running is named in the steer, so the turn after it keeps its edits", () => {
+    const running = { id: CommandId.parse(`cmd_${"b".repeat(24)}`), text: "bun run codegen", by: ALICE, runId: null };
+    const steer = handBackSteer("implementing", null, [...ran, running]);
+    expect("steer" in steer && steer.steer).toStartWith(COMMANDS_PARAGRAPH);
+    expect("steer" in steer && steer.steer).toContain("bun run codegen");
+    expect("steer" in steer && steer.steer).toContain("still running");
+  });
+
   test("a hand back at waiting after commands writes no steer and commits; the answer prompt carries the command lines", () => {
     expect(handBackSteer("waiting", "Use the v2 API.", ran), "a note at waiting is refused, as a steer is").toEqual({ refused: "no_control" });
     expect(handBackSteer("waiting", null, ran), "no note at waiting commits with no steer").toEqual({ steer: null });

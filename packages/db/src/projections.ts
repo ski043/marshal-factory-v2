@@ -17,6 +17,9 @@ import {
   effectStarted,
   jobClaimed,
   jobStageChanged,
+  memberInvited,
+  memberJoined,
+  memberRemoved,
   mergeApproved,
   mergeDecided,
   mergeRecorded,
@@ -40,7 +43,7 @@ import { and, asc, eq, gt, sql } from "drizzle-orm";
 import type { Db, Tx } from "./pool";
 import { type QuestionRow, questionRow } from "./question";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
-import { attempts, events, jobs, merges, turns } from "./schema";
+import { attempts, events, jobs, members, merges, turns } from "./schema";
 import { parseStream, turnStream } from "./streams";
 
 /**
@@ -357,7 +360,42 @@ const mergesProjection: Projection = {
   },
 };
 
-export const PROJECTIONS: readonly Projection[] = [jobsProjection, turnsProjection, attemptsProjection, mergesProjection];
+const membersProjection: Projection = {
+  table: "members",
+  async apply(tx, event) {
+    const update = async (login: string, values: Partial<typeof members.$inferInsert>) => {
+      const updated = await tx.update(members).set({ ...values, version: event.streamVersion }).where(eq(members.login, login)).returning({ login: members.login });
+      if (updated.length === 0) throw new ProjectionError(`${event.type} on ${event.stream} names a login that was never invited`);
+    };
+    switch (event.type) {
+      case memberInvited.type: {
+        const { login, token_hash, expires_at, by } = memberInvited.payload.parse(event.payload);
+        const invited = {
+          state: "invited" as const,
+          githubId: null,
+          githubLogin: null,
+          tokenHash: token_hash,
+          expiresAt: new Date(expires_at),
+          invitedBy: by,
+          invitedAt: event.createdAt,
+          joinedAt: null,
+          removedAt: null,
+          version: event.streamVersion,
+        };
+        await tx.insert(members).values({ login, ...invited }).onConflictDoUpdate({ target: members.login, set: invited });
+        return;
+      }
+      case memberJoined.type: {
+        const { login, github_id, github_login } = memberJoined.payload.parse(event.payload);
+        return update(login, { state: "active", githubId: github_id, githubLogin: github_login, tokenHash: null, expiresAt: null, joinedAt: event.createdAt });
+      }
+      case memberRemoved.type:
+        return update(memberRemoved.payload.parse(event.payload).login, { state: "removed", tokenHash: null, expiresAt: null, removedAt: event.createdAt });
+    }
+  },
+};
+
+export const PROJECTIONS: readonly Projection[] = [jobsProjection, turnsProjection, attemptsProjection, mergesProjection, membersProjection];
 
 export async function project(tx: Tx, event: LogEvent, projections = PROJECTIONS): Promise<void> {
   for (const projection of projections) await projection.apply(tx, event);
@@ -393,11 +431,11 @@ export interface RebuildCheck {
   tables: { table: string; rows: number; differing: Record<string, string[]> }[];
 }
 
-const KEYED = { jobs: "id", attempts: "job, n" } as const;
+const KEYED = { jobs: "id", attempts: "job, n", members: "login" } as const;
 
 /**
  * db:rebuild without touching a stored table: the replay writes temporary tables that shadow the projections for this one
- * transaction, and every stored jobs and attempts row is compared with its replayed row in the same snapshot. Safe against
+ * transaction, and every stored jobs, attempts and members row is compared with its replayed row in the same snapshot. Safe against
  * production: it reads the log and the projections and takes no lock that blocks a writer.
  */
 export function checkRebuild(db: Db): Promise<RebuildCheck> {

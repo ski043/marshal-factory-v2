@@ -26,13 +26,13 @@ export interface Dashboard {
   close: () => Promise<void>;
 }
 
-/** Opens the dashboard signed in as the owner, or signed out with `{ as: "anonymous" }`. Console and failed requests go to the evidence folder. */
-export async function openDashboard(check: string, { as = "owner" }: { as?: "owner" | "anonymous" } = {}): Promise<Dashboard> {
+/** Opens the dashboard signed in as the owner, signed out with `{ as: "anonymous" }`, or as anyone `sign-in.ts` saved to `<run>/<as>.json`. Console and failed requests go to the evidence folder. */
+export async function openDashboard(check: string, { as = "owner" }: { as?: string } = {}): Promise<Dashboard> {
   const run = currentRun();
   const evidence = join(run.dir, "evidence", check, new Date().toTimeString().slice(0, 8).replaceAll(":", ""));
   mkdirSync(evidence, { recursive: true });
   const browser: Browser = await chromium.launch();
-  const context = await browser.newContext({ baseURL: run.baseUrl, ...(as === "owner" ? { storageState: join(run.dir, "owner.json") } : {}) });
+  const context = await browser.newContext({ baseURL: run.baseUrl, ...(as === "anonymous" ? {} : { storageState: join(run.dir, `${as}.json`) }) });
   await context.tracing.start({ screenshots: true, snapshots: true });
   const page = await context.newPage();
   const log = join(evidence, "browser.log");

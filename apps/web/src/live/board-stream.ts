@@ -127,15 +127,15 @@ export function liveStream<T, F>(source: LiveSource<T>, signal: AbortSignal, tim
 }
 
 export interface BoardStreamDeps {
-  isOwner(headers: Headers): Promise<boolean>;
+  isAdmitted(headers: Headers): Promise<boolean>;
   read(): Promise<BoardCard[]>;
   hub: Pick<JobHub, "onAny">;
   timing?: BoardTiming;
 }
 
 export async function streamBoard(request: Request, deps: BoardStreamDeps): Promise<Response> {
-  if (!(await deps.isOwner(request.headers))) return new Response("Sign in as the owner to follow the board.", { status: 401 });
-  const source: BoardSource = { read: deps.read, subscribe: (wake) => deps.hub.onAny(wake), allowed: () => deps.isOwner(request.headers) };
+  if (!(await deps.isAdmitted(request.headers))) return new Response("Sign in to follow the board.", { status: 401 });
+  const source: BoardSource = { read: deps.read, subscribe: (wake) => deps.hub.onAny(wake), allowed: () => deps.isAdmitted(request.headers) };
   return new Response(boardStream(source, request.signal, deps.timing), {
     headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" },
   });

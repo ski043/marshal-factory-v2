@@ -54,22 +54,26 @@ const WEB_DYNAMIC = [
   { selector: "CallExpression[callee.name='require']", message: WEB_BY_NAME },
 ];
 
-const ACTION_GATE = "A server action is a public endpoint: its first statement must be `await requirePrincipal()` or `await requireOwner()`.";
-const GATES = new Set(["requirePrincipal", "requireOwner"]);
+const ACTION_GATE = 'A server action is a public endpoint: its first statement must be `await requirePrincipal()` or `await requireCan("<action>")`.';
 
-const isOwnerCheck = (statement) => {
+const isGate = (call) =>
+  call.type === "CallExpression" &&
+  ((call.callee.name === "requirePrincipal" && call.arguments.length === 0) ||
+    (call.callee.name === "requireCan" && call.arguments.length === 1 && call.arguments[0].type === "Literal" && typeof call.arguments[0].value === "string"));
+
+const startsWithGate = (statement) => {
   const expression = statement?.type === "VariableDeclaration" ? statement.declarations[0]?.init : statement?.type === "ExpressionStatement" ? statement.expression : null;
-  return expression?.type === "AwaitExpression" && expression.argument.type === "CallExpression" && GATES.has(expression.argument.callee.name);
+  return expression?.type === "AwaitExpression" && isGate(expression.argument);
 };
 
-const actionsRequireOwner = {
+const actionsRequirePrincipal = {
   meta: { type: "problem", schema: [] },
   create(context) {
     const program = context.sourceCode.ast;
     if (!program.body.some((node) => node.type === "ExpressionStatement" && node.directive === "use server")) return {};
     const check = (fn, node) => {
       if (fn.type !== "FunctionDeclaration" && fn.type !== "FunctionExpression" && fn.type !== "ArrowFunctionExpression") return;
-      if (fn.body.type !== "BlockStatement" || !isOwnerCheck(fn.body.body[0])) context.report({ node, message: ACTION_GATE });
+      if (fn.body.type !== "BlockStatement" || !startsWithGate(fn.body.body[0])) context.report({ node, message: ACTION_GATE });
     };
     return {
       "ExportNamedDeclaration > FunctionDeclaration"(node) {
@@ -84,7 +88,7 @@ const actionsRequireOwner = {
 
 const RAW_HTML = "apps/web renders text, never HTML: sandbox output and other untrusted strings reach the page only as React text children.";
 
-const ONE_GATE = "Pages and server actions learn who is signed in from requireOwner() in apps/web/src/owner.ts, which re-checks the owner on every request.";
+const ONE_GATE = "Pages and server actions learn who is signed in from requirePrincipal() or requireCan() in apps/web/src/principal.ts, which re-run the admission check on every request.";
 
 export default defineConfig([
   globalIgnores(["**/node_modules/**", "**/dist/**", "packages/db/drizzle/**", "**/.next/**", "**/next-env.d.ts", ".verify/**"]),
@@ -131,7 +135,7 @@ export default defineConfig([
   {
     files: ["apps/web/src/**/*.{ts,tsx}"],
     ignores: ["apps/web/src/**/*.test.ts", "apps/web/src/app/sign-in/**"],
-    plugins: { factory: { rules: { "actions-require-owner": actionsRequireOwner } } },
-    rules: { "factory/actions-require-owner": "error" },
+    plugins: { factory: { rules: { "actions-require-principal": actionsRequirePrincipal } } },
+    rules: { "factory/actions-require-principal": "error" },
   },
 ]);

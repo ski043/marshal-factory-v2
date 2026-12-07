@@ -4,7 +4,7 @@ import { actorOf, RepoFullName, SecretName, SecretValue, syncRepoKey } from "@fa
 import { addRepo, deleteRepoSecret, isRegisteredRepo, loadRepoRecipe, saveRepoSecret, setRepoEnabled } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { requireOwner } from "../../../owner";
+import { requireCan } from "../../../principal";
 import { db, sealingKey, tasks } from "../../../services";
 import { reachableRepos, sameRepo } from "./reach";
 import { REPOS_PATH, resultPath } from "./result";
@@ -32,7 +32,7 @@ async function startRecipeRead(repo: RepoFullName, requestId: string): Promise<b
 const RepoForm = z.object({ repo: RepoFullName, requestId: z.uuid() });
 
 export async function addRepository(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const parsed = RepoForm.safeParse({ repo: form.get("repo"), requestId: form.get("requestId") });
   if (!parsed.success) redirect(REPOS_PATH);
   const name = await reached(parsed.data.repo);
@@ -43,7 +43,7 @@ export async function addRepository(form: FormData): Promise<void> {
 }
 
 export async function refreshRecipe(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const parsed = RepoForm.safeParse({ repo: form.get("repo"), requestId: form.get("requestId") });
   if (!parsed.success) redirect(REPOS_PATH);
   const { repo, requestId } = parsed.data;
@@ -56,7 +56,7 @@ export async function refreshRecipe(form: FormData): Promise<void> {
  * value. A recipe that lists env names takes only those, since setup passes on no other.
  */
 export async function saveSecret(form: FormData): Promise<void> {
-  const owner = await requireOwner();
+  const owner = await requireCan("change_settings");
   const repo = RepoFullName.safeParse(form.get("repo"));
   if (!repo.success) redirect(REPOS_PATH);
   const name = SecretName.safeParse(form.get("name"));
@@ -71,7 +71,7 @@ export async function saveSecret(form: FormData): Promise<void> {
 }
 
 export async function deleteSecret(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const repo = RepoFullName.safeParse(form.get("repo"));
   const name = SecretName.safeParse(form.get("name"));
   if (!repo.success || !name.success) redirect(REPOS_PATH);
@@ -80,7 +80,7 @@ export async function deleteSecret(form: FormData): Promise<void> {
 }
 
 export async function setRepositoryEnabled(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const repo = RepoFullName.safeParse(form.get("repo"));
   const enabled = form.get("enabled");
   if (!repo.success || (enabled !== "true" && enabled !== "false")) redirect(REPOS_PATH);

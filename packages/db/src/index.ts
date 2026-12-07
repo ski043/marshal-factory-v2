@@ -1,4 +1,6 @@
-export { type ActivityPage, type JobActivity, listActivity, newestActivity } from "./activity";
+export { endAccessOf } from "./access";
+export { type ActivityEntry, type ActivityPage, type ActivitySubject, listActivity, newestActivity } from "./activity";
+export { hashInviteToken, INVITE_TOKEN, inviteByToken, inviteMember, type InviteResult, invitePath, type JoinRequest, joinMember, listMembers, type MemberRow, removeMember, type RemoveResult, seatFor } from "./members";
 export { ownerPrincipal, resolveActors } from "./actors";
 export * from "./base-snapshots";
 export { dispatchFirstPr, dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";
@@ -18,6 +20,7 @@ export { type LogEvent, readJob, readStream, streamHead } from "./read";
 export { addRepo, disableRepos, isEnabledRepo, isRegisteredRepo, listRepos, type RepoRow, seedRepo, setRepoEnabled } from "./repos";
 export { listRepoRecipes, loadPinnedRecipe, loadRepoRecipe, recipeHashOf, recordRecipeRead, type RepoRecipe, unreadRecipeRepos } from "./recipes";
 export { deleteRepoSecret, listRepoSecrets, type RepoSecret, type RepoSecretInfo, resealRepoSecrets, saveRepoSecret, unsealRepoSecrets } from "./repo-secrets";
+export { loadSetupFacts } from "./setup";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
 export { type AttemptAt, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";

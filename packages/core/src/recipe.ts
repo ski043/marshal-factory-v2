@@ -325,9 +325,18 @@ export function scrubCredentials(text: string, envNames: readonly string[] = [])
 
 export const SETUP_EXCERPT_MAX = 4_000;
 
-/** The scrubbed end of a failed setup's log, for the owner: every secret value setup was given is redacted, and so are the recipe's env names wherever they are set. */
-export const setupExcerpt = (log: string, recipe: Recipe, secrets: readonly string[] = []) =>
-  logExcerpt(redactSecrets(log, secrets), (recipe.env ?? []).map((e) => e.name)).slice(-SETUP_EXCERPT_MAX);
+/** NUL and lone surrogates, which Postgres jsonb refuses. */
+const UNSTORABLE = /\u0000|\p{Cs}/gu;
+
+/**
+ * The scrubbed end of a failed setup's log, for the owner, storable in an event: every secret value setup was given is redacted,
+ * and so are the recipe's env names wherever they are set. The unstorable characters go first, so one placed inside a secret
+ * cannot split it past the redaction.
+ */
+export function setupExcerpt(log: string, recipe: Recipe, secrets: readonly string[] = []): string {
+  const tail = logExcerpt(redactSecrets(log.replace(UNSTORABLE, ""), secrets), (recipe.env ?? []).map((e) => e.name)).slice(-SETUP_EXCERPT_MAX);
+  return /^[\udc00-\udfff]/.test(tail) ? tail.slice(1) : tail;
+}
 
 export function logExcerpt(text: string, envNames: readonly string[] = [], maxLines = 25) {
   return scrubCredentials(text, envNames)

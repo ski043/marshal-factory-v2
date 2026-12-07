@@ -12,7 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { LocalTime } from "@/components/local-time";
-import { requireOwner } from "../../../owner";
+import { requireCan } from "../../../principal";
 import { db } from "../../../services";
 import { addRepository, deleteSecret, refreshRecipe, saveSecret, setRepositoryEnabled } from "./actions";
 import { type Reach, reachableRepos, sameRepo } from "./reach";
@@ -21,7 +21,7 @@ import { noticeOf } from "./result";
 export const dynamic = "force-dynamic";
 
 export default async function RepositoriesPage({ searchParams }: { searchParams: Promise<{ result?: string | string[]; repo?: string | string[]; name?: string | string[] }> }) {
-  await requireOwner();
+  await requireCan("change_settings");
   const { result, repo, name } = await searchParams;
   const notice = noticeOf(result, repo, name);
   const [registered, recipes, secrets, reach] = await Promise.all([listRepos(db().db), listRepoRecipes(db().db), listRepoSecrets(db().db), reachableRepos()]);

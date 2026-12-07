@@ -1,6 +1,6 @@
 {
-  "id": "6b89fff0-2753-4ee2-8315-78d9404d44cc",
-  "prevId": "a7e8e02e-57ba-4795-b9ef-535cc583ad27",
+  "id": "4900aefe-b44b-4570-8197-896ed2ec8207",
+  "prevId": "1788b883-8ad0-4d0c-8992-91868b9cbac7",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -90,17 +90,23 @@
         }
       },
       "indexes": {
-        "accounts_user": {
-          "name": "accounts_user",
+        "accounts_user_provider": {
+          "name": "accounts_user_provider",
           "columns": [
             {
               "expression": "user_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
+            },
+            {
+              "expression": "provider_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
             }
           ],
-          "isUnique": false,
+          "isUnique": true,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -639,7 +645,7 @@
             }
           ],
           "isUnique": false,
-          "where": "\"events\".\"type\" in ('job.claimed', 'answer.recorded', 'control.requested', 'merge.approved', 'pr_retry.requested', 'revert.retry_requested', 'attempt.retry_requested', 'driver.changed', 'attention.dismissed', 'command.requested')",
+          "where": "\"events\".\"type\" in ('job.claimed', 'answer.recorded', 'control.requested', 'merge.approved', 'pr_retry.requested', 'revert.retry_requested', 'attempt.retry_requested', 'driver.changed', 'attention.dismissed', 'command.requested', 'member.invited', 'member.joined', 'member.removed')",
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -1101,6 +1107,115 @@
       "checkConstraints": {},
       "isRLSEnabled": false
     },
+    "public.members": {
+      "name": "members",
+      "schema": "",
+      "columns": {
+        "login": {
+          "name": "login",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "github_id": {
+          "name": "github_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "github_login": {
+          "name": "github_login",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "invited_by": {
+          "name": "invited_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "invited_at": {
+          "name": "invited_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "joined_at": {
+          "name": "joined_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "removed_at": {
+          "name": "removed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {
+        "members_active_github_id": {
+          "name": "members_active_github_id",
+          "columns": [
+            {
+              "expression": "github_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"members\".\"state\" = 'active'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "members_state": {
+          "name": "members_state",
+          "value": "\"members\".\"state\" in ('invited', 'active', 'removed')"
+        },
+        "members_invited_has_token": {
+          "name": "members_invited_has_token",
+          "value": "\"members\".\"state\" <> 'invited' or (\"members\".\"token_hash\" is not null and \"members\".\"expires_at\" is not null)"
+        },
+        "members_active_has_account": {
+          "name": "members_active_has_account",
+          "value": "\"members\".\"state\" <> 'active' or \"members\".\"github_id\" is not null"
+        }
+      },
+      "isRLSEnabled": false
+    },
     "public.merges": {
       "name": "merges",
       "schema": "",
@@ -1261,174 +1376,6 @@
           "value": "\"owner_binding\".\"singleton\""
         }
       },
-      "isRLSEnabled": false
-    },
-    "public.recipes": {
-      "name": "recipes",
-      "schema": "",
-      "columns": {
-        "hash": {
-          "name": "hash",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "recipe": {
-          "name": "recipe",
-          "type": "jsonb",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.repo_recipes": {
-      "name": "repo_recipes",
-      "schema": "",
-      "columns": {
-        "repo": {
-          "name": "repo",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true
-        },
-        "recipe_hash": {
-          "name": "recipe_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "main_sha": {
-          "name": "main_sha",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "error": {
-          "name": "error",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "read_at": {
-          "name": "read_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "repo_recipes_repo_repos_full_name_fk": {
-          "name": "repo_recipes_repo_repos_full_name_fk",
-          "tableFrom": "repo_recipes",
-          "tableTo": "repos",
-          "columnsFrom": [
-            "repo"
-          ],
-          "columnsTo": [
-            "full_name"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        },
-        "repo_recipes_recipe_hash_recipes_hash_fk": {
-          "name": "repo_recipes_recipe_hash_recipes_hash_fk",
-          "tableFrom": "repo_recipes",
-          "tableTo": "recipes",
-          "columnsFrom": [
-            "recipe_hash"
-          ],
-          "columnsTo": [
-            "hash"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
-      "isRLSEnabled": false
-    },
-    "public.repo_secrets": {
-      "name": "repo_secrets",
-      "schema": "",
-      "columns": {
-        "repo": {
-          "name": "repo",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "name": {
-          "name": "name",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "sealed": {
-          "name": "sealed",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "updated_by": {
-          "name": "updated_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "updated_at": {
-          "name": "updated_at",
-          "type": "timestamp with time zone",
-          "primaryKey": false,
-          "notNull": true,
-          "default": "now()"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "repo_secrets_repo_repos_full_name_fk": {
-          "name": "repo_secrets_repo_repos_full_name_fk",
-          "tableFrom": "repo_secrets",
-          "tableTo": "repos",
-          "columnsFrom": [
-            "repo"
-          ],
-          "columnsTo": [
-            "full_name"
-          ],
-          "onDelete": "no action",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "repo_secrets_repo_name_pk": {
-          "name": "repo_secrets_repo_name_pk",
-          "columns": [
-            "repo",
-            "name"
-          ]
-        }
-      },
-      "uniqueConstraints": {},
-      "policies": {},
-      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.repos": {

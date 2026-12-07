@@ -1,4 +1,4 @@
-import { BaseSnapshotBuildId, JOB_LIMITS, ProvisionHash, RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, SWEEP, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
+import { BaseSnapshotBuildId, type BaseBuildStatus, baseBuildKey, JOB_LIMITS, ProvisionHash, RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, SWEEP, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
 import {
   claimJob,
   createDatabase,
@@ -21,7 +21,7 @@ import { SandboxClient } from "@factory/sandbox";
 import { describeDb, FAKE_DEFAULT_GROUP, FakeSandboxApi, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { advanceJob } from "../job/advance-job";
 import { noJobCrash } from "../job/crash";
 import type { JobDeps } from "../job/deps";
@@ -64,8 +64,9 @@ describeDb("reconcile against Postgres", () => {
     };
     const job: JobDeps = { db: pg.db, runId: "trn-test", tasks, maxRunning, keptSandboxMs: keptMs, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, prReader: async () => null, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
     const sandboxes = new SandboxClient(api, { pollMs: 0 });
-    const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, clock, log: () => {} };
-    return { deps, starts, terminated, api, sandboxes };
+    const target = { provisionHash: ProvisionHash.parse(randomBytes(32).toString("hex")), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP) };
+    const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, baseTarget: async () => target, clock, log: () => {} };
+    return { deps, starts, runs, terminated, api, sandboxes, target };
   }
 
   const claim = (max = NO_LIMIT) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max);
@@ -156,24 +157,91 @@ describeDb("reconcile against Postgres", () => {
     expect(await facts(`job:${c.job}`, "sandbox.released")).toHaveLength(1);
   });
 
-  test("a stuck base snapshot build is abandoned and its builder terminated, and a fresh one is left alone", async () => {
-    const hash = ProvisionHash.parse("a".repeat(64));
+  test("a stuck base snapshot build is abandoned and its builder terminated, a fresh one is left alone, and the abandoned provision builds again", async () => {
     const group = SandboxGroupId.parse(FAKE_DEFAULT_GROUP);
     const build = async (staleSeconds: number, provisionHash: ProvisionHash) => {
       const id = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
       await pg.db.insert(schema.baseSnapshots).values({ id, provisionHash, sandboxGroupId: group, leaseOwner: "trn-builder", heartbeatAt: sql`now() - make_interval(secs => ${staleSeconds})` });
       return id;
     };
-    const stuck = await build(200, hash);
-    const fresh = await build(10, ProvisionHash.parse("b".repeat(64)));
     const w = world(() => new Date());
+    const stuck = await build(200, w.target.provisionHash);
+    const fresh = await build(10, ProvisionHash.parse("b".repeat(64)));
     const builder = await w.sandboxes.create({ name: stuck, groupId: group, source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
 
-    expect((await reconcile(w.deps, { at: OFF_MINUTE(new Date()).toISOString() })).builds).toEqual({ abandoned: 1 });
+    const at = OFF_MINUTE(new Date());
+    expect((await reconcile(w.deps, { at: at.toISOString() })).builds).toEqual({ abandoned: 1, base: "started" });
     const rows = await pg.db.select({ id: schema.baseSnapshots.id, status: schema.baseSnapshots.status }).from(schema.baseSnapshots);
     expect(rows.find((r) => r.id === stuck)?.status).toBe("failed");
     expect(rows.find((r) => r.id === fresh)?.status).toBe("building");
     expect(w.api.sandboxes.get(builder.id)?.status).toBe("terminated");
+    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, group, 1, at)]);
+  });
+
+  const baseBuilds = (starts: { task: TaskName; key: string }[]) => starts.filter((s) => s.task === "buildBaseSnapshot").map((s) => s.key);
+
+  async function seedBuilds(target: { provisionHash: ProvisionHash; groupId: SandboxGroupId }, oldestFirst: BaseBuildStatus[]) {
+    for (const [i, status] of oldestFirst.entries()) {
+      const startedAt = new Date(Date.now() - (oldestFirst.length - i) * 60_000);
+      const settled = { startedAt, finishedAt: new Date(startedAt.getTime() + 30_000) };
+      const snapshotId = SnapshotId.parse(`snp-seed${i}`);
+      const fields = {
+        building: { leaseOwner: "trn-builder", heartbeatAt: new Date(), startedAt },
+        ready: { ...settled, snapshotId },
+        failed: { ...settled, error: "base.sh install exited 1" },
+        gone: { ...settled, snapshotId, retiredAt: new Date() },
+      }[status];
+      await pg.db.insert(schema.baseSnapshots).values({ id: BaseSnapshotBuildId.parse(`base_${randomUUID()}`), provisionHash: target.provisionHash, sandboxGroupId: target.groupId, status, ...fields });
+    }
+  }
+
+  const TICK = OFF_MINUTE(new Date());
+  const tickAt = (at = TICK) => ({ at: at.toISOString() });
+
+  test("with no base snapshot build, a tick starts one, and a tick before its row exists reuses the key", async () => {
+    const w = world(() => new Date());
+    expect((await reconcile(w.deps, tickAt())).builds).toEqual({ abandoned: 0, base: "started" });
+    expect((await reconcile(w.deps, tickAt())).builds).toEqual({ abandoned: 0, base: "started" });
+    const key = baseBuildKey(w.target.provisionHash, w.target.groupId, 0, TICK);
+    expect(baseBuilds(w.starts)).toEqual([key, key]);
+    expect([...w.runs.keys()].filter((k) => k.startsWith("buildBaseSnapshot:")), "Render runs one build for the repeated key").toEqual([key]);
+  });
+
+  test("a build run that died before it wrote its row is started again under a new key the next hour", async () => {
+    const w = world(() => new Date());
+    const nextHour = new Date(TICK.getTime() + 3_600_000);
+    await reconcile(w.deps, tickAt());
+    await reconcile(w.deps, tickAt(nextHour));
+    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, w.target.groupId, 0, TICK), baseBuildKey(w.target.provisionHash, w.target.groupId, 0, nextHour)]);
+  });
+
+  test("a ready or live building base snapshot starts nothing", async () => {
+    for (const [status, base] of [["ready", "ready"], ["building", "building"]] as const) {
+      const w = world(() => new Date());
+      await seedBuilds(w.target, ["failed", status]);
+      expect((await reconcile(w.deps, tickAt())).builds, status).toEqual({ abandoned: 0, base });
+      expect(baseBuilds(w.starts), status).toEqual([]);
+    }
+  });
+
+  test("a failed build is retried under a new key, until three failures in a row", async () => {
+    const w = world(() => new Date());
+    await seedBuilds(w.target, ["failed"]);
+    expect((await reconcile(w.deps, tickAt())).builds).toEqual({ abandoned: 0, base: "started" });
+    await seedBuilds(w.target, ["failed"]);
+    await reconcile(w.deps, tickAt());
+    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, w.target.groupId, 1, TICK), baseBuildKey(w.target.provisionHash, w.target.groupId, 2, TICK)]);
+
+    await seedBuilds(w.target, ["failed"]);
+    expect((await reconcile(w.deps, tickAt())).builds).toEqual({ abandoned: 0, base: "exhausted" });
+    expect(baseBuilds(w.starts)).toHaveLength(2);
+  });
+
+  test("failures before a snapshot went missing do not count toward the limit", async () => {
+    const w = world(() => new Date());
+    await seedBuilds(w.target, ["failed", "failed", "failed", "gone", "failed"]);
+    expect((await reconcile(w.deps, tickAt())).builds).toEqual({ abandoned: 0, base: "started" });
+    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, w.target.groupId, 5, TICK)]);
   });
 
   test("each tick starts a recipe read for every enabled repo never read, keyed so a 10-minute window starts one", async () => {

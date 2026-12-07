@@ -664,6 +664,9 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return event.payload.recipe_hash ? add({ key, at, kind: "notice", turn: null, level: "info", text: `Pinned the repository's recipe ${event.payload.recipe_hash.slice(0, 12)} for this attempt.` }) : undefined;
     case "attention.dismissed":
     case "delivery.recorded":
+    case "member.invited":
+    case "member.joined":
+    case "member.removed":
       return;
     case "base.refreshed":
       return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "info", text: `Fetched main at ${event.payload.base_sha.slice(0, 7)} so the agent can merge it.` });

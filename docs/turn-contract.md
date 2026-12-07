@@ -58,9 +58,9 @@ Constraints the shape must honor:
 ```ts
 "use server";
 export async function createJob(form: FormData): Promise<never> {
-  const owner = await requireOwner();
+  const owner = await requirePrincipal();
   const draft = NewJobForm.parse(Object.fromEntries(form));      // { submissionId: uuid, task: string }
-  const claimed = await claimJob(db().db, { source: "dashboard", externalId: draft.submissionId, task: draft.task, repo: config().demoRepo, by: owner.githubLogin });
+  const claimed = await claimJob(db().db, { source: "dashboard", externalId: draft.submissionId, task: draft.task, repo: config().demoRepo, by: owner.login });
   await dispatchTurn(db().db, tasks(), claimed.turn);              // startTask runTurn, key runTurn:<turn>:1, then turn.dispatched
   redirect(`/jobs/${encodeURIComponent(claimed.job)}`);
 }
@@ -107,7 +107,7 @@ const end = await host.follow(turnId, after, onLine);     // one bounded segment
 
 ```tsx
 // apps/web/src/app/jobs/[id]/page.tsx (server)
-await requireOwner();
+await requirePrincipal();
 const feed = await readJobFeed(db().db, job);                       // FeedEvent[] parsed at the db boundary
 return <Timeline job={job} initial={feed.events} after={feed.cursor} />;
 // timeline.tsx (client): EventSource(`/api/jobs/${enc(job)}/stream?after=${after}`), foldTimeline, dedupe by cursor
@@ -671,7 +671,7 @@ The other facts come *before* their side effects. For example, the sandbox name 
 **Job sandbox spec.**
 
 - `source`: the newest ready `base_snapshots` row for `baseProvision().hash`. If there is none, the turn ends `failed_start` with the notice "no base snapshot; run buildBaseSnapshot".
-- `networkPolicy` is an allow-list: the model proxy's host (from `FACTORY_PUBLIC_URL`), `registry.npmjs.org`, `github.com`, `codeload.github.com`.
+- `networkPolicy` is an allow-list: the model proxy's host (the web service's public URL, architecture §10), `registry.npmjs.org`, `github.com`, `codeload.github.com`.
 - `env`: none. The job sandbox gets no env, and `SandboxClient.create` leaves an empty `env` out of the request. No model key enters the sandbox (architecture §8).
 - `idleTimeoutSeconds` 900; `timeoutSeconds` 30 days (`JOB_SANDBOX_TIMEOUT_SECONDS`), the most Render allows by default (`invalid_timeout_seconds` above the workspace maximum, 2592000). Later turns of the same attempt reuse the sandbox after waits at `waiting` or `pr` of any length, and a sandbox that expires takes its workspace and any unlanded `factory/` commits with it. Without an explicit value, a sandbox created from the base snapshot inherits the builder sandbox's timeout. A turn whose outcome ends the job (`OUTCOMES[o].failsJobWith`) terminates its sandbox when runTurn returns, unless the run keeps it (`keepSandbox`, which `smokeTurn` sets so `auditTurn` can read it). A turn with a PR result keeps its sandbox for the attempt's later turns until the timeout.
 - `sandboxNameOf(job, attempt)` is `fx-` plus 24 base32 characters of `sha256(job#attempt)`.
@@ -838,7 +838,7 @@ export function hub(): JobHub;
 
 | Aspect | Rule |
 |---|---|
-| Auth | `requireOwner()` first. The proxy already gates the route; the route repeats the check, per the existing rule |
+| Auth | An admission check (`admit()`) first. The proxy already gates the route; the route repeats the check, per the existing rule |
 | Cursor | the `Last-Event-ID` header, else `?after=`, as `<tx>-<seq>`. The regex is `^\d{1,20}-\d{1,19}$`; an invalid cursor gets a 400. With neither, the cursor is `JOB_START` |
 | Frames | `retry: 2000` first. Then per event: `id: <tx>-<seq>\ndata: <FeedEvent JSON>\n\n`, as the default `message` event, with the type inside `data`. Every 15 s: `: keepalive\n\n` |
 | Loop | `readJobFeed(cursor, 500)`. Write every item and advance. A full page reads again at once. Otherwise wait for `hub.onJob(job)` or a 5 s poll. **When a read right after a wake returns nothing, read again at 250, 500 and 1 000 ms**, because `readJob` withholds rows above `pg_snapshot_xmin` while an older transaction is open |
@@ -1267,7 +1267,7 @@ Each test names the defect it catches. Postgres tests use `packages/testing`'s d
 | | removing one `case` fails `tsc` (a type test) | a new event the dashboard silently ignores |
 | `web/stream route` (PG + hub) | 30 events: connect, read 10, disconnect, reconnect with `Last-Event-ID` of the 10th, read to the end → 30 cursors once each, in order | duplicates or gaps across a reconnect |
 | | a notify wakes within 100 ms; with LISTEN disabled, the 5 s poll delivers; an event committed while an older transaction stays open appears within 1 s of that transaction ending (the re-read schedule) | depending on notify delivery; the xmin gate stalling the feed |
-| | no session → redirect to sign-in; a non-owner → refused; an invalid cursor → 400 | a live feed that bypasses `requireOwner` |
+| | no session → redirect to sign-in; a person who is not admitted → refused; an invalid cursor → 400 | a live feed that bypasses the admission check |
 | `web/actions` | `createJob` with the same `submissionId` twice → one job, one dispatch key | a double submit |
 
 ### Step 7
@@ -1384,7 +1384,7 @@ Acceptance source for every row: the step 6 owner, checked by the unit's tests (
 | The Render adapter lives in each app's `services.ts` | `workflowSlug` and `renderTasks` live in `@factory/sandbox` (`src/workflows.ts`); the web resolves the slug on its first task start, not at boot | One status map for both apps |
 | Resume shown at render | Also re-checked every 15 s by the `canResume` action while the turn is open | A run that dies while the page is open shows Resume without a reload |
 | Dev-only console line for `receive − createdAt` | Every build keeps `window.__factoryFeedLag` (hand-to-React time minus `created_at`, per event); dev builds also log it | The operator can read the numbers on production |
-| `eslint.config.js`: web may not import `append` | It may not import `append`, `appendTurnLines`, `recordTurnFact` or `moveStage`. A local rule, `factory/actions-require-owner`, makes the first statement of every exported function in a `"use server"` module `await requireOwner()` (the sign-in action is exempt) | The action gate is enforced by the build. A request-level test would need module mocks that leak across bun's single test process |
+| `eslint.config.js`: web may not import `append` | It may not import `append`, `appendTurnLines`, `recordTurnFact` or `moveStage`. A local rule, `factory/actions-require-principal`, makes the first statement of every exported function in a `"use server"` module `await requirePrincipal()` or `await requireCan("<action>")` (the sign-in action is exempt) | The action gate is enforced by the build. A request-level test would need module mocks that leak across bun's single test process |
 | Stop | Not built | Phase 1 has no path from the web to a sandbox control; `host.control` is Workflow-side only |
 | — | `revivalDecision(db, tasks, turn)` in `db/dispatch.ts` returns the decision `reviveTurn` acts on | The page needs the decision without the dispatch |
 | — | `apps/workflows/src/dev/local.ts`: `render workflows dev -- bun apps/workflows/src/dev/local.ts` runs the real `runTurn` on a local database, with `LocalSandboxApi` and the recorded ACP fixture | The live check drives the dashboard end to end on a laptop; the web reaches it through the Render SDK with `RENDER_USE_LOCAL_DEV=true` |
@@ -1397,7 +1397,7 @@ Guard breaks run once for this unit (each reverted at once):
 - Without the cursor check in `foldFeed`, a replayed message part doubles the text.
 - Removing one `case` from the fold's switch fails `tsc` (`not assignable to type 'never'`).
 - Claiming from a fresh id instead of `submissionId` fails both double-submit tests.
-- Dropping `await requireOwner()` from `canResume` fails `bun run lint`.
+- Dropping `await requirePrincipal()` from `canResume` fails `bun run lint`.
 
 **Live checks, 2026-11-24.**
 

@@ -38,8 +38,8 @@ Run these from the repo root before you push.
 | `@factory/sandbox` only in `apps/web/src/services.ts`, and never `SandboxClient` there. | `apps/web/src` | `webImports` |
 | No relative path into `packages/`. Import by the `@factory` name, so the rules above apply. | `apps/web/src` | `webImports` |
 | No `dangerouslySetInnerHTML`. Untrusted text reaches the page as React text children. | `apps/web/src` | `no-restricted-syntax` |
-| No `getSession` outside `apps/web/src/auth.ts`. Pages call `requireOwner()` from `apps/web/src/owner.ts`. | `apps/web/src` | `no-restricted-syntax` |
-| The first statement of every exported server action is `await requirePrincipal()` or `await requireOwner()`. | `"use server"` modules in `apps/web/src`, except sign-in | `factory/actions-require-owner` |
+| No `getSession` outside `apps/web/src/auth.ts`. Pages call `requirePrincipal()` or `requireCan(action)` from `apps/web/src/principal.ts`. | `apps/web/src` | `no-restricted-syntax` |
+| The first statement of every exported server action is `await requirePrincipal()` or `await requireCan("<action>")` with a string literal. | `"use server"` modules in `apps/web/src`, except sign-in | `factory/actions-require-principal` |
 
 Test files in apps/web are exempt from the web rules.
 

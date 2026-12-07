@@ -36,6 +36,7 @@ This page names version families, not pins. The `package.json` files at the root
 | Choice | Use |
 |---|---|
 | **Better Auth** | Sessions, GitHub OAuth, Drizzle adapter (`apps/web/src/auth.ts`) |
+| `@better-auth/passkey` | Passkeys added after a GitHub sign-in, on `@simplewebauthn`. The browser client is `apps/web/src/lib/auth-client.ts` |
 | Owner | One owner per deployment. `FACTORY_OWNER_GITHUB_LOGIN` names the owner, and the `owner_binding` table pins that GitHub account on first sign-in |
 
 ## Data
@@ -47,15 +48,15 @@ This page names version families, not pins. The `package.json` files at the root
 | **pg** (node-postgres) | Driver. Pooled for web, direct for migrations |
 | Postgres `LISTEN`/`NOTIFY` | Live updates. `packages/db/src/store.ts` calls `pg_notify('events', ...)`, and `apps/web/src/services.ts` holds one `LISTEN` connection per process |
 
-`render.yaml` provisions a Render Key Value instance, `factory-kv`, but no service reads it and no Redis client is installed.
+No Key Value instance or Redis client is part of the stack.
 
 ## Render platform
 
 | Choice | Use |
 |---|---|
 | **@renderinc/sdk** | Workflow task definitions, triggering runs, Sandboxes (create, exec, files, snapshots, network policy) |
-| **Render API** (REST, plain `fetch`) | Workspace and workflow lookup in `packages/sandbox/src/render.ts` and `packages/sandbox/src/workflows.ts` |
-| **render.yaml** Blueprint | Postgres, Key Value, web, workflow, cron, env group |
+| **Render API** (REST, plain `fetch`) | Workspace, workflow and web service lookup in `packages/sandbox/src/render.ts` and `packages/sandbox/src/workflows.ts` |
+| **render.yaml** Blueprint | Postgres, web, workflow, cron, env group |
 
 ## Integrations
 
