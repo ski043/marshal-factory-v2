@@ -35,3 +35,4 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Inbox and activity](./inbox-and-activity.md) covers the Inbox items and the activity log of what people did.
 - [Sign-in and the owner gate](./auth.md) covers signed-out redirects, 401s on streams, the owner binding and refused accounts.
 - [Connections](./connections.md) covers the Connect page for harness credentials.
+- [Base snapshot](./base-snapshot.md) covers the dashboard card for the base sandbox snapshot and its `Build again` button.

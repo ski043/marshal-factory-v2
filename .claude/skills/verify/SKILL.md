@@ -29,7 +29,7 @@ The local factory differs from Render in these ways:
 - The workspace is a scratch repo with no GitHub remote. `openPr` settles each PR request as `failed: scratch_workspace`, and the reactor turns that into a question. A job therefore ends turn 1 at `waiting`, with a `Question` item in the Inbox.
 - Answering that question starts a follow-up turn that resumes the same session (`Resumed session …`).
 - A steer reaches the driver (`control.delivered` and `control.received`), but the recording does not apply it. An interrupt ends the turn `interrupted` after the driver's 30 s cancel grace.
-- PRs, CI, merges and reverts never happen, because there is no GitHub. `reconcile`, `connectLogin` and `configureWebhook` are not registered, and the workflow log shows `Task Not found: local/<task>` if the dashboard starts one.
+- PRs, CI, merges and reverts never happen, because there is no GitHub. `reconcile`, `buildBaseSnapshot`, `connectLogin` and `configureWebhook` are not registered, and the workflow log shows `Task Not found: local/<task>` if the dashboard starts one.
 - The Diff and Files tabs read a Render sandbox through the Lens and answer 500 locally.
 
 Verify GitHub, the Lens and real agents on Render (see Production checks).
