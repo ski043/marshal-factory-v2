@@ -112,7 +112,7 @@ function Secrets({ repo, recipe, saved }: { repo: RepoFullName; recipe: Recipe |
       <p className="text-xs text-muted-foreground">
         {listed.length > 0
           ? "Setup commands get the secrets the recipe lists as environment variables."
-          : `${recipe ? "The recipe lists no env names" : "There is no recipe yet"}, so setup commands get every secret saved here as an environment variable.`}{" "}
+          : recipe ? "The recipe lists no env names, so setup commands get every secret saved here as an environment variable." : "There is no recipe yet, so no setup runs and jobs use none of these. Once a recipe that lists no env names is read, its setup commands get every secret saved here."}{" "}
         Values are encrypted and never shown again. The agent never gets them, and setup logs show values of {SECRET_MIN_LENGTH} or more characters as [redacted].
       </p>
       {missing.length > 0 ? (
