@@ -103,9 +103,6 @@ export function recipeRead(text: string | null): RecipeRead {
   return parsed.ok ? { kind: "ok", recipe: parsed.recipe } : { kind: "invalid", error: parsed.error };
 }
 
-/** Whether a push to main may have changed the recipe; null is a push whose file list GitHub did not send whole. */
-export const recipeTouched = (touched: readonly string[] | null) => touched === null || touched.includes(RECIPE_PATH);
-
 export const warmKeyOf = (recipe: Recipe) => [...(recipe.warmKey ?? DEFAULT_WARM_KEY), RECIPE_PATH];
 
 /** Whether a push touching these files makes the warm image stale. */

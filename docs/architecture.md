@@ -239,7 +239,7 @@ The task reads main, not the sha a push named, and the row records when main was
 These start it, each under a key from `syncRepoKey` (`syncRepo:<repo>:<cause>:<id>`):
 
 - **Add** on `/repos`, after the repo is registered, and **Refresh recipe** on a registered repo. The key holds the form's request id. The dashboard starts the task and writes no recipe row itself.
-- **A push to main.** `parseDelivery` gives a default-branch push `touched`, every path its commits added, changed or removed, or null when GitHub did not list them all (a force push, an empty commit list, or the 2048-commit cap). When the repo is registered and `touched` is null or holds `RECIPE_PATH`, the webhook starts the task after its response, keyed by the pushed sha. A redelivery starts nothing.
+- **A push to main.** `parseDelivery` gives a push to `refs/heads/main` its `mainPush`, the sha main moved to. When the repo is registered, the webhook starts the task after its response, keyed by that sha, for every such push. It does not read the commits' file lists, because GitHub leaves paths out of very large commits, so a list cannot prove the recipe unchanged. A redelivery starts the task again under the same key, so a first try that failed after recording the delivery does not lose the read, and Render runs one task per key.
 - **Reconcile**, for enabled repos with no `repo_recipes` row, keyed by a 10-minute window, so a read that did not start on Add is retried.
 
 `/repos` shows each registered repo's state: not read yet, no recipe, the recipe's short hash and read time, or the parse error with the last good hash when one is kept. `loadRepoRecipe(db, repo)` returns the same row with the recipe for the steps that use it.

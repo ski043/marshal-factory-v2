@@ -33,14 +33,8 @@ export interface Delivery {
   issue: IssueDelivery | null;
   /** Repos the App can no longer reach: removed from its installation, or the installation deleted or suspended. */
   lostRepos: RepoFullName[];
-  mainPush: MainPush | null;
-}
-
-/** A push to main. */
-export interface MainPush {
-  after: string;
-  /** Every path the pushed commits added, changed or removed; null when GitHub did not list them all, as for a force push. */
-  touched: string[] | null;
+  /** The sha a push moved main to. */
+  mainPush: string | null;
 }
 
 export interface GitHubUser {
@@ -72,8 +66,6 @@ const PAYLOADS = {
   push: z.object({
     ref: z.string(),
     after: GitSha,
-    forced: z.boolean().default(false),
-    commits: z.array(z.object({ added: z.array(z.string()).default([]), modified: z.array(z.string()).default([]), removed: z.array(z.string()).default([]) })).optional(),
   }),
 } as const;
 type Known = keyof typeof PAYLOADS;
@@ -162,16 +154,10 @@ function targetsOf(event: Known, payload: Record<string, unknown>, repo: z.infer
   }
 }
 
-/** GitHub lists at most this many commits in a push payload. */
-const PUSH_COMMITS_MAX = 2048;
-
 /** V2 works on main only, whatever branch the repo calls its default. */
-function mainPushOf(payload: Record<string, unknown>): MainPush | null {
+function mainPushOf(payload: Record<string, unknown>): string | null {
   const p = PAYLOADS.push.parse(payload);
-  if (p.ref !== "refs/heads/main") return null;
-  // A force push or a branch moved back lists only new commits, or none, so the files it changed are unknown.
-  const listed = !p.forced && p.commits && p.commits.length > 0 && p.commits.length < PUSH_COMMITS_MAX ? p.commits : null;
-  return { after: p.after, touched: listed ? [...new Set(listed.flatMap((c) => [...c.added, ...c.modified, ...c.removed]))].sort() : null };
+  return p.ref === "refs/heads/main" ? p.after : null;
 }
 
 const isKnown = (event: string): event is Known => Object.hasOwn(PAYLOADS, event);
