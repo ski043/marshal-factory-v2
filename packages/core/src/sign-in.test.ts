@@ -41,6 +41,9 @@ describe("decideSignIn for a seat", () => {
     ["refuses the right token on another login", asMember({ id: "7", login: "someone" }, INVITED, "hash-1"), refused("invite_invalid", "someone")],
     ["refuses another account that took over an active seat's login", asMember({ id: "7", login: "hubot" }, ACTIVE, "hash-1"), refused("invite_invalid", "hubot")],
     ["refuses an expired invite", asMember(HUBOT, INVITED, "hash-1", EXPIRES), refused("invite_expired")],
+    ["admits an active seat by GitHub id when the sign-in still carries its spent token", asMember(HUBOT, ACTIVE, "hash-1"), { kind: "allow", role: "member" }],
+    ["refuses another account on an active seat's login with no token as not invited", asMember({ id: "7", login: "hubot" }, ACTIVE, null), refused("not_invited", "hubot")],
+    ["joins on the seat's spelling of the login", asMember({ id: HUBOT.id, login: "HUBOT" }, INVITED, "hash-1"), { ...JOIN, githubLogin: "HUBOT" }],
   ])("%s", (_name, input, expected) => {
     expect(decideSignIn(input)).toEqual(expected as never);
   });

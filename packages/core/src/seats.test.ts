@@ -20,7 +20,7 @@ describe("decideSeatChange", () => {
     ["re-invites a removed seat on the same stream", REMOVED, INVITE, { kind: "invite", atVersion: 3 }],
     ["refuses to invite an active member", ACTIVE, INVITE, { kind: "refuse", reason: "already_member" }],
     ["refuses to invite the owner login in any case", null, { kind: "invite", login: "octocat", ownerLogin: " OctoCat " }, { kind: "refuse", reason: "is_owner" }],
-    ["joins an open invite with its token and login", INVITED, JOIN, { kind: "join", atVersion: 1 }],
+    ["joins an open invite with its token and login", INVITED, JOIN, { kind: "join", atVersion: 1, login: "hubot" }],
     ["treats a second join by the same account as done", ACTIVE, JOIN, { kind: "unchanged" }],
     ["refuses a join by another account once the seat is active", ACTIVE, { ...JOIN, account: { id: "7", login: "hubot" } }, { kind: "refuse", reason: "invite_invalid" }],
     ["refuses a join on a revoked invite", REMOVED, JOIN, { kind: "refuse", reason: "invite_invalid" }],
@@ -32,12 +32,14 @@ describe("decideSeatChange", () => {
     ["removes an active member", ACTIVE, REMOVE, { kind: "remove", atVersion: 2, was: "member" }],
     ["treats removing a removed seat as done", REMOVED, REMOVE, { kind: "unchanged" }],
     ["refuses to remove a login that was never invited", null, REMOVE, { kind: "refuse", reason: "not_invited" }],
+    ["joins on the seat's spelling of the login, not the account's", INVITED, { ...JOIN, account: { id: HUBOT.id, login: "HUBOT" } }, { kind: "join", atVersion: 1, login: "hubot" }],
+    ["joins at the seat's current version", { ...INVITED, version: 4 }, JOIN, { kind: "join", atVersion: 4, login: "hubot" }],
   ])("%s", (_name, seat, change, expected) => {
     expect(decideSeatChange(seat, change, NOW)).toEqual(expected);
   });
 
   test("an invite admits until its expiry and not at it", () => {
-    expect(decideSeatChange(INVITED, JOIN, new Date(EXPIRES.getTime() - 1))).toEqual({ kind: "join", atVersion: 1 });
+    expect(decideSeatChange(INVITED, JOIN, new Date(EXPIRES.getTime() - 1))).toEqual({ kind: "join", atVersion: 1, login: "hubot" });
     expect(decideSeatChange(INVITED, JOIN, EXPIRES)).toEqual({ kind: "refuse", reason: "invite_expired" });
   });
 

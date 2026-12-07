@@ -50,12 +50,16 @@ export function decideSignIn(input: SignInInput): SignInDecision {
 
 function decideMember({ account, seat, presentedTokenHash, now }: SignInInput): SignInDecision {
   const githubLogin = account.login;
-  if (seat?.state === "active" && seat.githubId === account.id) return { kind: "allow", role: "member" };
-  if (seat?.state !== "invited" && presentedTokenHash === null) return { kind: "refuse", refusal: { reason: "not_invited", githubLogin } };
   const decision = decideSeatChange(seat, { kind: "join", account, tokenHash: presentedTokenHash }, now);
-  if (decision.kind === "join" && seat) return { kind: "join", role: "member", login: seat.login, githubId: account.id, githubLogin, atVersion: decision.atVersion };
-  const reason = decision.kind === "refuse" && decision.reason === "invite_expired" ? "invite_expired" : "invite_invalid";
-  return { kind: "refuse", refusal: { reason, githubLogin } };
+  switch (decision.kind) {
+    case "unchanged":
+      return { kind: "allow", role: "member" };
+    case "join":
+      return { kind: "join", role: "member", login: decision.login, githubId: account.id, githubLogin, atVersion: decision.atVersion };
+    case "refuse":
+      if (seat?.state !== "invited" && presentedTokenHash === null) return { kind: "refuse", refusal: { reason: "not_invited", githubLogin } };
+      return { kind: "refuse", refusal: { reason: decision.reason, githubLogin } };
+  }
 }
 
 export function describeRefusal(refusal: SignInRefusal): string {
