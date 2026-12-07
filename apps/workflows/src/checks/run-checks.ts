@@ -22,7 +22,7 @@ import { classify, Refused } from "../failure";
 import { createFromReadySnapshot, type WarmFor } from "../snapshot-sandbox";
 import { withHosts } from "../turn/connection";
 import type { TurnDeps } from "../turn/deps";
-import { ALIVE, type CheckoutDeps, checkoutCommit, checkoutHead } from "../turn/ensure-sandbox";
+import { ALIVE, type CheckoutDeps, checkoutCommit, checkoutState } from "../turn/ensure-sandbox";
 import { recipeSecrets, type SetupDeps, setupFiles, setupWorkspace } from "../turn/setup-workspace";
 
 export const RunChecksInput = z.strictObject({ job: JobId, attempt: AttemptNumber, sha: z.string().regex(SHA) });
@@ -53,6 +53,9 @@ export async function runChecks(deps: ChecksDeps, ref: RunChecksInput, run: Task
   const name = checksSandboxNameOf(ref.job, ref.attempt, ref.sha);
   try {
     if (target.finished) return { kind: "already" };
+    // The reactor records the start only after it starts this run, so the run records it first: a head's result then always
+    // follows its own start in the log, which is what tells a superseded head's late result from the current one.
+    await recordChecksFact(deps.db, ref, { kind: "started", runId: run.runId });
     const evidence = await evidenceOrError(deps, ref, target, name, run);
     await deps.crash("after-checks");
     const recorded = await recordChecksFact(deps.db, ref, { kind: "finished", evidence });
@@ -88,9 +91,11 @@ async function checkCommit(deps: ChecksDeps, ref: ChecksRef, target: ChecksTarge
   const secrets = recipeSecrets(recipe, await deps.repoSecrets(target.repo));
   const values = secrets.map((s) => s.value);
   if (!setup.ok) return { clean: true, error: null, checks: [setupCheck(recipe, setup, startedAt, deps.clock(), { envNames: plan.envNames, secrets: values })] };
+  const before = await checkoutState(deps, sandboxId, name);
   // Setup already ran through the turn's runner, so the plan's setup is not run again as a check.
   const checks = await runPlannedChecks({ checks: plan.checks, envNames: plan.envNames }, sandboxRunner(deps, sandboxId, name, secrets), { secrets: values, now: () => deps.clock().getTime() });
-  return { clean: (await checkoutHead(deps, sandboxId, name)) === ref.sha, checks, error: null };
+  const after = await checkoutState(deps, sandboxId, name);
+  return { clean: before === after && after.split("\n")[0] === ref.sha, checks, error: null };
 }
 
 /** A failed setup is the evidence's one check, named custom (Setup on the page), so the head reads as failed, not missing. */

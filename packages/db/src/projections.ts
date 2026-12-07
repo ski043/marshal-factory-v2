@@ -1,9 +1,10 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { agentQuestionId, type AttemptNumber, attemptOfMergeId, canTurnTransition, endsHold, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, summarize, TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, supersededHead, type AttemptNumber, attemptOfMergeId, canTurnTransition, endsHold, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, summarize, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
   answerRecorded,
   checksFinished,
+  checksStarted,
   attemptOf,
   attemptRetryRefused,
   attemptRetryRequested,
@@ -40,7 +41,7 @@ import {
   turnStarted,
   workspacePrepared,
 } from "@factory/events";
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, lt, sql } from "drizzle-orm";
 import type { Db, Tx } from "./pool";
 import { type QuestionRow, questionRow } from "./question";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
@@ -148,7 +149,15 @@ const jobsProjection: Projection = {
       }
       case checksFinished.type: {
         const { job, attempt } = attemptKey(event);
-        await tx.update(jobs).set({ evidence: summarize(checksFinished.payload.parse(event.payload), event.createdAt) }).where(ofCurrentAttempt(job, attempt));
+        const finished = checksFinished.payload.parse(event.payload);
+        const started = await tx
+          .select({ sha: sql<string>`${events.payload}->>'sha'` })
+          .from(events)
+          .where(and(eq(events.stream, event.stream), eq(events.type, checksStarted.type), lt(events.streamVersion, event.streamVersion)))
+          .orderBy(asc(events.streamVersion));
+        // Reads only events before this one, so db:rebuild folds it the same way.
+        if (supersededHead(started.map((row) => row.sha), finished.sha)) return;
+        await tx.update(jobs).set({ evidence: summarize(finished, event.createdAt) }).where(ofCurrentAttempt(job, attempt));
         return;
       }
       case controlRequested.type: {

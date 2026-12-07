@@ -594,8 +594,20 @@ describe("the recipe's checks", () => {
     expect(done.items.at(-1)).toMatchObject({ kind: "checks", sha: HEAD, error: null });
   });
 
+  test("an older head's late result does not replace a newer head's finished checks", () => {
+    const started = (sha: string, run: string) => at({ type: "checks.started", payload: { sha, run_id: run } }, "attempt");
+    const view = foldFeed(EMPTY_VIEW, [...claimed(), started(HEAD, "trn-h"), started(NEXT, "trn-n"), finished(NEXT, [check("test", true)]), finished(HEAD, [check("lint", false)])]);
+    expect(view.checks).toMatchObject({ sha: NEXT, running: false, checks: [{ name: "test", passed: true }] });
+    expect(view.items.at(-1)).toMatchObject({ kind: "checks", sha: HEAD });
+  });
+
   test("an older head's late result stays in the timeline but does not replace a newer head's running checks", () => {
-    const view = foldFeed(EMPTY_VIEW, [...claimed(), at({ type: "checks.started", payload: { sha: NEXT, run_id: "trn-n" } }, "attempt"), finished(HEAD, [check("test", true)])]);
+    const view = foldFeed(EMPTY_VIEW, [
+      ...claimed(),
+      at({ type: "checks.started", payload: { sha: HEAD, run_id: "trn-h" } }, "attempt"),
+      at({ type: "checks.started", payload: { sha: NEXT, run_id: "trn-n" } }, "attempt"),
+      finished(HEAD, [check("test", true)]),
+    ]);
     expect(view.checks).toMatchObject({ sha: NEXT, running: true });
     expect(view.items.at(-1)).toMatchObject({ kind: "checks", sha: HEAD });
   });

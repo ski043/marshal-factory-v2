@@ -234,6 +234,14 @@ export async function checkoutHead(deps: Pick<CheckoutDeps, "sandboxes" | "works
   return read.stdout.trim();
 }
 
+/** HEAD and every change git sees in the checkout, read as the agent: two equal reads mean nothing in between edited the tree. */
+export async function checkoutState(deps: Pick<CheckoutDeps, "sandboxes" | "workspace">, sandboxId: SandboxId, key: string): Promise<string> {
+  const { user } = deps.workspace;
+  const git = `9>&- ${user ? `runuser -u ${q(user)} -- ` : ""}git ${AGENT_CONFIG_OFF} -C ${q(`${deps.workspace.rootInSandbox}/${key}`)}`;
+  const read = await deps.sandboxes.exec(sandboxId, `${git} rev-parse -q --verify HEAD 2>/dev/null; ${git} status --porcelain=v1 -uall 2>/dev/null`);
+  return read.stdout;
+}
+
 /**
  * Root fetches the one commit into a directory of its own, with the token in a file and a header as prepareWorkspace
  * does, and hands the tree to the agent's user only after the token is gone and scanned for. A retry that finds the
@@ -269,7 +277,7 @@ export async function checkoutCommit(deps: CheckoutDeps, sandboxId: SandboxId, t
     await deps.sandboxes.writeFile(sandboxId, tokenFile, credential.token);
     await runPrepare(deps, sandboxId, [
       "set -e",
-      ...withToken(tokenFile, root, user, tmp),
+      ...withToken(tokenFile, root, user, `${tmp} ${dir}`),
       ...holdLock(deps, target.key),
       `token=$(cat ${q(tokenFile)}); rm -f ${q(tokenFile)}`,
       ...begin,

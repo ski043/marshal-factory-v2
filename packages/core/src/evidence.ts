@@ -265,3 +265,12 @@ export function formatDuration(ms: number) {
   const s = Math.round(ms / 1000);
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 }
+
+/**
+ * Whether a checks result is for a head the PR has moved past: another head's checks started after its own. A run records
+ * its own start before any work, so every result follows its start in the log.
+ */
+export function supersededHead(started: readonly string[], sha: string): boolean {
+  const last = started.lastIndexOf(sha);
+  return last >= 0 && started.slice(last + 1).some((other) => other !== sha);
+}
