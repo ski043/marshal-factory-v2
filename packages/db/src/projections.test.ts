@@ -367,6 +367,7 @@ describeDb("jobs projection", () => {
     expect(check.tables.map((t) => ({ table: t.table, keys: Object.keys(t.differing).filter((key) => key.startsWith(id)) })), "db:rebuild --check, the live check's script").toEqual([
       { table: "jobs", keys: [] },
       { table: "attempts", keys: [] },
+      { table: "members", keys: [] },
     ]);
     expect(await row(id), "the check writes no stored row").toEqual(live.job);
     await pg.db.update(jobs).set({ title: "drifted" }).where(eq(jobs.id, id));

@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/threads/index.ts@21ce196
-import { AttemptNumber, CommandId, JobId, Source, TurnId } from "@factory/core";
+import { AttemptNumber, CommandId, GITHUB_LOGIN, JobId, Source, TurnId } from "@factory/core";
 import { z } from "zod";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
@@ -14,18 +14,20 @@ export type StreamKey =
   | { kind: "attempt"; job: JobId; attempt: AttemptNumber }
   | { kind: "turn"; turn: TurnId }
   | { kind: "delivery"; source: Source; delivery: DeliveryId }
-  | { kind: "command"; job: JobId; attempt: AttemptNumber; command: CommandId };
+  | { kind: "command"; job: JobId; attempt: AttemptNumber; command: CommandId }
+  | { kind: "member"; login: string };
 
 export const jobStream = (job: JobId) => `job:${job}`;
 export const attemptStream = (job: JobId, attempt: AttemptNumber) => `attempt:${job}#${attempt}`;
 export const turnStream = (turn: TurnId) => `turn:${turn}`;
 export const deliveryStream = (source: Source, delivery: DeliveryId) => `delivery:${source}:${delivery}`;
 export const commandStream = (job: JobId, attempt: AttemptNumber, command: CommandId) => `command:${job}#${attempt}:${command}`;
+export const memberStream = (login: string) => `member:${login}`;
 
 export class InvalidStream extends Error {
   override readonly name = "InvalidStream";
   constructor(readonly stream: string) {
-    super(`${JSON.stringify(stream.slice(0, 200))} is not a job, attempt, turn, delivery or command stream`);
+    super(`${JSON.stringify(stream.slice(0, 200))} is not a job, attempt, turn, delivery, command or member stream`);
   }
 }
 
@@ -63,6 +65,9 @@ export function parseStream(stream: string): StreamKey {
       if (match && job.success && command.success) return { kind: "command", job: job.data, attempt: AttemptNumber.parse(Number(match[2])), command: command.data };
       break;
     }
+    case "member":
+      if (GITHUB_LOGIN.test(rest)) return { kind: "member", login: rest };
+      break;
   }
   throw new InvalidStream(stream);
 }

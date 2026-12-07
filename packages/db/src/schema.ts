@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RepoFullName, RetryRow, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
@@ -210,6 +210,30 @@ export const verifications = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("verifications_identifier").on(t.identifier)],
+);
+
+/** A projection of the `member:<login>` streams: one row per invited login, kept after removal so it can be invited again. */
+export const members = pgTable(
+  "members",
+  {
+    login: text("login").primaryKey(),
+    state: text("state").$type<SeatState>().notNull(),
+    githubId: text("github_id"),
+    githubLogin: text("github_login"),
+    tokenHash: text("token_hash"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    invitedBy: text("invited_by").$type<ActorId>().notNull(),
+    invitedAt: timestamp("invited_at", { withTimezone: true }).notNull(),
+    joinedAt: timestamp("joined_at", { withTimezone: true }),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    version: integer("version").notNull(),
+  },
+  (t) => [
+    uniqueIndex("members_active_github_id").on(t.githubId).where(sql`${t.state} = 'active'`),
+    check("members_state", sql`${t.state} in ('invited', 'active', 'removed')`),
+    check("members_invited_has_token", sql`${t.state} <> 'invited' or (${t.tokenHash} is not null and ${t.expiresAt} is not null)`),
+    check("members_active_has_account", sql`${t.state} <> 'active' or ${t.githubId} is not null`),
+  ],
 );
 
 /** Logins can be reassigned on GitHub; ids cannot. */

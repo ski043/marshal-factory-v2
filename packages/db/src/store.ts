@@ -17,6 +17,9 @@ import {
   type EventSpec,
   jobStageChanged,
   jobStageRefused,
+  memberInvited,
+  memberJoined,
+  memberRemoved,
   mergeApproved,
   prDispatched,
   prFailed,
@@ -99,6 +102,9 @@ export const OWNERS: ReadonlyMap<string, string> = new Map([
   [commandOutput.type, "appendCommandOutput"],
   [attemptStarted.type, "openAttempt"],
   [turnRequested.type, "requestTurn"],
+  [memberInvited.type, "inviteMember"],
+  [memberJoined.type, "joinMember"],
+  [memberRemoved.type, "removeMember"],
 ]);
 
 /**

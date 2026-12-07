@@ -1,4 +1,5 @@
-export { type ActivityPage, type JobActivity, listActivity, newestActivity } from "./activity";
+export { type ActivityEntry, type ActivityPage, type ActivitySubject, listActivity, newestActivity } from "./activity";
+export { endSessionsOf, hashInviteToken, inviteByToken, inviteMember, type InviteResult, invitePath, type JoinRequest, joinMember, listMembers, type MemberRow, removeMember, type RemoveResult, seatFor } from "./members";
 export { ownerPrincipal, resolveActors } from "./actors";
 export * from "./base-snapshots";
 export { dispatchFirstPr, dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";
