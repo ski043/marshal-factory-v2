@@ -58,7 +58,7 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
 
 /** A push to main of a registered repo that may have changed its recipe. */
 async function recipeSyncOf(db: Db, delivery: Delivery): Promise<{ repo: RepoFullName; after: string } | null> {
-  const push = delivery.defaultBranchPush;
+  const push = delivery.mainPush;
   if (!push || !delivery.repo || !recipeTouched(push.touched) || !(await isRegisteredRepo(db, delivery.repo))) return null;
   return { repo: delivery.repo, after: push.after };
 }

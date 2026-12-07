@@ -57,7 +57,9 @@ async function abandonStuckBuilds(deps: ReconcileDeps) {
 async function readUnreadRecipes(deps: ReconcileDeps) {
   const unread = await unreadRecipeRepos(deps.db);
   const at = deps.clock();
-  const batch = unread.slice(0, RECONCILE.recipeReadsPerTick);
+  // A read that keeps failing stays unread; rotating the window by the minute keeps it from starving the repos behind it.
+  const start = unread.length > 0 ? (Math.floor(at.getTime() / 60_000) * RECONCILE.recipeReadsPerTick) % unread.length : 0;
+  const batch = [...unread, ...unread].slice(start, start + Math.min(RECONCILE.recipeReadsPerTick, unread.length));
   for (const repo of batch) await deps.tasks.start("syncRepo", [{ repo }], syncRepoKey(repo, { cause: "reconcile", at }));
   return { unread: unread.length, started: batch.length };
 }

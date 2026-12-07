@@ -32,11 +32,11 @@ export interface Delivery {
   targets: HintTargets | null;
   /** Repos the App can no longer reach: removed from its installation, or the installation deleted or suspended. */
   lostRepos: RepoFullName[];
-  defaultBranchPush: DefaultBranchPush | null;
+  mainPush: MainPush | null;
 }
 
-/** A push to the repo's default branch. */
-export interface DefaultBranchPush {
+/** A push to main. */
+export interface MainPush {
   after: string;
   /** Every path the pushed commits added, changed or removed; null when GitHub did not list them all, as for a force push. */
   touched: string[] | null;
@@ -114,9 +114,10 @@ function targetsOf(event: Known, payload: Record<string, unknown>, repo: z.infer
 /** GitHub lists at most this many commits in a push payload. */
 const PUSH_COMMITS_MAX = 2048;
 
-function defaultBranchPushOf(payload: Record<string, unknown>, repo: z.infer<typeof Repository>): DefaultBranchPush | null {
+/** V2 works on main only, whatever branch the repo calls its default. */
+function mainPushOf(payload: Record<string, unknown>): MainPush | null {
   const p = PAYLOADS.push.parse(payload);
-  if (p.ref !== `refs/heads/${repo.default_branch}`) return null;
+  if (p.ref !== "refs/heads/main") return null;
   // A force push or a branch moved back lists only new commits, or none, so the files it changed are unknown.
   const listed = !p.forced && p.commits && p.commits.length > 0 && p.commits.length < PUSH_COMMITS_MAX ? p.commits : null;
   return { after: p.after, touched: listed ? [...new Set(listed.flatMap((c) => [...c.added, ...c.modified, ...c.removed]))].sort() : null };
@@ -139,11 +140,11 @@ export function parseDelivery(headers: Headers, body: Uint8Array, secret: string
   const name = action ? `${header}.${action}` : header;
   const repository = Repository.safeParse(payload.repository);
   try {
-    if (isAccessEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo: null, reviewState: null, targets: null, lostRepos: lostReposOf(header, payload), defaultBranchPush: null } };
-    if (!isKnown(header) || !repository.success) return { kind: "ok", delivery: { id, event: "other", name, repo: repository.success ? repository.data.full_name : null, reviewState: null, targets: null, lostRepos: [], defaultBranchPush: null } };
+    if (isAccessEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo: null, reviewState: null, targets: null, lostRepos: lostReposOf(header, payload), mainPush: null } };
+    if (!isKnown(header) || !repository.success) return { kind: "ok", delivery: { id, event: "other", name, repo: repository.success ? repository.data.full_name : null, reviewState: null, targets: null, lostRepos: [], mainPush: null } };
     const { targets, reviewState } = targetsOf(header, payload, repository.data);
-    const defaultBranchPush = header === "push" ? defaultBranchPushOf(payload, repository.data) : null;
-    return { kind: "ok", delivery: { id, event: header, name, repo: repository.data.full_name, reviewState, targets, lostRepos: [], defaultBranchPush } };
+    const mainPush = header === "push" ? mainPushOf(payload) : null;
+    return { kind: "ok", delivery: { id, event: header, name, repo: repository.data.full_name, reviewState, targets, lostRepos: [], mainPush } };
   } catch (error) {
     if (error instanceof z.ZodError) return { kind: "refused", status: 400 };
     throw error;

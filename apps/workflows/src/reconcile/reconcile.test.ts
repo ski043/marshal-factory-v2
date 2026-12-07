@@ -195,6 +195,20 @@ describeDb("reconcile against Postgres", () => {
     await pg.db.delete(schema.repoRecipes);
   });
 
+  test("recipe reads rotate through the unread repos, so ones that keep failing cannot starve the rest", async () => {
+    const extra = Array.from({ length: 7 }, (_, i) => RepoFullName.parse(`acme/r${i}`));
+    for (const repo of extra) await seedRepo(pg.db, repo);
+    const at = new Date("2026-12-07T12:00:00Z");
+    const startedRepos = new Set<string>();
+    for (let minute = 0; minute < 2; minute++) {
+      const tick = world(() => new Date(at.getTime() + minute * 60_000));
+      await reconcile(tick.deps, { at: at.toISOString() });
+      for (const s of tick.starts.filter((s) => s.task === "syncRepo")) startedRepos.add(s.key.split(":")[1] ?? "");
+    }
+    expect(startedRepos.size, "two ticks of 5 reach all 8 unread repos").toBe(8);
+    await pg.db.delete(schema.repos).where(sql`${schema.repos.fullName} like 'acme/r%'`);
+  });
+
   test("the sweep runs every 10th minute, terminates old orphans and settled builders, and keeps young and live sandboxes", async () => {
     const live = await claim().then(started);
     const w = world(() => new Date());
