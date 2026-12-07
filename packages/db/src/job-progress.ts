@@ -109,7 +109,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
   return db.transaction(
     async (tx) => {
       const [row] = await tx
-        .select({ key: jobs.key, title: jobs.title, repo: jobs.repo, autonomy: repos.autonomy, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt, question: jobs.question })
+        .select({ key: jobs.key, title: jobs.title, repo: jobs.repo, autonomy: repos.autonomy, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, stageEventId: jobs.stageEventId, attempt: jobs.attempt, question: jobs.question })
         .from(jobs)
         .innerJoin(repos, eq(repos.fullName, jobs.repo))
         .where(eq(jobs.id, job));
@@ -202,7 +202,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
         } else if (fact.type === effectStarted.type) {
           const { effect_id, args, attempt: n, run_id, lease_until, job_attempt } = effectStarted.payload.parse(fact.payload);
           if (attemptOf(job_attempt) !== attempt) continue;
-          effects.set(effect_id, { effect: args, state: { state: "in_flight", attempt: n, runId: run_id, leaseUntil: new Date(lease_until) } });
+          effects.set(effect_id, { effect: args, startedAt: effects.get(effect_id)?.startedAt ?? fact.createdAt, state: { state: "in_flight", attempt: n, runId: run_id, leaseUntil: new Date(lease_until) } });
         } else if (fact.type === effectFinished.type) {
           const { effect_id, attempt: n, result } = effectFinished.payload.parse(fact.payload);
           settleEffect(effect_id, { state: "done", attempt: n, result });
@@ -349,7 +349,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
       // The closure assigns latestHead, which TypeScript cannot see, so it would narrow the variable to its initial null.
       const prHead = latestHead as { sha: string } | null;
       return {
-        job: { id: job, key: row.key, repo: RepoFullName.parse(row.repo), task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
+        job: { id: job, key: row.key, repo: RepoFullName.parse(row.repo), task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, stageEventId: row.stageEventId, version: jobVersion },
         wake: { version: wake?.version ?? 0, hintedAt: wake?.hintedAt ?? null },
         attempt: { n: attempt, version: attemptVersion, sandbox, released, retryRecord: opened, turns: views, ownedHeads },
         retry,

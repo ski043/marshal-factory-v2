@@ -15,7 +15,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { type ControlFormState, controlJob, type DismissState, dismissItem, type RetryJobState, retryJob } from "../../jobs/actions";
-import { jobPath } from "../../jobs/paths";
+import { jobPath } from "@factory/core";
 import { NO_TEXT } from "../../jobs/refusals";
 import { FAILURE_TEXT, formatElapsed, outcomeText } from "../../live/format";
 

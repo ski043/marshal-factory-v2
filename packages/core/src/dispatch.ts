@@ -1,8 +1,9 @@
 import type { CommandId } from "./commands";
 import type { AttemptNumber, JobId, RepoFullName, TurnId } from "./ids";
+import type { ExternalSource } from "./source-ref";
 import { isTerminalTurn, type TurnState } from "./turns";
 
-export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand" | "connectLogin" | "syncRepo" | "buildBaseSnapshot" | "runChecks";
+export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand" | "connectLogin" | "syncRepo" | "buildBaseSnapshot" | "runChecks" | "ingestSource" | "pollSources";
 export type RunStatus = "pending" | "running" | "succeeded" | "failed" | "canceled" | "unknown";
 
 export interface TaskStarter {
@@ -34,7 +35,7 @@ export interface RetryPolicy {
   backoffScaling: number;
 }
 
-export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300, connectLogin: 35 * 60, syncRepo: 120, buildBaseSnapshot: 3_600, runChecks: 7_200 } as const satisfies Record<TaskName, number>;
+export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300, connectLogin: 35 * 60, syncRepo: 120, buildBaseSnapshot: 3_600, runChecks: 7_200, ingestSource: 120, pollSources: 240 } as const satisfies Record<TaskName, number>;
 
 export const RETRY = {
   runTurn: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 },
@@ -47,6 +48,8 @@ export const RETRY = {
   syncRepo: { maxRetries: 3, waitDurationMs: 10_000, backoffScaling: 2 },
   buildBaseSnapshot: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   runChecks: { maxRetries: 2, waitDurationMs: 10_000, backoffScaling: 2 },
+  ingestSource: { maxRetries: 3, waitDurationMs: 5_000, backoffScaling: 2 },
+  pollSources: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
 } as const satisfies Record<TaskName, RetryPolicy>;
 
 export interface TaskAttempt {
@@ -74,6 +77,16 @@ export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot" | 
 export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}:${r.cause}:${r.id}`;
 
 export const openPrKey = (turn: TurnId, generation = 1): string => (generation === 1 ? `openPr:${turn}` : `openPr:${turn}:${generation}`);
+
+export const ingestKey = (source: ExternalSource, deliveryId: string): string => `ingest:${source}:${deliveryId}`;
+
+/** A missed source webhook is caught within this many minutes. */
+export const POLL_EVERY_MINUTES = 5;
+
+export const pollTick = (at: Date): number => Math.floor(at.getTime() / (POLL_EVERY_MINUTES * 60_000));
+
+/** One poll per tick, however often reconcile runs within it. */
+export const pollSourcesKey = (at: Date): string => `pollSources:${pollTick(at)}`;
 
 /** No generation: a command's run is never started again. */
 export const commandRunKey = (command: CommandId): string => `runCommand:${command}:1`;

@@ -64,7 +64,7 @@ describeDb("reconcile against Postgres", () => {
       status: async (): Promise<RunStatus> => "running",
       cancel: async () => "canceled" as const,
     };
-    const job: JobDeps = { db: pg.db, runId: "trn-test", tasks, maxRunning, keptSandboxMs: keptMs, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, prReader: async () => null, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
+    const job: JobDeps = { db: pg.db, runId: "trn-test", tasks, maxRunning, keptSandboxMs: keptMs, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, publicUrl: async () => null, prReader: async () => null, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
     const sandboxes = new SandboxClient(api, { pollMs: 0 });
     const target = { provisionHash: ProvisionHash.parse(randomBytes(32).toString("hex")), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP) };
     const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, baseTarget: async () => target, clock, log: () => {} };
@@ -127,7 +127,7 @@ describeDb("reconcile against Postgres", () => {
     expect(queued.turn).toBeNull();
     const now = new Date();
     await advanceJob(
-      { db: pg.db, runId: "trn-test", tasks: world(() => now).deps.tasks, maxRunning: full, keptSandboxMs: JOB_LIMITS.keptSandboxMs, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, prReader: async () => null, crash: noJobCrash, clock: () => now, sleep: async () => {}, log: () => {} },
+      { db: pg.db, runId: "trn-test", tasks: world(() => now).deps.tasks, maxRunning: full, keptSandboxMs: JOB_LIMITS.keptSandboxMs, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, publicUrl: async () => null, prReader: async () => null, crash: noJobCrash, clock: () => now, sleep: async () => {}, log: () => {} },
       { job: queued.job },
     );
     expect((await wakeOf(queued.job))?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.slotPollMs);
@@ -277,6 +277,20 @@ describeDb("reconcile against Postgres", () => {
     }
     expect(startedRepos.size, "two ticks of 5 reach all 8 unread repos").toBe(8);
     await pg.db.delete(schema.repos).where(sql`${schema.repos.fullName} like 'acme/r%'`);
+  });
+
+  test("the sources poll starts on every fifth minute, once per tick, and not in between", async () => {
+    const w = world(() => new Date());
+    const fifth = new Date(Math.floor(Date.now() / 300_000) * 300_000 + 300_000);
+    const polls = () => w.starts.filter((s) => s.task === "pollSources").map((s) => s.key);
+    expect((await reconcile(w.deps, { at: new Date(fifth.getTime() + 60_000).toISOString() })).poll).toBe("not_this_minute");
+    expect(polls()).toEqual([]);
+
+    expect((await reconcile(w.deps, { at: fifth.toISOString() })).poll).toMatchObject({ runId: expect.any(String) });
+    await reconcile(w.deps, { at: fifth.toISOString() });
+    expect(polls(), "a repeated tick starts under the same key, so Render runs it once").toEqual([`pollSources:${fifth.getTime() / 300_000}`, `pollSources:${fifth.getTime() / 300_000}`]);
+    await reconcile(w.deps, { at: new Date(fifth.getTime() + 300_000).toISOString() });
+    expect(new Set(polls()).size).toBe(2);
   });
 
   test("the sweep runs every 10th minute, terminates old orphans and settled builders, and keeps young and live sandboxes", async () => {

@@ -1,6 +1,6 @@
 export const REQUIRED_APP_CONFIG = {
-  permissions: { contents: "write", pull_requests: "write", metadata: "read", checks: "read", statuses: "read", actions: "read" },
-  events: ["check_run", "check_suite", "status", "pull_request", "pull_request_review", "push"],
+  permissions: { contents: "write", pull_requests: "write", metadata: "read", checks: "read", statuses: "read", actions: "read", issues: "write" },
+  events: ["check_run", "check_suite", "status", "pull_request", "pull_request_review", "push", "issues", "issue_comment"],
 } as const satisfies { permissions: Readonly<Record<string, "read" | "write">>; events: readonly string[] };
 
 export type AppPermission = keyof typeof REQUIRED_APP_CONFIG.permissions;

@@ -1,0 +1,95 @@
+import { ActorId, externalIdOf, jobIdOf, RepoFullName, type RunStatus, type SourceRef, type TaskStarter } from "@factory/core";
+import { createDatabase, type Database, schema, seedRepo } from "@factory/db";
+import { migrate } from "@factory/db/migrate";
+import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { and, eq } from "drizzle-orm";
+import { intake, type IntakeRequest } from "./intake";
+
+function recordingTasks(): TaskStarter & { keys: string[] } {
+  const keys: string[] = [];
+  return {
+    keys,
+    start: async (_task, _args, key) => {
+      keys.push(key);
+      return { runId: `trn-${keys.length}` };
+    },
+    status: async (): Promise<RunStatus> => "running",
+    cancel: async () => "canceled" as const,
+  };
+}
+
+const repo = RepoFullName.parse("acme/web");
+const disabled = RepoFullName.parse("acme/archived");
+const by = ActorId.parse("user:owner1");
+const issue = (number: number): SourceRef => ({ source: "github", repo, number });
+const fromIssue = (ref: SourceRef, overrides: Partial<IntakeRequest> = {}): IntakeRequest => ({ source: ref.source, externalId: externalIdOf(ref), task: "Fix the login bug", repo: ref.repo, by, ...overrides });
+
+describeDb("intake", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, repo);
+    await pg.db.insert(schema.repos).values({ fullName: disabled, enabled: false });
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const jobRow = async (job: string) => (await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, job)))[0];
+  const claimedBy = async (job: string) =>
+    (await pg.db.select({ source: schema.events.source }).from(schema.events).where(and(eq(schema.events.job, job), eq(schema.events.type, "job.claimed")))).map((e) => e.source);
+
+  test("a source job is claimed on the claude harness with no model, as the actor who filed it, and its first run starts", async () => {
+    const tasks = recordingTasks();
+    const ref = issue(1);
+    const result = await intake({ db: pg.db, tasks: async () => tasks, maxRunning: 1_000 }, fromIssue(ref));
+    if (result.kind !== "claimed") throw new Error(`refused: ${result.reason}`);
+    expect(result.claimed.job).toBe(jobIdOf(ref));
+    expect(await jobRow(result.claimed.job)).toMatchObject({ source: "github", repo, title: "Fix the login bug", harness: "claude", model: null });
+    expect(await claimedBy(result.claimed.job)).toEqual([by]);
+    expect(tasks.keys).toEqual([`runTurn:${result.claimed.turn}:1`]);
+  });
+
+  test.each([
+    ["not registered", RepoFullName.parse("acme/unknown")],
+    ["disabled", disabled],
+  ])("a repo that is %s is refused, and nothing is claimed or started", async (_, target) => {
+    const tasks = recordingTasks();
+    const ref: SourceRef = { source: "github", repo: target, number: 7 };
+    expect(await intake({ db: pg.db, tasks: async () => tasks, maxRunning: 1_000 }, fromIssue(ref))).toEqual({ kind: "refused", reason: "repo_unavailable" });
+    expect(await jobRow(jobIdOf(ref))).toBeUndefined();
+    expect(await pg.db.select().from(schema.events).where(eq(schema.events.job, jobIdOf(ref)))).toEqual([]);
+    expect(tasks.keys).toEqual([]);
+  });
+
+  test("the same request twice converges on one job and one run", async () => {
+    const tasks = recordingTasks();
+    const deps = { db: pg.db, tasks: async () => tasks, maxRunning: 1_000 };
+    const ref = issue(2);
+    const [first, second] = await Promise.all([intake(deps, fromIssue(ref)), intake(deps, fromIssue(ref))]);
+    expect(second).toEqual(first);
+    expect(await intake(deps, fromIssue(ref, { task: "a later edit of the issue" }))).toEqual(first);
+    expect((await jobRow(jobIdOf(ref)))?.title).toBe("Fix the login bug");
+    if (first.kind !== "claimed") throw new Error("refused");
+    expect(new Set(tasks.keys)).toEqual(new Set([`runTurn:${first.claimed.turn}:1`]));
+    const dispatched = await pg.db.select().from(schema.events).where(and(eq(schema.events.job, first.claimed.job), eq(schema.events.type, "turn.dispatched")));
+    expect(dispatched).toHaveLength(1);
+  });
+
+  test("a dispatch that fails is logged, not thrown, and leaves the claimed turn pending for the reconcile cron", async () => {
+    const logged: { msg: string; fields: Record<string, unknown> }[] = [];
+    const ref = issue(3);
+    const result = await intake(
+      { db: pg.db, tasks: async () => Promise.reject(new Error("Render API 503")), maxRunning: 1_000, log: (msg, fields) => logged.push({ msg, fields }) },
+      fromIssue(ref),
+    );
+    if (result.kind !== "claimed" || !result.claimed.turn) throw new Error("expected a claimed turn");
+    expect(logged).toEqual([{ msg: "the first run did not start; the reconcile cron dispatches it", fields: { job: jobIdOf(ref), error: "Error: Render API 503" } }]);
+    const [turn] = await pg.db.select().from(schema.turns).where(eq(schema.turns.id, result.claimed.turn));
+    expect(turn?.state).toBe("pending");
+  });
+});

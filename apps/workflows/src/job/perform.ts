@@ -1,4 +1,4 @@
-import { AS_FACTORY, causeKey, checksKey, commandRunKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type MainObservation, mainObservationOf, type RunMemory } from "@factory/core";
+import { AS_FACTORY, causeKey, checksKey, commandRunKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type MainObservation, mainObservationOf, type RunMemory, STOP_CAUSE, stoppedTurnOutcome } from "@factory/core";
 import type { PrReader } from "@factory/github";
 import { dispatchFirstPr, finishEffect, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordChecksFact, recordCommandFact, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import { ZodError } from "zod";
@@ -17,7 +17,7 @@ export function controlFile(control: ControlState): ControlMessage {
     case "interrupt":
       return { type: "cancel", control_id: control.id };
     case "stop":
-      return control.reason === "owner" ? { type: "stop", control_id: control.id, reason: "job_stopped" } : { type: "cancel", control_id: control.id };
+      return STOP_CAUSE[control.reason] === "stop" ? { type: "stop", control_id: control.id, reason: "job_stopped" } : { type: "cancel", control_id: control.id };
   }
 }
 
@@ -83,7 +83,7 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       } catch (error) {
         // runTurn's run is cancelled under a stop, so nothing else would see the sandbox is gone and end the turn.
         if (step.control.kind !== "stop" || classify(error).kind !== "gone") throw error;
-        await endLostTurn(deps.db, step.turn, { settleMs: deps.llmSettleMs, otherwise: step.control.reason === "owner" ? "cancelled" : "interrupted" });
+        await endLostTurn(deps.db, step.turn, { settleMs: deps.llmSettleMs, otherwise: stoppedTurnOutcome(step.control.reason) });
         deps.log("reactor ended a stopped turn whose sandbox is gone", { job: p.job.id, turn: step.turn, sandboxId: step.sandboxId });
         await kickWaitingJobs(deps.db, deps.tasks, deps.maxRunning, step.turn);
         return reads;
