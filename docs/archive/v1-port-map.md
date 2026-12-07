@@ -33,7 +33,7 @@ Source: [ski043/marshal-factory](https://github.com/ski043/marshal-factory) (abo
 
 | V1 | Verdict | Notes |
 |---|---|---|
-| `db/schema.ts` | **Rewrite** | Same core shape for `jobs`. New tables: `attempts`, `turns`, `outbox`, `connections`, `connection_leases`, `invites`. Drop `machines`, `intents`, `intent_receipts`, `codex_slot_leases`. See [architecture §4](architecture.md#4-data-model) |
+| `db/schema.ts` | **Rewrite** | Same core shape for `jobs`. New tables: `attempts`, `turns`, `outbox`, `connections`, `connection_leases`, `invites`. Drop `machines`, `intents`, `intent_receipts`, `codex_slot_leases`. See [architecture §4](../architecture.md#4-data-model) |
 | `lib/migrate-guard.ts` | **Adapt** | Guards against migrating production from a preview. Keyed on Render service env instead of the Neon endpoint |
 | `lib/outbox.ts`, `runner/outbox.ts` | **Rewrite** | One outbox for every external write |
 
@@ -41,7 +41,7 @@ Source: [ski043/marshal-factory](https://github.com/ski043/marshal-factory) (abo
 
 | V1 | Verdict | Notes |
 |---|---|---|
-| `runner/index.ts`, `runner/queue.ts`, `runner/launch.ts`, `runner/lifecycle.ts` | **Rewrite** | Become Workflow tasks ([architecture §5.1](architecture.md#51-workflow-tasks)) |
+| `runner/index.ts`, `runner/queue.ts`, `runner/launch.ts`, `runner/lifecycle.ts` | **Rewrite** | Become Workflow tasks ([architecture §5.1](../architecture.md#51-workflow-tasks)) |
 | `runner/sandbox.ts`, `lib/sandbox.ts`, `lib/modal-*.ts` | **Rewrite** | Render Sandboxes client wrapper |
 | `lib/sandbox-image-build.ts`, `runner/base-image.ts`, `scripts/repo-image.ts` | **Adapt** | Become `buildSnapshot` with Render filesystem snapshots |
 | `runner/onboarding.ts`, `lib/onboarding.ts`, `lib/repo-onboarding.ts`, `playbooks/onboarding.md` | **Adapt** | Same flow, new execution |

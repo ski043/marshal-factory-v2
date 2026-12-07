@@ -1,12 +1,13 @@
 # Software Factory V2: Product Requirements
 
-Status: draft · Owner: Jan · Last updated: 2026-11-23
+Status: living product spec, phases 1 to 4 merged · Owner: Jan · Last updated: 2026-12-07
 
 Companion documents:
 
 - [docs/architecture.md](docs/architecture.md): how the system is built: components, data model, job lifecycle, the sandbox driver, security.
-- [docs/tech-stack.md](docs/tech-stack.md): libraries, services and versions, and why each one.
-- [docs/v1-port-map.md](docs/v1-port-map.md): what we copy, rewrite or drop from V1 ([ski043/marshal-factory](https://github.com/ski043/marshal-factory)), and what we borrow from Render's MIT [software-factory template](https://github.com/render-examples/software-factory), with attribution.
+- [docs/tech-stack.md](docs/tech-stack.md): the libraries and services that are installed, and why each one.
+- [docs/turn-contract.md](docs/turn-contract.md): the live turn protocol between the Workflow, the driver and the agent.
+- [docs/archive/](docs/archive/README.md): history. The phase contracts, the V1 port map and the spikes.
 
 ---
 
@@ -260,7 +261,7 @@ Priority: **P0** is required for V2, **P1** should ship with V2, and **P2** is n
 
 ## 8. Risks and open questions
 
-These need a spike before we build on them. Details and spike plans are in [architecture §12](docs/architecture.md#12-spikes). Desk research is done ([spike 01](docs/spikes/01-desk-research.md)):
+These need a spike before we build on them. Details and spike plans are in [architecture §12](docs/architecture.md#12-spikes). Desk research is done ([spike 01](docs/archive/spikes/01-desk-research.md)):
 
 - R5 is settled: Bun for web and cron, Node to start the Workflow service.
 - R4 is settled per provider.
