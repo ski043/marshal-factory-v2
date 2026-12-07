@@ -1,0 +1,23 @@
+import { type ExternalSource, type JobId, sourceRefOf } from "@factory/core";
+import { listRepos, type Queryable, questionOf, schema } from "@factory/db";
+import { eq } from "drizzle-orm";
+import type { PollTargets } from "./link";
+
+export async function pollTargets(db: Queryable, source: ExternalSource): Promise<PollTargets> {
+  const repos = (await listRepos(db)).filter((r) => r.enabled).map((r) => r.fullName);
+  const rows = await db
+    .select({ id: schema.jobs.id, stage: schema.jobs.stage, question: schema.jobs.question, stopRequestedAt: schema.jobs.stopRequestedAt })
+    .from(schema.jobs)
+    .where(eq(schema.jobs.source, source));
+  const known = new Set<JobId>();
+  const open: PollTargets["open"] = [];
+  for (const row of rows) {
+    const job = row.id as JobId;
+    const ref = sourceRefOf(job);
+    if (!ref) continue;
+    known.add(job);
+    if (row.stage === "failed" || row.stage === "merged" || row.stopRequestedAt) continue;
+    open.push({ job, ref, askedAt: row.stage === "waiting" ? (questionOf(row.question)?.askedAt ?? null) : null });
+  }
+  return { repos, known, open };
+}

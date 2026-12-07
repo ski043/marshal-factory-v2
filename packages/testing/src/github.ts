@@ -22,7 +22,12 @@ export type FakePull = {
   author: string;
 };
 type Pull = FakePull;
-export type FakeIssue = { repo: string; number: number; title: string; body: string | null; state: "open" | "closed"; labels: string[] };
+/** `pr`: a pull request, which GitHub lists among the issues. */
+export type FakeIssue = { repo: string; number: number; title: string; body: string | null; state: "open" | "closed"; labels: string[]; pr?: boolean };
+export type FakeUser = { id: number; login: string };
+/** `author` absent: the App's bot for a Bot comment, `a-reviewer` otherwise. */
+export type FakeComment = { id: number; number: number; body: string; type: "User" | "Bot"; updatedAt?: Date; createdAt?: Date; author?: FakeUser & { association: string } };
+export type FakeLabelEvent = { repo: string; number: number; label: string; actor: FakeUser; at: Date };
 export type FakeRepoRole = "admin" | "maintain" | "write" | "triage" | "read";
 const BASE_PERMISSION: Readonly<Record<FakeRepoRole, string>> = { admin: "admin", maintain: "write", write: "write", triage: "read", read: "read" };
 export type FakeCheckRun = {
@@ -76,6 +81,13 @@ class Refusal extends Error {
   }
 }
 
+/** GitHub's page window: `per_page` (at most 100, default 30) and a 1-based `page`. */
+function pageOf(query: URLSearchParams): [number, number] {
+  const perPage = Math.min(100, Number(query.get("per_page") ?? 30));
+  const page = Number(query.get("page") ?? 1);
+  return [(page - 1) * perPage, page * perPage];
+}
+
 export class FakeGitHub {
   readonly appId = "424242";
   readonly slug = "marshal-factory-test";
@@ -123,7 +135,9 @@ export class FakeGitHub {
   /** Statuses the next merge PUTs answer after GitHub merged: the merge landed, the answer was lost. */
   readonly lostMergeAnswers: number[] = [];
   /** `updatedAt` absent: the comment matches every `since`. */
-  readonly comments: { id: number; number: number; body: string; type: "User" | "Bot"; updatedAt?: Date }[] = [];
+  readonly comments: FakeComment[] = [];
+  /** The `labeled` events an issue's timeline shows. */
+  readonly labelEvents: FakeLabelEvent[] = [];
   /** Shares its numbers with `pulls`, as GitHub does: seed an issue under a number no pull holds. */
   readonly issues: FakeIssue[] = [];
   /** `<repo>#<login>` to the repository role GitHub answers for that user. Anyone else reads as a non-collaborator. */
@@ -192,6 +206,21 @@ export class FakeGitHub {
     const seeded: FakeIssue = { repo, number, title: "Fix the login bug", body: "The login page answers 500.", state: "open", labels: ["factory"], ...issue };
     this.issues.push(seeded);
     return seeded;
+  }
+
+  /** A person adds `label` to a seeded issue, as GitHub records it on the timeline. */
+  labelIssue(repo: string, number: number, actor: FakeUser, at = new Date(this.now()), label = "factory") {
+    const issue = this.issues.find((i) => i.repo === repo && i.number === number);
+    if (!issue) throw new Error(`no fake issue ${repo}#${number}`);
+    if (!issue.labels.includes(label)) issue.labels.push(label);
+    this.labelEvents.push({ repo, number, label, actor, at });
+  }
+
+  /** A person comments on a thread; returns the comment. */
+  commentAs(number: number, author: FakeUser & { association?: string }, body: string, at = new Date(this.now())): FakeComment {
+    const comment: FakeComment = { id: 8000 + this.comments.length, number, body, type: "User", createdAt: at, updatedAt: at, author: { association: "COLLABORATOR", ...author } };
+    this.comments.push(comment);
+    return comment;
   }
 
   setRole(repo: string, login: string, role: FakeRepoRole) {
@@ -335,6 +364,15 @@ export class FakeGitHub {
       this.authorize(authorization, repo, "issues", "read");
       return [200, this.issueView(repo, Number(issue[1]))];
     }
+    if (method === "GET" && rest === "issues") {
+      this.authorize(authorization, repo, "issues", "read");
+      return [200, this.listIssues(repo, url.searchParams)];
+    }
+    const timeline = rest.match(/^issues\/(\d+)\/timeline$/);
+    if (method === "GET" && timeline) {
+      this.authorize(authorization, repo, "issues", "read");
+      return [200, this.timeline(repo, Number(timeline[1]), url.searchParams)];
+    }
     if (rest.startsWith("issues/")) return this.commentsRoute(method, repo, rest, url.searchParams, body, authorization);
     if (method === "GET") return this.reads(repo, rest, url.searchParams, authorization);
     throw new Refusal(404, `no route for ${method} ${url.pathname}`);
@@ -379,9 +417,43 @@ export class FakeGitHub {
   private issueView(repo: string, number: number) {
     const issue = this.issues.find((i) => i.repo === repo && i.number === number);
     const pull = this.pulls.find((p) => p.repo === repo && p.number === number);
-    if (issue) return { number, title: issue.title, body: issue.body, state: issue.state, labels: issue.labels.map((name) => ({ name })) };
+    if (issue) return this.issueJson(issue);
     if (pull) return { number, title: pull.title, body: pull.body, state: pull.state, labels: [], pull_request: { url: `https://api.github.com/repos/${repo}/pulls/${number}` } };
     throw new Refusal(404, "Not Found");
+  }
+
+  private issueJson(issue: FakeIssue) {
+    const pr = issue.pr ? { pull_request: { url: `https://api.github.com/repos/${issue.repo}/pulls/${issue.number}` } } : {};
+    return { number: issue.number, title: issue.title, body: issue.body, state: issue.state, labels: issue.labels.map((name) => ({ name })), ...pr };
+  }
+
+  /** Newest first, as GitHub sorts by default; `labels` lists labels an issue must all carry. */
+  private listIssues(repo: string, query: URLSearchParams) {
+    const labels = query.get("labels")?.split(",") ?? [];
+    const state = query.get("state") ?? "open";
+    return this.issues
+      .filter((i) => i.repo === repo && (state === "all" || i.state === state) && labels.every((l) => i.labels.includes(l)))
+      .sort((a, b) => b.number - a.number)
+      .slice(0, Number(query.get("per_page") ?? 30))
+      .map((i) => this.issueJson(i));
+  }
+
+  private commentJson(c: FakeComment) {
+    const author = c.author ?? (c.type === "Bot" ? { id: 9000001, login: this.bot.name, association: "NONE" } : { id: 1234, login: "a-reviewer", association: "COLLABORATOR" });
+    const created = (c.createdAt ?? c.updatedAt ?? new Date(0)).toISOString();
+    return { id: c.id, body: c.body, user: { id: author.id, login: author.login, type: c.type }, author_association: author.association, created_at: created, updated_at: (c.updatedAt ?? c.createdAt ?? new Date(0)).toISOString() };
+  }
+
+  /** Label events and comments, oldest first. */
+  private timeline(repo: string, number: number, query: URLSearchParams) {
+    const labeled = this.labelEvents
+      .filter((e) => e.repo === repo && e.number === number)
+      .map((e) => ({ at: e.at.getTime(), item: { event: "labeled", created_at: e.at.toISOString(), actor: { ...e.actor, type: "User" }, label: { name: e.label } } }));
+    const commented = this.comments.filter((c) => c.number === number).map((c) => ({ at: (c.createdAt ?? c.updatedAt ?? new Date(0)).getTime(), item: { event: "commented", ...this.commentJson(c) } }));
+    return [...labeled, ...commented]
+      .sort((a, b) => a.at - b.at)
+      .slice(...pageOf(query))
+      .map((e) => e.item);
   }
 
   /** GitHub takes issues permission on an issue's conversation and pull_requests on a pull request's. */
@@ -392,16 +464,15 @@ export class FakeGitHub {
     const thread = listed ? Number(listed[1]) : target?.number;
     const onIssue = this.issues.some((i) => i.repo === repo && i.number === thread);
     this.authorize(authorization, repo, onIssue ? "issues" : "pull_requests", method === "GET" ? "read" : "write");
-    const view = (c: FakeGitHub["comments"][number]) => ({ id: c.id, body: c.body, user: { login: c.type === "Bot" ? this.bot.name : "a-reviewer", type: c.type } });
+    const view = (c: FakeComment) => this.commentJson(c);
     if (listed && method === "GET") {
-      const perPage = Math.min(100, Number(query.get("per_page") ?? 30));
-      const page = Number(query.get("page") ?? 1);
       const since = query.has("since") ? new Date(query.get("since") ?? "") : null;
-      const updated = (c: FakeGitHub["comments"][number]) => !since || !c.updatedAt || c.updatedAt >= since;
-      return [200, this.comments.filter((c) => c.number === thread && updated(c)).slice((page - 1) * perPage, page * perPage).map(view)];
+      const updated = (c: FakeComment) => !since || !c.updatedAt || c.updatedAt >= since;
+      return [200, this.comments.filter((c) => c.number === thread && updated(c)).slice(...pageOf(query)).map(view)];
     }
     if (listed && method === "POST") {
-      const comment = { id: 7000 + this.comments.length, number: Number(listed[1]), body: String(body.body), type: "Bot" as const, updatedAt: new Date() };
+      const at = new Date(this.now());
+      const comment: FakeComment = { id: 7000 + this.comments.length, number: Number(listed[1]), body: String(body.body), type: "Bot", createdAt: at, updatedAt: at };
       this.comments.push(comment);
       return [201, view(comment)];
     }
