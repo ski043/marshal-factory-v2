@@ -103,6 +103,9 @@ export const HTTP_AUTH_ROUTES: readonly string[] = [
   "/api/auth/passkey/verify-authentication",
 ];
 
+export const PASSKEY_SIGN_IN_LIMIT = { window: 60, max: 10 } as const;
+const PASSKEY_SIGN_IN_LIMITS = { "/passkey/generate-authenticate-options": PASSKEY_SIGN_IN_LIMIT, "/passkey/verify-authentication": PASSKEY_SIGN_IN_LIMIT };
+
 const INVITE_STATE_KEY = "invite";
 
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -150,6 +153,8 @@ export function createAuth(config: AuthConfig, database: Db) {
     onAPIError: { errorURL: "/sign-in/error" },
     // Admission reads one GitHub account per user, so a sign-in never attaches a second account to a user by a shared email.
     account: { accountLinking: { disableImplicitLinking: true } },
+    // One web instance, so memory storage counts every request. The passkey sign-in routes are the only ones a stranger can call repeatedly.
+    rateLimit: { enabled: true, storage: "memory", customRules: PASSKEY_SIGN_IN_LIMITS },
     user: {
       additionalFields: { githubLogin: { type: "string", required: true } },
       // Gates creating, linking and signing in a user, so a refusal leaves no user and no session behind.
