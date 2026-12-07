@@ -1,7 +1,8 @@
 import { decideSignIn, describeRefusal, type GitHubAccount, type OwnerBinding, type Principal, principalOf, type SignInDecision, type SignInRefusal } from "@factory/core";
-import { type Db, endSessionsOf, hashInviteToken, joinMember, schema, seatFor } from "@factory/db";
+import { passkey } from "@better-auth/passkey";
+import { type Db, endAccessOf, hashInviteToken, joinMember, schema, seatFor } from "@factory/db";
 import { betterAuth } from "better-auth";
-import { getOAuthState } from "better-auth/api";
+import { APIError, getOAuthState } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { and, eq, sql } from "drizzle-orm";
@@ -57,7 +58,7 @@ export async function decideAndRecordSignIn(database: Db, owner: OwnerSettings, 
     }
     if (decision.kind === "bind" && (await compareAndSetBinding(database, binding, decision.binding))) {
       if (binding) console.warn(JSON.stringify({ level: "warn", msg: "owner rebound", from: binding, to: decision.binding }));
-      if (binding && binding.githubId !== decision.binding.githubId) await endSessionsOf(database, binding.githubId);
+      if (binding && binding.githubId !== decision.binding.githubId) await endAccessOf(database, binding.githubId);
       return { kind: "allow", role: decision.role };
     }
     if (attempt === DECIDE_ATTEMPTS) throw new Error("The owner binding or the seat kept changing while signing in.");
@@ -94,7 +95,16 @@ export function deniedPath(denial: NotAdmitted): string {
   return denial.kind === "signed_out" ? "/sign-in" : `/sign-in/error?error=${denial.refusal.reason}`;
 }
 
-export const HTTP_AUTH_ROUTES: readonly string[] = ["/api/auth/callback/github"];
+export const HTTP_AUTH_ROUTES: readonly string[] = [
+  "/api/auth/callback/github",
+  "/api/auth/passkey/generate-register-options",
+  "/api/auth/passkey/verify-registration",
+  "/api/auth/passkey/generate-authenticate-options",
+  "/api/auth/passkey/verify-authentication",
+];
+
+export const PASSKEY_SIGN_IN_RATE = { window: 60, max: 10 } as const;
+const PASSKEY_SIGN_IN_RULES = { "/passkey/generate-authenticate-options": PASSKEY_SIGN_IN_RATE, "/passkey/verify-authentication": PASSKEY_SIGN_IN_RATE };
 
 const INVITE_STATE_KEY = "invite";
 
@@ -116,6 +126,8 @@ const WITHOUT_TOKENS = { accessToken: null, refreshToken: null, idToken: null, a
 const discardOAuthTokens = async <A extends object>(account: A) => ({ data: { ...account, ...WITHOUT_TOKENS } });
 
 export function createAuth(config: AuthConfig, database: Db) {
+  const { hostname, origin } = new URL(config.baseURL);
+
   async function decide(user: { id: string; githubLogin: string }): Promise<UserAdmission> {
     const [github] = await database
       .select({ id: schema.accounts.accountId })
@@ -143,6 +155,8 @@ export function createAuth(config: AuthConfig, database: Db) {
     onAPIError: { errorURL: "/sign-in/error" },
     // Admission reads one GitHub account per user, so a sign-in never attaches a second account to a user by a shared email.
     account: { accountLinking: { disableImplicitLinking: true } },
+    // The passkey sign-in routes are the only ones a stranger can call repeatedly.
+    rateLimit: { enabled: true, storage: "memory", customRules: PASSKEY_SIGN_IN_RULES },
     user: {
       additionalFields: { githubLogin: { type: "string", required: true } },
       // Gates creating, linking and signing in a user, so a refusal leaves no user and no session behind.
@@ -169,10 +183,24 @@ export function createAuth(config: AuthConfig, database: Db) {
       },
       // Better Auth re-validates only OAuth sign-ins, so any other way to a session must pass the same admission rule here.
       session: {
-        create: { before: async (session) => ((await admitUser(session.userId)).kind === "admitted" ? undefined : false) },
+        create: {
+          before: async (session) => {
+            const admission = await admitUser(session.userId);
+            if (admission.kind === "refused") throw new APIError("FORBIDDEN", { code: admission.refusal.reason, message: describeRefusal(admission.refusal) });
+          },
+        },
       },
     },
-    plugins: [nextCookies()],
+    plugins: [
+      passkey({
+        rpID: hostname,
+        rpName: "Software Factory",
+        origin,
+        // A passkey replaces GitHub's sign-in, so it must prove the person (PIN or biometric), not only a touch.
+        authenticatorSelection: { userVerification: "required", residentKey: "required" },
+      }),
+      nextCookies(),
+    ],
   });
 
   const handler = (request: Request): Promise<Response> =>

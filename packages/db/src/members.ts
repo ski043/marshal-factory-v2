@@ -3,7 +3,8 @@ import { type ActorId, actorOf, decideSeatChange, type GitHubAccount, INVITE_TTL
 import { memberInvited, memberJoined, memberRemoved } from "@factory/events";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db, Queryable, Tx } from "./pool";
-import { accounts, events, jobs, members, sessions } from "./schema";
+import { usersOfGitHubId, endAccessOf } from "./access";
+import { events, jobs, members } from "./schema";
 import { handBackFrom } from "./intents";
 import { insertEvents, VersionConflict, withRetries } from "./store";
 import { memberStream } from "./streams";
@@ -150,21 +151,11 @@ export async function removeMember(db: Db, input: { login: string; by: ActorId; 
         await insertEvents(tx, memberStream(login), [{ type: memberRemoved, source: SOURCE, payload, idempotencyKey: key }], { expectedVersion: decision.atVersion });
       }
       const githubId = row?.githubId ?? null;
-      if (githubId !== null) await endSessionsOf(tx, githubId);
+      if (githubId !== null) await endAccessOf(tx, githubId);
       const handedBack = githubId === null ? [] : await handBackJobsOf(tx, githubId, input.by, input.requestId);
       return { kind: "removed", login, was: decision.kind === "remove" ? decision.was : "removed", handedBack };
     }),
   );
-}
-
-const usersOfGitHubId = (db: Queryable, githubId: string) =>
-  db
-    .select({ userId: accounts.userId })
-    .from(accounts)
-    .where(and(eq(accounts.providerId, "github"), eq(accounts.accountId, githubId)));
-
-export async function endSessionsOf(db: Queryable, githubId: string): Promise<void> {
-  await db.delete(sessions).where(inArray(sessions.userId, usersOfGitHubId(db, githubId)));
 }
 
 async function handBackJobsOf(tx: Tx, githubId: string, by: ActorId, requestId: string): Promise<JobId[]> {

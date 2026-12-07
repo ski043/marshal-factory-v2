@@ -1,5 +1,6 @@
+export { endAccessOf } from "./access";
 export { type ActivityEntry, type ActivityPage, type ActivitySubject, listActivity, newestActivity } from "./activity";
-export { endSessionsOf, hashInviteToken, INVITE_TOKEN, inviteByToken, inviteMember, type InviteResult, invitePath, type JoinRequest, joinMember, listMembers, type MemberRow, removeMember, type RemoveResult, seatFor } from "./members";
+export { hashInviteToken, INVITE_TOKEN, inviteByToken, inviteMember, type InviteResult, invitePath, type JoinRequest, joinMember, listMembers, type MemberRow, removeMember, type RemoveResult, seatFor } from "./members";
 export { ownerPrincipal, resolveActors } from "./actors";
 export * from "./base-snapshots";
 export { dispatchFirstPr, dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";
