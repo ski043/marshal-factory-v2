@@ -22,13 +22,14 @@ export interface ServedGitHub {
  * GitHub App with a known webhook secret. A stored App from an earlier invocation is replaced, because its key belongs to a fake
  * that no longer runs.
  */
-export async function serveFakeGitHub(repos: Record<string, { installation: number; private?: boolean }>): Promise<ServedGitHub> {
+export async function serveFakeGitHub(repos: Record<string, { installation: number; private?: boolean; files?: Record<string, string> }>): Promise<ServedGitHub> {
   const env = runEnv();
   const base = env.FACTORY_LOCAL_GITHUB_API_URL;
   if (!base) throw new Error("the run has no FACTORY_LOCAL_GITHUB_API_URL; restart it with this checkout's up.sh");
   const github = new FakeGitHub();
   for (const [name, repo] of Object.entries(repos)) {
     github.installations.set(name, repo.installation);
+    if (repo.files) github.seedRepo(name, repo.files, repo.installation);
     if (repo.private) github.privateRepos.add(name);
   }
   const server = Bun.serve({

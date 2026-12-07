@@ -13,7 +13,8 @@ import { RunCommandInput, runCommand } from "../command/run-command";
 import { AdvanceInput, advanceJob } from "../job/advance-job";
 import { noJobCrash } from "../job/crash";
 import { OpenPrInput, openPr } from "../pr/open-pr";
-import { commandDepsOf, connectionStore, jobDepsOf, type JobWiring } from "../services";
+import { SyncRepoInput, syncRepo } from "../repo/sync-repo";
+import { commandDepsOf, connectionStore, jobDepsOf, type JobWiring, withSyncRepoDeps } from "../services";
 import { noCrash } from "../turn/crash";
 import { TURN_TIMINGS, type TurnDeps } from "../turn/deps";
 import { runTurn } from "../turn/run-turn";
@@ -94,3 +95,6 @@ task({ name: "advanceJob", plan: "starter" }, (ctx, input: unknown) =>
 );
 
 task({ name: "runCommand", plan: "starter" }, (_ctx, input: unknown) => withLocalDeps((_deps, wiring) => runCommand(commandDepsOf(wiring, noCommandCrash), RunCommandInput.parse(input))));
+
+/** Reads GitHub through FACTORY_LOCAL_GITHUB_API_URL, where the verify harness serves its fake GitHub. */
+task({ name: "syncRepo", plan: "starter" }, (_ctx, input: unknown) => withSyncRepoDeps((deps) => syncRepo(deps, SyncRepoInput.parse(input))));

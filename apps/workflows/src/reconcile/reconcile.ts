@@ -1,13 +1,13 @@
-import { type SandboxOwner, sweepDecision, type SweepReason, type TaskStarter, wakeKick } from "@factory/core";
-import { abandonStaleBaseSnapshotBuilds, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners } from "@factory/db";
+import { type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
+import { abandonStaleBaseSnapshotBuilds, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners, unreadRecipeRepos } from "@factory/db";
 import { BUILD_LEASE, SANDBOX_STATUSES, type SandboxClient, terminateBuilder } from "@factory/sandbox";
 import { z } from "zod";
 
 export const ReconcileInput = z.strictObject({ at: z.iso.datetime({ offset: true }) });
 export type ReconcileInput = z.infer<typeof ReconcileInput>;
 
-/** 40 kicks leave 10 of Hobby's 50 root-run starts a minute for web kicks and hints. */
-export const RECONCILE = { kicksPerTick: 40, sweepEveryMinutes: 10, pruneEveryMinutes: 60 } as const;
+/** 40 kicks and 5 recipe reads leave 5 of Hobby's 50 root-run starts a minute for web kicks and hints. */
+export const RECONCILE = { kicksPerTick: 40, recipeReadsPerTick: 5, sweepEveryMinutes: 10, pruneEveryMinutes: 60 } as const;
 
 const LIVE_SANDBOX = SANDBOX_STATUSES.filter((status) => status !== "terminated");
 
@@ -25,6 +25,7 @@ type Scheduled<T> = Step<T> | "not_this_minute";
 export interface ReconcileTick {
   kicks: Step<{ due: number; kicked: number; lagMs: number | null }>;
   builds: Step<{ abandoned: number }>;
+  recipes: Step<{ unread: number; started: number }>;
   sweep: Scheduled<{ listed: number; swept: Partial<Record<SweepReason, number>> }>;
   prune: Scheduled<{ deleted: number }>;
 }
@@ -53,6 +54,14 @@ async function abandonStuckBuilds(deps: ReconcileDeps) {
   return { abandoned: abandoned.length };
 }
 
+async function readUnreadRecipes(deps: ReconcileDeps) {
+  const unread = await unreadRecipeRepos(deps.db);
+  const at = deps.clock();
+  const batch = unread.slice(0, RECONCILE.recipeReadsPerTick);
+  for (const repo of batch) await deps.tasks.start("syncRepo", [{ repo }], syncRepoKey(repo, { cause: "reconcile", at }));
+  return { unread: unread.length, started: batch.length };
+}
+
 async function sweepOrphans(deps: ReconcileDeps) {
   const listed = await deps.sandboxes.listAll({ status: LIVE_SANDBOX });
   const owners = await sandboxOwners(deps.db, listed.flatMap((s) => (s.name ? [s.name] : [])));
@@ -75,6 +84,7 @@ export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Pro
   const tick: ReconcileTick = {
     kicks: await isolated(() => kickDueJobs(deps)),
     builds: await isolated(() => abandonStuckBuilds(deps)),
+    recipes: await isolated(() => readUnreadRecipes(deps)),
     sweep: every(at, RECONCILE.sweepEveryMinutes) ? await isolated(() => sweepOrphans(deps)) : "not_this_minute",
     prune: every(at, RECONCILE.pruneEveryMinutes) ? await isolated(async () => ({ deleted: await pruneTaskAttempts(deps.db) })) : "not_this_minute",
   };

@@ -42,6 +42,15 @@ export const envVarSchema = z.object({
 });
 export type EnvVar = z.infer<typeof envVarSchema>;
 
+const HOST_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+/** A top-level label with a letter in it, so an IPv4 address is not a host name. */
+const HOST_NAME = new RegExp(`^(?:${HOST_LABEL}\\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$`);
+const host = z.string().max(253).regex(HOST_NAME, "Name a host as a lowercase domain such as pypi.org, without a wildcard, scheme, port or IP address.");
+
+/** Names a recipe that `canonicalRecipe` produced: sha256 over that text, in hex. */
+export const RecipeHash = z.string().regex(/^[0-9a-f]{64}$/, "expected a sha256 hex digest").brand<"RecipeHash">();
+export type RecipeHash = z.infer<typeof RecipeHash>;
+
 export const recipeSchema = z
   .object({
     /** apt packages. */
@@ -55,6 +64,8 @@ export const recipeSchema = z
     checks: z.object({ test: command.optional(), lint: command.optional(), typecheck: command.optional(), build: command.optional() }).strict(),
     env: z.array(envVarSchema).max(50).optional(),
     warmKey: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
+    /** Hosts setup and checks reach beyond the factory's own, such as a private registry. */
+    hosts: z.array(host).max(30).optional(),
   })
   .strict();
 export type Recipe = z.infer<typeof recipeSchema>;
@@ -79,6 +90,19 @@ export function parseRecipe(text: string): RecipeParse {
   }
   return { ok: true, recipe: parsed.data };
 }
+
+/** What a read of RECIPE_PATH found: a recipe, a file that is not one, or no file. */
+export type RecipeRead = { kind: "ok"; recipe: Recipe } | { kind: "invalid"; error: string } | { kind: "none" };
+
+/** `text` is the file's content, or null when the repo has no RECIPE_PATH. */
+export function recipeRead(text: string | null): RecipeRead {
+  if (text === null) return { kind: "none" };
+  const parsed = parseRecipe(text);
+  return parsed.ok ? { kind: "ok", recipe: parsed.recipe } : { kind: "invalid", error: parsed.error };
+}
+
+/** Whether a push to main may have changed the recipe; null is a push whose file list GitHub did not send whole. */
+export const recipeTouched = (touched: readonly string[] | null) => touched === null || touched.includes(RECIPE_PATH);
 
 export const warmKeyOf = (recipe: Recipe) => [...(recipe.warmKey ?? DEFAULT_WARM_KEY), RECIPE_PATH];
 
@@ -136,6 +160,26 @@ function runtimeSteps(runtimes: Recipe["runtimes"]) {
     );
   }
   return steps;
+}
+
+const DEBIAN_MIRROR = "deb.debian.org";
+const GITHUB_RELEASES = ["github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"];
+
+/** The hosts each install in `runtimeSteps` downloads from; NodeSource's setup runs apt, so it needs the Debian mirror too. */
+const RUNTIME_HOSTS = {
+  node: ["deb.nodesource.com", DEBIAN_MIRROR],
+  bun: ["bun.sh", ...GITHUB_RELEASES],
+  python: ["astral.sh", "releases.astral.sh", ...GITHUB_RELEASES],
+} as const satisfies Record<keyof NonNullable<Recipe["runtimes"]>, readonly string[]>;
+
+/**
+ * Every host a sandbox running this recipe's setup must reach beyond the factory's own: the recipe's `hosts`, the
+ * installers of its pinned runtimes, and the Debian mirror for `system`. The base image's apt sources point at deb.debian.org.
+ */
+export function recipeEgress(recipe: Recipe): string[] {
+  const runtimes = Object.entries(recipe.runtimes ?? {}).flatMap(([name, pin]) => (pin ? RUNTIME_HOSTS[name as keyof typeof RUNTIME_HOSTS] : []));
+  const system = recipe.system?.length ? [DEBIAN_MIRROR] : [];
+  return [...new Set([...(recipe.hosts ?? []), ...runtimes, ...system])].sort();
 }
 
 /** Where the build script keeps its log, exit code and check results in the sandbox. */

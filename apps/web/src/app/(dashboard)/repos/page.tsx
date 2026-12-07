@@ -1,15 +1,19 @@
-import { listRepos, type RepoRow } from "@factory/db";
+import { RECIPE_PATH } from "@factory/core";
+import { listRepoRecipes, listRepos, type RepoRecipe, type RepoRow } from "@factory/db";
 import type { ReachableRepo } from "@factory/github";
 import { PlugIcon } from "lucide-react";
 import Link from "next/link";
+import { randomUUID } from "node:crypto";
+import type { ReactNode } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { LocalTime } from "@/components/local-time";
 import { requireOwner } from "../../../owner";
 import { db } from "../../../services";
-import { addRepository, setRepositoryEnabled } from "./actions";
+import { addRepository, refreshRecipe, setRepositoryEnabled } from "./actions";
 import { type Reach, reachableRepos, sameRepo } from "./reach";
 import { noticeOf } from "./result";
 
@@ -19,7 +23,7 @@ export default async function RepositoriesPage({ searchParams }: { searchParams:
   await requireOwner();
   const { result, repo } = await searchParams;
   const notice = noticeOf(result, repo);
-  const [registered, reach] = await Promise.all([listRepos(db().db), reachableRepos()]);
+  const [registered, recipes, reach] = await Promise.all([listRepos(db().db), listRepoRecipes(db().db), reachableRepos()]);
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-8">
       <header className="flex flex-col gap-1">
@@ -31,13 +35,13 @@ export default async function RepositoriesPage({ searchParams }: { searchParams:
           {notice}
         </p>
       ) : null}
-      <Registered repos={registered} reach={reach} />
+      <Registered repos={registered} recipes={recipes} reach={reach} />
       <Available repos={registered} reach={reach} />
     </main>
   );
 }
 
-function Registered({ repos, reach }: { repos: RepoRow[]; reach: Reach }) {
+function Registered({ repos, recipes, reach }: { repos: RepoRow[]; recipes: RepoRecipe[]; reach: Reach }) {
   const lost = (repo: RepoRow) => reach.kind === "listed" && !reach.repos.some((r) => sameRepo(r.fullName, repo.fullName));
   return (
     <Card>
@@ -53,25 +57,74 @@ function Registered({ repos, reach }: { repos: RepoRow[]; reach: Reach }) {
         ) : (
           <ul aria-label="Registered repositories" className="flex flex-col divide-y">
             {repos.map((repo) => (
-              <li key={repo.fullName} aria-label={repo.fullName} className="flex flex-wrap items-center justify-between gap-2 py-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-mono text-sm">{repo.fullName}</span>
-                  {repo.enabled ? <Badge>Enabled</Badge> : <Badge variant="outline">Disabled</Badge>}
-                  {lost(repo) ? <Badge variant="destructive">GitHub App has no access</Badge> : null}
+              <li key={repo.fullName} aria-label={repo.fullName} className="flex flex-col gap-1 py-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-sm">{repo.fullName}</span>
+                    {repo.enabled ? <Badge>Enabled</Badge> : <Badge variant="outline">Disabled</Badge>}
+                    {lost(repo) ? <Badge variant="destructive">GitHub App has no access</Badge> : null}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <form action={refreshRecipe}>
+                      <input type="hidden" name="repo" value={repo.fullName} />
+                      <input type="hidden" name="requestId" value={randomUUID()} />
+                      <Button type="submit" variant="ghost" size="sm" aria-label={`Refresh recipe of ${repo.fullName}`}>
+                        Refresh recipe
+                      </Button>
+                    </form>
+                    <form action={setRepositoryEnabled}>
+                      <input type="hidden" name="repo" value={repo.fullName} />
+                      <input type="hidden" name="enabled" value={String(!repo.enabled)} />
+                      <Button type="submit" variant="outline" size="sm" aria-label={`${repo.enabled ? "Disable" : "Enable"} ${repo.fullName}`}>
+                        {repo.enabled ? "Disable" : "Enable"}
+                      </Button>
+                    </form>
+                  </div>
                 </div>
-                <form action={setRepositoryEnabled}>
-                  <input type="hidden" name="repo" value={repo.fullName} />
-                  <input type="hidden" name="enabled" value={String(!repo.enabled)} />
-                  <Button type="submit" variant="outline" size="sm" aria-label={`${repo.enabled ? "Disable" : "Enable"} ${repo.fullName}`}>
-                    {repo.enabled ? "Disable" : "Enable"}
-                  </Button>
-                </form>
+                <RecipeState read={recipes.find((r) => r.repo === repo.fullName) ?? null} />
               </li>
             ))}
           </ul>
         )}
       </CardContent>
     </Card>
+  );
+}
+
+const shortHash = (hash: string) => hash.slice(0, 12);
+
+/** What the latest read of RECIPE_PATH on main found; null when the repo was never read. */
+function RecipeState({ read }: { read: RepoRecipe | null }) {
+  const line = (children: ReactNode, tone = "text-muted-foreground") => (
+    <p className={`text-xs ${tone}`}>
+      {children}
+    </p>
+  );
+  if (!read) return line("Recipe not read yet.");
+  const at = (
+    <>
+      Read <LocalTime iso={read.readAt.toISOString()} /> at main <span className="font-mono">{read.mainSha.slice(0, 7)}</span>.
+    </>
+  );
+  if (read.error) {
+    return line(
+      <>
+        Recipe invalid: {read.error}{" "}
+        {read.recipe ? (
+          <>
+            Last good recipe kept (<span className="font-mono">{shortHash(read.recipe.hash)}</span>).{" "}
+          </>
+        ) : null}
+        {at}
+      </>,
+      "text-destructive",
+    );
+  }
+  if (!read.recipe) return line(<>No recipe: main has no {RECIPE_PATH}. {at}</>);
+  return line(
+    <>
+      Recipe <span className="font-mono">{shortHash(read.recipe.hash)}</span>. {at}
+    </>,
   );
 }
 
@@ -138,6 +191,7 @@ function AddRow({ repo }: { repo: ReachableRepo }) {
       </div>
       <form action={addRepository}>
         <input type="hidden" name="repo" value={repo.fullName} />
+        <input type="hidden" name="requestId" value={randomUUID()} />
         <Button type="submit" size="sm" aria-label={`Add ${repo.fullName}`}>
           Add
         </Button>

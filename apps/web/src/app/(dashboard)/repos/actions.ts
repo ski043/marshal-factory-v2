@@ -1,10 +1,11 @@
 "use server";
 
-import { RepoFullName } from "@factory/core";
-import { addRepo, setRepoEnabled } from "@factory/db";
+import { RepoFullName, syncRepoKey } from "@factory/core";
+import { addRepo, isRegisteredRepo, setRepoEnabled } from "@factory/db";
 import { redirect } from "next/navigation";
+import { z } from "zod";
 import { requireOwner } from "../../../owner";
-import { db } from "../../../services";
+import { db, tasks } from "../../../services";
 import { reachableRepos, sameRepo } from "./reach";
 import { REPOS_PATH, resultPath } from "./result";
 
@@ -17,13 +18,37 @@ async function reached(repo: RepoFullName): Promise<RepoFullName> {
   return found.fullName;
 }
 
+/** Starts the workflow task that reads the repo's recipe on main and records it; the dashboard records nothing itself. */
+async function startRecipeRead(repo: RepoFullName, requestId: string): Promise<boolean> {
+  try {
+    await (await tasks()).start("syncRepo", [{ repo }], syncRepoKey(repo, { cause: "request", id: requestId }));
+    return true;
+  } catch (error) {
+    console.error(JSON.stringify({ level: "warn", component: "web", msg: "syncRepo did not start", repo, error: String(error) }));
+    return false;
+  }
+}
+
+const RepoForm = z.object({ repo: RepoFullName, requestId: z.uuid() });
+
 export async function addRepository(form: FormData): Promise<void> {
   await requireOwner();
-  const repo = RepoFullName.safeParse(form.get("repo"));
-  if (!repo.success) redirect(REPOS_PATH);
-  const name = await reached(repo.data);
+  const parsed = RepoForm.safeParse({ repo: form.get("repo"), requestId: form.get("requestId") });
+  if (!parsed.success) redirect(REPOS_PATH);
+  const name = await reached(parsed.data.repo);
   await addRepo(db().db, name);
+  // A read that does not start now is started by reconcile, which reads every enabled repo never read.
+  await startRecipeRead(name, parsed.data.requestId);
   redirect(resultPath("added", name));
+}
+
+export async function refreshRecipe(form: FormData): Promise<void> {
+  await requireOwner();
+  const parsed = RepoForm.safeParse({ repo: form.get("repo"), requestId: form.get("requestId") });
+  if (!parsed.success) redirect(REPOS_PATH);
+  const { repo, requestId } = parsed.data;
+  if (!(await isRegisteredRepo(db().db, repo))) redirect(resultPath("not_registered", repo));
+  redirect(resultPath((await startRecipeRead(repo, requestId)) ? "recipe_reading" : "recipe_not_started", repo));
 }
 
 export async function setRepositoryEnabled(form: FormData): Promise<void> {

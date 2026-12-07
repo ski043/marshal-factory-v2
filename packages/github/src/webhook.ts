@@ -32,6 +32,14 @@ export interface Delivery {
   targets: HintTargets | null;
   /** Repos the App can no longer reach: removed from its installation, or the installation deleted or suspended. */
   lostRepos: RepoFullName[];
+  defaultBranchPush: DefaultBranchPush | null;
+}
+
+/** A push to the repo's default branch. */
+export interface DefaultBranchPush {
+  after: string;
+  /** Every path the pushed commits added, changed or removed; null when GitHub did not list them all, as for a force push. */
+  touched: string[] | null;
 }
 
 const Repository = z.object({ full_name: RepoFullName, default_branch: z.string() });
@@ -48,7 +56,12 @@ const PAYLOADS = {
   status: z.object({ sha: GitSha }),
   pull_request: z.object({ action: z.string(), number: z.number().int().positive(), pull_request: z.object({ head: z.object({ ref: z.string() }) }) }),
   pull_request_review: z.object({ action: z.string(), pull_request: z.object({ number: z.number().int().positive(), head: Head }), review: z.object({ state: z.string() }) }),
-  push: z.object({ ref: z.string(), after: GitSha }),
+  push: z.object({
+    ref: z.string(),
+    after: GitSha,
+    forced: z.boolean().default(false),
+    commits: z.array(z.object({ added: z.array(z.string()).default([]), modified: z.array(z.string()).default([]), removed: z.array(z.string()).default([]) })).optional(),
+  }),
 } as const;
 type Known = keyof typeof PAYLOADS;
 
@@ -98,6 +111,17 @@ function targetsOf(event: Known, payload: Record<string, unknown>, repo: z.infer
   }
 }
 
+/** GitHub lists at most this many commits in a push payload. */
+const PUSH_COMMITS_MAX = 2048;
+
+function defaultBranchPushOf(payload: Record<string, unknown>, repo: z.infer<typeof Repository>): DefaultBranchPush | null {
+  const p = PAYLOADS.push.parse(payload);
+  if (p.ref !== `refs/heads/${repo.default_branch}`) return null;
+  // A force push or a branch moved back lists only new commits, or none, so the files it changed are unknown.
+  const listed = !p.forced && p.commits && p.commits.length > 0 && p.commits.length < PUSH_COMMITS_MAX ? p.commits : null;
+  return { after: p.after, touched: listed ? [...new Set(listed.flatMap((c) => [...c.added, ...c.modified, ...c.removed]))].sort() : null };
+}
+
 const isKnown = (event: string): event is Known => Object.hasOwn(PAYLOADS, event);
 
 export function parseDelivery(headers: Headers, body: Uint8Array, secret: string): { kind: "ok"; delivery: Delivery } | { kind: "refused"; status: 400 | 401 } {
@@ -115,10 +139,11 @@ export function parseDelivery(headers: Headers, body: Uint8Array, secret: string
   const name = action ? `${header}.${action}` : header;
   const repository = Repository.safeParse(payload.repository);
   try {
-    if (isAccessEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo: null, reviewState: null, targets: null, lostRepos: lostReposOf(header, payload) } };
-    if (!isKnown(header) || !repository.success) return { kind: "ok", delivery: { id, event: "other", name, repo: repository.success ? repository.data.full_name : null, reviewState: null, targets: null, lostRepos: [] } };
+    if (isAccessEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo: null, reviewState: null, targets: null, lostRepos: lostReposOf(header, payload), defaultBranchPush: null } };
+    if (!isKnown(header) || !repository.success) return { kind: "ok", delivery: { id, event: "other", name, repo: repository.success ? repository.data.full_name : null, reviewState: null, targets: null, lostRepos: [], defaultBranchPush: null } };
     const { targets, reviewState } = targetsOf(header, payload, repository.data);
-    return { kind: "ok", delivery: { id, event: header, name, repo: repository.data.full_name, reviewState, targets, lostRepos: [] } };
+    const defaultBranchPush = header === "push" ? defaultBranchPushOf(payload, repository.data) : null;
+    return { kind: "ok", delivery: { id, event: header, name, repo: repository.data.full_name, reviewState, targets, lostRepos: [], defaultBranchPush } };
   } catch (error) {
     if (error instanceof z.ZodError) return { kind: "refused", status: 400 };
     throw error;

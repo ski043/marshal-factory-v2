@@ -79,6 +79,27 @@ describe("parseDelivery", () => {
     expect(delivered("push", { ref: "refs/heads/factory/FAC-7", after: head, repository })).toMatchObject({ delivery: { targets: null } });
   });
 
+  test("a push to the default branch lists every path its commits touched, once", () => {
+    const commits = [
+      { added: ["src/new.ts"], modified: [".factory/setup.json"], removed: [] },
+      { added: [], modified: ["src/new.ts"], removed: ["old.ts"] },
+    ];
+    expect(delivered("push", { ref: "refs/heads/main", after: head, repository, commits })).toMatchObject({
+      delivery: { defaultBranchPush: { after: head, touched: [".factory/setup.json", "old.ts", "src/new.ts"] } },
+    });
+    expect(delivered("push", { ref: "refs/heads/factory/FAC-7", after: head, repository, commits })).toMatchObject({ delivery: { defaultBranchPush: null } });
+    expect(delivered("status", { sha: head, repository })).toMatchObject({ delivery: { defaultBranchPush: null } });
+  });
+
+  test.each([
+    ["no commit list", {}],
+    ["an empty commit list, as when main moves back", { commits: [] }],
+    ["a force push", { forced: true, commits: [{ added: [], modified: ["README.md"], removed: [] }] }],
+    ["GitHub's 2048-commit cap", { commits: Array.from({ length: 2048 }, () => ({ added: [], modified: ["README.md"], removed: [] })) }],
+  ])("a default-branch push with %s touched unknown files", (_name, push) => {
+    expect(delivered("push", { ref: "refs/heads/main", after: head, repository, ...push })).toMatchObject({ delivery: { defaultBranchPush: { after: head, touched: null } } });
+  });
+
   test("an event the factory does not read is recorded as other, with nothing to hint", () => {
     expect(delivered("issues", { action: "labeled", repository })).toMatchObject({ kind: "ok", delivery: { event: "other", name: "issues.labeled", repo: "acme/web", targets: null } });
     expect(delivered("ping", { zen: "Keep it logically awesome.", hook_id: 1 })).toMatchObject({ kind: "ok", delivery: { event: "other", name: "ping", repo: null, targets: null, lostRepos: [] } });

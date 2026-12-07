@@ -135,4 +135,29 @@ describeDb("POST /api/github/webhook", () => {
     expect(await isEnabledRepo(pg.db, RepoFullName.parse(REPO)), "a repo the delivery does not name stays enabled").toBe(true);
     expect(tasks.keys).toEqual([]);
   });
+
+  test("a push to main that touches the recipe, or whose files GitHub did not list, starts one recipe read for a registered repo", async () => {
+    const push = (repo: string, after: string, extra: Record<string, unknown>) =>
+      JSON.stringify({ ref: "refs/heads/main", after, repository: { full_name: repo, default_branch: "main" }, ...extra });
+    const files = (...modified: string[]) => ({ commits: [{ added: [], modified, removed: [] }] });
+    const reads = (keys: string[]) => keys.filter((key) => key.startsWith("syncRepo:"));
+    const sha = (c: string) => c.repeat(40);
+    const cases: [string, string, Record<string, unknown>, string[]][] = [
+      [REPO, sha("1"), files(".factory/setup.json", "src/a.ts"), [`syncRepo:${REPO}:push:${sha("1")}`]],
+      [REPO, sha("2"), { forced: true, ...files("src/a.ts") }, [`syncRepo:${REPO}:push:${sha("2")}`]],
+      [REPO, sha("3"), files("src/a.ts"), []],
+      ["acme/unregistered", sha("4"), files(".factory/setup.json"), []],
+    ];
+    for (const [repo, after, extra, expected] of cases) {
+      const { d, tasks, settled } = deps();
+      expect((await handleGitHubWebhook(webhookRequest(SECRET, "push", push(repo, after, extra), { delivery: `push-${after}` }), d)).status).toBe(202);
+      await settled();
+      expect(reads(tasks.keys), `${repo} ${JSON.stringify(extra)}`).toEqual(expected);
+    }
+
+    const { d, tasks, settled } = deps();
+    await handleGitHubWebhook(webhookRequest(SECRET, "push", push(REPO, sha("1"), files(".factory/setup.json")), { delivery: `push-${sha("1")}` }), d);
+    await settled();
+    expect(reads(tasks.keys), "a redelivery starts nothing").toEqual([]);
+  });
 });

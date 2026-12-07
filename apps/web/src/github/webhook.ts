@@ -1,6 +1,6 @@
-import { hintKick, type JobId, type TaskStarter, watchHintKick } from "@factory/core";
-import { type Db, kickJobs, recordDelivery } from "@factory/db";
-import { parseDelivery, WEBHOOK_MAX_BYTES } from "@factory/github";
+import { hintKick, type JobId, recipeTouched, type RepoFullName, syncRepoKey, type TaskStarter, watchHintKick } from "@factory/core";
+import { type Db, isRegisteredRepo, kickJobs, recordDelivery } from "@factory/db";
+import { type Delivery, parseDelivery, WEBHOOK_MAX_BYTES } from "@factory/github";
 
 export interface WebhookDeps {
   db: Db;
@@ -51,7 +51,24 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
   const recorded = await recordDelivery(deps.db, parsed.delivery, receivedAt, clock);
   say("delivery recorded", { delivery: parsed.delivery.id, event: parsed.delivery.name, duplicate: recorded.duplicate, jobs: recorded.jobs.length, ms: clock().getTime() - receivedAt.getTime() });
   if (recorded.jobs.length > 0) deps.afterResponse(() => kick(deps, recorded.jobs, recorded.watched, receivedAt));
+  const recipeSync = recorded.duplicate ? null : await recipeSyncOf(deps.db, parsed.delivery);
+  if (recipeSync) deps.afterResponse(() => syncRecipe(deps, recipeSync.repo, recipeSync.after));
   return new Response(null, { status: 202 });
+}
+
+/** A push to main of a registered repo that may have changed its recipe. */
+async function recipeSyncOf(db: Db, delivery: Delivery): Promise<{ repo: RepoFullName; after: string } | null> {
+  const push = delivery.defaultBranchPush;
+  if (!push || !delivery.repo || !recipeTouched(push.touched) || !(await isRegisteredRepo(db, delivery.repo))) return null;
+  return { repo: delivery.repo, after: push.after };
+}
+
+async function syncRecipe(deps: WebhookDeps, repo: RepoFullName, after: string) {
+  try {
+    await (await deps.tasks()).start("syncRepo", [{ repo }], syncRepoKey(repo, { cause: "push", sha: after }));
+  } catch (error) {
+    (deps.log ?? log)("the recipe read did not start; the Refresh recipe button on /repos starts it", { repo, error: String(error) });
+  }
 }
 
 async function kick(deps: WebhookDeps, jobs: JobId[], watched: JobId[], at: Date) {

@@ -605,6 +605,18 @@ export class FakeGitHub {
     return (this.commits.get(sha)?.parents ?? []).some((parent) => this.descends(parent, ancestor));
   }
 
+  /** GET /repos/{repo}/contents/{path}: `ref` is a branch or a commit sha, and main when absent. */
+  private contents(repo: string, path: string, ref: string | null): [number, unknown] {
+    const commit = this.refs.get(`${repo}#${ref ?? "main"}`) ?? (ref && this.commits.has(ref) ? ref : null);
+    if (!commit) throw new Refusal(404, `No commit found for the ref ${ref}`);
+    const entry = this.trees.get(this.commits.get(commit)?.tree ?? "")?.get(path);
+    if (!entry) throw new Refusal(404, "Not Found");
+    const bytes = this.blobs.get(entry.sha) ?? Buffer.alloc(0);
+    // GitHub wraps the base64 at 60 characters.
+    const content = (bytes.toString("base64").match(/.{1,60}/g) ?? []).join("\n");
+    return [200, { type: "file", encoding: "base64", path, name: path.slice(path.lastIndexOf("/") + 1), sha: entry.sha, size: bytes.length, content }];
+  }
+
   private reads(repo: string, rest: string, query: URLSearchParams, authorization: string): [number, unknown] {
     const parts = rest.split("/");
     const pullOf = (n: string) => {
@@ -612,6 +624,10 @@ export class FakeGitHub {
       if (!pull) throw new Refusal(404, "Not Found");
       return pull;
     };
+    if (parts[0] === "contents") {
+      this.authorize(authorization, repo, "contents", "read");
+      return this.contents(repo, parts.slice(1).join("/"), query.get("ref"));
+    }
     if (parts[0] === "pulls" && parts.length === 2) {
       this.authorize(authorization, repo, "pull_requests", "read");
       return [200, this.pullView(pullOf(parts[1] ?? ""))];

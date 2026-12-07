@@ -20,7 +20,7 @@ Then drive the app. Every path below is relative to the repo root.
 `up.sh` starts three things.
 
 - Postgres 17 in a throwaway Docker container named `factory-verify-<run-id>`.
-- `render workflows dev` running `apps/workflows/src/dev/local.ts`. It registers the real `runTurn`, `reviveTurn`, `revivePr`, `openPr`, `advanceJob` and `runCommand`. Sandboxes are `LocalSandboxApi` directories under `.verify/current/sandbox/`, shared by every task run. The agent is `FAKE_ACP_AGENT`, which replays `packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`. No model is called and nothing costs money.
+- `render workflows dev` running `apps/workflows/src/dev/local.ts`. It registers the real `runTurn`, `reviveTurn`, `revivePr`, `openPr`, `advanceJob`, `runCommand` and `syncRepo`. Sandboxes are `LocalSandboxApi` directories under `.verify/current/sandbox/`, shared by every task run. The agent is `FAKE_ACP_AGENT`, which replays `packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`. No model is called and nothing costs money.
 - `next start` for `apps/web`, built from the current tree.
 
 The local factory differs from Render in these ways:
@@ -29,7 +29,7 @@ The local factory differs from Render in these ways:
 - The workspace is a scratch repo with no GitHub remote. `openPr` settles each PR request as `failed: scratch_workspace`, and the reactor turns that into a question. A job therefore ends turn 1 at `waiting`, with a `Question` item in the Inbox.
 - Answering that question starts a follow-up turn that resumes the same session (`Resumed session …`).
 - A steer reaches the driver (`control.delivered` and `control.received`), but the recording does not apply it. An interrupt ends the turn `interrupted` after the driver's 30 s cancel grace.
-- PRs, CI, merges and reverts never happen, because there is no GitHub. The dashboard's own GitHub calls go to `FACTORY_LOCAL_GITHUB_API_URL`, a loopback port where `scripts/fake-github.ts` serves `FakeGitHub` while a check runs. The workflow tasks never use it. `reconcile`, `connectLogin` and `configureWebhook` are not registered, and the workflow log shows `Task Not found: local/<task>` if the dashboard starts one.
+- PRs, CI, merges and reverts never happen, because there is no GitHub. The dashboard's own GitHub calls, and `syncRepo`'s, go to `FACTORY_LOCAL_GITHUB_API_URL`, a loopback port where `scripts/fake-github.ts` serves `FakeGitHub` while a check runs. No other workflow task uses it. `reconcile`, `connectLogin` and `configureWebhook` are not registered, and the workflow log shows `Task Not found: local/<task>` if the dashboard starts one.
 - The Diff and Files tabs read a Render sandbox through the Lens and answer 500 locally.
 
 Verify GitHub, the Lens and real agents on Render (see Production checks).
@@ -69,6 +69,7 @@ bun .claude/skills/verify/checks/new-job.ts    # form → job page → live time
 bun .claude/skills/verify/checks/auth-gate.ts  # signed out: pages redirect to /sign-in, streams and Lens answer 401, /api/health is public
 bun .claude/skills/verify/checks/takeover.ts   # question → take over → command → hand back → answer resumes the session → interrupt → stop → activity
 bun .claude/skills/verify/checks/repositories.ts  # fake GitHub → add → disable → enable → removal webhook disables → enable refused
+bun .claude/skills/verify/checks/recipe.ts        # fake GitHub with a recipe → add → recipe ok → broken edit → Refresh recipe → invalid, last good kept → push webhook → new recipe
 ```
 
 A check waits on visible rows, so its run time follows `FACTORY_LOCAL_AGENT_DELAY_MS`. At the default 400 ms a turn takes about 30 s.

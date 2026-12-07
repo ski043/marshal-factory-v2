@@ -21,7 +21,7 @@ This directory is the maintained source for verifying the dashboard's user-facin
 - Capture the action and the state after it with `capture(step)`, and record facts with `note({...})`.
 - Database proof: `db.sh job <id>` saved next to the screenshots, `db.sh cursors <id>` empty, and `db.sh rebuild-check` exit 0 after any mutation.
 - `browser.log` in the evidence folder has no `pageerror` and no unexpected `http 5xx`.
-- When a path needs GitHub, the Lens or a real agent, report it as not verified locally. The one exception is the GitHub API the dashboard calls itself, which a check can serve from a fake (see [Repositories](./repositories.md)). Name what blocked it: a `Task Not found: local/<task>` line in `logs/workflows.log`, a Lens 500, or the recording not applying a steer.
+- When a path needs GitHub, the Lens or a real agent, report it as not verified locally. The one exception is the GitHub API the dashboard and `syncRepo` call, which a check can serve from a fake (see [Repositories](./repositories.md)). Name what blocked it: a `Task Not found: local/<task>` line in `logs/workflows.log`, a Lens 500, or the recording not applying a steer.
 
 ## Feature entry contract
 
@@ -35,4 +35,4 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Inbox and activity](./inbox-and-activity.md) covers the Inbox items and the activity log of what people did.
 - [Sign-in and the owner gate](./auth.md) covers signed-out redirects, 401s on streams, the owner binding and refused accounts.
 - [Connections](./connections.md) covers the Connect page for harness credentials.
-- [Repositories](./repositories.md) covers adding, disabling and enabling repositories, and the webhook that disables a repository the GitHub App lost.
+- [Repositories](./repositories.md) covers adding, disabling and enabling repositories, the recipe read from each repository's main, and the webhook that disables a repository the GitHub App lost.

@@ -3,7 +3,7 @@ export * from "./changes";
 export type { CloseAnswer, CloseHooks } from "./close";
 export { jobCommentMarker, revertMarker, supersededMarker } from "./comments";
 export * from "./config";
-export { type Fetch, GITHUB_API, GitHubError, GitSha, GraphQLRefused, RATE_LIMIT_RETRY, type RetryPolicy, UnexpectedBody } from "./http";
+export { type Fetch, GITHUB_API, GitHubError, gitHubFetch, GitSha, GraphQLRefused, RATE_LIMIT_RETRY, type RetryPolicy, UnexpectedBody } from "./http";
 export * from "./manifest";
 export type { MergeAnswer, MergePin } from "./merge";
 export { type BranchHeads, DIGEST_TRAILER, FactoryBranch, type PushRefusal, type Secret } from "./push";

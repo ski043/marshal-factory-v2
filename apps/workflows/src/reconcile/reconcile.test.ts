@@ -9,6 +9,7 @@ import {
   otherLiveJobs,
   readStream,
   recordPrResult,
+  recordRecipeRead,
   recordTurnFact,
   sandboxNameOf,
   schema,
@@ -173,6 +174,25 @@ describeDb("reconcile against Postgres", () => {
     expect(rows.find((r) => r.id === stuck)?.status).toBe("failed");
     expect(rows.find((r) => r.id === fresh)?.status).toBe("building");
     expect(w.api.sandboxes.get(builder.id)?.status).toBe("terminated");
+  });
+
+  test("each tick starts a recipe read for every enabled repo never read, keyed so a 10-minute window starts one", async () => {
+    const web = RepoFullName.parse("acme/web");
+    const at = new Date("2026-12-07T12:01:00Z");
+    const first = world(() => at);
+    expect((await reconcile(first.deps, { at: at.toISOString() })).recipes).toEqual({ unread: 1, started: 1 });
+    const reads = (starts: { task: TaskName; key: string }[]) => starts.filter((s) => s.task === "syncRepo").map((s) => s.key);
+    const window = Math.floor(at.getTime() / 600_000);
+    expect(reads(first.starts)).toEqual([`syncRepo:${web}:reconcile:${window}`]);
+
+    const later = world(() => new Date(at.getTime() + 60_000));
+    await reconcile(later.deps, { at: at.toISOString() });
+    expect(reads(later.starts), "the next minute repeats the key, so Render returns the run already started").toEqual([`syncRepo:${web}:reconcile:${window}`]);
+
+    await recordRecipeRead(pg.db, web, "f".repeat(40), { kind: "none" }, at);
+    const read = world(() => at);
+    expect((await reconcile(read.deps, { at: at.toISOString() })).recipes).toEqual({ unread: 0, started: 0 });
+    await pg.db.delete(schema.repoRecipes);
   });
 
   test("the sweep runs every 10th minute, terminates old orphans and settled builders, and keeps young and live sandboxes", async () => {

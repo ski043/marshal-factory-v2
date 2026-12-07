@@ -25,7 +25,8 @@ import { AdvanceInput, advanceJob } from "./job/advance-job";
 import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { ReconcileInput, reconcile } from "./reconcile/reconcile";
-import { withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withTurnDeps } from "./services";
+import { SyncRepoInput, syncRepo } from "./repo/sync-repo";
+import { withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps } from "./services";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -103,4 +104,8 @@ task({ name: "configureWebhook", plan: "starter", timeoutSeconds: TASK_TIMEOUT_S
 
 task({ name: "connectLogin", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.connectLogin, retry: RETRY.connectLogin }, (_ctx, input: unknown) =>
   withLoginDeps((deps) => connectLogin(deps, ConnectLoginInput.parse(input))),
+);
+
+task({ name: "syncRepo", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.syncRepo, retry: RETRY.syncRepo }, (_ctx, input: unknown) =>
+  withSyncRepoDeps((deps) => syncRepo(deps, SyncRepoInput.parse(input))),
 );

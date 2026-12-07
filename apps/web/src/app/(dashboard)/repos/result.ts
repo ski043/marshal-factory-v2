@@ -3,7 +3,9 @@ import { RepoFullName } from "@factory/core";
 export const REPOS_PATH = "/repos";
 
 const RESULTS = {
-  added: (repo: string) => `${repo} added. New jobs can use it.`,
+  added: (repo: string) => `${repo} added. New jobs can use it. Its recipe is read from main in the background.`,
+  recipe_reading: (repo: string) => `Reading the recipe on ${repo}'s main. Reload in a few seconds to see it.`,
+  recipe_not_started: (repo: string) => `The recipe read for ${repo} did not start. Try again in a minute.`,
   enabled: (repo: string) => `${repo} enabled.`,
   disabled: (repo: string) => `${repo} disabled. The New job form no longer offers it; jobs already running carry on.`,
   not_registered: (repo: string) => `${repo} is not registered, so nothing changed.`,
