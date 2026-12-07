@@ -155,7 +155,8 @@ describeDb("POST /api/github/webhook", () => {
     ["a label on a pull request", issueEvent("labeled", 43, { isPr: true }), "ignored: pull request"],
     ["another label", issueEvent("labeled", 44, { label: "bug" }), "ignored: other label"],
     ["a bot's label", issueEvent("labeled", 45, { bot: true }), "ignored: bot"],
-    ["the label removed", issueEvent("unlabeled", 46), "ignored: action"],
+    ["another label removed", issueEvent("unlabeled", 46, { label: "bug" }), "ignored: other label"],
+    ["the label removed from an issue with no job", issueEvent("unlabeled", 49), `no running job for ${REPO}#49`],
   ])("%s starts nothing and records why", async (_name, body, verdict) => {
     const delivery = randomUUID();
     const { d, tasks, settled } = deps();
@@ -173,6 +174,47 @@ describeDb("POST /api/github/webhook", () => {
     await settled();
     expect(tasks.keys).toEqual([]);
     expect(await verdictOf(delivery)).toMatchObject({ verdict: `already filed ${REPO}#47` });
+  });
+
+  const issueComment = (number: number, association: string) =>
+    JSON.stringify({
+      action: "created",
+      issue: { number, title: "Fix the login bug", body: "", labels: [{ name: "factory" }] },
+      comment: { id: 9000 + number, body: "2", created_at: new Date().toISOString(), author_association: association, user: { id: 101, login: "alice", type: "User" } },
+      sender: { id: 101, login: "alice", type: "User" },
+      repository: { full_name: REPO, default_branch: "main" },
+    });
+
+  test("removing the label from a running job's issue starts a stop; a merged or failed job's starts nothing", async () => {
+    await claimJob(pg.db, { source: "github", externalId: `${REPO}#50`, task: "Fix it", repo: RepoFullName.parse(REPO), claimedBy: AS_FACTORY.actor, harness: "claude", model: null }, 1_000);
+    const delivery = randomUUID();
+    const { d, tasks, settled } = deps();
+    await handleGitHubWebhook(webhookRequest(SECRET, "issues", issueEvent("unlabeled", 50), { delivery }), d);
+    await settled();
+    expect(tasks.started).toEqual([{ task: "ingestSource", args: [{ delivery, event: { kind: "stop", ref: { source: "github", repo: REPO, number: 50 }, why: "unlabeled", by: { source: "github", id: 101, login: "alice" } } }] }]);
+    expect(await verdictOf(delivery)).toMatchObject({ verdict: `stopping ${REPO}#50` });
+    const failed = await claimJob(pg.db, { source: "github", externalId: `${REPO}#51`, task: "Fix it", repo: RepoFullName.parse(REPO), claimedBy: AS_FACTORY.actor, harness: "claude", model: null }, 1_000);
+    await pg.db.transaction((tx) => moveStage(tx, failed.job, { stage: "failed", at: new Date(), eventId: "turn_failed:t-51" }));
+    const late = deps();
+    await handleGitHubWebhook(webhookRequest(SECRET, "issues", issueEvent("closed", 51)), late.d);
+    await late.settled();
+    expect(late.tasks.keys).toEqual([]);
+  });
+
+  test("a collaborator's comment on a waiting job's issue starts an answer; on a job with no question, or by an outsider, nothing", async () => {
+    const waiting = await claimJob(pg.db, { source: "github", externalId: `${REPO}#52`, task: "Fix it", repo: RepoFullName.parse(REPO), claimedBy: AS_FACTORY.actor, harness: "claude", model: null }, 1_000);
+    await pg.db.transaction((tx) => moveStage(tx, waiting.job, { stage: "waiting", at: new Date(), eventId: "pr_result:waiting:t-52" }));
+    await claimJob(pg.db, { source: "github", externalId: `${REPO}#53`, task: "Fix it", repo: RepoFullName.parse(REPO), claimedBy: AS_FACTORY.actor, harness: "claude", model: null }, 1_000);
+    const run = async (body: string) => {
+      const delivery = randomUUID();
+      const { d, tasks, settled } = deps();
+      await handleGitHubWebhook(webhookRequest(SECRET, "issue_comment", body, { delivery }), d);
+      await settled();
+      return { keys: tasks.keys, verdict: ((await verdictOf(delivery)) as { verdict?: string } | undefined)?.verdict };
+    };
+    expect(await run(issueComment(52, "COLLABORATOR"))).toEqual({ keys: [expect.stringMatching(/^ingest:github:/)], verdict: `answering ${REPO}#52` });
+    expect(await run(issueComment(53, "OWNER"))).toEqual({ keys: [], verdict: `no open question on ${REPO}#53` });
+    expect(await run(issueComment(52, "NONE"))).toEqual({ keys: [], verdict: "ignored: outsider" });
   });
 
   test("a start that fails still answers 202 and is logged", async () => {

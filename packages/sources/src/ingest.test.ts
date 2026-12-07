@@ -1,11 +1,16 @@
-import { actorOf, githubActor, jobIdOf, RepoFullName, type RunStatus, type SourceRef, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, schema, seedRepo } from "@factory/db";
+import { actorOf, agentQuestionId, controlKindOf, githubActor, jobIdOf, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
+import { appendTurnLines, claimJob, createDatabase, type Database, loadTurnProgress, moveStage, readStream, recordIntent, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
+import type { ParsedLine } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { prReader } from "@factory/github";
 import { describeDb, FakeGitHub, type FakeRepoRole, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { z } from "zod";
+import { admits } from "./admits";
 import { githubIssues } from "./github-issues";
+import { uuidOf } from "./ids";
 import { githubLink } from "./github-link";
 import { ingest, type IngestDeps } from "./ingest";
 
@@ -136,5 +141,126 @@ describeDb("ingest a GitHub issue", () => {
     expect(await ingest(deps(), event)).toEqual({ kind: "dropped", why: "withdrawn" });
     expect(await jobOf(event.ref)).toBeUndefined();
     expect(commentsOn(number)).toEqual([]);
+  });
+
+  const sandboxId = SandboxId.parse("sbx-ingest");
+  const started: TurnFact[] = [
+    { kind: "sandbox_reserved", name: "fx-ingest" },
+    { kind: "sandbox_attached", name: "fx-ingest", sandboxId, snapshotId: SnapshotId.parse("snp-ingest") },
+    { kind: "workspace_prepared", path: "/workspace/ingest", baseSha: "e".repeat(40), mode: "clone" },
+    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000) },
+  ];
+
+  /** A job filed from issue `number`, its first turn running. */
+  async function running(number: number) {
+    github.seedIssue(repo, number);
+    const claimed = await claimJob(pg.db, { source: "github", externalId: `${repo}#${number}`, task: "Fix it", repo, claimedBy: githubActor(alice.id, alice.login), harness: "claude", model: null }, 1_000);
+    const turn = claimed.turn!;
+    for (const fact of started) expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, turn), fact)).toBe("recorded");
+    return { job: claimed.job, turn, ref: { source: "github", repo, number } as const };
+  }
+
+  /** A job waiting on the agent's question "Which name?" with options max_items and limit. */
+  async function waiting(number: number) {
+    const r = await running(number);
+    const report = { kind: "event", seq: 1, event: { type: "stage.reported", payload: { stage: "waiting", summary: "two fit", question: { text: "Which name?", options: ["max_items", "limit"] } } } } satisfies ParsedLine;
+    const askedAt = await pg.db.transaction(async (tx) => {
+      const [row] = await appendTurnLines(tx, { job: r.job, turn: r.turn }, [report]);
+      await moveStage(tx, r.job, { stage: "waiting", at: row!.createdAt, eventId: reportMoveId(r.turn, 1) });
+      return row!.createdAt;
+    });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, r.turn), { kind: "turn_ended", outcome: "done", lastSeq: 1, costUsd: null });
+    return { ...r, question: agentQuestionId(r.turn, 1), askedAt };
+  }
+
+  const controls = async (job: string) =>
+    (await readStream(pg.db, `job:${job}`)).filter((e) => e.type === "control.requested").map((e) => e.payload as { kind: string; reason: string; by: string; control_id: string; request_id: string });
+  const answers = async (job: string) => (await readStream(pg.db, `job:${job}`)).filter((e) => e.type === "answer.recorded").map((e) => e.payload as { option: number | null; text: string; by: string });
+  const stopEvent = (ref: SourceRef, why: "unlabeled" | "closed", by: { id: number; login: string } | null = alice) => ({ kind: "stop", ref, why, by: by && { source: "github" as const, ...by } }) as const;
+  let commentIds = 50_000;
+  const reply = (ref: SourceRef, body: string, at: Date, by = alice, commentId = commentIds++) =>
+    githubIssues.parse({ kind: "comment", repo: ref.repo, number: ref.number, isPr: false, commentId, body, createdAt: at.toISOString(), author: { ...by, bot: false, association: "COLLABORATOR" } });
+
+  test("a source request id is a UUID the event log accepts, derived from its parts", () => {
+    expect(z.uuid().safeParse(uuidOf("stop", "github:acme/web#1", 1)).success).toBe(true);
+    expect(uuidOf("answer", "acme/web#1", "9")).toBe(uuidOf("answer", "acme/web#1", "9"));
+    expect(uuidOf("answer", "acme/web#1", "9")).not.toBe(uuidOf("answer", "acme/web#1", "10"));
+  });
+
+  test("removing the label stops the job once, as the person who removed it, with a stop control file", async () => {
+    const r = await running(201);
+    github.issues.find((i) => i.number === 201)!.labels = [];
+    const tasks = recordingTasks();
+    const event = stopEvent(r.ref, "unlabeled");
+    expect(await admits(pg.db, event)).toBe(true);
+    expect(await ingest(deps(tasks), event)).toMatchObject({ kind: "intent", job: r.job, state: { ok: true } });
+    expect(await ingest(deps(tasks), event), "a duplicate delivery converges on the one stop").toMatchObject({ kind: "intent", state: { ok: true } });
+    const stops = await controls(r.job);
+    expect(stops).toEqual([expect.objectContaining({ kind: "stop", reason: "source", by: githubActor(alice.id, alice.login), request_id: uuidOf("stop", r.job, 1) })]);
+    expect(controlKindOf(stops[0]!.control_id), "the driver reads its control file as a stop").toBe("stop");
+  });
+
+  test("closing the issue stops the job", async () => {
+    const r = await running(202);
+    github.issues.find((i) => i.number === 202)!.state = "closed";
+    expect(await ingest(deps(), stopEvent(r.ref, "closed"))).toMatchObject({ kind: "intent", state: { ok: true } });
+    expect(await controls(r.job)).toEqual([expect.objectContaining({ kind: "stop", reason: "source" })]);
+  });
+
+  test("a stop delivered after the label came back stops nothing", async () => {
+    const r = await running(203);
+    expect(await ingest(deps(), stopEvent(r.ref, "unlabeled"))).toEqual({ kind: "dropped", why: "still_filed" });
+    expect(await controls(r.job)).toEqual([]);
+  });
+
+  test("a stop for a failed or merged job is not admitted", async () => {
+    const failed = await running(204);
+    await pg.db.transaction((tx) => moveStage(tx, failed.job, { stage: "failed", at: new Date(), eventId: `turn_failed:${failed.turn}` }));
+    expect(await admits(pg.db, stopEvent(failed.ref, "closed"))).toBe(false);
+    const merged = await running(205);
+    await pg.db.transaction((tx) => moveStage(tx, merged.job, { stage: "merged", at: new Date(), eventId: `merged:${"a".repeat(40)}` }));
+    expect(await admits(pg.db, stopEvent(merged.ref, "closed")), "Fixes #205 closes the issue when the PR merges").toBe(false);
+    expect(await admits(pg.db, stopEvent({ source: "github", repo, number: 299 }, "closed")), "an issue with no job").toBe(false);
+  });
+
+  test("a reply from someone with repo write answers the open question with the option it names", async () => {
+    const w = await waiting(210);
+    github.setRole(repo, alice.login, "write");
+    const event = reply(w.ref, "> Which name?\n2) it reads better", new Date(w.askedAt.getTime() + 60_000));
+    expect(await admits(pg.db, event)).toBe(true);
+    expect(await ingest(deps(), event)).toMatchObject({ kind: "intent", job: w.job, state: { ok: true } });
+    expect(await answers(w.job)).toEqual([expect.objectContaining({ option: 1, text: "it reads better", by: githubActor(alice.id, alice.login) })]);
+    expect(await ingest(deps(), event), "the same comment delivered twice answers once").toMatchObject({ kind: "intent", state: { ok: false, refusal: "already_answered" } });
+    expect(await answers(w.job)).toHaveLength(1);
+  });
+
+  test("a reply from someone without repo write is dropped", async () => {
+    const w = await waiting(211);
+    const triager = { id: 303, login: "triager" };
+    github.setRole(repo, triager.login, "triage");
+    expect(await ingest(deps(), reply(w.ref, "1", new Date(w.askedAt.getTime() + 60_000), triager))).toEqual({ kind: "dropped", why: "not_permitted" });
+    expect(await answers(w.job)).toEqual([]);
+  });
+
+  test("a reply written before the question was asked is dropped", async () => {
+    const w = await waiting(212);
+    github.setRole(repo, alice.login, "write");
+    expect(await ingest(deps(), reply(w.ref, "1", new Date(w.askedAt.getTime() - 60_000)))).toEqual({ kind: "dropped", why: "stale_reply" });
+    expect(await answers(w.job)).toEqual([]);
+  });
+
+  test("an answer from the dashboard wins over a later reply on the issue", async () => {
+    const w = await waiting(213);
+    github.setRole(repo, alice.login, "write");
+    expect(await recordIntent(pg.db, { actor: actorOf("owner1"), role: "owner" }, w.job, { kind: "answer", questionId: w.question, option: 0, text: "", requestId: randomUUID() })).toMatchObject({ ok: true });
+    expect(await ingest(deps(), reply(w.ref, "2", new Date(w.askedAt.getTime() + 60_000)))).toMatchObject({ kind: "intent", state: { ok: false, refusal: "already_answered" } });
+    expect(await answers(w.job)).toEqual([expect.objectContaining({ option: 0, by: actorOf("owner1") })]);
+  });
+
+  test("a reply to a job with no open question is not admitted and not applied", async () => {
+    const r = await running(214);
+    const event = reply(r.ref, "1", new Date());
+    expect(await admits(pg.db, event)).toBe(false);
+    expect(await ingest(deps(), event)).toEqual({ kind: "dropped", why: "no_open_question" });
   });
 });

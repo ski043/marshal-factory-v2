@@ -1,8 +1,7 @@
 import { HARNESS_IDS, HARNESSES, isProviderId, offersModel, type Principal, RepoFullName } from "@factory/core";
 import { connectionMethod, type Db } from "@factory/db";
 import { TASK_MAX } from "@factory/events";
-import { intake, type IntakeDeps, type IntakeResult } from "@factory/sources";
-import { createHash } from "node:crypto";
+import { intake, type IntakeDeps, type IntakeResult, uuidOf } from "@factory/sources";
 import { z } from "zod";
 
 export const NewJobForm = z
@@ -24,11 +23,6 @@ export async function notConnected(db: Db, form: NewJobForm): Promise<string | n
   return `${HARNESSES[form.harness].label} is not connected. Connect it on the Connect page first.`;
 }
 
-function submissionExternalId(submissionId: string, task: string): string {
-  const hex = createHash("sha256").update(`${submissionId}\n${task}`).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
-
 export function startJob(deps: IntakeDeps, me: Principal, form: NewJobForm): Promise<IntakeResult> {
-  return intake(deps, { source: "dashboard", externalId: submissionExternalId(form.submissionId, form.task), task: form.task, repo: form.repo, by: me.actor, harness: form.harness, model: form.model });
+  return intake(deps, { source: "dashboard", externalId: uuidOf(form.submissionId, form.task), task: form.task, repo: form.repo, by: me.actor, harness: form.harness, model: form.model });
 }
