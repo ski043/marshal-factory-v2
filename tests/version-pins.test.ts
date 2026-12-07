@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { join } from "node:path";
 import { versionIs } from "@factory/core";
 
 const matches = (grep: string, line: string) => Bun.spawnSync(["bash", "-c", `printf '%s\\n' "$1" | ${grep}`, "_", line]).exitCode === 0;
@@ -28,11 +29,11 @@ describe("dependency pins", () => {
   });
 
   test("every package.json pins each dependency to an exact version or a workspace reference", async () => {
-    const root = new URL("..", import.meta.url).pathname;
+    const root = join(import.meta.dir, "..");
     const manifests = ["package.json", ...new Bun.Glob("{apps,packages}/*/package.json").scanSync({ cwd: root })];
     const ranges: string[] = [];
     for (const manifest of manifests) {
-      const pkg = (await Bun.file(`${root}${manifest}`).json()) as Partial<Record<(typeof DEPENDENCY_FIELDS)[number], Record<string, string>>>;
+      const pkg = (await Bun.file(join(root, manifest)).json()) as Partial<Record<(typeof DEPENDENCY_FIELDS)[number], Record<string, string>>>;
       for (const field of DEPENDENCY_FIELDS) {
         for (const [name, version] of Object.entries(pkg[field] ?? {})) {
           if (version !== WORKSPACE_REFERENCE && !EXACT_VERSION.test(version)) ranges.push(`${manifest} ${field}.${name}: ${version}`);
