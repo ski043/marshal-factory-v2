@@ -181,9 +181,8 @@ describe("runChecks", () => {
   });
 });
 
-test("a head is superseded only once its checks started and another head's started after them", () => {
+test("a head is superseded once another head's checks started after its own", () => {
   expect(supersededHead(["a", "b"], "a")).toBe(true);
   expect(supersededHead(["a", "b"], "b")).toBe(false);
-  expect(supersededHead(["a"], "b"), "a result whose start is not recorded yet").toBe(false);
   expect(supersededHead(["a", "b", "a"], "a"), "a head pushed again").toBe(false);
 });

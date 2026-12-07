@@ -119,6 +119,22 @@ describeDb("runChecks against Postgres, a local sandbox and a git server", () =>
     });
 
   test(
+    "the run records its own start before its result, once, so the result always follows its head's start in the log",
+    async () => {
+      const ref = await pinned("dirty");
+      const { deps: d } = deps();
+      await runChecks(d, ref, run("trn-s1"));
+      await runChecks(d, ref, run("trn-s1"));
+      const order = (await readStream(pg.db, `attempt:${ref.job}#${ref.attempt}`)).filter((e) => e.type.startsWith("checks.")).map((e) => [e.type, (e.payload as { sha: string }).sha]);
+      expect(order).toEqual([
+        ["checks.started", ref.sha],
+        ["checks.finished", ref.sha],
+      ]);
+    },
+    TIMEOUT,
+  );
+
+  test(
     "a check that edits the tree without moving HEAD is recorded as not clean",
     async () => {
       const ref = await pinned("dirty");

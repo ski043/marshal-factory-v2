@@ -196,8 +196,8 @@ export interface JobView {
   commands: CommandRun[];
   sandbox: SandboxFacts;
   checks: ChecksView | null;
-  /** The heads whose checks started and finished this attempt, in log order: which result the panel shows. */
-  checkHeads: { started: string[]; finished: string[] };
+  /** The heads whose checks started this attempt, in log order: which result the panel shows. */
+  checkHeads: string[];
   activity: Activity[];
   items: TimelineItem[];
   hasOlder: boolean;
@@ -217,9 +217,9 @@ export interface MergeView {
 
 const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watch: null };
 
-const attemptReset = (): Partial<JobView> => ({ driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, checks: null, checkHeads: { started: [], finished: [] }, prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
+const attemptReset = (): Partial<JobView> => ({ driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, checks: null, checkHeads: [], prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
 
-export const EMPTY_VIEW: JobView = { title: null, harness: DEFAULT_JOB_HARNESS, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, checks: null, checkHeads: { started: [], finished: [] }, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, harness: DEFAULT_JOB_HARNESS, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, checks: null, checkHeads: [], activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const retryAnswered = (view: JobView, requestId: string): boolean => view.retryRefused?.requestId === requestId;
 
@@ -678,16 +678,14 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     }
     case "checks.started": {
       const { sha } = event.payload;
-      view.checkHeads = { ...view.checkHeads, started: [...view.checkHeads.started, sha] };
-      // The reactor records a start after it starts the run, so the result can be in the log already.
-      if (!view.checkHeads.finished.includes(sha)) view.checks = { sha, at, running: true, checks: [], error: null };
+      view.checkHeads = [...view.checkHeads, sha];
+      view.checks = { sha, at, running: true, checks: [], error: null };
       return add({ key, at, kind: "notice", turn: null, level: "info", text: `Started the recipe's checks at ${shortSha(sha)} in a sandbox of their own.` });
     }
     case "checks.finished": {
       const { sha, checks, error } = event.payload;
-      view.checkHeads = { ...view.checkHeads, finished: [...view.checkHeads.finished, sha] };
       // A superseded head's late result stays in the timeline only.
-      if (!supersededHead(view.checkHeads.started, sha)) view.checks = { sha, at, running: false, checks, error };
+      if (!supersededHead(view.checkHeads, sha)) view.checks = { sha, at, running: false, checks, error };
       return add({ key, at, kind: "checks", sha, checks, error });
     }
     case "sandbox.reserved":

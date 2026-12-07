@@ -53,6 +53,9 @@ export async function runChecks(deps: ChecksDeps, ref: RunChecksInput, run: Task
   const name = checksSandboxNameOf(ref.job, ref.attempt, ref.sha);
   try {
     if (target.finished) return { kind: "already" };
+    // The reactor records the start only after it starts this run, so the run records it first: a head's result then always
+    // follows its own start in the log, which is what tells a superseded head's late result from the current one.
+    await recordChecksFact(deps.db, ref, { kind: "started", runId: run.runId });
     const evidence = await evidenceOrError(deps, ref, target, name, run);
     await deps.crash("after-checks");
     const recorded = await recordChecksFact(deps.db, ref, { kind: "finished", evidence });

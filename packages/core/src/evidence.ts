@@ -267,9 +267,8 @@ export function formatDuration(ms: number) {
 }
 
 /**
- * Whether a checks result is for a head the PR has moved past: that head's checks started, and another head's started after
- * them. A result whose start is not recorded yet is not superseded, because the reactor starts the run before it records
- * the start.
+ * Whether a checks result is for a head the PR has moved past: another head's checks started after its own. A run records
+ * its own start before any work, so every result follows its start in the log.
  */
 export function supersededHead(started: readonly string[], sha: string): boolean {
   const last = started.lastIndexOf(sha);

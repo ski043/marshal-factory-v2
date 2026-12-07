@@ -601,14 +601,6 @@ describe("the recipe's checks", () => {
     expect(view.items.at(-1)).toMatchObject({ kind: "checks", sha: HEAD });
   });
 
-  test("a newer head's result that lands before its recorded start shows, and the late start does not turn it back to running", () => {
-    const started = (sha: string, run: string) => at({ type: "checks.started", payload: { sha, run_id: run } }, "attempt");
-    const early = foldFeed(EMPTY_VIEW, [...claimed(), started(HEAD, "trn-h"), finished(HEAD, [check("test", true)]), finished(NEXT, [check("lint", false)])]);
-    expect(early.checks).toMatchObject({ sha: NEXT, running: false });
-    const late = foldFeed(early, [started(NEXT, "trn-n")]);
-    expect(late.checks).toMatchObject({ sha: NEXT, running: false, checks: [{ name: "lint", passed: false }] });
-  });
-
   test("an older head's late result stays in the timeline but does not replace a newer head's running checks", () => {
     const view = foldFeed(EMPTY_VIEW, [
       ...claimed(),
