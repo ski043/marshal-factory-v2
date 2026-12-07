@@ -61,7 +61,7 @@ const OUTCOME_TEXT: Readonly<Record<TurnOutcome, string>> = {
   failed_not_connected: "the job's harness was not connected",
 };
 
-function failureText(failure: RetryRecord["failure"]): string {
+export function failureText(failure: Pick<RetryRecord["failure"], "cause" | "outcome">): string {
   switch (failure.cause) {
     case "stop":
       return "the owner stopped it";

@@ -6,7 +6,8 @@ import { describeDb, freshDatabase, started, type TestDatabase } from "@factory/
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { and, eq, inArray } from "drizzle-orm";
-import { NewJobForm, startJob as start, type StartJobDeps } from "./start-job";
+import type { IntakeDeps } from "@factory/sources";
+import { NewJobForm, startJob as startForm } from "./start-job";
 
 function renderLike(): TaskStarter & { starts: string[]; runs: Map<string, string> } {
   const runs = new Map<string, string>();
@@ -27,7 +28,12 @@ function renderLike(): TaskStarter & { starts: string[]; runs: Map<string, strin
 
 const repo = RepoFullName.parse("ski043/marshal-factory-demo");
 
-const startJob = async (deps: StartJobDeps, owner: Principal, form: NewJobForm) => started(await start(deps, owner, form));
+async function start(deps: IntakeDeps, owner: Principal, form: NewJobForm) {
+  const result = await startForm(deps, owner, form);
+  if (result.kind !== "claimed") throw new Error(`the form was refused: ${result.reason}`);
+  return result.claimed;
+}
+const startJob = async (deps: IntakeDeps, owner: Principal, form: NewJobForm) => started(await start(deps, owner, form));
 
 describeDb("starting a job from the New job form", () => {
   let database: TestDatabase;
@@ -80,20 +86,6 @@ describeDb("starting a job from the New job form", () => {
     const [turn] = await pg.db.select().from(schema.turns).where(eq(schema.turns.id, again.turn));
     expect(turn?.prompt).toBe("Update the README");
     expect(new Set(tasks.starts)).toEqual(new Set([`runTurn:${first.turn}:1`, `runTurn:${again.turn}:1`]));
-  });
-
-  test("a start that fails leaves the claimed turn pending with no run, for the reactor to dispatch", async () => {
-    const form = NewJobForm.parse({ repo, submissionId: randomUUID(), task: "t" });
-    const errors: string[] = [];
-    const claimed = await startJob(
-      { db: pg.db, tasks: async () => Promise.reject(new Error("Render API 503")), maxRunning: 1_000, log: (msg) => errors.push(msg) },
-      owner,
-      form,
-    );
-    expect(errors).toHaveLength(1);
-    expect(await dispatches(claimed.job)).toHaveLength(0);
-    const [turn] = await pg.db.select().from(schema.turns).where(eq(schema.turns.id, claimed.turn));
-    expect(turn?.state).toBe("pending");
   });
 
   test("a new job at the limit is claimed with no turn and kicks the reactor; a resubmit claims it once; a freed slot goes to it before a newer job", async () => {

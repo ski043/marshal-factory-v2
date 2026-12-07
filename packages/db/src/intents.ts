@@ -15,7 +15,7 @@ import { hintJob, kickJob, wakeJob } from "./wakes";
 export type ControlIntent =
   | { kind: "steer"; text: string; requestId: string }
   | { kind: "interrupt"; requestId: string }
-  | { kind: "stop"; requestId: string; reason: "owner" }
+  | { kind: "stop"; requestId: string; reason: Extract<ControlReason, "owner" | "source"> }
   | { kind: "stop"; requestId: null; reason: Extract<ControlReason, "pr_closed"> };
 
 export function controlIntent(request: ControlRequest): ControlIntent {
@@ -162,11 +162,14 @@ async function clockNow(tx: Tx): Promise<Date> {
   return new Date(rows[0]!.now);
 }
 
+/** Who writes a control of each reason: the dashboard, the reactor, or the ingestSource task. */
+const CONTROL_WRITER = { owner: "web", pr_closed: "factory", source: "workflows" } as const satisfies Record<ControlReason, string>;
+
 function controlEvent(recordedAt: Date, attempt: AttemptNumber, by: ActorId, text: string | null, kind: ControlIntent["kind"], reason: ControlReason, requestId: string | null, key: string): NewEvent {
   const fileKind = reason === "pr_closed" ? "interrupt" : kind;
   return {
     type: controlRequested,
-    source: reason === "pr_closed" ? "factory" : "web",
+    source: CONTROL_WRITER[reason],
     payload: { control_id: controlIdOf(fileKind, recordedAt, requestId ?? key), kind, text, reason, by, request_id: requestId, attempt: attemptIfLater(attempt) },
     idempotencyKey: key,
   };
