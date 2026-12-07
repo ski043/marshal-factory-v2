@@ -59,13 +59,25 @@ packages/
   driver/         In-sandbox driver and the report MCP server (two bundles, uploaded per turn), plus DriverHost for the Workflow side
   github/         GitHub App client: tokens, push through the Git Data API, PRs, checks, merge, revert, webhook verification
   events/         Event specs (each tagged with its stream kind), the registry, and the driver's line codec
+  sources/        Job intake (`intake`), and the seam a job source plugs into: `SourceAdapter` in, `SourceLink` out
   testing/        Fakes for GitHub, the sandbox and the ACP agent; Postgres and Redis test containers; fixtures
 render.yaml
 ```
 
 `core` imports nothing from the others and has no side effects. Everything with side effects takes its dependencies as arguments, so the fakes in `testing/` can stand in for them (V1's `*-deps.ts` pattern).
 
-Job ids carry a source (`dashboard`, `github`, `linear` or `slack`, `SOURCES` in `packages/core/src/ids.ts`), but only the dashboard creates jobs today. There is no source adapter package.
+### Job sources
+
+Job ids carry a source (`dashboard`, `github`, `linear` or `slack`, `SOURCES` in `packages/core/src/ids.ts`). Only the dashboard creates jobs today.
+
+Every job enters through `intake` in `packages/sources` (`@factory/sources`). It refuses a repo that is not registered and enabled (`repo_unavailable`), claims the job with `claimJob`, and then starts the first turn or kicks the reactor. A failed start is logged, not thrown: the claim stands, and the reconcile cron or the job's wake row recovers it. A source other than the form gets the `claude` harness and no model. The New job form's `startJob` calls `intake`. The form keeps its own check that the harness is connected, because that is form UX.
+
+A source thread lives in the job id, so it is never stored. `SourceRef` in `packages/core/src/source-ref.ts` maps a GitHub issue to the job `github:<owner>/<name>#<number>` (`jobIdOf`) and back (`sourceRefOf`).
+
+The package also declares the seam a source plugs into. Nothing implements it yet.
+
+- `SourceAdapter` (`@factory/sources`) is the inbound half. It parses one verified delivery into one `SourceEvent`: `file`, `stop`, `answer` or `ignore`. It is pure, so the web app can run it.
+- `SourceLink` (`@factory/sources/link`) is the outbound half. It verifies who may act on a thread, reads the thread, posts comments by marker, and scans for missed events. It needs source credentials, so only Workflow tasks build one. Lint bans `@factory/sources/link` in `apps/web`.
 
 ## 4. Data model
 

@@ -33,12 +33,13 @@ bun test            # needs Docker for Postgres, Redis and node containers
 | `packages/driver` | The process that runs inside a sandbox and drives the agent over ACP. Also `host` for workflows and the read-only `lens` for the dashboard. |
 | `packages/sandbox` | Render Sandbox client and the workflow task starter. |
 | `packages/github` | GitHub App client: tokens, pushes, PRs, merges, webhook parsing. |
+| `packages/sources` | Job intake shared by every source: the repo check, the claim and the first dispatch. Also the source seam types. |
 | `packages/testing` | Fakes and Docker-backed Postgres and Redis for tests. |
 | `apps/web` | Next.js dashboard, GitHub webhook receiver, live feeds, auth, and the model proxy. |
 | `apps/workflows` | Render Workflow service. One task per pipeline step: `runTurn`, `openPr`, `advanceJob` and others. |
 | `apps/reconcile` | One-minute cron that starts the `reconcile` workflow task. It does no work itself. |
 
-Dependency direction: `core` depends on nothing in the repo. `events` and `github` depend on `core`. `db` depends on `core`, `events` and `github`. The apps sit on top. `packages/testing` is a dev dependency only.
+Dependency direction: `core` depends on nothing in the repo. `events` and `github` depend on `core`. `db` depends on `core`, `events` and `github`. `sources` depends on `core` and `db`. The apps sit on top. `packages/testing` is a dev dependency only.
 
 ## Rules the code does not show you
 
