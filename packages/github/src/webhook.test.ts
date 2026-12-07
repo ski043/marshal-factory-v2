@@ -111,6 +111,12 @@ describe("parseDelivery", () => {
     expect(delivered("issues", { action: "opened", issue, sender, repository })).toMatchObject({ delivery: { event: "issues", issue: null } });
   });
 
+  test("a comment by a deleted account is recorded with nothing to apply, not refused", () => {
+    const ghost = { id: 9002, body: "1", created_at: "2026-12-01T10:00:00Z", author_association: "NONE", user: null };
+    expect(delivered("issue_comment", { action: "created", issue, comment: ghost, sender, repository })).toMatchObject({ kind: "ok", delivery: { event: "issue_comment", issue: null } });
+    expect(delivered("issue_comment", { action: "deleted", issue, comment: ghost, sender, repository })).toMatchObject({ kind: "ok", delivery: { event: "issue_comment", issue: null } });
+  });
+
   test("an issue payload that does not parse is 400", () => {
     expect(delivered("issues", { action: "labeled", issue: { number: "42" }, sender, repository })).toEqual({ kind: "refused", status: 400 });
   });

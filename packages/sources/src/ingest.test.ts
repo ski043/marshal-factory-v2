@@ -105,6 +105,16 @@ describeDb("ingest a GitHub issue", () => {
     expect(tasks.keys).toEqual([]);
   });
 
+  test("a refusal behind a busy thread's first page of comments is edited, not posted again", async () => {
+    const number = 120;
+    github.seedIssue(unregistered, number);
+    const event = labeled(unregistered, number, "admin");
+    for (let i = 0; i < 150; i++) github.comments.push({ id: 90_000 + i, number, body: `chatter ${i}`, type: "User" });
+    await ingest(deps(), event);
+    await ingest(deps(), event);
+    expect(commentsOn(number).filter((c) => c.type === "Bot")).toHaveLength(1);
+  });
+
   test.each<[string, FakeRepoRole, { id: number; login: string }, number]>([
     ["triage", "triage", { id: 202, login: "triager" }, 105],
     ["read, even linked to the owner,", "read", { id: OWNER_GITHUB_ID, login: "octocat" }, 106],

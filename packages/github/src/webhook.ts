@@ -76,7 +76,7 @@ const ISSUE_PAYLOADS = {
   issue_comment: z.object({
     action: z.string(),
     issue: Issue,
-    comment: z.object({ id: z.number().int().positive(), body: z.string().nullish(), created_at: z.string(), author_association: z.string(), user: User }),
+    comment: z.object({ id: z.number().int().positive(), body: z.string().nullish(), created_at: z.string(), author_association: z.string(), user: User.nullable() }),
   }),
 } as const;
 type IssueEvent = keyof typeof ISSUE_PAYLOADS;
@@ -85,8 +85,10 @@ const userOf = (u: z.infer<typeof User>): GitHubUser => ({ id: u.id, login: u.lo
 
 function issueOf(event: IssueEvent, payload: Record<string, unknown>, repo: RepoFullName): IssueDelivery | null {
   if (event === "issue_comment") {
-    const { action, issue, comment } = ISSUE_PAYLOADS.issue_comment.parse(payload);
-    if (action !== "created") return null;
+    if (payload.action !== "created") return null;
+    const { issue, comment } = ISSUE_PAYLOADS.issue_comment.parse(payload);
+    // A deleted account's comments arrive with a null user, and nobody can be verified to answer as them.
+    if (!comment.user) return null;
     const author = { ...userOf(comment.user), association: comment.author_association };
     return { kind: "comment", repo, number: issue.number, isPr: issue.pull_request !== undefined, commentId: comment.id, body: comment.body ?? "", createdAt: comment.created_at, author };
   }

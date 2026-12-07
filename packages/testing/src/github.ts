@@ -334,7 +334,7 @@ export class FakeGitHub {
       this.authorize(authorization, repo, "issues", "read");
       return [200, this.issueView(repo, Number(issue[1]))];
     }
-    if (rest.startsWith("issues/")) return this.commentsRoute(method, repo, rest, body, authorization);
+    if (rest.startsWith("issues/")) return this.commentsRoute(method, repo, rest, url.searchParams, body, authorization);
     if (method === "GET") return this.reads(repo, rest, url.searchParams, authorization);
     throw new Refusal(404, `no route for ${method} ${url.pathname}`);
   }
@@ -384,7 +384,7 @@ export class FakeGitHub {
   }
 
   /** GitHub takes issues permission on an issue's conversation and pull_requests on a pull request's. */
-  private commentsRoute(method: string, repo: string, rest: string, body: Record<string, unknown>, authorization: string): [number, unknown] {
+  private commentsRoute(method: string, repo: string, rest: string, query: URLSearchParams, body: Record<string, unknown>, authorization: string): [number, unknown] {
     const listed = rest.match(/^issues\/(\d+)\/comments$/);
     const edited = rest.match(/^issues\/comments\/(\d+)$/);
     const target = edited ? this.comments.find((c) => c.id === Number(edited[1])) : undefined;
@@ -392,7 +392,11 @@ export class FakeGitHub {
     const onIssue = this.issues.some((i) => i.repo === repo && i.number === thread);
     this.authorize(authorization, repo, onIssue ? "issues" : "pull_requests", method === "GET" ? "read" : "write");
     const view = (c: FakeGitHub["comments"][number]) => ({ id: c.id, body: c.body, user: { login: c.type === "Bot" ? this.bot.name : "a-reviewer", type: c.type } });
-    if (listed && method === "GET") return [200, this.comments.filter((c) => c.number === thread).slice(0, 100).map(view)];
+    if (listed && method === "GET") {
+      const perPage = Math.min(100, Number(query.get("per_page") ?? 30));
+      const page = Number(query.get("page") ?? 1);
+      return [200, this.comments.filter((c) => c.number === thread).slice((page - 1) * perPage, page * perPage).map(view)];
+    }
     if (listed && method === "POST") {
       const comment = { id: 7000 + this.comments.length, number: Number(listed[1]), body: String(body.body), type: "Bot" as const };
       this.comments.push(comment);

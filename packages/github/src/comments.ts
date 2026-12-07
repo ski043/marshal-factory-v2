@@ -9,6 +9,7 @@ export const revertMarker =(mergeId: string, retry: boolean) => `<!-- factory:re
 
 const Comment = z.object({ id: z.number().int().positive(), body: z.string().nullish(), user: z.object({ login: z.string() }).nullable() });
 const PAGE = 100;
+const MAX_PAGES = 10;
 
 /** `issueComment` on a plain issue: the `comment` grant's pull_requests permission reaches only pull request conversations. */
 export async function upsertComment(
@@ -20,8 +21,12 @@ export async function upsertComment(
   botLogin: string,
   grant: Extract<Grant, "comment" | "issueComment"> = "comment",
 ): Promise<{ commentId: number; action: "created" | "edited" }> {
-  const comments = await call(repo, grant, { method: "GET", path: `/issues/${number}/comments?per_page=${PAGE}` }, z.array(Comment));
-  const mine = comments.find((c) => c.user?.login === botLogin && c.body?.includes(marker));
+  let mine: z.infer<typeof Comment> | undefined;
+  for (let page = 1; page <= MAX_PAGES && !mine; page++) {
+    const comments = await call(repo, grant, { method: "GET", path: `/issues/${number}/comments?per_page=${PAGE}&page=${page}` }, z.array(Comment));
+    mine = comments.find((c) => c.user?.login === botLogin && c.body?.includes(marker));
+    if (comments.length < PAGE) break;
+  }
   if (mine) {
     await call(repo, grant, { method: "PATCH", path: `/issues/comments/${mine.id}`, body: { body } }, Comment);
     return { commentId: mine.id, action: "edited" };
