@@ -354,6 +354,15 @@ describe("nextJobStep", () => {
         expect(ladder({ ...onPr, attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled, new Date(now.getTime() + JOB_LIMITS.stoppedTurnAbandonMs))).toMatchObject({ kind: "abandon_turn", outcome: "interrupted" });
         expect(ladder({ ...onPr, attempt: { turns: [interrupted] }, intents: { stop: delivered } }), "the interrupted turn moved nothing, so the one move is closed").toEqual(record({ kind: "job_settled", cause: "closed" }));
       });
+
+      test("a stop from the source thread is a person's stop: the turn ends cancelled and the job settles stop, not closed", () => {
+        const fromIssue = control("stop", { reason: "source" });
+        const onPr = { job: { stage: "pr", stageCause: "pr_result" } } as const;
+        expect(ladder({ ...onPr, attempt: { turns: [pendingTurn] }, intents: { stop: fromIssue } }, cancelled)).toEqual({ kind: "end_pending_turn", turn: turnId, outcome: "cancelled" });
+        const delivered = { ...fromIssue, delivered: { turn: turnId, at: now } };
+        expect(ladder({ ...onPr, attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled, new Date(now.getTime() + JOB_LIMITS.stoppedTurnAbandonMs))).toMatchObject({ kind: "abandon_turn", outcome: "cancelled" });
+        expect(ladder({ ...onPr, attempt: { turns: [turn({ state: "done", pr: "opened" })] }, intents: { stop: delivered } })).toEqual(record({ kind: "job_settled", cause: "stop" }));
+      });
     });
   });
 });

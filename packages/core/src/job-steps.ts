@@ -86,6 +86,10 @@ export interface TurnView {
 /** `source`: a person stopped the job from its source thread, by removing the label or closing the issue. */
 export type ControlReason = "owner" | "pr_closed" | "source";
 
+/** A person's stop (dashboard or source thread) cancels and settles as a stop; a PR closed on GitHub interrupts and settles as closed. */
+export const STOP_CAUSE: Readonly<Record<ControlReason, "stop" | "closed">> = { owner: "stop", source: "stop", pr_closed: "closed" };
+export const stoppedTurnOutcome = (reason: ControlReason) => (STOP_CAUSE[reason] === "stop" ? "cancelled" : "interrupted");
+
 export interface ControlState {
   id: ControlId;
   kind: ControlKind;
@@ -429,7 +433,7 @@ const isLive = (t: TurnView) => t.state === "pending" || t.state === "running";
 export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const stop = p.intents.stop;
   if (!stop) return null;
-  const outcome = stop.reason === "owner" ? "cancelled" : "interrupted";
+  const outcome = stoppedTurnOutcome(stop.reason);
   const live = p.live;
   if (live) {
     const abandonAt = stop.delivered?.turn === live.id ? stop.delivered.at.getTime() + JOB_LIMITS.stoppedTurnAbandonMs : null;
@@ -444,7 +448,7 @@ export function decideStop(p: JobProgress, reads: RunMemory, now: Date): JobStep
   if (!isTerminal(p)) {
     const prWait = waitForInFlightPr(p, stop.requestedAt, reads, now);
     if (prWait) return prWait;
-    return { kind: "record", fact: { kind: "job_settled", cause: stop.reason === "owner" ? "stop" : "closed" } };
+    return { kind: "record", fact: { kind: "job_settled", cause: STOP_CAUSE[stop.reason] } };
   }
   const queued = p.intents.controls.find((c) => !c.settled && !(c.kind === "steer" && steerApplied(c, p.attempt.turns)) && !(c.kind === "interrupt" && c.delivered));
   return queued ? { kind: "record", fact: { kind: "control_settled", control: queued.id, result: "superseded_by_stop" } } : null;
