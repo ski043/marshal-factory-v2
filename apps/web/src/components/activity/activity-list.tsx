@@ -13,6 +13,10 @@ import {
   PauseIcon,
   RotateCcwIcon,
   TerminalIcon,
+  UserCheckIcon,
+  UserMinusIcon,
+  UserPlusIcon,
+  UserXIcon,
   Undo2Icon,
 } from "lucide-react";
 import Link from "next/link";
@@ -35,6 +39,10 @@ const ACTION: Record<ActivityAction, { verb: string; icon: LucideIcon }> = {
   retried_revert: { verb: "retried the revert of", icon: RotateCcwIcon },
   dismissed: { verb: "dismissed an inbox item of", icon: EyeOffIcon },
   ran_command: { verb: "ran a command in", icon: TerminalIcon },
+  invited: { verb: "invited", icon: UserPlusIcon },
+  revoked_invite: { verb: "revoked the invite of", icon: UserXIcon },
+  joined: { verb: "joined the team as", icon: UserCheckIcon },
+  removed: { verb: "removed", icon: UserMinusIcon },
 };
 
 export type ActivityEntry = Activity & { job?: string; title?: string | null };

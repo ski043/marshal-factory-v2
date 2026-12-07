@@ -18,6 +18,10 @@ export const ACTIVITY_ACTIONS = [
   "retried_revert",
   "dismissed",
   "ran_command",
+  "invited",
+  "revoked_invite",
+  "joined",
+  "removed",
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -56,6 +60,9 @@ export const ACTIVITY = {
   "driver.changed": (p) => ({ actor: p.by, action: p.how === "force" && p.driver !== null ? "took_over" : DRIVER_ACTION[p.how], attempt: p.attempt, detail: p.note ?? "" }),
   "attention.dismissed": (p) => ({ actor: p.by, action: "dismissed", attempt: p.attempt, detail: p.item_key }),
   "command.requested": (p) => ({ actor: p.by, action: "ran_command", attempt: null, detail: p.text }),
+  "member.invited": (p) => ({ actor: p.by, action: "invited", attempt: null, detail: "" }),
+  "member.joined": (p) => ({ actor: p.github_login, action: "joined", attempt: null, detail: "" }),
+  "member.removed": (p) => ({ actor: p.by, action: p.was === "invited" ? "revoked_invite" : "removed", attempt: null, detail: "" }),
 } satisfies { [T in StoredEvent["type"]]?: (payload: PayloadOf<T>, source: string) => Described | null };
 
 export type HumanType = keyof typeof ACTIVITY;

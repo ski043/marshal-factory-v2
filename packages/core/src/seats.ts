@@ -2,7 +2,7 @@ import type { GitHubAccount } from "./sign-in";
 
 export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-const GITHUB_LOGIN = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}$/;
+export const GITHUB_LOGIN = /^[a-z0-9](?:[a-z0-9]|-(?=[a-z0-9])){0,38}$/;
 
 /** A GitHub login in the one spelling seats are keyed by, or null when GitHub would not accept it. */
 export function normalizeLogin(login: string): string | null {
