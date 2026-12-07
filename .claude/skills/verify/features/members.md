@@ -8,7 +8,7 @@ The owner invites a teammate by GitHub login on `/members` and copies a link tha
 - `members-landing` shows the invited login on `/sign-in/invite/<token>`, and says when a link is not valid or has expired. Local.
 - `members-join` binds the seat to the GitHub id on the first sign-in through the link. Local, through `sign-in.ts <file> hubot <token>`, because the browser cannot follow the redirect to github.com.
 - `members-member-rights` lets a member file a job, answer in the Inbox and take over, and gives 404 on the owner pages. Local.
-- `members-remove` ends the member's sessions and hands back their jobs as the owner (`driver.changed` with `how: "force"`) in the removal's own transaction, and refuses their next sign-in with `not_invited`. Local.
+- `members-remove` ends the member's sessions, deletes their passkeys, and hands back their jobs as the owner (`driver.changed` with `how: "force"`) in the removal's own transaction, and refuses their next sign-in with `not_invited`. Local.
 - `members-revoke` and `members-new-link` stop an open link (`invite_invalid`) and replace it. Local.
 - `members-activity` lists Invited, Joined, Revoked invite and Removed rows under the login, with no job link. Local.
 

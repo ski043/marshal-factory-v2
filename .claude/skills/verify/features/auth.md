@@ -15,7 +15,7 @@ One admission check decides this. `admit()` in `apps/web/src/auth.ts` runs in th
 - `auth-refuse-invite` explains `invite_invalid` and `invite_expired` on `/sign-in/error`. Local ([members](./members.md)).
 - `auth-signout` ends the session with `Sign out`. Local.
 - `auth-owner-nav` shows `Connect` and `GitHub App` in the header only to a role that may `change_settings`, and `Members` only to a role that may `manage_members`. The owner sees all three, a member none. Local.
-- `auth-passkey` lets a signed-in person add a passkey on `/account`, sign in with it from `/sign-in`, and remove it, after which it no longer signs in. A passkey whose user is no longer admitted gets no session and lands on `/sign-in/error?error=<reason>`. Removing a member deletes their passkeys. Local, with a Chrome virtual authenticator. The relying party id is the hostname of `VERIFY_BASE_URL`, which `up.sh` sets to `localhost`.
+- `auth-passkey` lets a signed-in person add a passkey on `/account`, sign in with it from `/sign-in`, and remove it, after which it no longer signs in. A passkey whose user is no longer admitted gets no session and lands on `/sign-in/error?error=<reason>`. Removing a member, or an owner rebind to another GitHub account, deletes their passkeys. A passkey must verify the user, so the virtual authenticator needs `isUserVerified: true`. Adding one needs a session under a day old. `generate-authenticate-options` and `verify-authentication` answer 429 past 10 requests a minute from one IP. Local, with a Chrome virtual authenticator. The relying party id is the hostname of `VERIFY_BASE_URL`, which `up.sh` sets to `localhost`.
 
 ## How to get to it (user POV)
 
@@ -38,6 +38,7 @@ Preconditions:
 ## Gotchas
 
 - The sign-in helper fakes GitHub's OAuth responses inside its own process. The dashboard never calls GitHub, so no GitHub OAuth app is needed.
+- The passkey sign-in routes are rate-limited per IP (10 a minute each, in memory). Rerunning `checks/passkey.ts` many times within a minute gets a 429 alert on `/sign-in`; wait a minute or restart the web service.
 - A virtual authenticator lives in one browser context. `openDashboard` opens a new context per check, so add the passkey and sign in with it in the same check.
 - Chrome refuses an IP address as a relying party id. Open the run at `localhost`, as `VERIFY_BASE_URL` does, never at `127.0.0.1`.
 - Sign-out deletes the session row. Run `sign-in.ts .verify/current/owner.json` again before you drive as the owner.
