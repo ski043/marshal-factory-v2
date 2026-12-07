@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, BaseSnapshotBuildId, ConnectionMethod, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RetryRow, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import type { ActorId, BaseSnapshotBuildId, ConnectionMethod, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RetryRow, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
@@ -241,7 +241,7 @@ export const connectionLogins = pgTable(
   {
     id: uuid("id").primaryKey(),
     provider: text("provider").$type<ProviderId>().notNull(),
-    state: text("state").notNull(),
+    state: text("state").$type<LoginState>().notNull(),
     url: text("url"),
     userCode: text("user_code"),
     expiresAt: timestamp("expires_at", { withTimezone: true }),

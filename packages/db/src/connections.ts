@@ -1,8 +1,8 @@
-import { type ActorId, apiKeyHint, type ConnectionMethod, type ProviderId } from "@factory/core";
-import { asc, eq } from "drizzle-orm";
+import { type ActorId, apiKeyHint, type ConnectionMethod, LOGIN_TIMINGS, type LoginState, OPEN_LOGIN_STATES, type OpenLoginState, type ProviderId } from "@factory/core";
+import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { Queryable } from "./pool";
-import { connections } from "./schema";
+import type { Db, Queryable } from "./pool";
+import { connectionLogins, connections } from "./schema";
 import { needsReseal, type SealingKeys, seal, unseal } from "./sealed";
 
 const providerBoundPurpose = (provider: ProviderId) => `connections.secret:${provider}`;
@@ -75,4 +75,92 @@ export async function resealConnections(db: Queryable, keys: SealingKeys): Promi
     result[row.provider] = "resealed";
   }
   return result;
+}
+
+export interface LoginRow {
+  id: string;
+  provider: ProviderId;
+  state: LoginState;
+  url: string | null;
+  userCode: string | null;
+  expiresAt: Date | null;
+  error: string | null;
+  sandboxId: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const loginColumns = {
+  id: connectionLogins.id,
+  provider: connectionLogins.provider,
+  state: connectionLogins.state,
+  url: connectionLogins.url,
+  userCode: connectionLogins.userCode,
+  expiresAt: connectionLogins.expiresAt,
+  error: connectionLogins.error,
+  sandboxId: connectionLogins.sandboxId,
+  createdAt: connectionLogins.createdAt,
+  updatedAt: connectionLogins.updatedAt,
+};
+
+const isOpen = inArray(connectionLogins.state, [...OPEN_LOGIN_STATES]);
+
+const STALE_LOGIN = "The sign-in stopped without finishing.";
+const EXPIRED_LOGIN = "The sign-in link expired.";
+
+export async function openLogin(db: Db, provider: ProviderId, id: string, now: Date): Promise<{ login: LoginRow; created: boolean }> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`connection_logins:${provider}`}))`);
+    await tx
+      .update(connectionLogins)
+      .set({ state: "expired", error: EXPIRED_LOGIN, updatedAt: now })
+      .where(and(eq(connectionLogins.provider, provider), isOpen, lte(connectionLogins.expiresAt, new Date(now.getTime() - LOGIN_TIMINGS.exitGraceMs))));
+    await tx
+      .update(connectionLogins)
+      .set({ state: "failed", error: STALE_LOGIN, updatedAt: now })
+      .where(and(eq(connectionLogins.provider, provider), isOpen, isNull(connectionLogins.expiresAt), lte(connectionLogins.createdAt, new Date(now.getTime() - LOGIN_TIMINGS.startingMs))));
+    const [open] = await tx.select(loginColumns).from(connectionLogins).where(and(eq(connectionLogins.provider, provider), isOpen)).orderBy(desc(connectionLogins.createdAt)).limit(1);
+    if (open) return { login: open, created: false };
+    const [login] = await tx.insert(connectionLogins).values({ id, provider, state: "starting", createdAt: now, updatedAt: now }).returning(loginColumns);
+    if (!login) throw new Error(`the ${provider} login was not written`);
+    return { login, created: true };
+  });
+}
+
+export async function getLogin(db: Queryable, id: string): Promise<LoginRow | null> {
+  const [row] = await db.select(loginColumns).from(connectionLogins).where(eq(connectionLogins.id, id));
+  return row ?? null;
+}
+
+export async function latestLogins(db: Queryable): Promise<LoginRow[]> {
+  const rows = await db.selectDistinctOn([connectionLogins.provider], loginColumns).from(connectionLogins).orderBy(connectionLogins.provider, desc(connectionLogins.createdAt));
+  return rows;
+}
+
+async function updateOpen(db: Queryable, id: string, set: Partial<typeof connectionLogins.$inferInsert>, from: readonly OpenLoginState[] = OPEN_LOGIN_STATES): Promise<boolean> {
+  const updated = await db
+    .update(connectionLogins)
+    .set({ ...set, updatedAt: new Date() })
+    .where(and(eq(connectionLogins.id, id), inArray(connectionLogins.state, [...from])))
+    .returning({ id: connectionLogins.id });
+  return updated.length === 1;
+}
+
+export const recordLoginSandbox = (db: Queryable, id: string, sandboxId: string) => updateOpen(db, id, { sandboxId });
+
+export const markLoginWaiting = (db: Queryable, id: string, prompt: { url: string; userCode: string | null; expiresAt: Date }) =>
+  updateOpen(db, id, { state: "waiting", url: prompt.url, userCode: prompt.userCode, expiresAt: prompt.expiresAt }, ["starting"]);
+
+export const endLogin = (db: Queryable, id: string, state: "failed" | "expired" | "cancelled", error: string | null = null) => updateOpen(db, id, { state, error });
+
+export const cancelLogin = (db: Queryable, id: string) => endLogin(db, id, "cancelled");
+
+export async function approveLogin(db: Db, keys: SealingKeys, id: string, authFile: string, actor: ActorId, now: Date): Promise<ConnectionInfo | null> {
+  return db.transaction(async (tx) => {
+    const [login] = await tx.select({ provider: connectionLogins.provider }).from(connectionLogins).where(and(eq(connectionLogins.id, id), isOpen)).for("update");
+    if (!login) return null;
+    const saved = await saveConnection(tx, keys, login.provider, { method: "subscription", authFile, signedInAt: now }, actor);
+    await updateOpen(tx, id, { state: "approved", error: null });
+    return saved;
+  });
 }

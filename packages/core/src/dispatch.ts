@@ -2,7 +2,7 @@ import type { CommandId } from "./commands";
 import type { JobId, TurnId } from "./ids";
 import { isTerminalTurn, type TurnState } from "./turns";
 
-export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand";
+export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand" | "connectLogin";
 export type RunStatus = "pending" | "running" | "succeeded" | "failed" | "canceled" | "unknown";
 
 export interface TaskStarter {
@@ -34,7 +34,7 @@ export interface RetryPolicy {
   backoffScaling: number;
 }
 
-export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300 } as const satisfies Record<TaskName, number>;
+export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300, connectLogin: 35 * 60 } as const satisfies Record<TaskName, number>;
 
 export const RETRY = {
   runTurn: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 },
@@ -43,6 +43,7 @@ export const RETRY = {
   reconcile: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   configureWebhook: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   runCommand: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
+  connectLogin: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
 } as const satisfies Record<TaskName, RetryPolicy>;
 
 export interface TaskAttempt {

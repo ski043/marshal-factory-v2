@@ -18,13 +18,14 @@ import { SmokeTakeoverInput, smokeTakeover } from "./ops/smoke-takeover";
 import { SpikeCloseInput, spikeClose } from "./ops/spike-close";
 import { SpikeLensInput, spikeLens } from "./ops/spike-lens";
 import { SpikeRevertInput, spikeRevert } from "./ops/spike-revert";
+import { ConnectLoginInput, connectLogin } from "./connect/login";
 import { commandKillAt, noCommandCrash, parseCommandKill } from "./command/crash";
 import { RunCommandInput, runCommand } from "./command/run-command";
 import { AdvanceInput, advanceJob } from "./job/advance-job";
 import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { ReconcileInput, reconcile } from "./reconcile/reconcile";
-import { withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withReconcileDeps, withSpikeLensDeps, withTurnDeps } from "./services";
+import { withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withTurnDeps } from "./services";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -98,4 +99,8 @@ task({ name: "spikeLens", plan: "starter", timeoutSeconds: 2_700 }, (_ctx, input
 
 task({ name: "configureWebhook", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.configureWebhook, retry: RETRY.configureWebhook }, () =>
   withConfigureWebhookDeps((deps) => configureWebhook(deps)),
+);
+
+task({ name: "connectLogin", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.connectLogin, retry: RETRY.connectLogin }, (_ctx, input: unknown) =>
+  withLoginDeps((deps) => connectLogin(deps, ConnectLoginInput.parse(input))),
 );

@@ -3,6 +3,7 @@ export * from "./assessment";
 export * from "./board";
 export * from "./branch";
 export * from "./commands";
+export * from "./connect-login";
 export * from "./controls";
 export * from "./cursor";
 export * from "./dispatch";

@@ -43,6 +43,15 @@ describe("sweepDecision", () => {
     expect(sweepDecision({ id: "srv-x", name: "base_0b1f", createdAt: old }, { kind: "build", building: true }, now)).toEqual({ sweep: false });
   });
 
+  test("a login_ sandbox is kept for 40 minutes and swept after", () => {
+    const name = "login_grok_6f1c2a4e-1b2c-4d5e-8f90-0a1b2c3d4e5f";
+    const at = (ms: number) => new Date(now.getTime() - ms);
+    expect(sweepDecision({ id: "srv-x", name, createdAt: at(SWEEP.loginKeepMs - 1) }, none, now), "still inside its 40 minutes").toEqual({ sweep: false });
+    expect(sweepDecision({ id: "srv-x", name, createdAt: at(SWEEP.loginKeepMs) }, none, now)).toEqual({ sweep: true, reason: "login_over" });
+    expect(sweepDecision({ id: "srv-x", name, createdAt: at(SWEEP.loginKeepMs + 60_000) }, none, now)).toEqual({ sweep: true, reason: "login_over" });
+    expect(SWEEP.loginKeepMs).toBe(40 * 60_000);
+  });
+
   test("a sandbox the factory did not name is left alone", () => {
     expect(sweepDecision({ id: "srv-x", name: "someone-elses", createdAt: old }, none, now)).toEqual({ sweep: false });
     expect(sweepDecision({ id: "srv-x", name: null, createdAt: old }, none, now)).toEqual({ sweep: false });

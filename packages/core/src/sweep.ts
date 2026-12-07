@@ -1,4 +1,6 @@
-export const SWEEP = { unownedGraceMs: 10 * 60_000, jobPrefix: "fx-", buildPrefix: "base_" } as const;
+import { TASK_TIMEOUT_SECONDS } from "./dispatch";
+
+export const SWEEP = { unownedGraceMs: 10 * 60_000, jobPrefix: "fx-", buildPrefix: "base_", loginPrefix: "login_", loginKeepMs: (TASK_TIMEOUT_SECONDS.connectLogin + 5 * 60) * 1_000 } as const;
 
 export type SandboxOwner =
   | { kind: "none" }
@@ -12,7 +14,7 @@ export interface SweepCandidate {
   createdAt: Date;
 }
 
-export type SweepReason = "orphan" | "earlier_attempt" | "unrecorded" | "build_settled";
+export type SweepReason = "orphan" | "earlier_attempt" | "unrecorded" | "build_settled" | "login_over";
 
 export type SweepDecision = { sweep: false } | { sweep: true; reason: SweepReason };
 
@@ -28,6 +30,7 @@ export function sweepDecision(sandbox: SweepCandidate, owner: SandboxOwner, now:
     if (owner.kind === "attempt" && owner.terminal && owner.attached !== sandbox.id) return sweep("unrecorded");
     return KEEP;
   }
+  if (sandbox.name.startsWith(SWEEP.loginPrefix)) return now.getTime() - sandbox.createdAt.getTime() >= SWEEP.loginKeepMs ? sweep("login_over") : KEEP;
   if (sandbox.name.startsWith(SWEEP.buildPrefix)) return owner.kind === "build" && owner.building ? KEEP : sweep("build_settled");
   return KEEP;
 }

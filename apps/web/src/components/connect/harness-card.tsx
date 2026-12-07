@@ -1,12 +1,18 @@
-import type { HarnessSpec, ProviderId } from "@factory/core";
-import type { ConnectionInfo } from "@factory/db";
+import { type HarnessSpec, isLiveLogin, isOpenLoginState, loginDeadline, loginStateAt, type ProviderId } from "@factory/core";
+import type { ConnectionInfo, LoginRow } from "@factory/db";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { ApiKeyForm } from "./api-key-form";
+import { startLogin } from "../../app/(dashboard)/connect/actions";
 import { DisconnectButton } from "./disconnect-button";
+import { LoginPanel } from "./login-panel";
 
 const SIGN_IN: Record<ProviderId, string> = { codex: "Sign in with ChatGPT", cursor: "Sign in with Cursor", grok: "Sign in with Grok" };
+
+const SIGN_IN_NOTE: Partial<Record<ProviderId, string>> = { codex: "Device code sign-in must be turned on in ChatGPT under Settings, Security." };
+
+const ENDED_SHOWN_MS = 15 * 60_000;
 
 const METHOD_LABEL = { api_key: "API key", subscription: "Subscription" } as const;
 
@@ -27,7 +33,33 @@ export function ServerKeyCard({ spec }: { spec: HarnessSpec }) {
   );
 }
 
-export function ProviderCard({ spec, provider, connection }: { spec: HarnessSpec; provider: ProviderId; connection: ConnectionInfo | null }) {
+function SignIn({ provider, label, login, now }: { provider: ProviderId; label: string; login: LoginRow | null; now: Date }) {
+  const note = SIGN_IN_NOTE[provider] ?? null;
+  if (login && isLiveLogin(login, now)) {
+    return <LoginPanel login={{ id: login.id, url: login.url, userCode: login.userCode, expiresAt: login.expiresAt?.toISOString() ?? null }} providerLabel={label} note={note} />;
+  }
+  const state = login ? loginStateAt(login, now) : null;
+  const endedAt = login ? (isOpenLoginState(login.state) ? loginDeadline(login) : login.updatedAt) : null;
+  const ended = login && endedAt && (state === "failed" || state === "expired") && now.getTime() - endedAt.getTime() < ENDED_SHOWN_MS ? { state, error: login.error } : null;
+  return (
+    <form action={startLogin} className="flex flex-col gap-1.5">
+      <input type="hidden" name="provider" value={provider} />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <Button type="submit" variant="outline" size="sm">
+          {SIGN_IN[provider]}
+        </Button>
+        {note ? <span className="text-xs text-muted-foreground">{note}</span> : null}
+      </div>
+      {ended ? (
+        <p role="status" className="text-xs text-destructive">
+          {ended.state === "expired" ? "The last sign-in expired." : "The last sign-in failed."} {ended.error}
+        </p>
+      ) : null}
+    </form>
+  );
+}
+
+export function ProviderCard({ spec, provider, connection, login, now }: { spec: HarnessSpec; provider: ProviderId; connection: ConnectionInfo | null; login: LoginRow | null; now: Date }) {
   return (
     <Card data-harness={provider} data-connected={connection ? connection.method : "none"}>
       <CardHeader>
@@ -37,12 +69,7 @@ export function ProviderCard({ spec, provider, connection }: { spec: HarnessSpec
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <ApiKeyForm provider={provider} label={spec.label} replacing={connection !== null} />
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <Button variant="outline" size="sm" disabled>
-            {SIGN_IN[provider]}
-          </Button>
-          <span className="text-xs text-muted-foreground">Available in the next update.</span>
-        </div>
+        <SignIn provider={provider} label={spec.label} login={login} now={now} />
       </CardContent>
       {connection ? (
         <CardFooter className="justify-end border-t py-3">

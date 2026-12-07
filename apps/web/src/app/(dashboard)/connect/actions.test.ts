@@ -1,6 +1,7 @@
 import { createDatabase, type Database, listConnections, schema, sealingKeysFrom } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
@@ -9,6 +10,8 @@ import * as services from "../../../services";
 const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
 let signedIn: { id: string } | null = null;
 let database: Database | undefined;
+const started: { task: string; args: unknown[]; key: string }[] = [];
+let startFails = false;
 
 mock.module("../../../owner", () => ({
   requireOwner: async () => signedIn ?? redirect("/sign-in"),
@@ -20,9 +23,16 @@ mock.module("../../../services", () => ({
     return database;
   },
   sealingKey: () => keys,
+  tasks: async () => ({
+    start: async (task: string, args: unknown[], key: string) => {
+      if (startFails) throw new Error("Render answered 503");
+      started.push({ task, args, key });
+      return { runId: `trn-${started.length}` };
+    },
+  }),
 }));
 
-const { saveApiKey } = await import("./actions");
+const { cancelSignIn, saveApiKey, startLogin } = await import("./actions");
 
 const keyForm = (apiKey: string, provider = "codex") => {
   const form = new FormData();
@@ -49,6 +59,9 @@ describeDb("the Connect screen's saveApiKey action", () => {
   });
   beforeEach(async () => {
     await database!.db.delete(schema.connections);
+    await database!.db.delete(schema.connectionLogins);
+    started.length = 0;
+    startFails = false;
   });
   afterAll(async () => {
     await database?.end();
@@ -76,5 +89,38 @@ describeDb("the Connect screen's saveApiKey action", () => {
     expect(await listConnections(database!.db)).toEqual([{ provider: "codex", method: "api_key", hint: "key ending 4f2a", updatedAt: expect.any(Date) }]);
     const [row] = await database!.db.select().from(schema.connections);
     expect<string | undefined>(row?.updatedBy).toBe("user:owner-1");
+  });
+
+  const providerForm = (provider: string) => {
+    const form = new FormData();
+    form.set("provider", provider);
+    return form;
+  };
+
+  test("startLogin refuses a non-owner, and a second press while a login is open neither starts nor ends it", async () => {
+    signedIn = null;
+    expect(await redirectOf(startLogin(providerForm("grok")))).toBe("/sign-in");
+    expect(started).toEqual([]);
+
+    signedIn = { id: "owner-1" };
+    expect(await redirectOf(startLogin(providerForm("grok")))).toBe("/connect");
+    startFails = true;
+    expect(await redirectOf(startLogin(providerForm("grok")))).toBe("/connect");
+    const logins = await database!.db.select().from(schema.connectionLogins);
+    expect(logins).toHaveLength(1);
+    const id = logins[0]!.id;
+    expect(logins[0]?.state, "a failed start on the reused row leaves the live sign-in open").toBe("starting");
+    expect(started).toEqual([{ task: "connectLogin", args: [{ login: id, provider: "grok", actor: "user:owner-1" }], key: `connectLogin:${id}` }]);
+
+    startFails = false;
+    const cancel = new FormData();
+    cancel.set("login", id);
+    expect(await redirectOf(cancelSignIn(cancel))).toBe("/connect");
+    expect((await database!.db.select().from(schema.connectionLogins))[0]?.state).toBe("cancelled");
+
+    startFails = true;
+    expect(await redirectOf(startLogin(providerForm("grok")))).toBe("/connect");
+    const [fresh] = await database!.db.select().from(schema.connectionLogins).where(eq(schema.connectionLogins.state, "failed"));
+    expect(fresh, "the press that opened the row ends it when the task will not start").toMatchObject({ provider: "grok", error: "The sign-in could not start. Try again." });
   });
 });
