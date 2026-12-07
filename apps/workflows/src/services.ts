@@ -16,6 +16,7 @@ import { migrate } from "@factory/db/migrate";
 import { authSecretValues, driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, type PrReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
+import { githubLink } from "@factory/sources/link";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, webServiceUrl, workflowSlug } from "@factory/sandbox";
 import type { CommandCrashHook } from "./command/crash";
 import type { CommandDeps } from "./command/run-command";
@@ -25,6 +26,7 @@ import type { LoginDeps } from "./connect/login";
 import type { ConfigureWebhookDeps } from "./ops/configure-webhook";
 import type { PrDeps } from "./pr/open-pr";
 import type { ReconcileDeps } from "./reconcile/reconcile";
+import type { IngestSourceDeps } from "./sources/ingest-source";
 import type { SpikeLensDeps } from "./ops/spike-lens";
 import { type CrashHook, noCrash } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
@@ -187,6 +189,8 @@ export interface JobWiring extends SandboxWiring {
   /** advanceJob follows a stopped turn itself (its runTurn run was cancelled), so it carries what runTurn's loop needs. */
   turnDeps: () => Promise<TurnDeps>;
   prReader: () => Promise<PrReader | null>;
+  /** Absent in local dev, where only `FACTORY_PUBLIC_URL` names the dashboard. */
+  publicUrl?: () => Promise<string | null>;
 }
 
 export function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCrashHook, env: Env): JobDeps {
@@ -205,6 +209,7 @@ export function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCrashHook,
       await runTurn(await wiring.turnDeps(), turn, { runId: `advanceJob:${turn}`, last: false });
     },
     prReader: wiring.prReader,
+    publicUrl: wiring.publicUrl ?? (async () => env.FACTORY_PUBLIC_URL ?? null),
     crash,
     clock: () => new Date(),
     sleep: (ms) => sleep(ms),
@@ -232,12 +237,14 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
   const tasks = renderTasks(apiKey, await workflowSlug(apiKey, env));
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   try {
+    let publicUrl: Promise<string | null> | undefined;
     const wiring: JobWiring = {
       db: database.db,
       tasks,
       sandboxes,
       turnDeps: async () => turnDepsOf(database.db, sandboxes, tasks, await webServiceUrl(apiKey, env), { crash: noCrash }, env),
       prReader: () => readerOf(database.db, env, REACTOR_READ_RETRY),
+      publicUrl: () => (publicUrl ??= webServiceUrl(apiKey, env).catch(() => null)),
     };
     return await run(jobDepsOf(wiring, runId, crash, env));
   } finally {
@@ -293,6 +300,24 @@ export async function withReconcileDeps<T>(run: (deps: ReconcileDeps) => Promise
       baseTarget: async () => ({ provisionHash: baseProvision().hash, groupId: await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID) }),
       clock: () => new Date(),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reconcile", msg, ...fields })),
+    });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withIngestDeps<T>(run: (deps: IngestSourceDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "RENDER_API_KEY", "FACTORY_ENCRYPTION_KEY");
+  const apiKey = env.RENDER_API_KEY as string;
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
+  try {
+    const reader = await readerOf(database.db, env);
+    return await run({
+      db: database.db,
+      tasks: async () => renderTasks(apiKey, await workflowSlug(apiKey, env)),
+      maxRunning: maxRunningJobs(env),
+      links: { github: reader ? githubLink(reader, database.db) : null },
+      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "sources", msg, ...fields })),
     });
   } finally {
     await database.end();

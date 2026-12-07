@@ -1,6 +1,8 @@
 import { z } from "zod";
-import { AttemptNumber } from "./ids";
+import { AttemptNumber, type JobId } from "./ids";
 import { MERGE_METHODS } from "./merge-decision";
+import { hashOf } from "./pr-view";
+import { QuestionId } from "./questions";
 
 export const EffectId = z.string().min(1).max(200).brand<"EffectId">();
 export type EffectId = z.infer<typeof EffectId>;
@@ -14,6 +16,16 @@ export type MergeTrigger = (typeof MERGE_TRIGGERS)[number];
 export const COMMENT_EVENTS = ["decided", "merged", "stopped", "reverted", "revert_failed"] as const;
 
 const checkNames = z.array(z.string().min(1).max(200)).max(50);
+
+export const NOTE_LIMITS = { text: 2_000, option: 500, options: 3, failure: 1_000 } as const;
+
+/** What the factory writes back to the job's source thread: that it took the job, a question, or why the job failed. */
+export const SourceNote = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("claimed") }),
+  z.strictObject({ kind: z.literal("question"), questionId: QuestionId, text: z.string().max(NOTE_LIMITS.text), options: z.array(z.string().max(NOTE_LIMITS.option)).max(NOTE_LIMITS.options) }),
+  z.strictObject({ kind: z.literal("failed"), stageEventId: z.string().min(1).max(500), text: z.string().max(NOTE_LIMITS.failure) }),
+]);
+export type SourceNote = z.infer<typeof SourceNote>;
 
 export const Effect = z.discriminatedUnion("op", [
   z.strictObject({
@@ -50,6 +62,7 @@ export const Effect = z.discriminatedUnion("op", [
   }),
   z.strictObject({ op: z.literal("pr_comment"), id: EffectId, number: z.number().int().positive(), event: z.enum(COMMENT_EVENTS), cause: z.string().min(1).max(200) }),
   z.strictObject({ op: z.literal("close_pr"), id: EffectId, number: z.number().int().positive(), headSha: sha, reason: z.literal("superseded"), byAttempt: AttemptNumber }),
+  z.strictObject({ op: z.literal("source_note"), id: EffectId, note: SourceNote }),
 ]);
 export type Effect = z.infer<typeof Effect>;
 export type EffectOp = Effect["op"];
@@ -70,6 +83,7 @@ export type EffectResult = z.infer<typeof EffectResult>;
 
 type ResultKinds = { merge_pr: "merged" | "head_moved" | "blocked" | "refused"; revert_pr: "revert_opened" | "refused"; merge_revert: "merged" | "blocked" | "refused"; pr_comment: "commented" | "refused";
   close_pr: "closed" | "already_closed" | "already_merged" | "refused";
+  source_note: "commented" | "refused";
 };
 export type EffectResultOf<Op extends EffectOp> = Extract<EffectResult, { kind: ResultKinds[Op] }>;
 
@@ -83,6 +97,13 @@ export const revertMergeEffectId = (mergeId: string, retry: boolean) => `revert-
 export const commentEffectId = (job: string, number: number, cause: string) => `comment:${job}:${number}:${cause}` as EffectId;
 export const closeEffectId = (job: string, number: number, requestId: string) => `close-pr:${job}:${number}:${requestId}` as EffectId;
 
+/** One note per job for the claim, per question, and per failure. An id past the EffectId limit is hashed. */
+export function noteEffectId(job: JobId, note: SourceNote): EffectId {
+  const tail = note.kind === "claimed" ? "claimed" : note.kind === "question" ? note.questionId : `failed:${note.stageEventId}`;
+  const id = `note:${job}:${tail}`;
+  return EffectId.parse(id.length <= 200 ? id : `note:${hashOf([job, tail])}`);
+}
+
 export type EffectState =
   | { state: "none" }
   | { state: "in_flight"; attempt: number; runId: string; leaseUntil: Date }
@@ -92,6 +113,8 @@ export type EffectState =
 
 export interface EffectView {
   effect: Effect;
+  /** When its first attempt started: nothing it wrote to the world can be older. */
+  startedAt: Date;
   state: Exclude<EffectState, { state: "none" }>;
 }
 

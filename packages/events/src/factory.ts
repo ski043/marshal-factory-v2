@@ -221,7 +221,7 @@ export const controlRequested = defineEvent(
     control_id: ControlId,
     kind: z.enum(CONTROL_KINDS),
     text: z.string().min(1).max(MESSAGE_TEXT_MAX).nullable(),
-    reason: z.enum(["owner", "pr_closed"]),
+    reason: z.enum(["owner", "pr_closed", "source"]),
     by: name,
     request_id: z.uuid().nullable(),
     attempt: AttemptNumber.optional(),

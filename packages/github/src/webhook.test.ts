@@ -79,8 +79,50 @@ describe("parseDelivery", () => {
     expect(delivered("push", { ref: "refs/heads/factory/FAC-7", after: head, repository })).toMatchObject({ delivery: { targets: null } });
   });
 
+  const issue = { number: 42, title: "Fix the login bug", body: "It 500s.", labels: [{ name: "factory" }] };
+  const sender = { id: 101, login: "alice", type: "User" };
+
+  test("a label added to or removed from an issue names the label, the issue's text and who changed it", () => {
+    expect(delivered("issues", { action: "labeled", issue, label: { name: "factory" }, sender, repository })).toMatchObject({
+      kind: "ok",
+      delivery: {
+        event: "issues",
+        name: "issues.labeled",
+        targets: null,
+        issue: { kind: "label", added: true, label: "factory", repo: "acme/web", number: 42, title: "Fix the login bug", body: "It 500s.", isPr: false, sender: { id: 101, login: "alice", bot: false } },
+      },
+    });
+    const removed = delivered("issues", { action: "unlabeled", issue: { ...issue, body: null }, label: { name: "factory" }, sender: { ...sender, type: "Bot" }, repository });
+    expect(removed, "a missing body reads as empty, and a bot sender is marked").toMatchObject({ delivery: { issue: { kind: "label", added: false, body: "", sender: { bot: true } } } });
+  });
+
+  test("a closed issue keeps its labels, and a pull request's conversation is marked as one", () => {
+    expect(delivered("issues", { action: "closed", issue: { ...issue, pull_request: { url: "x" } }, sender, repository })).toMatchObject({
+      delivery: { issue: { kind: "closed", number: 42, labels: ["factory"], isPr: true, sender: { login: "alice" } } },
+    });
+  });
+
+  test("a new comment carries its author's association; an edited comment or another issue action carries nothing", () => {
+    const comment = { id: 9001, body: "1", created_at: "2026-12-01T10:00:00Z", author_association: "COLLABORATOR", user: sender };
+    expect(delivered("issue_comment", { action: "created", issue, comment, sender, repository })).toMatchObject({
+      delivery: { event: "issue_comment", issue: { kind: "comment", number: 42, isPr: false, commentId: 9001, body: "1", createdAt: "2026-12-01T10:00:00Z", author: { id: 101, login: "alice", bot: false, association: "COLLABORATOR" } } },
+    });
+    expect(delivered("issue_comment", { action: "edited", issue, comment, sender, repository })).toMatchObject({ delivery: { event: "issue_comment", issue: null } });
+    expect(delivered("issues", { action: "opened", issue, sender, repository })).toMatchObject({ delivery: { event: "issues", issue: null } });
+  });
+
+  test("a comment by a deleted account is recorded with nothing to apply, not refused", () => {
+    const ghost = { id: 9002, body: "1", created_at: "2026-12-01T10:00:00Z", author_association: "NONE", user: null };
+    expect(delivered("issue_comment", { action: "created", issue, comment: ghost, sender, repository })).toMatchObject({ kind: "ok", delivery: { event: "issue_comment", issue: null } });
+    expect(delivered("issue_comment", { action: "deleted", issue, comment: ghost, sender, repository })).toMatchObject({ kind: "ok", delivery: { event: "issue_comment", issue: null } });
+  });
+
+  test("an issue payload that does not parse is 400", () => {
+    expect(delivered("issues", { action: "labeled", issue: { number: "42" }, sender, repository })).toEqual({ kind: "refused", status: 400 });
+  });
+
   test("an event the factory does not read is recorded as other, with nothing to hint", () => {
-    expect(delivered("issues", { action: "labeled", repository })).toMatchObject({ kind: "ok", delivery: { event: "other", name: "issues.labeled", repo: "acme/web", targets: null } });
+    expect(delivered("discussion", { action: "created", repository })).toMatchObject({ kind: "ok", delivery: { event: "other", name: "discussion.created", repo: "acme/web", targets: null, issue: null } });
     expect(delivered("ping", { zen: "Keep it logically awesome.", hook_id: 1 })).toMatchObject({ kind: "ok", delivery: { event: "other", name: "ping", repo: null, targets: null, lostRepos: [] } });
   });
 

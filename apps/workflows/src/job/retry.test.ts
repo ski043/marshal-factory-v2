@@ -63,6 +63,7 @@ describeDb("Retry job through the reactor", () => {
       deliverControl: async () => {},
       stopCommand: async () => {},
       followTurn: async () => {},
+      publicUrl: async () => null,
       prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch),
       crash: noJobCrash,
       clock: () => new Date(),

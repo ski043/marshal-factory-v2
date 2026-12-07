@@ -34,7 +34,7 @@ export type Over = {
 export function progress(over: Over = {}): JobProgress {
   const turns = over.attempt?.turns ?? [turn()];
   return {
-    job: { id: JobId.parse("dashboard:j1"), key: "d-j1", repo: RepoFullName.parse("ski043/marshal-factory-demo"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", version: 4, ...over.job },
+    job: { id: JobId.parse("dashboard:j1"), key: "d-j1", repo: RepoFullName.parse("ski043/marshal-factory-demo"), task: "Create hello.txt", branch: "factory/d-j1", stage: "implementing", stageAt, stageCause: "report", stageEventId: null, version: 4, ...over.job },
     wake: { version: 2, hintedAt: null },
     attempt: { n: AttemptNumber.parse(1), version: 9, sandbox: { state: "attached", name: "fx-a", sandboxId }, released: false, retryRecord: null, ownedHeads: new Set([HEAD]), ...over.attempt, turns },
     retry: over.retry ?? null,
@@ -62,7 +62,7 @@ export function decided(p: JobProgress, memory: RunMemory, now: Date): JobStep {
       const { headSha, verdict, fingerprint } = step.fact;
       at = { ...at, job: { ...at.job, version: at.job.version + 1 }, decision: { headSha, ...verdict, fingerprint, seq: at.job.version + 1 } };
     } else if (step.kind === "perform_effect" && step.effect.op === "pr_comment") {
-      at = { ...at, effects: new Map([...at.effects, [step.effect.id, { effect: step.effect, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) };
+      at = { ...at, effects: new Map([...at.effects, [step.effect.id, { effect: step.effect, startedAt: stageAt, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) };
     } else return step;
   }
 }

@@ -15,6 +15,7 @@
     "@factory/events": "workspace:*",
     "@factory/github": "workspace:*",
     "@factory/sandbox": "workspace:*",
+    "@factory/sources": "workspace:*",
     "@tailwindcss/postcss": "4.3.5",
     "better-auth": "1.7.27",
     "class-variance-authority": "0.7.1",

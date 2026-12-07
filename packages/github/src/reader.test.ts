@@ -118,3 +118,53 @@ test("the rules are asked for the raw base branch, not the clipped label", async
   const pull = await reader().pull(repo, 1);
   expect([pull.baseBranch, pull.baseRef.length]).toEqual([branch, SNAPSHOT_LIMITS.name]);
 });
+
+test("an issue comment written after `since` is found in one list call on a thread past one page; without `since` paging still finds it", async () => {
+  github.seedIssue(repo, 40);
+  const old = new Date(Date.now() - 3_600_000);
+  for (let i = 0; i < 120; i++) github.comments.push({ id: 100 + i, number: 40, body: `chatter ${i}`, type: "User", updatedAt: old });
+  const since = new Date(Date.now() - 60_000);
+  const marker = "<!-- factory:note -->";
+  const posted = await reader().upsertIssueComment(repo, 40, marker, `first\n\n${marker}`, since);
+  expect(posted.action).toBe("created");
+  expect(await reader().upsertIssueComment(repo, 40, marker, `again\n\n${marker}`, since)).toEqual({ commentId: posted.commentId, action: "edited" });
+  const lists = github.calls.filter((c) => c.method === "GET" && c.path.includes("/issues/40/comments")).map((c) => c.path);
+  expect(lists, "the list asks GitHub for comments since then").toEqual([expect.stringContaining(`since=${encodeURIComponent(since.toISOString())}`), expect.stringContaining("since=")]);
+  expect(await reader().upsertIssueComment(repo, 40, marker, `paged\n\n${marker}`), "the comment sits past the first page of older chatter").toEqual({ commentId: posted.commentId, action: "edited" });
+});
+
+test("filed issues are the open ones carrying the label, pull requests marked; the timeline names the latest labeler", async () => {
+  github.seedIssue(repo, 41, { body: null });
+  github.seedIssue(repo, 42, { labels: ["bug"] });
+  github.seedIssue(repo, 43, { state: "closed" });
+  github.seedIssue(repo, 44, { pr: true });
+  expect(await reader().filedIssues(repo, "factory")).toEqual({
+    issues: [
+      { number: 44, title: "Fix the login bug", body: "The login page answers 500.", isPr: true },
+      { number: 41, title: "Fix the login bug", body: "", isPr: false },
+    ],
+    complete: true,
+  });
+
+  const at = Date.now();
+  github.labelIssue(repo, 41, { id: 7, login: "first" }, new Date(at - 60_000));
+  github.commentAs(41, { id: 8, login: "carol" }, "please", new Date(at - 30_000));
+  github.labelIssue(repo, 41, { id: 9, login: "second" }, new Date(at));
+  const timeline = await reader().labelTimeline(repo, 41, "factory", 5);
+  expect(timeline.labeled).toEqual({ by: { id: 9, login: "second", bot: false }, at: new Date(at).toISOString() });
+  expect(timeline.comments).toEqual([expect.objectContaining({ body: "please", author: { id: 8, login: "carol", bot: false, association: "COLLABORATOR" } })]);
+  expect(await reader().issueCommentsSince(repo, 41, new Date(at - 10_000), 5), "since filters by update time").toEqual({ items: [], pages: 1, complete: true });
+});
+
+test("a timeline past its last read page names no labeler, since a later label may follow; replies page forward from the question", async () => {
+  github.seedIssue(repo, 45);
+  const at = Date.now() - 3_600_000;
+  github.labelIssue(repo, 45, { id: 7, login: "writer" }, new Date(at));
+  for (let i = 0; i < 150; i++) github.commentAs(45, { id: 8, login: "carol" }, `chatter ${i}`, new Date(at + 1_000 + i));
+  github.labelIssue(repo, 45, { id: 9, login: "reader" }, new Date(at + 10_000));
+  expect((await reader().labelTimeline(repo, 45, "factory", 1)).labeled, "one page holds only the earlier labeler").toBeNull();
+  expect((await reader().labelTimeline(repo, 45, "factory", 2)).labeled).toMatchObject({ by: { login: "reader" } });
+  const replies = await reader().issueCommentsSince(repo, 45, new Date(at), 2);
+  expect(replies).toMatchObject({ pages: 2, complete: true });
+  expect(replies.items).toHaveLength(150);
+});

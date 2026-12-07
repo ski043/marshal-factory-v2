@@ -1,6 +1,7 @@
-import { hintKick, type JobId, type TaskStarter, watchHintKick } from "@factory/core";
+import { externalIdOf, hintKick, ingestKey, type JobId, type TaskStarter, watchHintKick } from "@factory/core";
 import { type Db, kickJobs, recordDelivery } from "@factory/db";
 import { parseDelivery, WEBHOOK_MAX_BYTES } from "@factory/github";
+import { admits, githubIssues, type SourceEvent } from "@factory/sources";
 
 export interface WebhookDeps {
   db: Db;
@@ -48,10 +49,32 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
     say("delivery refused", { status: parsed.status, event: header("x-github-event"), delivery: header("x-github-delivery") });
     return new Response(null, { status: parsed.status });
   }
-  const recorded = await recordDelivery(deps.db, parsed.delivery, receivedAt, clock);
+  const event = parsed.delivery.issue ? githubIssues.parse(parsed.delivery.issue) : null;
+  const admitted = event !== null && (await admits(deps.db, event));
+  const recorded = await recordDelivery(deps.db, parsed.delivery, receivedAt, clock, event && verdictOf(event, admitted));
   say("delivery recorded", { delivery: parsed.delivery.id, event: parsed.delivery.name, duplicate: recorded.duplicate, jobs: recorded.jobs.length, ms: clock().getTime() - receivedAt.getTime() });
   if (recorded.jobs.length > 0) deps.afterResponse(() => kick(deps, recorded.jobs, recorded.watched, receivedAt));
+  if (admitted && !recorded.duplicate) deps.afterResponse(() => ingestLater(deps, parsed.delivery.id, event));
   return new Response(null, { status: 202 });
+}
+
+const VERDICTS = {
+  file: { admitted: "filing", refused: "already filed" },
+  stop: { admitted: "stopping", refused: "no running job for" },
+  answer: { admitted: "answering", refused: "no open question on" },
+} as const satisfies Record<Exclude<SourceEvent["kind"], "ignore">, { admitted: string; refused: string }>;
+
+function verdictOf(event: SourceEvent, admitted: boolean): string {
+  if (event.kind === "ignore") return `ignored: ${event.why.replaceAll("_", " ")}`;
+  return `${VERDICTS[event.kind][admitted ? "admitted" : "refused"]} ${externalIdOf(event.ref)}`;
+}
+
+async function ingestLater(deps: WebhookDeps, delivery: string, event: SourceEvent) {
+  try {
+    await (await deps.tasks()).start("ingestSource", [{ delivery, event }], ingestKey("github", delivery));
+  } catch (error) {
+    (deps.log ?? log)("ingestSource did not start; the event applies only if the issue changes again", { delivery, error: String(error) });
+  }
 }
 
 async function kick(deps: WebhookDeps, jobs: JobId[], watched: JobId[], at: Date) {
