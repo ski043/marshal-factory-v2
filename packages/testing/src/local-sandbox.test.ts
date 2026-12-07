@@ -76,6 +76,21 @@ test("a command past its wall time ends with 124 through timeout, the shim on ma
   }
 });
 
+test("the deadline reaches the command's children, as coreutils timeout signals the whole process group", async () => {
+  const api = new LocalSandboxApi();
+  try {
+    const { id } = await api.create({});
+    const marker = `${api.root}/child-survived`;
+    let code = -1;
+    for await (const event of await api.exec(id, `timeout -k 1 1 bash -c 'sleep 3 && touch ${marker} & wait'`)) if (event.type === "exit") code = event.exit_code;
+    expect(code).toBe(124);
+    await Bun.sleep(3_000);
+    expect(await Bun.file(marker).exists()).toBe(false);
+  } finally {
+    api.dispose();
+  }
+}, 10_000);
+
 test("a command that ignores TERM past its wall time is killed after the grace, and timeout still ends 124", async () => {
   const api = new LocalSandboxApi();
   try {
