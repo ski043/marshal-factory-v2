@@ -34,11 +34,6 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
-      - key: FACTORY_WORKFLOW_SLUG
-        fromService:
-          type: workflow
-          name: factory-workflows
-          property: slug
       - fromGroup: factory-shared
 
   - type: workflow
