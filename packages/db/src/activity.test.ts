@@ -1,4 +1,4 @@
-import { actorOf, AS_FACTORY, githubActor, type JobId, RepoFullName } from "@factory/core";
+import { actorOf, AS_FACTORY, githubActor, RepoFullName } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -121,6 +121,17 @@ describeDb("activity on Postgres", () => {
   test("a GitHub user id finds the principal whose account links it, and no one else", async () => {
     expect(await principalOfGitHubUser(pg.db, 583231)).toEqual({ id: "owner1", actor: OWNER, login: "octocat", role: "owner" });
     expect(await principalOfGitHubUser(pg.db, 4242)).toBeNull();
+  });
+
+  test("an active member's GitHub id finds that member with member rights, until the seat is removed", async () => {
+    await pg.db.insert(users).values({ id: "mona1", name: "Mona", email: "mona@example.test", githubLogin: "monalisa" });
+    await pg.db.insert(accounts).values({ id: "acc-mona", userId: "mona1", providerId: "github", accountId: "583999" });
+    expect(await principalOfGitHubUser(pg.db, 583999), "a linked account with no seat is no one").toBeNull();
+    expect((await inviteMember(pg.db, { login: "monalisa", by: OWNER, requestId: randomUUID(), ownerLogin: "octocat", now: new Date() })).kind).toBe("invited");
+    expect(await joinMember(pg.db, { login: "monalisa", githubId: "583999", githubLogin: "monalisa", atVersion: 1 })).toBe("joined");
+    expect(await principalOfGitHubUser(pg.db, 583999)).toEqual({ id: "mona1", actor: actorOf("mona1"), login: "monalisa", role: "member" });
+    await removeMember(pg.db, { login: "monalisa", by: OWNER, requestId: randomUUID(), now: new Date() });
+    expect(await principalOfGitHubUser(pg.db, 583999)).toBeNull();
   });
 });
 
