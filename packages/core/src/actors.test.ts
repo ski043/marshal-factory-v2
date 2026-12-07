@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ACTIONS, ActorId, actorOf, can, parseActor, principalOf } from "./actors";
+import { ACTIONS, ActorId, actorOf, can, githubActor, parseActor, principalOf } from "./actors";
 
 describe("actors", () => {
   test("a bare login parses as legacy, user:<id> as user, and can(member, change_settings) is false", () => {
@@ -19,6 +19,16 @@ describe("actors", () => {
     expect(() => actorOf("has space")).toThrow();
     expect(ActorId.safeParse("octocat").success).toBe(false);
     expect(ActorId.safeParse("user:").success).toBe(false);
+  });
+
+  test("a GitHub user with no factory account is github:<numeric id>/<login>, and parses back to both", () => {
+    const longest = githubActor(Number("9".repeat(15)), "a".repeat(39));
+    expect(longest.length).toBeLessThanOrEqual(100);
+    expect(parseActor(githubActor(583231, "octo-cat"))).toEqual({ kind: "github", id: 583231, login: "octo-cat" });
+    expect(() => githubActor(1, "has space")).toThrow();
+    expect(() => githubActor(1, "a".repeat(40))).toThrow();
+    expect(ActorId.safeParse("github:octocat").success, "the numeric id is required").toBe(false);
+    expect(parseActor("github:octocat"), "a legacy login never reads as a GitHub actor").toEqual({ kind: "legacy", login: "github:octocat" });
   });
 
   test("a principal carries the user's actor id, not the login", () => {
