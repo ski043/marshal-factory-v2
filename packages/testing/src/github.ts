@@ -22,6 +22,9 @@ export type FakePull = {
   author: string;
 };
 type Pull = FakePull;
+export type FakeIssue = { repo: string; number: number; title: string; body: string | null; state: "open" | "closed"; labels: string[] };
+export type FakeRepoRole = "admin" | "maintain" | "write" | "triage" | "read";
+const BASE_PERMISSION: Readonly<Record<FakeRepoRole, string>> = { admin: "admin", maintain: "write", write: "write", triage: "read", read: "read" };
 export type FakeCheckRun = {
   id: number;
   name: string;
@@ -39,7 +42,7 @@ export type FakeFile = string | { mode: "100644" | "100755" | "120000"; content:
 export const HUMAN: Person = { name: "A Reviewer", email: "1234+reviewer@users.noreply.github.com" };
 export const WEB_FLOW: Person = { name: "GitHub", email: "noreply@github.com" };
 
-const APP_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write", checks: "read", statuses: "read", actions: "read", metadata: "read" };
+const APP_PERMISSIONS: Permissions = { contents: "write", pull_requests: "write", checks: "read", statuses: "read", actions: "read", issues: "write", metadata: "read" };
 /** GitHub's answer to the rules API on a private repo of a free plan. */
 export const RULES_PLAN_MESSAGE = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
 const sha1 = (value: string | Buffer) => createHash("sha1").update(value).digest("hex");
@@ -120,6 +123,10 @@ export class FakeGitHub {
   /** Statuses the next merge PUTs answer after GitHub merged: the merge landed, the answer was lost. */
   readonly lostMergeAnswers: number[] = [];
   readonly comments: { id: number; number: number; body: string; type: "User" | "Bot" }[] = [];
+  /** Shares its numbers with `pulls`, as GitHub does: seed an issue under a number no pull holds. */
+  readonly issues: FakeIssue[] = [];
+  /** `<repo>#<login>` to the repository role GitHub answers for that user. Anyone else reads as a non-collaborator. */
+  readonly collaborators = new Map<string, FakeRepoRole>();
   /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */
   treeListingLimit = Number.POSITIVE_INFINITY;
   private readonly tokens = new Map<string, Token>();
@@ -178,6 +185,16 @@ export class FakeGitHub {
   headOf(number: number): string {
     const pull = this.pull(number);
     return this.refs.get(`${pull.repo}#${pull.head}`) ?? "";
+  }
+
+  seedIssue(repo: string, number: number, issue: Partial<Omit<FakeIssue, "repo" | "number">> = {}): FakeIssue {
+    const seeded: FakeIssue = { repo, number, title: "Fix the login bug", body: "The login page answers 500.", state: "open", labels: ["factory"], ...issue };
+    this.issues.push(seeded);
+    return seeded;
+  }
+
+  setRole(repo: string, login: string, role: FakeRepoRole) {
+    this.collaborators.set(`${repo}#${login}`, role);
   }
 
   granted(installation: number): Permissions {
@@ -312,6 +329,11 @@ export class FakeGitHub {
       this.authorize(authorization, repo, "pull_requests", "write");
       return this.updatePull(repo, Number(update[1]), body);
     }
+    const issue = rest.match(/^issues\/(\d+)$/);
+    if (method === "GET" && issue) {
+      this.authorize(authorization, repo, "issues", "read");
+      return [200, this.issueView(repo, Number(issue[1]))];
+    }
     if (rest.startsWith("issues/")) return this.commentsRoute(method, repo, rest, body, authorization);
     if (method === "GET") return this.reads(repo, rest, url.searchParams, authorization);
     throw new Refusal(404, `no route for ${method} ${url.pathname}`);
@@ -353,22 +375,33 @@ export class FakeGitHub {
     return [200, { sha, merged: true, message: "Pull Request successfully merged" }];
   }
 
+  private issueView(repo: string, number: number) {
+    const issue = this.issues.find((i) => i.repo === repo && i.number === number);
+    const pull = this.pulls.find((p) => p.repo === repo && p.number === number);
+    if (issue) return { number, title: issue.title, body: issue.body, state: issue.state, labels: issue.labels.map((name) => ({ name })) };
+    if (pull) return { number, title: pull.title, body: pull.body, state: pull.state, labels: [], pull_request: { url: `https://api.github.com/repos/${repo}/pulls/${number}` } };
+    throw new Refusal(404, "Not Found");
+  }
+
+  /** GitHub takes issues permission on an issue's conversation and pull_requests on a pull request's. */
   private commentsRoute(method: string, repo: string, rest: string, body: Record<string, unknown>, authorization: string): [number, unknown] {
-    this.authorize(authorization, repo, "pull_requests", method === "GET" ? "read" : "write");
-    const view = (c: FakeGitHub["comments"][number]) => ({ id: c.id, body: c.body, user: { login: c.type === "Bot" ? this.bot.name : "a-reviewer", type: c.type } });
     const listed = rest.match(/^issues\/(\d+)\/comments$/);
-    if (listed && method === "GET") return [200, this.comments.filter((c) => c.number === Number(listed[1])).slice(0, 100).map(view)];
+    const edited = rest.match(/^issues\/comments\/(\d+)$/);
+    const target = edited ? this.comments.find((c) => c.id === Number(edited[1])) : undefined;
+    const thread = listed ? Number(listed[1]) : target?.number;
+    const onIssue = this.issues.some((i) => i.repo === repo && i.number === thread);
+    this.authorize(authorization, repo, onIssue ? "issues" : "pull_requests", method === "GET" ? "read" : "write");
+    const view = (c: FakeGitHub["comments"][number]) => ({ id: c.id, body: c.body, user: { login: c.type === "Bot" ? this.bot.name : "a-reviewer", type: c.type } });
+    if (listed && method === "GET") return [200, this.comments.filter((c) => c.number === thread).slice(0, 100).map(view)];
     if (listed && method === "POST") {
       const comment = { id: 7000 + this.comments.length, number: Number(listed[1]), body: String(body.body), type: "Bot" as const };
       this.comments.push(comment);
       return [201, view(comment)];
     }
-    const edited = rest.match(/^issues\/comments\/(\d+)$/);
-    const comment = edited && method === "PATCH" ? this.comments.find((c) => c.id === Number(edited[1])) : undefined;
-    if (!comment) throw new Refusal(404, "Not Found");
-    if (comment.type !== "Bot") throw new Refusal(403, "Resource not accessible by integration");
-    comment.body = String(body.body);
-    return [200, view(comment)];
+    if (!target || method !== "PATCH") throw new Refusal(404, "Not Found");
+    if (target.type !== "Bot") throw new Refusal(403, "Resource not accessible by integration");
+    target.body = String(body.body);
+    return [200, view(target)];
   }
 
   private graphql(body: Record<string, unknown>, authorization: string): [number, unknown] {
@@ -641,6 +674,12 @@ export class FakeGitHub {
       const log = this.jobLogs.get(Number(parts[2]));
       if (log === undefined) throw new Refusal(404, "Not Found");
       return [200, new RawText(log)];
+    }
+    if (parts[0] === "collaborators" && parts[2] === "permission" && parts.length === 3) {
+      this.authorize(authorization, repo, "metadata", "read");
+      const login = parts[1] ?? "";
+      const role = this.collaborators.get(`${repo}#${login}`);
+      return [200, { permission: role ? BASE_PERMISSION[role] : "read", role_name: role ?? "read", user: { login } }];
     }
     if (parts[0] === "rules" && parts[1] === "branches") {
       this.authorize(authorization, repo, "metadata", "read");
