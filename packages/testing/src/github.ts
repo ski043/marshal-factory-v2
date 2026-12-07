@@ -83,6 +83,8 @@ export class FakeGitHub {
   readonly calls: { method: string; path: string }[] = [];
   readonly minted: Token[] = [];
   readonly installations = new Map<string, number>();
+  /** Installations an owner suspended: GitHub still lists them, with `suspended_at`, and refuses to mint their tokens. */
+  readonly suspended = new Set<number>();
   readonly privateRepos = new Set<string>();
   readonly blobs = new Map<string, Buffer>();
   readonly trees = new Map<string, Map<string, Entry>>();
@@ -259,7 +261,7 @@ export class FakeGitHub {
     if (method === "POST" && (match = at("/app-manifests/*/conversions"))) return this.convert(match[0] ?? "");
     if (method === "GET" && at("/app/installations")) {
       this.verifyJwt(authorization);
-      return [200, [...new Set(this.installations.values())].map((id) => ({ id, account: { login: "ski043" }, permissions: this.granted(id), events: [] }))];
+      return [200, [...new Set(this.installations.values())].map((id) => ({ id, account: { login: "ski043" }, permissions: this.granted(id), events: [], suspended_at: this.suspended.has(id) ? new Date(this.now()).toISOString() : null }))];
     }
     if (method === "GET" && at("/app")) {
       this.verifyJwt(authorization);
@@ -463,6 +465,7 @@ export class FakeGitHub {
 
   private mint(installation: number, body: Record<string, unknown>, authorization: string): [number, unknown] {
     this.verifyJwt(authorization);
+    if (this.suspended.has(installation)) throw new Refusal(403, "This installation has been suspended");
     const held = this.granted(installation);
     const permissions = (body.permissions ?? held) as Permissions;
     for (const [name, level] of Object.entries(permissions)) {

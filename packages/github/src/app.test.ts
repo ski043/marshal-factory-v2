@@ -54,7 +54,7 @@ test("a repo the App is not installed on fails with GitHub's 404", async () => {
 });
 
 test("installations lists what the App is installed on, signed with the App's key", async () => {
-  expect(await app().installations()).toEqual([{ id: 77, account: { login: "ski043" }, permissions: github.appPermissions, events: [] }]);
+  expect(await app().installations()).toEqual([{ id: 77, account: { login: "ski043" }, permissions: github.appPermissions, events: [], suspended_at: null }]);
   const forged = gitHubApp({ appId: github.appId, privateKey: new FakeGitHub().privateKey }, { fetch: github.fetch });
   await expect(forged.installations()).rejects.toThrow("returned 401");
 });
@@ -116,6 +116,13 @@ test("installationRepos pages past GitHub's 100 repos per page", async () => {
   expect(reached.filter((r) => r.installationId === 88).map((r) => r.fullName)).toEqual(names);
   const pages = github.calls.filter((call) => call.path.startsWith("/installation/repositories")).map((call) => new URL(call.path, "https://api.github.com").searchParams.get("page"));
   expect(pages.sort(), "three pages for 205 repos, one for the other installation's single repo").toEqual(["1", "1", "2", "3"]);
+});
+
+test("installationRepos skips a suspended installation, whose tokens GitHub refuses", async () => {
+  github.seedRepo("acme/web", { "README.md": "web\n" }, 88);
+  github.suspended.add(88);
+
+  expect((await app().installationRepos()).map((r) => r.fullName)).toEqual([repo]);
 });
 
 test("installationRepos revokes its token even when a page read fails", async () => {
