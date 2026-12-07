@@ -8,6 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { authClient } from "@/lib/auth-client";
 
+/** Better Auth adds a passkey only on a session younger than its freshAge, so an old session is told how to get a fresh one. */
+export function addPasskeyError(error: { code?: string | undefined; message?: string | undefined }): string {
+  if (error.code === "SESSION_NOT_FRESH") return "Your sign-in is more than a day old. Sign out and sign in again to add a passkey.";
+  return error.message ?? "The passkey was not added.";
+}
+
 export function AddPasskeyForm() {
   const router = useRouter();
   const [pending, setPending] = useState(false);
@@ -21,7 +27,7 @@ export function AddPasskeyForm() {
     setError(null);
     const result = await authClient.passkey.addPasskey(name ? { name } : undefined);
     setPending(false);
-    if (result?.error) return setError(result.error.message ?? "The passkey was not added.");
+    if (result?.error) return setError(addPasskeyError(result.error));
     form.reset();
     router.refresh();
   }
