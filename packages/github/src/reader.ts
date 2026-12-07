@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type AppCredentials, type Grant, gitHubApp, GrantMissing } from "./app";
 import { type CloseAnswer, type CloseHooks, closePull } from "./close";
 import { upsertComment } from "./comments";
-import { type IssueRead, readIssue, type RepoRole, repoRole } from "./issues";
+import { type FiledIssue, filedIssues, type IssueComment, issueCommentsSince, type IssueRead, type LabelTimeline, labelTimeline, readIssue, type RepoRole, repoRole } from "./issues";
 import { type Fetch, GITHUB_API, GitHubError, gitHubCall, gitHubGraphQL, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
 import { type GrantCall, type MergeAnswer, type MergePin, mergePull } from "./merge";
 import { type FindRevert, findRevert, type GraphQLCall, type RevertPull, type RevertTarget, revertPullRequest, revertTarget } from "./revert";
@@ -53,6 +53,9 @@ export interface PrReader {
   repoRole(repo: RepoFullName, login: string): Promise<RepoRole>;
   /** Comments as the App's bot on a plain issue, which the pull request `upsertComment` grant cannot reach. */
   upsertIssueComment(repo: RepoFullName, number: number, marker: string, body: string, since?: Date | null): Promise<{ commentId: number; action: "created" | "edited" }>;
+  filedIssues(repo: RepoFullName, label: string): Promise<{ issues: FiledIssue[]; complete: boolean }>;
+  labelTimeline(repo: RepoFullName, number: number, label: string): Promise<LabelTimeline>;
+  issueCommentsSince(repo: RepoFullName, number: number, since: Date): Promise<IssueComment[]>;
   reads(): { gets: number; posts: number; requests: number };
 }
 
@@ -291,6 +294,9 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     issue: (repo, number) => readIssue(call, repo, number),
     repoRole: (repo, login) => repoRole(call, repo, login),
     upsertIssueComment: async (repo, number, marker, body, since) => upsertComment(call, repo, number, marker, body, await botLogin(), { grant: "issueComment", since: since ?? null }),
+    filedIssues: (repo, label) => filedIssues(call, repo, label),
+    labelTimeline: (repo, number, label) => labelTimeline(call, repo, number, label),
+    issueCommentsSince: (repo, number, since) => issueCommentsSince(call, repo, number, since),
     reads: () => ({ ...counts }),
   };
 }

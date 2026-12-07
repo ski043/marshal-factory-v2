@@ -132,3 +132,26 @@ test("an issue comment written after `since` is found in one list call on a thre
   expect(lists, "the list asks GitHub for comments since then").toEqual([expect.stringContaining(`since=${encodeURIComponent(since.toISOString())}`), expect.stringContaining("since=")]);
   expect(await reader().upsertIssueComment(repo, 40, marker, `paged\n\n${marker}`), "the comment sits past the first page of older chatter").toEqual({ commentId: posted.commentId, action: "edited" });
 });
+
+test("filed issues are the open ones carrying the label, pull requests marked; the timeline names the latest labeler", async () => {
+  github.seedIssue(repo, 41, { body: null });
+  github.seedIssue(repo, 42, { labels: ["bug"] });
+  github.seedIssue(repo, 43, { state: "closed" });
+  github.seedIssue(repo, 44, { pr: true });
+  expect(await reader().filedIssues(repo, "factory")).toEqual({
+    issues: [
+      { number: 44, title: "Fix the login bug", body: "The login page answers 500.", isPr: true },
+      { number: 41, title: "Fix the login bug", body: "", isPr: false },
+    ],
+    complete: true,
+  });
+
+  const at = Date.now();
+  github.labelIssue(repo, 41, { id: 7, login: "first" }, new Date(at - 60_000));
+  github.commentAs(41, { id: 8, login: "carol" }, "please", new Date(at - 30_000));
+  github.labelIssue(repo, 41, { id: 9, login: "second" }, new Date(at));
+  const timeline = await reader().labelTimeline(repo, 41, "factory");
+  expect(timeline.labeled).toEqual({ by: { id: 9, login: "second", bot: false }, at: new Date(at).toISOString() });
+  expect(timeline.comments).toEqual([expect.objectContaining({ body: "please", author: { id: 8, login: "carol", bot: false, association: "COLLABORATOR" } })]);
+  expect(await reader().issueCommentsSince(repo, 41, new Date(at - 10_000)), "since filters by update time").toEqual([]);
+});
