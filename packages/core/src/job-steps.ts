@@ -80,7 +80,8 @@ export interface TurnView {
   outcome: TurnOutcome | null;
 }
 
-export type ControlReason = "owner" | "pr_closed";
+/** `source`: a person stopped the job from its source thread, by removing the label or closing the issue. */
+export type ControlReason = "owner" | "pr_closed" | "source";
 
 export interface ControlState {
   id: ControlId;
