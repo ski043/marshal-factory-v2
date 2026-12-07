@@ -1,5 +1,5 @@
 import { actorOf, AttemptNumber, attemptBranch, type HarnessId, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { append, appendTurnLines, claimJob, saveConnection, unsealConnection, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, moveStage, readStream, revivePr, schema, sealingKeysFrom, turnHead, turnIdOf } from "@factory/db";
+import { append, appendTurnLines, claimJob, saveConnection, seedRepo, unsealConnection, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, moveStage, readStream, revivePr, schema, sealingKeysFrom, turnHead, turnIdOf } from "@factory/db";
 import { type StageReport, turnDispatched, turnRequested } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
@@ -55,6 +55,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     bundle = loadDriverBundle(dist);
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
+    await seedRepo(pg.db, RepoFullName.parse("ski043/marshal-factory-demo"));
     api = new LocalSandboxApi();
     mkdirSync(`${api.root}/workspace`, { recursive: true });
     origin = new GitHttpRepo("marshal-factory-demo", FILES);

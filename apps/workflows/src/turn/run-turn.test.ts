@@ -1,5 +1,5 @@
 import { actorOf, BaseSnapshotBuildId, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, deleteConnection, type JobDraft, saveConnection, unsealConnection, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recordIntent, recordPrResult, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
+import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, deleteConnection, type JobDraft, saveConnection, seedRepo, unsealConnection, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recordIntent, recordPrResult, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
@@ -70,6 +70,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     bundle = loadDriverBundle(dist);
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
     api = new LocalSandboxApi();
     mkdirSync(`${api.root}/workspace`, { recursive: true });
     await seedReadyBaseSnapshot(pg, baseProvision().hash, GROUP, "snp-local");

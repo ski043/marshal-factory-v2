@@ -1,5 +1,5 @@
 import { llmCostNanoUsd, llmReserveNanoUsd, NO_LLM_USAGE, RepoFullName, SandboxId, SnapshotId, TurnId } from "@factory/core";
-import { claimJob, closeLlmAccess, createDatabase, type Database, llmTurnToken, loadTurnProgress, recordTurnFact, schema, sealingKeysFrom, type TurnFact } from "@factory/db";
+import { claimJob, closeLlmAccess, createDatabase, type Database, llmTurnToken, loadTurnProgress, recordTurnFact, schema, sealingKeysFrom, seedRepo, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -74,6 +74,7 @@ describeDb("the LLM proxy", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

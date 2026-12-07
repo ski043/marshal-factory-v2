@@ -1,8 +1,10 @@
+import { RepoFullName } from "@factory/core";
 import { resealConnections } from "./connections";
 import { resealGitHubApp } from "./github-app";
 import { migrate } from "./migrate";
 import { createDatabase } from "./pool";
 import { checkRebuild, rebuild } from "./projections";
+import { seedRepo } from "./repos";
 import { sealingKeysFrom } from "./sealed";
 
 const url = process.env.DATABASE_URL;
@@ -10,10 +12,21 @@ if (!url) throw new Error("DATABASE_URL is not set");
 
 const [command] = process.argv.slice(2);
 switch (command) {
-  case "migrate":
+  case "migrate": {
     await migrate(url);
     console.log("migrations applied");
+    const seed = process.env.FACTORY_DEMO_REPO;
+    if (seed) {
+      const database = createDatabase(url, 1);
+      try {
+        await seedRepo(database.db, RepoFullName.parse(seed));
+        console.log(`repo ${seed} registered`);
+      } finally {
+        await database.end();
+      }
+    }
     break;
+  }
   case "rebuild": {
     const database = createDatabase(url, 1);
     try {

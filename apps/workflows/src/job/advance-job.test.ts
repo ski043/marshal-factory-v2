@@ -1,5 +1,5 @@
 import { actorOf, agentQuestionId, GITHUB_READS, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, commandIdOf, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, commandIdOf, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
 import { type ParsedLine, prOpened, turnRequested } from "@factory/events";
@@ -40,6 +40,7 @@ describeDb("advanceJob against Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

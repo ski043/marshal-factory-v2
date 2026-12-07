@@ -23,6 +23,7 @@ describeDb("Retry job through the reactor", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
+    await pg.db.insert(schema.repos).values({ fullName: repo, autonomy: "trial" });
   });
   afterAll(async () => {
     await pg?.end();

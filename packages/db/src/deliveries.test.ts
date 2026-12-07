@@ -1,4 +1,4 @@
-import { AttemptNumber, attemptBranch, factoryEventId, type JobId, jobId, reportMoveId, TurnId } from "@factory/core";
+import { AttemptNumber, attemptBranch, factoryEventId, type JobId, jobId, RepoFullName, reportMoveId, TurnId } from "@factory/core";
 import { attemptStarted, jobClaimed, mergeRecorded, prOpened, watchEnded } from "@factory/events";
 import { parseDelivery } from "@factory/github";
 import { describeDb, freshDatabase, signWebhook, type TestDatabase } from "@factory/testing";
@@ -9,6 +9,7 @@ import { ATTEMPT_BRANCH, recentDeliveries, recordDelivery } from "./deliveries";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
+import { seedRepo } from "./repos";
 import { jobs, jobWakes } from "./schema";
 import { moveStage } from "./stage";
 import { append, insertEvents } from "./store";
@@ -36,6 +37,7 @@ describeDb("recordDelivery on Postgres", () => {
     const key = `FAC-${randomUUID().slice(0, 8)}`;
     const id = jobId("linear", key);
     const turn = TurnId.parse(`turn_${randomUUID().replaceAll("-", "").slice(0, 24)}`);
+    await seedRepo(pg.db, RepoFullName.parse(inRepo));
     await pg.db.transaction(async (tx) => {
       await append(tx, jobStream(id), [{ type: jobClaimed, source, payload: { key, title: "Sort the list", repo: inRepo } }], { expectedVersion: 0 });
       await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: attemptStarted, source, payload: {} }], { expectedVersion: 0 });
