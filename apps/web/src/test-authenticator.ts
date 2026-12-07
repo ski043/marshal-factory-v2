@@ -23,7 +23,7 @@ export interface PublicKeyCredentialJSON {
   authenticatorAttachment: "platform";
 }
 
-/** A WebAuthn authenticator in software: one P-256 credential, "none" attestation, always user-verified. */
+/** A WebAuthn authenticator in software: one P-256 credential and "none" attestation. It verifies the user unless `verifies` is false. */
 export function softwareAuthenticator(origin: string) {
   const rpIdHash = sha256(new URL(origin).hostname);
   const credentialId = randomBytes(16);
@@ -36,6 +36,7 @@ export function softwareAuthenticator(origin: string) {
     cborBytes(Buffer.from(jwk.y ?? "", "base64url")),
   ]);
   let counter = 0;
+  const flags = () => (authenticator.verifies ? UP | UV : UP);
 
   const authenticatorData = (flags: number, attested?: Buffer) => {
     const count = Buffer.alloc(4);
@@ -52,19 +53,21 @@ export function softwareAuthenticator(origin: string) {
     authenticatorAttachment: "platform",
   });
 
-  return {
+  const authenticator = {
+    verifies: true,
     credentialId: b64url(credentialId),
     create(challenge: string): PublicKeyCredentialJSON {
       const length = Buffer.from([credentialId.length >> 8, credentialId.length & 0xff]);
-      const authData = authenticatorData(UP | UV | AT, Buffer.concat([Buffer.alloc(16), length, credentialId, coseKey]));
+      const authData = authenticatorData(flags() | AT, Buffer.concat([Buffer.alloc(16), length, credentialId, coseKey]));
       const attestationObject = Buffer.concat([Buffer.from([0xa3]), cborText("fmt"), cborText("none"), cborText("attStmt"), Buffer.from([0xa0]), cborText("authData"), cborBytes(authData)]);
       return credential({ clientDataJSON: b64url(clientData("webauthn.create", challenge)), attestationObject: b64url(attestationObject), transports: ["internal"] });
     },
     get(challenge: string): PublicKeyCredentialJSON {
-      const authData = authenticatorData(UP | UV);
+      const authData = authenticatorData(flags());
       const clientDataJSON = clientData("webauthn.get", challenge);
       const signature = sign("sha256", Buffer.concat([authData, sha256(clientDataJSON)]), privateKey);
       return credential({ clientDataJSON: b64url(clientDataJSON), authenticatorData: b64url(authData), signature: b64url(signature) });
     },
   };
+  return authenticator;
 }
