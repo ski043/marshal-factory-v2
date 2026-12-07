@@ -66,7 +66,7 @@ try {
   await capture("01-none-page", "main");
   note({ step: "recipe read, no warm snapshot", warmFiles: files });
 
-  const ready = `warm_00000000-0000-0000-0000-00000000000a`;
+  const ready = `warm_${randomUUID().slice(0, -1)}a`;
   await insert(ready, "ready", `snapshot_id, finished_at|'snp-warmready', now()`);
   await reloadUntil(page, warm, `Ready: key ${key("a").slice(0, 12)}`);
   await warm.getByText(`at main ${"c".repeat(7)}.`).waitFor();
@@ -74,7 +74,7 @@ try {
   await capture("02-ready", `section[aria-label="Warm snapshot of ${repo}"]`);
   note({ step: "ready row shows its key, time and main sha" });
 
-  const building = `warm_00000000-0000-0000-0000-00000000000b`;
+  const building = `warm_${randomUUID().slice(0, -1)}b`;
   await insert(building, "building", `lease_owner, heartbeat_at, started_at|'trn-check', now(), now() + interval '1 second'`);
   await reloadUntil(page, warm, "Building since");
   await warm.getByText(`Ready: key ${key("a").slice(0, 12)}`).waitFor();
@@ -108,6 +108,10 @@ try {
   const refused = `${after - before} new refusal(s) after ${before}`;
   check((await rows(`select count(*) from warm_snapshots where repo = '${repo}'`)) === "2", "the local build wrote a row; it should refuse before claiming");
   note({ step: "Rebuild started buildWarmSnapshot, which refuses locally before writing a row", log: refused.slice(0, 300) });
+  await page.goto("/repos");
+  await page.getByRole("button", { name: `Disable ${repo}` }).click();
+  await row.getByText("Disabled").waitFor();
+  note({ step: "disabled the repo so the New job form keeps one default for later checks" });
   console.log(JSON.stringify({ ok: true, evidence: dashboard.evidence }));
 } finally {
   await dashboard.close();
