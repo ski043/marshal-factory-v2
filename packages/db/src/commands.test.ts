@@ -9,6 +9,7 @@ import { claimJob, commandIdOf } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readJob, readStream } from "./read";
+import { seedRepo } from "./repos";
 import { insertEvents } from "./store";
 import { attemptStream, commandStream } from "./streams";
 
@@ -19,6 +20,7 @@ describeDb("command facts and output on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

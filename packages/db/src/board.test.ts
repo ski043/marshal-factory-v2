@@ -9,6 +9,7 @@ import { loadJobProgress } from "./job-progress";
 import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
+import { seedRepo } from "./repos";
 import { jobs, merges, turns } from "./schema";
 import { streamHead } from "./read";
 import { insertEvents, type NewEvent } from "./store";
@@ -21,6 +22,7 @@ describeDb("the board read", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 2);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();
@@ -93,6 +95,7 @@ describeDb("the board read past its limit", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 2);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

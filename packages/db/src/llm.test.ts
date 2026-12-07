@@ -8,6 +8,7 @@ import { admitLlmCall, closeLlmAccess, type LlmCallRequest, llmTurnToken, settle
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { rebuild } from "./projections";
+import { seedRepo } from "./repos";
 import { llmCalls, llmClosedTurns } from "./schema";
 import { sealingKeysFrom } from "./sealed";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
@@ -51,6 +52,7 @@ describeDb("the LLM call ledger on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();
@@ -77,7 +79,6 @@ describeDb("the LLM call ledger on Postgres", () => {
     endpoint: "messages",
     model: "claude-opus-5-5",
     reserveNanoUsd: 1_000,
-    capNanoUsd: 10_000,
     now,
     ...over,
   });
@@ -96,27 +97,19 @@ describeDb("the LLM call ledger on Postgres", () => {
     expect(await admitLlmCall(pg.db, call(turn)), "recording turn.ended revokes the token").toEqual({ kind: "refused", reason: "not_running" });
   });
 
-  test("the cap holds against parallel admissions: open calls count at their reserve", async () => {
-    const turn = await runningTurn();
-    const results = await Promise.all(Array.from({ length: 25 }, () => admitLlmCall(pg.db, call(turn, { reserveNanoUsd: 1_000, capNanoUsd: 10_000 }))));
-    expect(results.filter((r) => r.kind === "admitted")).toHaveLength(10);
-    expect(new Set(results.filter((r) => r.kind === "refused").map((r) => r.kind === "refused" && r.reason))).toEqual(new Set(["over_cap"]));
-  });
-
   test("settling replaces the reserve with the measured cost exactly once, and the turn cost sums the settled calls", async () => {
     const turn = await runningTurn();
     const first = call(turn, { reserveNanoUsd: 5_000 });
     const second = call(turn, { reserveNanoUsd: 5_000 });
     await admitLlmCall(pg.db, first);
     await admitLlmCall(pg.db, second);
-    expect(await admitLlmCall(pg.db, call(turn, { reserveNanoUsd: 1 })), "the reserves fill the cap").toEqual({ kind: "refused", reason: "over_cap" });
 
     const usage = { ...NO_LLM_USAGE, input: 10, output: 2 };
     expect(await settleLlmCall(pg.db, first.id, { usage, costNanoUsd: 1_200, end: "complete", upstreamStatus: 200, now })).toBe(true);
     expect(await settleLlmCall(pg.db, first.id, { usage, costNanoUsd: 9_999, end: "client_gone", upstreamStatus: 200, now }), "a second settle is a no-op").toBe(false);
     expect(await settleLlmCall(pg.db, second.id, { usage: null, costNanoUsd: 0, end: "upstream_status", upstreamStatus: 529, now })).toBe(true);
     const third = call(turn, { reserveNanoUsd: 8_800 });
-    expect(await admitLlmCall(pg.db, third), "settling frees the reserve").toEqual({ kind: "admitted" });
+    expect(await admitLlmCall(pg.db, third)).toEqual({ kind: "admitted" });
     await settleLlmCall(pg.db, third.id, { usage, costNanoUsd: 300, end: "complete", upstreamStatus: 200, now });
     expect(await closeLlmAccess(pg.db, turn, { settleMs: 0 })).toBe(1.5e-6);
     const [row] = await pg.db.select().from(llmCalls).where(eq(llmCalls.id, first.id));
@@ -149,7 +142,7 @@ describeDb("the LLM call ledger on Postgres", () => {
   test("calls racing the close are either in the ledger before the sum or refused", async () => {
     for (let round = 0; round < 5; round++) {
       const turn = await runningTurn();
-      const calls = Array.from({ length: 12 }, () => call(turn, { reserveNanoUsd: 1, capNanoUsd: 1_000 }));
+      const calls = Array.from({ length: 12 }, () => call(turn, { reserveNanoUsd: 1 }));
       const admissions = calls.map((c) => admitLlmCall(pg.db, c));
       const cost = await closeLlmAccess(pg.db, turn, { settleMs: 0 });
       const admitted = (await Promise.all(admissions)).filter((a) => a.kind === "admitted").length;

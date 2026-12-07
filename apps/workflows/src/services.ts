@@ -1,4 +1,4 @@
-import { factoryAutonomy, HARNESSES, isProviderId, JOB_LIMITS, jobSpendCapUsd, keptSandboxMs, LLM_TOKEN_PATTERN, maxRunningJobs, type ProviderId, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
+import { HARNESSES, isProviderId, JOB_LIMITS, keptSandboxMs, LLM_TOKEN_PATTERN, maxRunningJobs, type ProviderId, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
 import {
   connectionMethod,
   createDatabase,
@@ -193,10 +193,8 @@ export function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCrashHook,
   return {
     db: wiring.db,
     runId,
-    autonomy: factoryAutonomy(env, (msg, fields) => console.error(JSON.stringify({ level: "warn", component: "workflows", msg, ...fields }))),
     tasks: wiring.tasks,
     maxRunning: maxRunningJobs(env),
-    spendCapUsd: jobSpendCapUsd(env, JOB_LIMITS.jobSpendUsd),
     keptSandboxMs: keptSandboxMs(env, JOB_LIMITS.keptSandboxMs),
     llmSettleMs: LLM_SETTLE_MS,
     sandboxes: wiring.sandboxes,

@@ -1,11 +1,9 @@
 "use client";
 
-import { GitBranchIcon } from "lucide-react";
 import { useActionState, useEffect, useRef, useState } from "react";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
@@ -18,7 +16,7 @@ const spent = new Set<string>();
 
 const usable = (harness: HarnessId, connected: readonly ProviderId[]) => !isProviderId(harness) || connected.includes(harness);
 
-export function NewJobForm({ submissionId: rendered, repo, connected }: { submissionId: string; repo: string; connected: readonly ProviderId[] }) {
+export function NewJobForm({ submissionId: rendered, repos, connected }: { submissionId: string; repos: readonly string[]; connected: readonly ProviderId[] }) {
   const [submissionId, setSubmissionId] = useState(() => (spent.has(rendered) ? crypto.randomUUID() : rendered));
   const [harness, setHarness] = useState<HarnessId>("claude");
   const [state, action, pending] = useActionState((previous: ActionState, form: FormData) => {
@@ -59,7 +57,22 @@ export function NewJobForm({ submissionId: rendered, repo, connected }: { submis
               />
               {state.error ? <FieldError>{state.error}</FieldError> : null}
             </Field>
-            <div className="grid gap-4 sm:grid-cols-2">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <Field>
+                <FieldLabel htmlFor="repo">Repository</FieldLabel>
+                <NativeSelect id="repo" name="repo" className="w-full font-mono" required defaultValue={repos.length === 1 ? repos[0] : ""}>
+                  {repos.length > 1 ? (
+                    <NativeSelectOption value="" disabled>
+                      Pick a repository
+                    </NativeSelectOption>
+                  ) : null}
+                  {repos.map((repo) => (
+                    <NativeSelectOption key={repo} value={repo}>
+                      {repo}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
               <Field>
                 <FieldLabel htmlFor="harness">Harness</FieldLabel>
                 <NativeSelect id="harness" name="harness" className="w-full" value={harness} onChange={(event) => setHarness(event.target.value as HarnessId)}>
@@ -82,14 +95,6 @@ export function NewJobForm({ submissionId: rendered, repo, connected }: { submis
                 </NativeSelect>
               </Field>
             </div>
-            <Field orientation="horizontal" className="flex-wrap">
-              <FieldLabel className="w-auto shrink-0">Repository</FieldLabel>
-              <Badge variant="outline" className="font-mono">
-                <GitBranchIcon data-icon="inline-start" />
-                {repo}
-              </Badge>
-              <FieldDescription className="text-xs">The only repository in Phase 1.</FieldDescription>
-            </Field>
           </FieldGroup>
         </CardContent>
         <CardFooter className="justify-end gap-3">

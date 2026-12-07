@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), tests/db-postgres.test.ts@21ce196
-import { AttemptNumber, JOB_START, JobId, jobId } from "@factory/core";
+import { AttemptNumber, JOB_START, JobId, jobId, RepoFullName } from "@factory/core";
 import { attemptStarted, commandOutput, controlDelivered, controlRequested, controlSettled, defineEvent, deliveryRecorded, jobClaimed, jobStageChanged, mergeApproved, sessionReady, turnEnded, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -9,6 +9,7 @@ import journal from "../drizzle/meta/_journal.json";
 import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
 import { readJob, readStream } from "./read";
+import { seedRepo } from "./repos";
 import { events } from "./schema";
 import { append, insertEvents, MAX_PAYLOAD_BYTES, VersionConflict, type NewEvent } from "./store";
 import { attemptStream, DeliveryId, deliveryStream, InvalidStream, jobStream } from "./streams";
@@ -26,6 +27,7 @@ describeDb("event log on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 5);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

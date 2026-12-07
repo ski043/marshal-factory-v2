@@ -1,5 +1,5 @@
 import { actorOf, boardCard, JOB_LIMITS, type JobId, inboxItemOf, RepoFullName } from "@factory/core";
-import { createDatabase, type Database, loadBoardRow, readStream, jobStream, recordIntent, schema } from "@factory/db";
+import { createDatabase, type Database, loadBoardRow, readStream, jobStream, recordIntent, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, NO_LIMIT, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -17,6 +17,7 @@ describeDb("smokeInbox", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();
@@ -33,10 +34,8 @@ describeDb("smokeInbox", () => {
       {
         db: pg.db,
         runId: "trn-fixture",
-        autonomy: "auto",
         tasks: { start: outside("start"), status: outside("status"), cancel: outside("cancel") },
         maxRunning: NO_LIMIT,
-        spendCapUsd: 60,
         keptSandboxMs: JOB_LIMITS.keptSandboxMs,
         llmSettleMs: 0,
         sandboxes: { terminate: outside("terminate") },

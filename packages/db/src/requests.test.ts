@@ -13,6 +13,7 @@ import { migrate } from "./migrate";
 import { loadPrHandoff, recordPrHead, recordPrResult, Superseded } from "./pr";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
+import { seedRepo } from "./repos";
 import { requestTurn, type TurnRequest } from "./requests";
 import * as schema from "./schema";
 import { insertEvents } from "./store";
@@ -29,6 +30,7 @@ describeDb("requestTurn on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

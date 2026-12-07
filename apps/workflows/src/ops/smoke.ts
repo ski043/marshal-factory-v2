@@ -5,13 +5,11 @@ import { z } from "zod";
 import { parseSelfKill } from "../turn/crash";
 import { opsPrincipal } from "./question";
 
-export const DEMO_REPO = "ski043/marshal-factory-demo";
-
 export const SmokeInput = z.strictObject({
   prompt: z.string().min(1),
   model: z.string().min(1).nullish(),
   harness: z.enum(HARNESS_IDS).optional(),
-  repo: RepoFullName.optional(),
+  repo: RepoFullName,
   crashAt: z
     .string()
     .refine((spec) => {
@@ -23,7 +21,7 @@ export const SmokeInput = z.strictObject({
 });
 
 export async function smokeTurn(db: Db, tasks: TaskStarter, input: z.infer<typeof SmokeInput>, maxRunning: number) {
-  const draft = { source: "dashboard", externalId: randomUUID(), task: input.prompt, repo: input.repo ?? RepoFullName.parse(DEMO_REPO), claimedBy: (await opsPrincipal(db)).actor, harness: input.harness ?? "claude", model: input.model ?? null } as const;
+  const draft = { source: "dashboard", externalId: randomUUID(), task: input.prompt, repo: input.repo, claimedBy: (await opsPrincipal(db)).actor, harness: input.harness ?? "claude", model: input.model ?? null } as const;
   const claimed = await claimJob(db, draft, maxRunning);
   if (!claimed.turn) {
     const kicked = await kickJob(tasks, claimed.job, { cause: "claim", id: claimed.job });

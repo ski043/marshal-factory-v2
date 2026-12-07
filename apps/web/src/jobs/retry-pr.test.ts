@@ -1,5 +1,5 @@
 import { principalOf, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, TurnId } from "@factory/core";
-import { claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, readStream, recordPrResult, recordTurnFact, schema, submitIntent, type TurnFact } from "@factory/db";
+import { claimJob, createDatabase, type Database, loadPrHandoff, loadTurnProgress, readStream, recordPrResult, recordTurnFact, schema, seedRepo, submitIntent, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { PrFailure } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
@@ -31,6 +31,7 @@ describeDb("Retry PR", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

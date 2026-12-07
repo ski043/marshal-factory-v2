@@ -12,6 +12,7 @@ import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
+import { seedRepo } from "./repos";
 import { retryFailedJob } from "./retry-fixture";
 import { jobs } from "./schema";
 import { moveStage } from "./stage";
@@ -31,6 +32,7 @@ describeDb("recordIntent answers on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();
@@ -454,6 +456,7 @@ describeDb("recordIntent merge approvals on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();
@@ -499,6 +502,7 @@ describeDb("recordIntent beside the reactor on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
     await pg.db.execute(sql`create function delay_merge_decided() returns trigger language plpgsql as $$
       begin if new.type in ('merge.decided', 'effect.started') then perform pg_sleep(0.5); end if; return new; end $$`);
     await pg.db.execute(sql`create trigger delay_merge_decided after insert on events for each row execute function delay_merge_decided()`);
@@ -555,6 +559,7 @@ describeDb("submitIntent with two principals on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

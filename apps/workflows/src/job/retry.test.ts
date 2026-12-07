@@ -23,6 +23,7 @@ describeDb("Retry job through the reactor", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
+    await pg.db.insert(schema.repos).values({ fullName: repo, autonomy: "trial" });
   });
   afterAll(async () => {
     await pg?.end();
@@ -54,10 +55,8 @@ describeDb("Retry job through the reactor", () => {
     const deps: JobDeps = {
       db: pg.db,
       runId: "trn-advance-1",
-      autonomy: "trial",
       tasks: { start: async (_task, _args, key) => (starts.push(key), { runId: `trn-${starts.length}` }), status: async (runId) => (unrecorded && runId === "trn-pr-1" ? "failed" : "running"), cancel: async () => "canceled" },
       maxRunning: NO_LIMIT,
-      spendCapUsd: 60,
       keptSandboxMs: JOB_LIMITS.keptSandboxMs,
       llmSettleMs: 0,
       sandboxes: { terminate: async () => {} },

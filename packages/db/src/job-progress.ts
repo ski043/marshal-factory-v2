@@ -2,7 +2,6 @@ import {
   ActorId,
   type Answer,
   AttemptNumber,
-  type Autonomy,
   type EffectId,
   type EffectView,
   mergeIdOf,
@@ -85,7 +84,7 @@ import type { Db, Queryable } from "./pool";
 import { questionOf } from "./question";
 import { readStream, streamHead } from "./read";
 import { jobsAhead } from "./requests";
-import { events, jobs, jobWakes, turns as turnRows } from "./schema";
+import { events, jobs, jobWakes, repos, turns as turnRows } from "./schema";
 import { moveStage } from "./stage";
 import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
 import { attemptStream, jobStream, turnStream } from "./streams";
@@ -97,17 +96,16 @@ const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opene
 export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | Exclude<ReactorFact, { kind: "command_ended" }>;
 
 export interface ProgressPolicy {
-  spendCapUsd?: number;
-  autonomy?: Autonomy;
   keptSandboxMs?: number;
 }
 
-export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendCapUsd = JOB_LIMITS.jobSpendUsd, autonomy = "auto", keptSandboxMs = JOB_LIMITS.keptSandboxMs }: ProgressPolicy = {}): Promise<JobProgress> {
+export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSandboxMs = JOB_LIMITS.keptSandboxMs }: ProgressPolicy = {}): Promise<JobProgress> {
   return db.transaction(
     async (tx) => {
       const [row] = await tx
-        .select({ key: jobs.key, title: jobs.title, repo: jobs.repo, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt, question: jobs.question })
+        .select({ key: jobs.key, title: jobs.title, repo: jobs.repo, autonomy: repos.autonomy, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt, question: jobs.question })
         .from(jobs)
+        .innerJoin(repos, eq(repos.fullName, jobs.repo))
         .where(eq(jobs.id, job));
       if (!row) throw new Error(`job ${job} was never claimed`);
       const attempt = AttemptNumber.parse(row.attempt);
@@ -334,10 +332,10 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
           stop: all.find((c) => c.kind === "stop") ?? null,
         },
         capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
-        spend: { usd: Number(spent?.usd ?? 0), capUsd: spendCapUsd, jobUsd: Number(spent?.jobUsd ?? 0) },
+        spend: { usd: Number(spent?.usd ?? 0), jobUsd: Number(spent?.jobUsd ?? 0) },
         pr: prNumber === null ? null : { number: prNumber, url: prUrl, headSeenAt, observed, assessments },
         merge,
-        policy: { autonomy, keptSandboxMs },
+        policy: { autonomy: row.autonomy, keptSandboxMs },
         decision,
         approvals,
         effects,

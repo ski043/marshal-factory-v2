@@ -1,5 +1,5 @@
-import { actorOf, commentEffectId, JOB_LIMITS, type Effect, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
-import { type Claimed, claimJob, createDatabase, type Database, loadJobProgress, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, type TurnFact } from "@factory/db";
+import { actorOf, type Autonomy, commentEffectId, decideMerge, JOB_LIMITS, type Effect, type MergeAssessment, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
+import { type Claimed, claimJob, createDatabase, type Database, loadJobProgress, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { jobCommentMarker, prReader, revertMarker } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -26,6 +26,7 @@ describeDb("the merge, revert and comment effects", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();
@@ -54,10 +55,8 @@ describeDb("the merge, revert and comment effects", () => {
     const deps: JobDeps = {
       db: pg.db,
       runId: "trn-advance-1",
-      autonomy: "auto",
       tasks: { start: async () => ({ runId: "trn-x" }), status: async () => "succeeded", cancel: async () => "canceled" },
       maxRunning: NO_LIMIT,
-      spendCapUsd: 60,
       keptSandboxMs: JOB_LIMITS.keptSandboxMs,
       llmSettleMs: 0,
       sandboxes: { terminate: async () => {} },
@@ -106,6 +105,28 @@ describeDb("the merge, revert and comment effects", () => {
     ]);
     expect(github.merges[0]).toMatchObject({ method: "squash", title: "Create hello.txt (#1)", message: `Merged by Marshal Factory after test passed at ${HEAD.slice(0, 7)}.` });
     expect(github.comments.filter((cm) => cm.body.includes(jobCommentMarker(c.job))), "one status comment, edited to the merge").toMatchObject([{ body: expect.stringContaining("Merged at") }]);
+  });
+
+  test("the job's repo sets the autonomy: off adds its reason to the recorded decision, and trial turns auto's merge into would_merge", async () => {
+    const setAutonomy = (autonomy: Autonomy) => pg.db.update(schema.repos).set({ autonomy }).where(eq(schema.repos.fullName, repo));
+    try {
+      const { c, deps, reader } = await withGreenPr();
+      await setAutonomy("off");
+      await advanceJob(deps, { job: c.job });
+      expect((await jobFacts(c, "merge.decided")).map((e) => e.payload)).toMatchObject([{ head_sha: HEAD, outcome: "handover", autonomy: "off", reasons: expect.arrayContaining(["Autonomy is off, so the factory does not merge on its own."]) }]);
+
+      const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
+      const read = await observePr(reader(), repo, 1, { seenAt: undefined, now: () => new Date() });
+      const verdictAt = async (autonomy: Autonomy) => {
+        await setAutonomy(autonomy);
+        const p = await loadJobProgress(pg.db, c.job, NO_LIMIT);
+        return decideMerge({ ...mergeInputOf(p, read, new Date()), assessment: confident });
+      };
+      expect(await verdictAt("auto")).toEqual({ outcome: "merge", blockers: [], reasons: [], waitingOn: [] });
+      expect(await verdictAt("trial")).toEqual({ outcome: "would_merge", blockers: [], reasons: [], waitingOn: [] });
+    } finally {
+      await setAutonomy("auto");
+    }
   });
 
   test("an owner Merge on a no-CI repo merges in the run it kicks, within 8 GETs", async () => {

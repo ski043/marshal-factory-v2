@@ -135,7 +135,6 @@ const deps = {
   anthropicKey: "sk-ant-probe",
   upstream: `http://127.0.0.1:${port}`,
   fetch,
-  capNanoUsd: 1e15,
   limits: LLM_LIMITS,
   clock: () => new Date(),
   newId: randomUUID,

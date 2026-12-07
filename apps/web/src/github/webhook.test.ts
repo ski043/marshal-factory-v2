@@ -1,5 +1,5 @@
-import { AttemptNumber, HINT_BUCKET_MS, jobId, reportMoveId, type TaskStarter, TurnId } from "@factory/core";
-import { append, attemptStream, createDatabase, type Database, dueWakes, insertEvents, jobStream, moveStage, schema } from "@factory/db";
+import { AttemptNumber, HINT_BUCKET_MS, jobId, RepoFullName, reportMoveId, type TaskStarter, TurnId } from "@factory/core";
+import { append, attemptStream, createDatabase, type Database, dueWakes, insertEvents, jobStream, moveStage, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { attemptStarted, jobClaimed, prOpened } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, webhookRequest } from "@factory/testing";
@@ -32,6 +32,7 @@ describeDb("POST /api/github/webhook", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 3);
+    await seedRepo(pg.db, RepoFullName.parse("ski043/marshal-factory-demo"));
   });
   afterAll(async () => {
     await pg?.end();

@@ -92,13 +92,6 @@ export function wakeKick(wakeAt: Date, now: Date): KickReason {
 const MAX_RUNNING_SETTING = "FACTORY_MAX_RUNNING_JOBS";
 export const DEFAULT_MAX_RUNNING = 3;
 
-const SPEND_CAP_SETTING = "FACTORY_JOB_SPEND_CAP_USD";
-
-export function jobSpendCapUsd(env: Record<string, string | undefined>, fallback: number): number {
-  const value = Number(env[SPEND_CAP_SETTING]);
-  return env[SPEND_CAP_SETTING] && Number.isFinite(value) && value >= 0 ? value : fallback;
-}
-
 const KEPT_SANDBOX_SETTING = "FACTORY_KEPT_SANDBOX_MS";
 
 export function keptSandboxMs(env: Record<string, string | undefined>, fallback: number): number {

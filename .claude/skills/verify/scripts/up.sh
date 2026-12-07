@@ -57,12 +57,9 @@ FACTORY_LLM_URL=http://127.0.0.1:$WEB_PORT/api/llm
 FACTORY_LOCAL_AGENT_DELAY_MS=${FACTORY_LOCAL_AGENT_DELAY_MS:-400}
 FACTORY_LOCAL_SANDBOX_ROOT=$RUN_DIR/sandbox
 EOF
-# Tuning knobs at the defaults .env.example documents. FACTORY_TURN_SPEND_CAP_USD reads an empty value as 0 and fails.
+# Tuning knobs at the defaults .env.example documents. FACTORY_WORKFLOW_NAME reads an empty value as a name, not as unset.
 cat >>"$RUN_DIR/env" <<EOF
-FACTORY_TURN_SPEND_CAP_USD=30
-FACTORY_JOB_SPEND_CAP_USD=60
 FACTORY_MAX_RUNNING_JOBS=3
-FACTORY_AUTONOMY=auto
 FACTORY_WORKFLOW_NAME=factory-workflows
 EOF
 # Every other runtime variable is set empty, which each reader treats as unset, so a .env file that next would load cannot fill it in.

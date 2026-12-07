@@ -36,7 +36,7 @@ export function turnOfLlmToken(keys: SealingKeys, presented: string): TurnId | n
   return madeBy(keys.current.bytes) || (keys.previous !== null && madeBy(keys.previous.bytes)) ? turn.data : null;
 }
 
-export type LlmRefusal = "unknown_turn" | "not_running" | "expired" | "over_cap";
+export type LlmRefusal = "unknown_turn" | "not_running" | "expired";
 export type LlmAdmission = { kind: "admitted" } | { kind: "refused"; reason: LlmRefusal };
 
 export interface LlmCallRequest {
@@ -45,14 +45,13 @@ export interface LlmCallRequest {
   endpoint: "messages" | "count_tokens";
   model: LlmModel;
   reserveNanoUsd: number;
-  capNanoUsd: number;
   now: Date;
 }
 
 /** Serializes a turn's admissions with each other and with closing its access, until the transaction ends. */
 const lockTurnLlm = (tx: Tx, turn: TurnId) => tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`llm:${turn}`}, 0))`);
 
-async function refusalOf(q: Db | Tx, call: { turn: TurnId; reserveNanoUsd: number; capNanoUsd: number; now: Date }): Promise<LlmRefusal | null> {
+async function refusalOf(q: Db | Tx, call: { turn: TurnId; now: Date }): Promise<LlmRefusal | null> {
   const [turn] = await q
     .select({ state: turns.state, deadline: turns.deadline, closedAt: llmClosedTurns.closedAt })
     .from(turns)
@@ -61,19 +60,16 @@ async function refusalOf(q: Db | Tx, call: { turn: TurnId; reserveNanoUsd: numbe
   if (!turn) return "unknown_turn";
   if (turn.state !== "running" || turn.closedAt) return "not_running";
   if (!turn.deadline || call.now.getTime() >= turn.deadline.getTime() + HARD_DEADLINE_GRACE_MS) return "expired";
-  const [held] = await q.select({ nano: sql<string>`coalesce(sum(${llmCalls.costNanoUsd}), 0)` }).from(llmCalls).where(eq(llmCalls.turnId, call.turn));
-  const spent = Number(held?.nano ?? 0);
-  return spent >= call.capNanoUsd || spent + call.reserveNanoUsd > call.capNanoUsd ? "over_cap" : null;
+  return null;
 }
 
-/** Why the turn could not spend now, with no reserve and no lock. `admitLlmCall` decides. */
-export const llmTurnRefusal = (db: Db, check: { turn: TurnId; capNanoUsd: number; now: Date }) => refusalOf(db, { ...check, reserveNanoUsd: 0 });
+/** Why the turn could not call the model now, without the lock. `admitLlmCall` decides. */
+export const llmTurnRefusal = (db: Db, check: { turn: TurnId; now: Date }) => refusalOf(db, check);
 
 /**
- * Admits a call while its turn runs, its model access is open, and the turn's spend plus this call's reserve stays
- * within the cap, and opens the call's row at its reserve. The spend sums settled calls at their cost, even one that
- * billed above its reserve, and open calls at their reserve. Admissions of one turn are serialized, so parallel calls
- * can't jointly pass the cap, and an admission either commits its row before `closeLlmAccess` closes the turn or sees it closed.
+ * Admits a call while its turn runs and its model access is open, and opens the call's row at its reserve, so the
+ * turn's cost counts a call still open at its worst case. Admissions of one turn are serialized with `closeLlmAccess`,
+ * so an admission either commits its row before the close or sees the turn closed.
  */
 export async function admitLlmCall(db: Db, call: LlmCallRequest): Promise<LlmAdmission> {
   return db.transaction(async (tx) => {

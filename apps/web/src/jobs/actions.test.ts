@@ -1,5 +1,5 @@
 import { actorOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, saveConnection, schema, sealingKeysFrom } from "@factory/db";
+import { createDatabase, type Database, saveConnection, schema, sealingKeysFrom, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
@@ -19,14 +19,16 @@ mock.module("../services", () => ({
     return database;
   },
   tasks: async () => idle,
-  demoRepo: () => RepoFullName.parse("ski043/marshal-factory-demo"),
 }));
+
+const demo = RepoFullName.parse("ski043/marshal-factory-demo");
 
 const { createJob } = await import("./actions");
 
-const jobForm = (harness: string, model = "") => {
+const jobForm = (harness: string, model = "", repo: string = demo) => {
   const form = new FormData();
   form.set("submissionId", randomUUID());
+  form.set("repo", repo);
   form.set("task", "Create hello.txt");
   form.set("harness", harness);
   form.set("model", model);
@@ -49,9 +51,11 @@ describeDb("the New job form's createJob action", () => {
   beforeAll(async () => {
     pg = await freshDatabase({ setup: migrate });
     database = createDatabase(pg.url, 2);
+    await seedRepo(database.db, demo);
   });
   beforeEach(async () => {
     await database!.db.delete(schema.connections);
+    await database!.db.delete(schema.jobs);
   });
   afterAll(async () => {
     await database?.end();
@@ -59,6 +63,20 @@ describeDb("the New job form's createJob action", () => {
   });
 
   const jobs = async () => database!.db.select({ harness: schema.jobs.harness, model: schema.jobs.model }).from(schema.jobs);
+
+  test("createJob refuses a repository that is not registered, one that is disabled, and a form without one", async () => {
+    const disabled = RepoFullName.parse("acme/archived");
+    await database!.db.insert(schema.repos).values({ fullName: disabled, enabled: false });
+    expect(await outcomeOf(createJob({ error: null }, jobForm("claude", "", "acme/unknown")))).toEqual({ state: { error: "acme/unknown is not a registered, enabled repository. Pick one from the list." } });
+    expect(await outcomeOf(createJob({ error: null }, jobForm("claude", "", disabled)))).toEqual({ state: { error: "acme/archived is not a registered, enabled repository. Pick one from the list." } });
+    const noRepo = jobForm("claude");
+    noRepo.delete("repo");
+    expect(await outcomeOf(createJob({ error: null }, noRepo))).toEqual({ state: { error: "Pick a repository." } });
+    expect(await jobs(), "nothing was claimed").toEqual([]);
+
+    expect(await outcomeOf(createJob({ error: null }, jobForm("claude")))).toMatchObject({ redirect: expect.stringMatching(/^\/jobs\//) });
+    expect(await database!.db.select({ repo: schema.jobs.repo }).from(schema.jobs)).toEqual([{ repo: demo }]);
+  });
 
   test("createJob refuses a model the harness does not list, and a harness with no connection", async () => {
     await saveConnection(database!.db, keys, "codex", { method: "api_key", apiKey: "sk-test-p4-5-000000000000" }, actorOf("owner1"));

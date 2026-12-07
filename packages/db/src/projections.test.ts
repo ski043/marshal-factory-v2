@@ -10,6 +10,7 @@ import { migrate } from "./migrate";
 import { createDatabase, type Database, type Tx } from "./pool";
 import { ATTEMPT_RESET, checkRebuild, JOB_WIDE, ProjectionError, rebuild } from "./projections";
 import { readStream } from "./read";
+import { seedRepo } from "./repos";
 import { moveStage as moveJobStage } from "./stage";
 import { lensSlotOf } from "./attempts";
 import { retryFailedJob } from "./retry-fixture";
@@ -27,6 +28,7 @@ describeDb("jobs projection", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 3);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

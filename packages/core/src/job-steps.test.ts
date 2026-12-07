@@ -9,7 +9,7 @@ import { originOf } from "./takeover";
 import type { MainObservation } from "./watch";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
-import { type BranchPr, type ControlState, decideEffects, decideRetry, loopLimitOf, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
+import { type BranchPr, type ControlState, decideEffects, decideRetry, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
 import { RetryRecord } from "./retry";
 import { RETIRED_CAUSES, STAGE_TRANSITIONS, type StoredCause } from "./stages";
 import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
@@ -533,17 +533,11 @@ describe("the CI fix and review loops", () => {
     });
   });
 
-  test("spend over $60 hands over", () => {
-    const over = atPr(red(), { spend: { usd: 60.5, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 60.5 } });
-    expect(nextJobStep(over, read(red()), now)).toMatchObject(handover(["A check failed on the latest commit."], "This attempt has spent $60.50, at or over its $60 cap."));
-    expect(nextJobStep(atPr(red(), { spend: { usd: 59.99, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 59.99 } }), read(red()), now)).toMatchObject({ kind: "collect_evidence" });
-    expect(nextJobStep(atPr(red(), { spend: { usd: 0.4, capUsd: 0.25, jobUsd: 0.4 } }), read(red()), now), "a lower cap from the run's ops").toMatchObject(
-      handover(["A check failed on the latest commit."], "This attempt has spent $0.40, at or over its $0.25 cap."),
-    );
-    const review = observation({ reviews: [{ id: 9, by: "jan", human: true, state: "changes_requested", at: after(1_000).toISOString(), body: "Rename it." }] });
-    expect(nextJobStep(atPr(review, { spend: { usd: 61, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 61 } }), read(review), now), "the cap stops review turns too").toMatchObject(
-      handover(expect.arrayContaining(["A reviewer requested changes: jan."]), expect.stringContaining("$60 cap")),
-    );
+  test("spend never stops a loop: a red head far past $60 still starts its ci_fix round", () => {
+    const spent = atPr(red(), { spend: { usd: 500, jobUsd: 900 } });
+    expect(nextJobStep(spent, read(red()), now)).toMatchObject({ kind: "collect_evidence", need: { kind: "ci", head: HEAD } });
+    expect(nextJobStep(spent, read(red(), { evidence: ciEvidence }), now)).toMatchObject({ kind: "request_turn", kindOf: "ci_fix", cause: { kind: "ci_fix", head: HEAD, round: 1 } });
+    expect(loopReasons(spent, red())).toEqual([]);
   });
 
   test("a human changes_requested review starts one changes turn with its text, and bots, approvals and answered reviews start none", () => {
@@ -734,7 +728,7 @@ describe("decideRetry", () => {
       attempt: { turns: [turn({ state: "cancelled", outcome: "cancelled" })] },
       intents: { stop: stopControl },
       pr: prView(recorded(open)),
-      spend: { usd: 2.5, capUsd: 60, jobUsd: 2.5 },
+      spend: { usd: 2.5, jobUsd: 2.5 },
       retry: request,
       ...over,
     });
@@ -897,12 +891,6 @@ describe("decideRetry", () => {
     expect(prompt).toContain("> Use the v2 API.");
     const first = nextJobStep(progress({ job: { stage: "queued", stageCause: null }, attempt: { sandbox: { state: "none", name: "fx-a" }, turns: [] } }), fresh, now);
     expect(first).toMatchObject({ kind: "request_turn", prompt: "Create hello.txt" });
-  });
-
-  test("the loop cap counts the current attempt's spend only, and the reason says so", () => {
-    const onPr = progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(open)) });
-    expect(loopLimitOf({ ...onPr, spend: { usd: 10, capUsd: 60, jobUsd: 70 } }, "ci_fix")).toBe(false);
-    expect(loopReasons({ ...onPr, spend: { usd: 60, capUsd: 60, jobUsd: 90 } }, open)).toContain("This attempt has spent $60, at or over its $60 cap.");
   });
 });
 
