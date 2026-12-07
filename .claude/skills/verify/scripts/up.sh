@@ -3,8 +3,11 @@
 set -eu
 . "$(dirname "$0")/lib.sh"
 
-if [ -f "$VERIFY_ROOT/current/env" ] && { alive "$VERIFY_ROOT/current/web.pid" || alive "$VERIFY_ROOT/current/workflows.pid"; }; then
-  die "a run is already up at $(readlink "$VERIFY_ROOT/current"). Drive it, or stop it with down.sh. One run per checkout: they share apps/web/.next."
+if [ -f "$VERIFY_ROOT/current/env" ]; then
+  previous=$(sed -n 's/^VERIFY_PG_CONTAINER=//p' "$VERIFY_ROOT/current/env")
+  if alive "$VERIFY_ROOT/current/web.pid" || alive "$VERIFY_ROOT/current/workflows.pid" || docker inspect "$previous" >/dev/null 2>&1; then
+    die "the run at $(readlink "$VERIFY_ROOT/current") still has a process or a container. Drive it, or stop it with down.sh first. One run per checkout: they share apps/web/.next."
+  fi
 fi
 
 command -v docker >/dev/null || die "docker is not on PATH"
@@ -16,6 +19,9 @@ RUN_DIR="$VERIFY_ROOT/runs/$RUN_ID"
 mkdir -p "$RUN_DIR/logs" "$RUN_DIR/evidence"
 ln -sfn "runs/$RUN_ID" "$VERIFY_ROOT/current"
 cd "$REPO_ROOT"
+started=0
+# A failed start stops what it started, so the next up.sh does not strand a container.
+trap '[ "$started" = 1 ] || "$REPO_ROOT/.claude/skills/verify/scripts/down.sh" >/dev/null 2>&1 || true' EXIT
 
 free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true);'; }
 WEB_PORT=$(free_port)
@@ -50,6 +56,10 @@ ANTHROPIC_API_KEY=verify-unused
 FACTORY_LLM_URL=http://127.0.0.1:$WEB_PORT/api/llm
 FACTORY_LOCAL_AGENT_DELAY_MS=${FACTORY_LOCAL_AGENT_DELAY_MS:-400}
 EOF
+# Every other runtime variable is set empty, so a .env file that next or bun would load cannot fill it in.
+for name in RENDER RENDER_EXTERNAL_URL $(sed -n 's/^\([A-Z_]*\)=.*/\1/p' "$REPO_ROOT/.env.example"); do
+  grep -q "^$name=" "$RUN_DIR/env" || echo "$name=" >>"$RUN_DIR/env"
+done
 [ -z "${FACTORY_LOCAL_FIXTURE:-}" ] || echo "FACTORY_LOCAL_FIXTURE=$FACTORY_LOCAL_FIXTURE" >>"$RUN_DIR/env"
 require_run
 
@@ -57,7 +67,7 @@ echo "verify: run $RUN_ID in $RUN_DIR"
 echo "verify: waiting for Postgres on $PG_PORT"
 migrated=0
 for _ in $(seq 1 60); do
-  if docker exec "$PG" pg_isready -U postgres -q 2>/dev/null && bun run db:migrate >"$RUN_DIR/logs/migrate.log" 2>&1; then
+  if docker exec "$PG" pg_isready -U postgres -q 2>/dev/null && clean bun --no-env-file packages/db/src/cli.ts migrate >"$RUN_DIR/logs/migrate.log" 2>&1; then
     migrated=1
     break
   fi
@@ -66,18 +76,18 @@ done
 [ "$migrated" = 1 ] || die "migrations did not apply. See $RUN_DIR/logs/migrate.log"
 
 echo "verify: building the driver bundle"
-bun run build:driver >"$RUN_DIR/logs/build-driver.log" 2>&1 || die "build:driver failed. See $RUN_DIR/logs/build-driver.log"
+clean bun --no-env-file packages/driver/scripts/build.ts >"$RUN_DIR/logs/build-driver.log" 2>&1 || die "build:driver failed. See $RUN_DIR/logs/build-driver.log"
 if [ "${VERIFY_SKIP_WEB_BUILD:-0}" != 1 ]; then
   echo "verify: building the dashboard (about 20 s)"
-  bun run --cwd apps/web build >"$RUN_DIR/logs/build-web.log" 2>&1 || die "next build failed. See $RUN_DIR/logs/build-web.log"
+  (cd apps/web && clean bunx next build) >"$RUN_DIR/logs/build-web.log" 2>&1 || die "next build failed. See $RUN_DIR/logs/build-web.log"
 fi
 
 # set -m gives each background job its own process group, so down.sh can stop the whole tree it started.
 set -m
-render workflows dev --port "$WORKFLOWS_PORT" --env-file "$RUN_DIR/env" -o text --confirm -- bun apps/workflows/src/dev/local.ts \
+clean render workflows dev --port "$WORKFLOWS_PORT" --env-file "$RUN_DIR/env" -o text --confirm -- bun --no-env-file apps/workflows/src/dev/local.ts \
   </dev/null >"$RUN_DIR/logs/workflows.log" 2>&1 &
 echo $! >"$RUN_DIR/workflows.pid"
-(cd apps/web && exec bunx next start -p "$WEB_PORT") </dev/null >"$RUN_DIR/logs/web.log" 2>&1 &
+(cd apps/web && clean bunx next start -p "$WEB_PORT") </dev/null >"$RUN_DIR/logs/web.log" 2>&1 &
 echo $! >"$RUN_DIR/web.pid"
 set +m
 
@@ -89,6 +99,7 @@ for _ in $(seq 1 60); do
 done
 curl -sf "$VERIFY_BASE_URL/api/health" >/dev/null || die "the dashboard never became healthy. See $RUN_DIR/logs/web.log"
 
-bun "$REPO_ROOT/.claude/skills/verify/scripts/sign-in.ts" "$RUN_DIR/owner.json" >"$RUN_DIR/logs/sign-in.log" 2>&1 || die "owner sign-in failed. See $RUN_DIR/logs/sign-in.log"
+clean bun --no-env-file "$REPO_ROOT/.claude/skills/verify/scripts/sign-in.ts" "$RUN_DIR/owner.json" >"$RUN_DIR/logs/sign-in.log" 2>&1 || die "owner sign-in failed. See $RUN_DIR/logs/sign-in.log"
 
+started=1
 echo "verify: up. Dashboard $VERIFY_BASE_URL, workflows :$WORKFLOWS_PORT, evidence in $RUN_DIR/evidence"

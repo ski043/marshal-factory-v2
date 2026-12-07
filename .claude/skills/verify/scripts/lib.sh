@@ -17,6 +17,11 @@ require_run() {
   set +a
 }
 
+# Runs a command with only the run's env file, so neither the caller's shell nor a .env file leaks into the local factory.
+clean() {
+  env -i HOME="$HOME" PATH="$PATH" TMPDIR="${TMPDIR:-/tmp}" USER="${USER:-}" sh -c 'set -a; . "$0"; set +a; exec "$@"' "$RUN_DIR/env" "$@"
+}
+
 alive() {
   [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null
 }

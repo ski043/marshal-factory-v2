@@ -22,7 +22,7 @@ case "${1:-}" in
     [ -n "${2:-}" ] || die "usage: db.sh cursors <job-id>"
     psql_run -Atc "select stream, stream_version, count(*) from events where job = $(lit "$2") group by 1, 2 having count(*) > 1"
     ;;
-  rebuild-check) cd "$REPO_ROOT" && bun run db:rebuild --check ;;
+  rebuild-check) cd "$REPO_ROOT" && clean bun --no-env-file packages/db/src/cli.ts rebuild --check ;;
   sql)
     [ -n "${2:-}" ] || die "usage: db.sh sql \"<query>\""
     psql_run -q -c "begin transaction read only; $2; rollback;"
