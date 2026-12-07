@@ -50,7 +50,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
 
 const itemAt = (card: BoardCard, now = NOW) => inboxItemOf(card, now);
 
-const withAttention = (attention: Attention, over: Partial<BoardCard> = {}): BoardCard => ({ ...boardCard(row()), attention, ...over });
+const withAttention = (attention: Attention, over: Partial<BoardCard> = {}): BoardCard => ({ ...boardCard(row(), NOW), attention, ...over });
 
 describe("the inbox", () => {
   test("one row per Attention kind", () => {
@@ -79,7 +79,7 @@ describe("the inbox", () => {
   });
 
   test("a job stopped after a done turn is a failed item", () => {
-    const stopped = boardCard(row({ stage: "failed", stageCause: "stop", stageEventId: `stop:${JOB}#1`, turn: { id: TURN, kind: "start", state: "done", outcome: "done", since } }));
+    const stopped = boardCard(row({ stage: "failed", stageCause: "stop", stageEventId: `stop:${JOB}#1`, turn: { id: TURN, kind: "start", state: "done", outcome: "done", since } }), NOW);
     expect(stopped.attention, "attentionOf has nothing to say about it").toBeNull();
     const item = itemAt(stopped);
     expect(item?.kind).toBe("failed");
@@ -90,7 +90,7 @@ describe("the inbox", () => {
 
   test("a question item's key holds the question id and its only action is answer", () => {
     const id = agentQuestionId(TURN, 2);
-    const card = boardCard(row({ stage: "waiting", question: { id, text: "Which name?", options: ["max_items", "limit"] }, turn: { id: TURN, kind: "start", state: "done", outcome: "done", since } }));
+    const card = boardCard(row({ stage: "waiting", question: { id, text: "Which name?", options: ["max_items", "limit"] }, turn: { id: TURN, kind: "start", state: "done", outcome: "done", since } }), NOW);
     const item = itemAt(card)!;
     expect(item.kind).toBe("question");
     expect(item.key).toBe(ItemKey.parse(`question:${JOB}#1:${id}`));
@@ -107,7 +107,7 @@ describe("the inbox", () => {
         observed: { state: "open", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, headOwned: true, mergeable: "mergeable" },
         decision: { headSha, outcome: "would_merge", blockers: [], reasons: [] },
         dismissedItem,
-      }));
+      }), NOW);
     const first = itemAt(review(HEAD))!;
     expect(first.key).toBe(ItemKey.parse(`review:${JOB}#1:${HEAD}`));
     expect(itemAt(review(HEAD, first.key)), "the dismissed item is hidden").toBeNull();
@@ -118,9 +118,9 @@ describe("the inbox", () => {
 
   test("a revert that fails again after Retry revert is a new item, even after the first was dismissed", () => {
     const watch = { at: since, state: "revert_failed" as const, detail: "FORBIDDEN", revertNumber: null, retried: false };
-    const first = itemAt(boardCard(row({ stage: "merged", watch })))!;
-    expect(itemAt(boardCard(row({ stage: "merged", watch, dismissedItem: first.key }))), "dismissed").toBeNull();
-    const again = itemAt(boardCard(row({ stage: "merged", watch: { ...watch, retried: true }, dismissedItem: first.key })));
+    const first = itemAt(boardCard(row({ stage: "merged", watch }), NOW))!;
+    expect(itemAt(boardCard(row({ stage: "merged", watch, dismissedItem: first.key }), NOW)), "dismissed").toBeNull();
+    const again = itemAt(boardCard(row({ stage: "merged", watch: { ...watch, retried: true }, dismissedItem: first.key }), NOW));
     expect(again?.kind).toBe("revert_failed");
     expect(again?.key).not.toBe(first.key);
   });
@@ -128,10 +128,10 @@ describe("the inbox", () => {
   test("an idle and a pr_failed item key on the turn, a revert_failed item on the merge id, so a new instance after a dismiss is a new item", () => {
     const LATER = TurnId.parse("t-0000000000000008");
     const ended = (id: TurnId, outcome: "interrupted" | "done") => ({ id, kind: "steer" as const, state: "done" as const, outcome, since });
-    const idle = (id: TurnId, dismissedItem: ItemKey | null = null) => itemAt(boardCard(row({ turn: ended(id, "interrupted"), dismissedItem })));
-    const prFailed = (id: TurnId, dismissedItem: ItemKey | null = null) => itemAt(boardCard(row({ stage: "waiting", prFailure: "not_installed", turn: ended(id, "done"), dismissedItem })));
+    const idle = (id: TurnId, dismissedItem: ItemKey | null = null) => itemAt(boardCard(row({ turn: ended(id, "interrupted"), dismissedItem }), NOW));
+    const prFailed = (id: TurnId, dismissedItem: ItemKey | null = null) => itemAt(boardCard(row({ stage: "waiting", prFailure: "not_installed", turn: ended(id, "done"), dismissedItem }), NOW));
     const watch = { at: since, state: "revert_failed" as const, detail: "FORBIDDEN", revertNumber: null, retried: false };
-    const revert = (attempt: number) => itemAt(boardCard(row({ stage: "merged", attempt, watch })));
+    const revert = (attempt: number) => itemAt(boardCard(row({ stage: "merged", attempt, watch }), NOW));
 
     expect([idle(TURN)?.key, prFailed(TURN)?.key, revert(1)?.key, revert(2)?.key]).toEqual([
       ItemKey.parse(`idle:${JOB}#1:${TURN}`),
@@ -149,7 +149,7 @@ describe("the inbox", () => {
     const turn = TurnId.parse(`t${"y".repeat(199)}`);
     const longestCause = [...FACTORY_CAUSES].sort((a, b) => b.length - a.length)[0]!;
     const ended = { id: turn, kind: "steer" as const, state: "done" as const, outcome: "interrupted" as const, since };
-    const at = (over: Partial<BoardRow>) => () => itemAt(boardCard(row({ id, attempt: MAX_ATTEMPTS, ...over })))?.kind;
+    const at = (over: Partial<BoardRow>) => () => itemAt(boardCard(row({ id, attempt: MAX_ATTEMPTS, ...over }), NOW))?.kind;
     const cases = {
       "failed by a factory move": at({ stage: "failed", stageEventId: factoryEventId(longestCause, `${id}#${MAX_ATTEMPTS}`) }),
       "failed by a report": at({ stage: "failed", stageEventId: reportMoveId(turn, Number.MAX_SAFE_INTEGER) }),
@@ -166,7 +166,7 @@ describe("the inbox", () => {
     const card = (id: string, attention: Attention, stageAt: Date) => withAttention(attention, { id: JobId.parse(`dashboard:00000000-0000-4000-8000-00000000000${id}`), stageAt });
     const cards = [
       withAttention({ kind: "slot" }),
-      { ...boardCard(row({ id: JobId.parse("dashboard:00000000-0000-4000-8000-000000000001"), stage: "failed", stageEventId: "stop:x", stageAt: at("2026-11-26T08:00:00Z") })) },
+      { ...boardCard(row({ id: JobId.parse("dashboard:00000000-0000-4000-8000-000000000001"), stage: "failed", stageEventId: "stop:x", stageAt: at("2026-11-26T08:00:00Z") }), NOW) },
       card("2", { kind: "would_merge", headSha: HEAD }, at("2026-11-26T09:00:00Z")),
       card("3", { kind: "interrupted", turn: TURN }, at("2026-11-26T08:30:00Z")),
       card("4", { kind: "question", id: agentQuestionId(TURN, 1), text: "?", options: [] }, at("2026-11-26T09:30:00Z")),
