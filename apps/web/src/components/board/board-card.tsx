@@ -8,7 +8,7 @@ import { Who } from "@/components/activity/actor-names";
 import { useMe } from "@/components/me";
 import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
-import { jobPath } from "../../jobs/paths";
+import { jobPath } from "@factory/core";
 import { PR_FAILURE_HINTS, StoredPrFailure } from "@factory/events";
 import { costText, formatElapsed, formatUsd, outcomeText } from "../../live/format";
 

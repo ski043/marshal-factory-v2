@@ -183,6 +183,7 @@ export const PERMISSION_LABELS: Readonly<Record<string, string>> = {
   checks: "Checks",
   statuses: "Commit statuses",
   actions: "Actions",
+  issues: "Issues",
 };
 
 const GRANT_LABELS: Readonly<Record<ReadGrant, string>> = { prRead: "Pull requests read", checksRead: "Checks read", logs: "Actions read" };

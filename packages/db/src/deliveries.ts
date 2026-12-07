@@ -28,20 +28,29 @@ async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<{ i
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
-function verdictOf(d: Delivery, jobs: JobId[]): string {
+function verdictOf(d: Delivery, jobs: JobId[], sourceVerdict: string | null): string {
   if (d.lostRepos.length > 0) return `lost access to ${plural(d.lostRepos.length, "repo", "repos")}`;
-  if (!d.targets) return "ignored";
+  if (!d.targets) return sourceVerdict ?? "ignored";
   return jobs.length === 0 ? "no job" : `hinted ${plural(jobs.length, "job", "jobs")}`;
 }
 
-/** `watched` names the hinted jobs that are merged and watching main, which the caller kicks on a coarser bucket. */
-export async function recordDelivery(db: Db, d: Delivery, receivedAt: Date, clock: () => Date = () => new Date()): Promise<{ duplicate: boolean; jobs: JobId[]; watched: JobId[] }> {
+/**
+ * `watched` names the hinted jobs that are merged and watching main, which the caller kicks on a coarser bucket.
+ * `sourceVerdict` is what the caller made of a delivery that hints no job, such as a labeled issue.
+ */
+export async function recordDelivery(
+  db: Db,
+  d: Delivery,
+  receivedAt: Date,
+  clock: () => Date = () => new Date(),
+  sourceVerdict: string | null = null,
+): Promise<{ duplicate: boolean; jobs: JobId[]; watched: JobId[] }> {
   const id = DeliveryId.parse(d.id);
   return db.transaction(async (tx) => {
     const found = d.repo && d.targets ? await jobsFor(tx, d.repo, d.targets) : [];
     const jobs = found.map((j) => j.id);
     const watched = found.filter((j) => j.watched).map((j) => j.id);
-    const verdict = verdictOf(d, jobs);
+    const verdict = verdictOf(d, jobs, sourceVerdict);
     const payload = { event: d.name, verdict, jobs, ms: Math.max(0, clock().getTime() - receivedAt.getTime()), ...(d.reviewState ? { review_state: d.reviewState } : {}) };
     const key = `delivery:github:${id}`;
     const [recorded] = await append(tx, deliveryStream("github", id), [{ type: deliveryRecorded, source: "github", payload, idempotencyKey: key }]);

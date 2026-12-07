@@ -104,6 +104,19 @@ describe("apps/web write boundary", () => {
     expect(await coreErrors("export const Line = ({ text }: { text: string }) => <span>{text}</span>;", "apps/web/src/components/job/probe.tsx")).toEqual([]);
   });
 
+  test.each([
+    ['import type { SourceLink } from "@factory/sources/link";\nexport type X = SourceLink;', "apps/web/src/github/probe.ts", "no-restricted-imports"],
+    ['import type { SourceLink } from "@factory/sources/link";\nexport type X = SourceLink;', "apps/web/src/services.ts", "no-restricted-imports"],
+    ['export const x = () => import("@factory/sources/link");', "apps/web/src/github/probe.ts", "no-restricted-syntax"],
+  ])("apps/web may not import the source link, which holds source credentials: %p in %p", async (code, file, rule) => {
+    expect(await coreErrors(code, file)).toEqual([rule]);
+  });
+
+  test("lets apps/web claim through intake, and workflows import the source link", async () => {
+    expect(await coreErrors('import { intake } from "@factory/sources";\nexport const x = intake;', "apps/web/src/jobs/probe.ts")).toEqual([]);
+    expect(await coreErrors('import type { SourceLink } from "@factory/sources/link";\nexport type X = SourceLink;', "apps/workflows/src/probe.ts")).toEqual([]);
+  });
+
   test("allows the read and dispatch paths", async () => {
     expect(await coreErrors('import { claimJob, readJobFeed, reviveTurn } from "@factory/db";\nexport const x = [claimJob, readJobFeed, reviveTurn];', "apps/web/src/jobs/probe.ts")).toEqual([]);
   });

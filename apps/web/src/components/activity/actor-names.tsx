@@ -15,7 +15,9 @@ export function useActorName(actor: string): string {
   const name = names[actor];
   if (name) return name;
   const ref = parseActor(actor);
-  return ref.kind === "legacy" ? ref.login : ref.kind === "factory" ? "The factory" : "Someone";
+  if (ref.kind === "legacy") return ref.login;
+  if (ref.kind === "github") return `@${ref.login}`;
+  return ref.kind === "factory" ? "The factory" : "Someone";
 }
 
 export function Who({ actor, className }: { actor: string; className?: string }) {

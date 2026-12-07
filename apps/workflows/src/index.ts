@@ -26,7 +26,9 @@ import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { ReconcileInput, reconcile } from "./reconcile/reconcile";
 import { SyncRepoInput, syncRepo } from "./repo/sync-repo";
-import { withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps } from "./services";
+import { withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withIngestDeps, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps } from "./services";
+import { IngestSourceInput, ingestSource } from "./sources/ingest-source";
+import { PollSourcesInput, pollSources } from "./sources/poll-sources";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -64,6 +66,14 @@ task({ name: "runCommand", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS
 
 task({ name: "reconcile", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.reconcile, retry: RETRY.reconcile }, (_ctx, input: unknown) =>
   withReconcileDeps((deps) => reconcile(deps, ReconcileInput.parse(input))),
+);
+
+task({ name: "ingestSource", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.ingestSource, retry: RETRY.ingestSource }, (_ctx, input: unknown) =>
+  withIngestDeps((deps) => ingestSource(deps, IngestSourceInput.parse(input))),
+);
+
+task({ name: "pollSources", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.pollSources, retry: RETRY.pollSources }, (_ctx, input: unknown) =>
+  withIngestDeps((deps) => pollSources(deps, PollSourcesInput.parse(input))),
 );
 
 task({ name: "smokeTurn", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeTurn(deps.db, deps.tasks, SmokeInput.parse(input), deps.maxRunning)));
