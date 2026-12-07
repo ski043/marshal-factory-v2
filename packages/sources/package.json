@@ -1,0 +1,17 @@
+{
+  "name": "@factory/sources",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./link": "./src/link.ts"
+  },
+  "dependencies": {
+    "@factory/core": "workspace:*",
+    "@factory/db": "workspace:*"
+  },
+  "devDependencies": {
+    "@factory/testing": "workspace:*",
+    "drizzle-orm": "0.45.4"
+  }
+}
