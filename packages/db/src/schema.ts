@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
 import { SEAT_STATES } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
@@ -69,6 +69,8 @@ export const repoRecipes = pgTable("repo_recipes", {
   mainSha: text("main_sha").notNull(),
   error: text("error"),
   readAt: timestamp("read_at", { withTimezone: true }).notNull(),
+  /** sha256 of the `path:sha` lines of main's files the recipe's warm key names (`warmFileLines`), or `truncated:<main sha>`; null without a recipe. */
+  warmFiles: text("warm_files"),
 });
 
 /** Primary data: the owner's secrets for a repo's setup, each value sealed with its repo and name as associated data. */
@@ -386,6 +388,52 @@ export const baseSnapshots = pgTable(
     check("base_snapshots_building_has_lease", sql`${t.status} <> 'building' or (${t.leaseOwner} is not null and ${t.heartbeatAt} is not null and ${t.sandboxGroupId} is not null)`),
     uniqueIndex("base_snapshots_one_building").on(t.provisionHash, t.sandboxGroupId).where(sql`${t.status} = 'building'`),
     index("base_snapshots_ready").on(t.provisionHash, t.sandboxGroupId, t.finishedAt.desc()).where(sql`${t.status} = 'ready'`),
+  ],
+);
+
+/**
+ * Primary data: one row per warm snapshot build of a repo, the base snapshot plus main's toolchains and caches after the
+ * recipe's setup ran without secrets. The lease columns work as in `base_snapshots`; a repo builds one at a time per group.
+ */
+export const warmSnapshots = pgTable(
+  "warm_snapshots",
+  {
+    id: text("id").$type<WarmSnapshotBuildId>().primaryKey(),
+    repo: text("repo")
+      .$type<RepoFullName>()
+      .notNull()
+      .references(() => repos.fullName),
+    warmKey: text("warm_key").$type<WarmKey>().notNull(),
+    recipeHash: text("recipe_hash")
+      .$type<RecipeHash>()
+      .notNull()
+      .references(() => recipes.hash),
+    provisionHash: text("provision_hash").$type<ProvisionHash>().notNull(),
+    mainSha: text("main_sha").notNull(),
+    status: baseSnapshotStatus("status").notNull().default("building"),
+    sandboxId: text("sandbox_id").$type<SandboxId>(),
+    sandboxGroupId: text("sandbox_group_id").$type<SandboxGroupId>().notNull(),
+    snapshotId: text("snapshot_id").$type<SnapshotId>(),
+    error: text("error"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    retiredAt: timestamp("retired_at", { withTimezone: true }),
+    /** When Render confirmed the retired snapshot deleted; null on a `gone` row means reconcile still owes the delete. */
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    leaseOwner: text("lease_owner"),
+    heartbeatAt: timestamp("heartbeat_at", { withTimezone: true }),
+  },
+  (t) => [
+    check("warm_snapshots_finished_iff_settled", sql`(${t.status} = 'building') = (${t.finishedAt} is null)`),
+    check("warm_snapshots_ready_has_snapshot", sql`${t.status} not in ('ready', 'gone') or ${t.snapshotId} is not null`),
+    check("warm_snapshots_retired_iff_gone", sql`(${t.status} = 'gone') = (${t.retiredAt} is not null)`),
+    check("warm_snapshots_deleted_only_gone", sql`${t.deletedAt} is null or ${t.status} = 'gone'`),
+    check("warm_snapshots_failed_has_error", sql`${t.status} <> 'failed' or ${t.error} is not null`),
+    check("warm_snapshots_building_has_lease", sql`${t.status} <> 'building' or (${t.leaseOwner} is not null and ${t.heartbeatAt} is not null)`),
+    uniqueIndex("warm_snapshots_one_building").on(t.repo, t.sandboxGroupId).where(sql`${t.status} = 'building'`),
+    index("warm_snapshots_by_key").on(t.repo, t.warmKey, t.sandboxGroupId, t.startedAt.desc()),
+    index("warm_snapshots_ready").on(t.repo, t.recipeHash, t.provisionHash, t.sandboxGroupId, t.finishedAt.desc()).where(sql`${t.status} = 'ready'`),
+    index("warm_snapshots_undeleted").on(t.retiredAt).where(sql`${t.status} = 'gone' and ${t.deletedAt} is null`),
   ],
 );
 

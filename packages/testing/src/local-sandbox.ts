@@ -190,6 +190,9 @@ export class LocalSandboxApi {
     get: async () => {
       throw new Error("LocalSandboxApi has no snapshots");
     },
+    delete: async () => {
+      throw new Error("LocalSandboxApi has no snapshots");
+    },
   };
 
   /** Kills this process's execs. A shared `root` outlives the process; only a temporary one is removed. */

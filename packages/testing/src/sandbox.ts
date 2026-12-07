@@ -22,7 +22,7 @@ export interface FakeExecResult {
   stderr?: string;
 }
 
-type Method = "create" | "get" | "list" | "exec" | "upload" | "download" | "terminate" | "listGroups" | "snapshots.create" | "snapshots.get";
+type Method = "create" | "get" | "list" | "exec" | "upload" | "download" | "terminate" | "listGroups" | "snapshots.create" | "snapshots.get" | "snapshots.delete";
 
 export const FAKE_DEFAULT_GROUP = "sbg-fakegroup0000000000";
 const id = (prefix: string) => `${prefix}-${randomBytes(10).toString("hex")}`;
@@ -33,6 +33,8 @@ export class FakeSandboxApi {
   readonly sandboxes = new Map<string, FakeSandbox>();
   readonly snapshotList: { id: string; sandboxGroupId: string; sourceSandboxId: string; name: string | null; ttlSeconds: number | null; status: "available" | "failed" }[] = [];
   readonly calls: Method[] = [];
+  /** Snapshots deleted through the API, in order. */
+  readonly deletedSnapshots: string[] = [];
   onExec: (command: string, sandbox: FakeSandbox) => FakeExecResult | Promise<FakeExecResult> = () => ({});
   private readonly stalled = new Set<Method>();
   private readonly failures = new Map<Method, unknown[]>();
@@ -159,6 +161,13 @@ export class FakeSandboxApi {
       const snapshot = this.snapshotList.find((candidate) => candidate.id === input.snapshotId && candidate.sandboxGroupId === input.sandboxGroupId);
       if (!snapshot) throw notFound(`snapshot ${input.snapshotId}`);
       return { ...snapshot, kind: "filesystem", sizeBytes: snapshot.status === "available" ? 380_952_222 : null };
+    },
+    /** Like Render: a snapshot already deleted answers 204 too. */
+    delete: async (input: { sandboxGroupId: string; snapshotId: string }) => {
+      await this.enter("snapshots.delete");
+      const index = this.snapshotList.findIndex((candidate) => candidate.id === input.snapshotId && candidate.sandboxGroupId === input.sandboxGroupId);
+      if (index !== -1) this.snapshotList.splice(index, 1);
+      this.deletedSnapshots.push(input.snapshotId);
     },
   };
 }

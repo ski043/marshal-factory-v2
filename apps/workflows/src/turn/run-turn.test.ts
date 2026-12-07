@@ -386,7 +386,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       for (const [name, recipe] of Object.entries(RECIPES)) {
         const repo = repoOf(name as keyof typeof RECIPES);
         await seedRepo(pg.db, repo);
-        await recordRecipeRead(pg.db, repo, "f".repeat(40), { kind: "ok", recipe }, new Date());
+        await recordRecipeRead(pg.db, repo, "f".repeat(40), { kind: "ok", recipe }, new Date(), null);
       }
       const owner = actorOf("owner1");
       await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("secret"), name: "API_TOKEN", value: SECRETS.token }, owner);
@@ -978,7 +978,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     async () => {
       const group = SandboxGroupId.parse("sbg-deleted0000000000000");
       await seedReadyBaseSnapshot(pg, baseProvision().hash, group, "snp-deleted");
-      const deleted = refusing({ create: async () => Promise.reject(status(400)), snapshots: { create: async () => ({}), get: async () => Promise.reject(status(404)) } });
+      const deleted = refusing({ create: async () => Promise.reject(status(400)), snapshots: { create: async () => ({}), delete: async () => {}, get: async () => Promise.reject(status(404)) } });
       const s = await scenario({ groupId: group }, { sandboxApi: deleted });
       expect(await runTurn(s.deps, s.claimed.turn, run("trn-deleted"))).toEqual({ turnId: s.claimed.turn, outcome: "failed_start" });
       expect(await readyBaseSnapshot(pg.db, baseProvision().hash, group), "retired, so the next build replaces it").toBeNull();
@@ -993,7 +993,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       await seedReadyBaseSnapshot(pg, baseProvision().hash, group, "snp-failed");
       const failed = refusing({
         create: async () => Promise.reject(status(400)),
-        snapshots: { create: async () => ({}), get: async () => ({ id: "snp-failed", sandboxGroupId: group, status: "failed" }) },
+        snapshots: { create: async () => ({}), delete: async () => {}, get: async () => ({ id: "snp-failed", sandboxGroupId: group, status: "failed" }) },
       });
       const s = await scenario({ groupId: group }, { sandboxApi: failed });
       expect(await runTurn(s.deps, s.claimed.turn, run("trn-failed"))).toEqual({ turnId: s.claimed.turn, outcome: "failed_start" });
@@ -1018,7 +1018,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       });
       const gone = refusing({
         create: async (input: Parameters<SandboxApi["create"]>[0]) => (input.snapshotId === newest.snapshotId ? Promise.reject(status(400)) : api.create(input)),
-        snapshots: { create: async () => ({}), get: async () => Promise.reject(status(404)) },
+        snapshots: { create: async () => ({}), delete: async () => {}, get: async () => Promise.reject(status(404)) },
       });
       const s = await scenario({ groupId: group, crash: throwOnNthHit("after-attach", 1).hook }, { sandboxApi: gone });
       await expect(runTurn(s.deps, s.claimed.turn, run("trn-fallthrough"))).rejects.toBeInstanceOf(Crash);
@@ -1037,7 +1037,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const { id } = await seedReadyBaseSnapshot(pg, baseProvision().hash, group, "snp-creating");
       const creating = refusing({
         create: async () => Promise.reject(status(400)),
-        snapshots: { create: async () => ({}), get: async () => ({ id: "snp-creating", sandboxGroupId: group, status: "creating" }) },
+        snapshots: { create: async () => ({}), delete: async () => {}, get: async () => ({ id: "snp-creating", sandboxGroupId: group, status: "creating" }) },
       });
       const s = await scenario({ groupId: group }, { sandboxApi: creating });
       await expect(runTurn(s.deps, s.claimed.turn, run("trn-creating"))).rejects.toThrow("still creating");

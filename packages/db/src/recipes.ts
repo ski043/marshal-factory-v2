@@ -1,5 +1,5 @@
 import { canonicalRecipe, type Recipe, RecipeHash, type RecipeRead, type RepoFullName } from "@factory/core";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import type { Db, Queryable } from "./pool";
 import { recipes, repoRecipes, repos } from "./schema";
@@ -18,18 +18,19 @@ export interface RepoRecipe {
 /**
  * Records what a read of main at `mainSha` found. `readAt` is when main was resolved: a read that resolved main earlier
  * than the recorded one changes nothing, so concurrent reads settle on the newest main and a retry lands on the same row.
+ * `warmFiles` is the warm key's file digest under the recipe the row keeps (`warmFilesDigest`), or null when it keeps none.
  */
-export async function recordRecipeRead(db: Db, repo: RepoFullName, mainSha: string, read: RecipeRead, readAt: Date): Promise<{ recorded: boolean }> {
+export async function recordRecipeRead(db: Db, repo: RepoFullName, mainSha: string, read: RecipeRead, readAt: Date, warmFiles: string | null): Promise<{ recorded: boolean }> {
   return db.transaction(async (tx) => {
     const hash = read.kind === "ok" ? recipeHashOf(read.recipe) : null;
     if (hash && read.kind === "ok") await tx.insert(recipes).values({ hash, recipe: read.recipe }).onConflictDoNothing();
     const error = read.kind === "invalid" ? read.error : null;
     const written = await tx
       .insert(repoRecipes)
-      .values({ repo, recipeHash: hash, mainSha, error, readAt })
+      .values({ repo, recipeHash: hash, mainSha, error, readAt, warmFiles })
       .onConflictDoUpdate({
         target: repoRecipes.repo,
-        set: { recipeHash: read.kind === "invalid" ? sql`${repoRecipes.recipeHash}` : sql`excluded.recipe_hash`, mainSha, error, readAt },
+        set: { recipeHash: read.kind === "invalid" ? sql`${repoRecipes.recipeHash}` : sql`excluded.recipe_hash`, mainSha, error, readAt, warmFiles },
         setWhere: sql`${repoRecipes.readAt} <= excluded.read_at`,
       })
       .returning({ repo: repoRecipes.repo });
@@ -60,13 +61,13 @@ export async function listRepoRecipes(db: Queryable): Promise<RepoRecipe[]> {
   return rows.map(repoRecipeOf);
 }
 
-/** Registered, enabled repos whose recipe was never read. */
+/** Registered, enabled repos whose recipe was never read, or was read before reads recorded its warm files. */
 export async function unreadRecipeRepos(db: Queryable): Promise<RepoFullName[]> {
   const rows = await db
     .select({ repo: repos.fullName })
     .from(repos)
     .leftJoin(repoRecipes, eq(repoRecipes.repo, repos.fullName))
-    .where(and(eq(repos.enabled, true), isNull(repoRecipes.repo)))
+    .where(and(eq(repos.enabled, true), or(isNull(repoRecipes.repo), and(isNotNull(repoRecipes.recipeHash), isNull(repoRecipes.warmFiles)))))
     .orderBy(asc(repos.fullName));
   return rows.map((row) => row.repo);
 }

@@ -19,7 +19,7 @@ import {
 import { type ChecksEvidence, type ChecksRef, type ChecksTarget, checksSandboxNameOf, loadChecksTarget, loadPinnedRecipe, type RepoSecret, recordChecksFact, type SetupResult } from "@factory/db";
 import { z } from "zod";
 import { classify, Refused } from "../failure";
-import { createFromReadySnapshot } from "../snapshot-sandbox";
+import { createFromReadySnapshot, type WarmFor } from "../snapshot-sandbox";
 import { withHosts } from "../turn/connection";
 import type { TurnDeps } from "../turn/deps";
 import { ALIVE, type CheckoutDeps, checkoutCommit, checkoutHead } from "../turn/ensure-sandbox";
@@ -80,7 +80,7 @@ async function checkCommit(deps: ChecksDeps, ref: ChecksRef, target: ChecksTarge
   const recipe = await loadPinnedRecipe(deps.db, target.recipe);
   const plan = planChecks({ recipe, packageJson: null, files: [] });
   if (plan.checks.length === 0) throw new Refused("the pinned recipe names no checks");
-  const sandboxId = await checksSandbox(deps, name, recipe);
+  const sandboxId = await checksSandbox(deps, name, recipe, { repo: target.repo, recipeHash: target.recipe });
   const checkedOut = await checkoutCommit(deps, sandboxId, { repo: target.repo, jobKey: target.key, key: name, sha: ref.sha });
   if (checkedOut.kind === "blocked") throw new Refused(`the commit could not be fetched: ${checkedOut.outcome}`);
   const startedAt = deps.clock();
@@ -119,15 +119,15 @@ function sandboxRunner(deps: ChecksDeps, sandboxId: SandboxId, key: string, secr
   };
 }
 
-async function checksSandbox(deps: ChecksDeps, name: string, recipe: Recipe): Promise<SandboxId> {
+async function checksSandbox(deps: ChecksDeps, name: string, recipe: Recipe, warm: WarmFor): Promise<SandboxId> {
   const [alive] = await deps.sandboxes.listFirstPage({ name, status: ALIVE });
   let sandbox = alive;
   if (!sandbox) {
     const spec = { name, networkPolicy: withHosts(deps.networkPolicy, recipeEgress(recipe)), env: {}, idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS, timeoutSeconds: CHECKS_SANDBOX_TIMEOUT_SECONDS };
-    const made = await createFromReadySnapshot(deps, spec);
+    const made = await createFromReadySnapshot(deps, spec, warm);
     if (made.kind === "no_snapshot") throw new Error("no ready base snapshot to start the checks sandbox from");
     sandbox = made.sandbox;
-    deps.log("checks sandbox created", { name, sandboxId: sandbox.id });
+    deps.log("checks sandbox created", { name, sandboxId: sandbox.id, from: made.from, snapshotId: made.snapshotId });
     await deps.crash("after-create");
   }
   if (sandbox.status === "creating") await deps.sandboxes.waitUntilRunning(sandbox.id);

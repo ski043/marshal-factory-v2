@@ -136,7 +136,7 @@ describeDb("POST /api/github/webhook", () => {
     expect(tasks.keys).toEqual([]);
   });
 
-  test("a push to main that touches the recipe, or whose files GitHub did not list, starts one recipe read for a registered repo", async () => {
+  test("a push to main that touches the recipe or a warm key file, or whose files GitHub did not list, starts one recipe read for a registered repo", async () => {
     const push = (repo: string, after: string, extra: Record<string, unknown>) =>
       JSON.stringify({ ref: "refs/heads/main", after, repository: { full_name: repo, default_branch: "main" }, ...extra });
     const files = (...modified: string[]) => ({ commits: [{ added: [], modified, removed: [] }] });
@@ -147,6 +147,7 @@ describeDb("POST /api/github/webhook", () => {
       [REPO, sha("2"), { forced: true, ...files("src/a.ts") }, [`syncRepo:${REPO}:push:${sha("2")}`]],
       [REPO, sha("3"), files("src/a.ts"), []],
       ["acme/unregistered", sha("4"), files(".factory/setup.json"), []],
+      [REPO, sha("5"), files("src/a.ts", "apps/web/bun.lock"), [`syncRepo:${REPO}:push:${sha("5")}`]],
     ];
     for (const [repo, after, extra, expected] of cases) {
       const { d, tasks, settled } = deps();

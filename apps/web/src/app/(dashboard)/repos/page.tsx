@@ -1,5 +1,5 @@
 import { missingEnv, type Recipe, RECIPE_PATH, type RepoFullName, SECRET_MIN_LENGTH } from "@factory/core";
-import { listRepoRecipes, listRepos, listRepoSecrets, type RepoRecipe, type RepoRow, type RepoSecretInfo } from "@factory/db";
+import { listRepoRecipes, listRepos, listRepoSecrets, type RepoRecipe, type RepoRow, type RepoSecretInfo, type WarmSnapshotOverview, warmSnapshotOverviews } from "@factory/db";
 import type { ReachableRepo } from "@factory/github";
 import { PlugIcon } from "lucide-react";
 import Link from "next/link";
@@ -14,7 +14,7 @@ import { Input } from "@/components/ui/input";
 import { LocalTime } from "@/components/local-time";
 import { requireCan } from "../../../principal";
 import { db } from "../../../services";
-import { addRepository, deleteSecret, refreshRecipe, saveSecret, setRepositoryEnabled } from "./actions";
+import { addRepository, deleteSecret, rebuildWarmSnapshot, refreshRecipe, saveSecret, setRepositoryEnabled } from "./actions";
 import { type Reach, reachableRepos, sameRepo } from "./reach";
 import { noticeOf } from "./result";
 
@@ -24,7 +24,7 @@ export default async function RepositoriesPage({ searchParams }: { searchParams:
   await requireCan("change_settings");
   const { result, repo, name } = await searchParams;
   const notice = noticeOf(result, repo, name);
-  const [registered, recipes, secrets, reach] = await Promise.all([listRepos(db().db), listRepoRecipes(db().db), listRepoSecrets(db().db), reachableRepos()]);
+  const [registered, recipes, secrets, warm, reach] = await Promise.all([listRepos(db().db), listRepoRecipes(db().db), listRepoSecrets(db().db), warmSnapshotOverviews(db().db), reachableRepos()]);
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-8">
       <header className="flex flex-col gap-1">
@@ -36,13 +36,13 @@ export default async function RepositoriesPage({ searchParams }: { searchParams:
           {notice}
         </p>
       ) : null}
-      <Registered repos={registered} recipes={recipes} secrets={secrets} reach={reach} />
+      <Registered repos={registered} recipes={recipes} secrets={secrets} warm={warm} reach={reach} />
       <Available repos={registered} reach={reach} />
     </main>
   );
 }
 
-function Registered({ repos, recipes, secrets, reach }: { repos: RepoRow[]; recipes: RepoRecipe[]; secrets: RepoSecretInfo[]; reach: Reach }) {
+function Registered({ repos, recipes, secrets, warm, reach }: { repos: RepoRow[]; recipes: RepoRecipe[]; secrets: RepoSecretInfo[]; warm: WarmSnapshotOverview[]; reach: Reach }) {
   const lost = (repo: RepoRow) => reach.kind === "listed" && !reach.repos.some((r) => sameRepo(r.fullName, repo.fullName));
   return (
     <Card>
@@ -83,6 +83,7 @@ function Registered({ repos, recipes, secrets, reach }: { repos: RepoRow[]; reci
                   </div>
                 </div>
                 <RecipeState read={recipes.find((r) => r.repo === repo.fullName) ?? null} />
+                <WarmState repo={repo.fullName} hasRecipe={Boolean(recipes.find((r) => r.repo === repo.fullName)?.recipe)} overview={warm.find((w) => w.repo === repo.fullName) ?? null} />
                 <Secrets
                   repo={repo.fullName}
                   recipe={recipes.find((r) => r.repo === repo.fullName)?.recipe?.recipe ?? null}
@@ -224,6 +225,61 @@ function RecipeState({ read }: { read: RepoRecipe | null }) {
     <>
       Recipe <span className="font-mono">{shortHash(read.recipe.hash)}</span>. {at}
     </>,
+  );
+}
+
+const ON_BASE = "Jobs start from the base snapshot.";
+
+/**
+ * The repo's newest warm snapshot build and, when that is not the one jobs use, the ready one they do. Jobs run setup
+ * either way, so a warm snapshot only makes setup faster.
+ */
+function WarmState({ repo, hasRecipe, overview }: { repo: RepoFullName; hasRecipe: boolean; overview: WarmSnapshotOverview | null }) {
+  const newest = overview?.newest ?? null;
+  const ready = overview?.ready ?? null;
+  const readyLine = ready ? (
+    <>
+      Ready: key <span className="font-mono">{shortHash(ready.warmKey)}</span>, built <LocalTime iso={ready.finishedAt.toISOString()} /> at main <span className="font-mono">{ready.mainSha.slice(0, 7)}</span>.
+    </>
+  ) : null;
+  let state: "none" | "building" | "ready" | "failed" = "none";
+  let line: ReactNode = hasRecipe ? `No warm snapshot yet. ${ON_BASE}` : `No recipe, so no warm snapshot. ${ON_BASE}`;
+  if (newest?.status === "building") {
+    state = "building";
+    line = (
+      <>
+        Building since <LocalTime iso={newest.startedAt.toISOString()} /> at main <span className="font-mono">{newest.mainSha.slice(0, 7)}</span>. {readyLine ?? ON_BASE}
+      </>
+    );
+  } else if (newest?.status === "failed") {
+    state = "failed";
+    line = (
+      <>
+        Last build failed <LocalTime iso={newest.finishedAt.toISOString()} />. {readyLine ?? ON_BASE}
+      </>
+    );
+  } else if (ready) {
+    state = "ready";
+    line = readyLine;
+  }
+  return (
+    <section aria-label={`Warm snapshot of ${repo}`} data-warm-snapshot={state} className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className={`min-w-0 flex-1 text-xs ${state === "failed" ? "text-destructive" : "text-muted-foreground"}`}>
+          <span className="font-medium">Warm snapshot.</span> {line}
+        </p>
+        {hasRecipe ? (
+          <form action={rebuildWarmSnapshot}>
+            <input type="hidden" name="repo" value={repo} />
+            <input type="hidden" name="requestId" value={randomUUID()} />
+            <Button type="submit" variant="ghost" size="sm" aria-label={`Rebuild warm snapshot of ${repo}`}>
+              Rebuild
+            </Button>
+          </form>
+        ) : null}
+      </div>
+      {newest?.status === "failed" ? <pre className="max-h-32 overflow-auto rounded-md bg-muted px-2 py-1.5 font-mono text-xs whitespace-pre-wrap break-words">{newest.error}</pre> : null}
+    </section>
   );
 }
 

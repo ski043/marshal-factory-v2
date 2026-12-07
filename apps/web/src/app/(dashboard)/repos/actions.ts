@@ -1,7 +1,7 @@
 "use server";
 
-import { actorOf, RepoFullName, SecretName, SecretValue, syncRepoKey } from "@factory/core";
-import { addRepo, deleteRepoSecret, isRegisteredRepo, loadRepoRecipe, saveRepoSecret, setRepoEnabled } from "@factory/db";
+import { actorOf, RepoFullName, SecretName, SecretValue, syncRepoKey, warmRebuildKey } from "@factory/core";
+import { addRepo, deleteRepoSecret, isRegisteredRepo, loadRepoRecipe, loadWarmTarget, saveRepoSecret, setRepoEnabled } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireCan } from "../../../principal";
@@ -49,6 +49,23 @@ export async function refreshRecipe(form: FormData): Promise<void> {
   const { repo, requestId } = parsed.data;
   if (!(await isRegisteredRepo(db().db, repo))) redirect(resultPath("not_registered", repo));
   redirect(resultPath((await startRecipeRead(repo, requestId)) ? "recipe_reading" : "recipe_not_started", repo));
+}
+
+/** Starts a build of the repo's warm snapshot from its last recipe read, even over a ready one or past three failures. */
+export async function rebuildWarmSnapshot(form: FormData): Promise<void> {
+  await requireCan("change_settings");
+  const parsed = RepoForm.safeParse({ repo: form.get("repo"), requestId: form.get("requestId") });
+  if (!parsed.success) redirect(REPOS_PATH);
+  const { repo, requestId } = parsed.data;
+  if (!(await isRegisteredRepo(db().db, repo))) redirect(resultPath("not_registered", repo));
+  if (!(await loadWarmTarget(db().db, repo))) redirect(resultPath("warm_no_recipe", repo));
+  try {
+    await (await tasks()).start("buildWarmSnapshot", [{ repo, rebuild: true }], warmRebuildKey(requestId));
+  } catch (error) {
+    console.error(JSON.stringify({ level: "warn", component: "web", msg: "buildWarmSnapshot did not start", repo, error: String(error) }));
+    redirect(resultPath("warm_not_started", repo));
+  }
+  redirect(resultPath("warm_rebuilding", repo));
 }
 
 /**

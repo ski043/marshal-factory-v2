@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import type { NetworkPolicy, SandboxClient } from "./client";
+import { BUILD_LEASE, type BuildLease, buildUnderLease, type LeasedBuildStore, type Log, terminateBuilder, usableReady } from "./snapshot-build";
 
 export const FACTORY_DIR = "/opt/factory";
 export const BASE_SCRIPT_PATH = `${FACTORY_DIR}/base.sh`;
@@ -14,7 +15,6 @@ export const BUILDER_EGRESS: NetworkPolicy = {
   hosts: ["registry.npmjs.org", "github.com", "codeload.github.com", "objects.githubusercontent.com", "deb.debian.org", "downloads.cursor.com"],
 };
 
-const BUILDER_TIMEOUT_SECONDS = 3_600;
 const INSTALL_TIMEOUT_MS = 20 * 60_000;
 
 export interface Provision {
@@ -59,30 +59,17 @@ export interface ReadyBaseSnapshot {
   sandboxGroupId: SandboxGroupId;
 }
 
-export interface BuildLease {
-  id: BaseSnapshotBuildId;
-  owner: string;
-}
-
 export type BuildClaim =
-  | { kind: "claimed"; lease: BuildLease; adopted: boolean }
+  | { kind: "claimed"; lease: BuildLease<BaseSnapshotBuildId>; adopted: boolean }
   | { kind: "busy"; build: { id: BaseSnapshotBuildId; heartbeatAt: Date } }
   | { kind: "settled" };
 
-export interface BaseSnapshotStore {
+export interface BaseSnapshotStore extends LeasedBuildStore<BaseSnapshotBuildId, ReadyBaseSnapshot> {
   findReady(hash: ProvisionHash, groupId: SandboxGroupId): Promise<ReadyBaseSnapshot | null>;
   claim(hash: ProvisionHash, groupId: SandboxGroupId, owner: string): Promise<BuildClaim>;
-  heartbeat(lease: BuildLease): Promise<"held" | "lost">;
   abandonStale(hash: ProvisionHash, groupId: SandboxGroupId, staleMs: number): Promise<{ id: BaseSnapshotBuildId } | null>;
-  recordSandbox(lease: BuildLease, sandbox: { id: SandboxId; groupId: SandboxGroupId }): Promise<void>;
-  markReady(lease: BuildLease, snapshotId: SnapshotId): Promise<ReadyBaseSnapshot>;
-  markFailed(lease: BuildLease, error: string): Promise<void>;
   retire(id: BaseSnapshotBuildId): Promise<boolean>;
 }
-
-export const BUILD_LEASE = { heartbeatMs: 30_000, pollMs: 15_000, staleMs: 3 * 60_000 };
-
-export type Log = (msg: string, fields?: Record<string, unknown>) => void;
 
 const stderrLog: Log = (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "base-snapshot", msg, ...fields }));
 
@@ -101,22 +88,38 @@ export type BaseSnapshotResult =
   | { outcome: "existing"; snapshot: ReadyBaseSnapshot }
   | { outcome: "built"; snapshot: ReadyBaseSnapshot; sandboxId: SandboxId; versions: ToolVersions };
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
-
 export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<BaseSnapshotResult> {
   const { sandboxes, store, groupId, owner } = deps;
   const log = deps.log ?? stderrLog;
   const timings = deps.lease ?? BUILD_LEASE;
-  const provisioned = deps.provision ?? baseProvision();
-  const { hash } = provisioned;
+  const { script, hash } = deps.provision ?? baseProvision();
   for (;;) {
-    const existing = await usableReady(deps, hash, log);
-    if (existing) return { outcome: "existing", snapshot: existing };
+    const existing = await usableReady(sandboxes, groupId, { find: () => store.findReady(hash, groupId), retire: (id) => store.retire(id) }, log);
+    if (existing) {
+      log("ready base snapshot exists", { provisionHash: hash, sandboxGroupId: groupId, snapshotId: existing.snapshotId });
+      return { outcome: "existing", snapshot: existing };
+    }
     const claim = await store.claim(hash, groupId, owner);
     if (claim.kind === "settled") continue;
     if (claim.kind === "claimed") {
       if (claim.adopted) await terminateBuilder(sandboxes, claim.lease.id, log);
-      return buildUnderLease(deps, claim.lease, provisioned, timings, log);
+      const built = await buildUnderLease({ sandboxes, store, groupId, log, heartbeatMs: timings.heartbeatMs }, claim.lease, {
+        source: { kind: "base-image" },
+        egress: BUILDER_EGRESS,
+        snapshotName: `factory-base-${hash.slice(0, 12)}`,
+        heartbeatLabel: `base_snapshot.heartbeat hash=${hash}`,
+        async prepare(sandboxId, signal) {
+          await sandboxes.execOrThrow(sandboxId, `mkdir -p ${FACTORY_DIR}`);
+          await sandboxes.writeFile(sandboxId, BASE_SCRIPT_PATH, script);
+          signal.throwIfAborted();
+          await sandboxes.execOrThrow(sandboxId, `bash ${BASE_SCRIPT_PATH} install`, { timeoutMs: INSTALL_TIMEOUT_MS });
+          signal.throwIfAborted();
+          const versions = await verifyBase(sandboxes, sandboxId);
+          log("base toolchain verified", { buildId: claim.lease.id, sandboxId, ...versions });
+          return versions;
+        },
+      });
+      return { outcome: "built", snapshot: built.snapshot, sandboxId: built.sandboxId, versions: built.prepared };
     }
     const abandoned = await store.abandonStale(hash, groupId, timings.staleMs);
     if (abandoned) {
@@ -126,88 +129,5 @@ export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<Ba
     }
     log("base snapshot build busy, waiting", { buildId: claim.build.id, heartbeatAt: claim.build.heartbeatAt.toISOString() });
     await sleep(timings.pollMs);
-  }
-}
-
-async function usableReady({ sandboxes, store, groupId }: BuildBaseSnapshotDeps, hash: ProvisionHash, log: Log): Promise<ReadyBaseSnapshot | null> {
-  for (let existing = await store.findReady(hash, groupId); existing; existing = await store.findReady(hash, groupId)) {
-    const found = await sandboxes.getSnapshot(groupId, existing.snapshotId);
-    if (found?.status === "available") {
-      log("ready base snapshot exists", { provisionHash: hash, sandboxGroupId: groupId, snapshotId: existing.snapshotId });
-      return existing;
-    }
-    if (found?.status === "creating") throw new Error(`ready base snapshot ${existing.id} points at ${existing.snapshotId}, which Render reports still creating`);
-    const retired = await store.retire(existing.id);
-    log("ready base snapshot is gone", { buildId: existing.id, snapshotId: existing.snapshotId, renderStatus: found?.status ?? "not found", retired });
-  }
-  return null;
-}
-
-export async function terminateBuilder(sandboxes: Pick<SandboxClient, "listFirstPage" | "terminate">, buildId: BaseSnapshotBuildId, log: Log): Promise<void> {
-  try {
-    for (const sandbox of await sandboxes.listFirstPage({ name: buildId })) {
-      if (sandbox.status !== "terminated") await sandboxes.terminate(sandbox.id);
-    }
-  } catch (error) {
-    log("could not terminate an abandoned builder sandbox", { buildId, error: message(error) });
-  }
-}
-
-function keepLease(store: BaseSnapshotStore, lease: BuildLease, hash: ProvisionHash, heartbeatMs: number, log: Log) {
-  const lost = new AbortController();
-  let stopped = false;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const beat = async () => {
-    const at = new Date();
-    try {
-      if ((await store.heartbeat(lease)) === "lost") return lost.abort(new Error(`base snapshot build ${lease.id} lost its lease`));
-      log(`base_snapshot.heartbeat hash=${hash} at=${at.toISOString()}`, { buildId: lease.id });
-    } catch (error) {
-      log("base snapshot heartbeat failed", { buildId: lease.id, error: message(error) });
-    }
-    if (!stopped) timer = setTimeout(beat, heartbeatMs);
-  };
-  timer = setTimeout(beat, heartbeatMs);
-  const stop = () => {
-    stopped = true;
-    clearTimeout(timer);
-  };
-  return { signal: lost.signal, stop };
-}
-
-async function buildUnderLease(deps: BuildBaseSnapshotDeps, lease: BuildLease, { script, hash }: Provision, timings: typeof BUILD_LEASE, log: Log): Promise<BaseSnapshotResult> {
-  const { sandboxes, store, groupId } = deps;
-  const buildId = lease.id;
-  const held = keepLease(store, lease, hash, timings.heartbeatMs, log);
-  log("base snapshot build started", { buildId, provisionHash: hash, sandboxGroupId: groupId });
-  let sandboxId: SandboxId | undefined;
-  try {
-    const sandbox = await sandboxes.create({ name: buildId, groupId, source: { kind: "base-image" }, networkPolicy: BUILDER_EGRESS, timeoutSeconds: BUILDER_TIMEOUT_SECONDS });
-    sandboxId = sandbox.id;
-    await store.recordSandbox(lease, sandbox);
-    await sandboxes.waitUntilRunning(sandbox.id);
-
-    await sandboxes.execOrThrow(sandbox.id, `mkdir -p ${FACTORY_DIR}`);
-    await sandboxes.writeFile(sandbox.id, BASE_SCRIPT_PATH, script);
-    held.signal.throwIfAborted();
-    await sandboxes.execOrThrow(sandbox.id, `bash ${BASE_SCRIPT_PATH} install`, { timeoutMs: INSTALL_TIMEOUT_MS });
-    held.signal.throwIfAborted();
-    const versions = await verifyBase(sandboxes, sandbox.id);
-    log("base toolchain verified", { buildId, sandboxId, ...versions });
-
-    held.signal.throwIfAborted();
-    const captured = await sandboxes.snapshot(sandbox.id, { name: `factory-base-${hash.slice(0, 12)}`, ttlSeconds: 0 });
-    const snapshot = await store.markReady(lease, captured.id);
-    log("base snapshot ready", { buildId, snapshotId: captured.id, sizeBytes: captured.sizeBytes });
-    return { outcome: "built", snapshot, sandboxId: sandbox.id, versions };
-  } catch (error) {
-    await store.markFailed(lease, message(error)).catch((storeError: unknown) => log("could not mark the build failed", { buildId, error: message(storeError) }));
-    throw error;
-  } finally {
-    held.stop();
-    if (sandboxId) {
-      const id = sandboxId;
-      await sandboxes.terminate(id).catch((error: unknown) => log("could not terminate the builder sandbox", { buildId, sandboxId: id, error: message(error) }));
-    }
   }
 }

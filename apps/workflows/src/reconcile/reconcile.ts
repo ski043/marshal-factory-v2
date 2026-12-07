@@ -1,20 +1,21 @@
-import { baseBuildKey, baseBuildState, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
-import { abandonStaleBaseSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners, unreadRecipeRepos } from "@factory/db";
+import { baseBuildKey, snapshotBuildState, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
+import { abandonStaleBaseSnapshotBuilds, abandonStaleWarmSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners, undeletedWarmSnapshots, unreadRecipeRepos, warmTargets } from "@factory/db";
 import { BUILD_LEASE, SANDBOX_STATUSES, type SandboxClient, terminateBuilder } from "@factory/sandbox";
 import { z } from "zod";
+import { deleteWarmSnapshots, ensureWarmBuild, type WarmStart } from "../warm/build-warm-snapshot";
 
 export const ReconcileInput = z.strictObject({ at: z.iso.datetime({ offset: true }) });
 export type ReconcileInput = z.infer<typeof ReconcileInput>;
 
-/** 40 kicks and 5 recipe reads leave 5 of Hobby's 50 root-run starts a minute for web kicks and hints. */
-export const RECONCILE = { kicksPerTick: 40, recipeReadsPerTick: 5, sweepEveryMinutes: 10, pruneEveryMinutes: 60 } as const;
+/** 38 kicks, 5 recipe reads and 2 warm builds leave 5 of Hobby's 50 root-run starts a minute for web kicks and hints. */
+export const RECONCILE = { kicksPerTick: 38, recipeReadsPerTick: 5, warmBuildsPerTick: 2, warmDeletesPerTick: 10, sweepEveryMinutes: 10, pruneEveryMinutes: 60 } as const;
 
 const LIVE_SANDBOX = SANDBOX_STATUSES.filter((status) => status !== "terminated");
 
 export interface ReconcileDeps {
   db: Db;
   tasks: TaskStarter;
-  sandboxes: Pick<SandboxClient, "listAll" | "listFirstPage" | "terminate">;
+  sandboxes: Pick<SandboxClient, "listAll" | "listFirstPage" | "terminate" | "deleteSnapshot">;
   baseTarget: () => Promise<{ provisionHash: ProvisionHash; groupId: SandboxGroupId }>;
   clock: () => Date;
   log: (msg: string, fields?: Record<string, unknown>) => void;
@@ -27,6 +28,7 @@ export interface ReconcileTick {
   kicks: Step<{ due: number; kicked: number; lagMs: number | null }>;
   builds: Step<{ abandoned: number; base: "ready" | "building" | "started" | "exhausted" }>;
   recipes: Step<{ unread: number; started: number }>;
+  warm: Step<{ abandoned: number; deleted: number; repos: number; started: number }>;
   sweep: Scheduled<{ listed: number; swept: Partial<Record<SweepReason, number>> }>;
   prune: Scheduled<{ deleted: number }>;
 }
@@ -54,20 +56,44 @@ async function settleBaseBuilds(deps: ReconcileDeps, at: Date) {
   for (const id of abandoned) await terminateBuilder(deps.sandboxes, id, deps.log);
   const { provisionHash, groupId } = await deps.baseTarget();
   const statuses = await baseSnapshotStatuses(deps.db, provisionHash, groupId);
-  const state = baseBuildState(statuses);
+  const state = snapshotBuildState(statuses);
   if (state.kind !== "missing") return { abandoned: abandoned.length, base: state.kind };
   await deps.tasks.start("buildBaseSnapshot", [], baseBuildKey(provisionHash, groupId, statuses.length, at));
   return { abandoned: abandoned.length, base: "started" as const };
 }
 
+/** Every item, starting `step` further along each minute, so items that keep failing do not starve the ones behind them. */
+const rotated = <T>(items: readonly T[], at: Date, step: number): T[] => {
+  const start = items.length > 0 ? (Math.floor(at.getTime() / 60_000) * step) % items.length : 0;
+  return [...items.slice(start), ...items.slice(0, start)];
+};
+
 async function readUnreadRecipes(deps: ReconcileDeps) {
   const unread = await unreadRecipeRepos(deps.db);
   const at = deps.clock();
-  // A read that keeps failing stays unread; rotating the window by the minute keeps it from starving the repos behind it.
-  const start = unread.length > 0 ? (Math.floor(at.getTime() / 60_000) * RECONCILE.recipeReadsPerTick) % unread.length : 0;
-  const batch = [...unread, ...unread].slice(start, start + Math.min(RECONCILE.recipeReadsPerTick, unread.length));
+  const batch = rotated(unread, at, RECONCILE.recipeReadsPerTick).slice(0, RECONCILE.recipeReadsPerTick);
   for (const repo of batch) await deps.tasks.start("syncRepo", [{ repo }], syncRepoKey(repo, { cause: "reconcile", at }));
   return { unread: unread.length, started: batch.length };
+}
+
+/**
+ * Abandons stuck warm builds, deletes retired warm snapshots Render has not confirmed deleted, and starts a build for a
+ * repo whose current warm key has none, at most two a minute. A repo whose builds failed three times in a row waits for
+ * a new key or the Rebuild button.
+ */
+async function settleWarmSnapshots(deps: ReconcileDeps, at: Date) {
+  const abandoned = await abandonStaleWarmSnapshotBuilds(deps.db, BUILD_LEASE.staleMs);
+  for (const id of abandoned) await terminateBuilder(deps.sandboxes, id, deps.log);
+  const deleted = await deleteWarmSnapshots(deps, await undeletedWarmSnapshots(deps.db, RECONCILE.warmDeletesPerTick));
+  const targets = await warmTargets(deps.db);
+  let started = 0;
+  for (const target of rotated(targets, at, RECONCILE.warmBuildsPerTick)) {
+    if (started >= RECONCILE.warmBuildsPerTick) break;
+    const outcome: WarmStart = await ensureWarmBuild(deps, target, at);
+    if (outcome === "no_base") break;
+    if (outcome === "started") started++;
+  }
+  return { abandoned: abandoned.length, deleted, repos: targets.length, started };
 }
 
 async function sweepOrphans(deps: ReconcileDeps) {
@@ -93,6 +119,7 @@ export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Pro
     kicks: await isolated(() => kickDueJobs(deps)),
     builds: await isolated(() => settleBaseBuilds(deps, at)),
     recipes: await isolated(() => readUnreadRecipes(deps)),
+    warm: await isolated(() => settleWarmSnapshots(deps, at)),
     sweep: every(at, RECONCILE.sweepEveryMinutes) ? await isolated(() => sweepOrphans(deps)) : "not_this_minute",
     prune: every(at, RECONCILE.pruneEveryMinutes) ? await isolated(async () => ({ deleted: await pruneTaskAttempts(deps.db) })) : "not_this_minute",
   };

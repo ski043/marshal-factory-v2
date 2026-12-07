@@ -1,10 +1,10 @@
-import type { RepoFullName, SandboxId, TurnProgress } from "@factory/core";
-import { loadTurnProgress, type ReadyBaseSnapshot, readyBaseSnapshot, recordTurnFact } from "@factory/db";
+import type { RepoFullName, SandboxId, SnapshotId, TurnProgress } from "@factory/core";
+import { loadTurnProgress, recordTurnFact } from "@factory/db";
 import type { NetworkPolicy, SandboxInfo, SandboxStatus } from "@factory/sandbox";
 import { FACTORY_ROOT } from "@factory/driver/host";
 import { randomBytes } from "node:crypto";
 import { Refused } from "../failure";
-import { createFromReadySnapshot } from "../snapshot-sandbox";
+import { createFromReadySnapshot, readySnapshot, type WarmFor } from "../snapshot-sandbox";
 import type { CloneCredential, GitHubBlock, TurnDeps, WorkspaceSource } from "./deps";
 
 const q = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
@@ -16,23 +16,31 @@ export const JOB_SANDBOX_TIMEOUT_SECONDS = 30 * 24 * 3600;
 
 export type Attach = { kind: "attached"; sandboxId: SandboxId } | { kind: "no_snapshot" };
 
+/** The pinned recipe's warm snapshot, when the attempt pinned one. */
+export const warmOf = (p: Pick<TurnProgress, "job" | "setup">): WarmFor => (p.setup.state === "none" ? null : { repo: p.job.repo, recipeHash: p.setup.recipe });
+
+/**
+ * Render does not say which snapshot a sandbox came from, so one adopted after a crash before `sandbox.attached` records
+ * the snapshot a create would pick now.
+ */
 export async function attachSandbox(deps: TurnDeps, p: TurnProgress, name: string, policy: NetworkPolicy): Promise<Attach> {
   const [alive] = await deps.sandboxes.listFirstPage({ name, status: ALIVE });
   let sandbox: SandboxInfo;
-  let base: ReadyBaseSnapshot | null;
+  let snapshotId: SnapshotId;
   if (alive) {
     sandbox = alive;
-    base = await readyBaseSnapshot(deps.db, deps.provisionHash, deps.groupId);
-    if (!base) return { kind: "no_snapshot" };
+    const current = await readySnapshot(deps, warmOf(p));
+    if (!current) return { kind: "no_snapshot" };
+    snapshotId = current.snapshotId;
   } else {
-    const made = await createFromReadySnapshot(deps, { name, networkPolicy: policy, env: deps.sandboxEnv, idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS, timeoutSeconds: JOB_SANDBOX_TIMEOUT_SECONDS });
+    const made = await createFromReadySnapshot(deps, { name, networkPolicy: policy, env: deps.sandboxEnv, idleTimeoutSeconds: IDLE_TIMEOUT_SECONDS, timeoutSeconds: JOB_SANDBOX_TIMEOUT_SECONDS }, warmOf(p));
     if (made.kind === "no_snapshot") return made;
-    ({ sandbox, base } = made);
-    deps.log("sandbox created", { name, sandboxId: sandbox.id });
+    ({ sandbox, snapshotId } = made);
+    deps.log("sandbox created", { name, sandboxId: sandbox.id, from: made.from, snapshotId });
     await deps.crash("after-create");
   }
   if (sandbox.status === "creating") await deps.sandboxes.waitUntilRunning(sandbox.id);
-  await recordTurnFact(deps.db, p, { kind: "sandbox_attached", name, sandboxId: sandbox.id, snapshotId: base.snapshotId });
+  await recordTurnFact(deps.db, p, { kind: "sandbox_attached", name, sandboxId: sandbox.id, snapshotId });
   if (!alive) {
     const now = (await loadTurnProgress(deps.db, p.turn.id)).sandbox;
     if (now.state === "attached" && now.sandboxId !== sandbox.id) {

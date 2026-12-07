@@ -3,6 +3,7 @@ export { type ActivityEntry, type ActivityPage, type ActivitySubject, listActivi
 export { hashInviteToken, INVITE_TOKEN, inviteByToken, inviteMember, type InviteResult, invitePath, type JoinRequest, joinMember, listMembers, type MemberRow, removeMember, type RemoveResult, seatFor } from "./members";
 export { ownerPrincipal, resolveActors } from "./actors";
 export * from "./base-snapshots";
+export * from "./warm-snapshots";
 export { dispatchFirstPr, dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";
 export { controlIntent, type ControlIntent, type Intent, type IntentRefusal, type IntentResult, type IntentState, recordIntent, submitIntent } from "./intents";
 export { failEffect, finishEffect, startEffect } from "./effects";

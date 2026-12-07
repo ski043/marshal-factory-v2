@@ -1,8 +1,8 @@
-import { BASE_BUILD_MAX_FAILURES, type BaseBuildState } from "./base-build";
+import { SNAPSHOT_BUILD_MAX_FAILURES, type SnapshotBuildState } from "./snapshot-build";
 
 export type BaseSnapshotPhase = "not_started" | "building" | "failed" | "exhausted" | "ready";
 
-export function baseSnapshotPhase(state: BaseBuildState | null): BaseSnapshotPhase {
+export function baseSnapshotPhase(state: SnapshotBuildState | null): BaseSnapshotPhase {
   if (!state) return "not_started";
   if (state.kind === "missing") return state.failures > 0 ? "failed" : "not_started";
   return state.kind;
@@ -36,8 +36,8 @@ const doneWhen = (done: boolean, todo: string): Progress => (done ? { state: "do
 const BASE_SNAPSHOT: Record<BaseSnapshotPhase, Progress> = {
   not_started: { state: "todo", detail: "Reconcile starts the first build within a minute of the deploy." },
   building: { state: "todo", detail: "Building. Jobs start once it is ready." },
-  failed: { state: "todo", detail: `The last build failed. Reconcile retries within a minute, up to ${BASE_BUILD_MAX_FAILURES} times in a row.` },
-  exhausted: { state: "todo", detail: `${BASE_BUILD_MAX_FAILURES} builds failed in a row. Read the error on the dashboard home and click Build again.` },
+  failed: { state: "todo", detail: `The last build failed. Reconcile retries within a minute, up to ${SNAPSHOT_BUILD_MAX_FAILURES} times in a row.` },
+  exhausted: { state: "todo", detail: `${SNAPSHOT_BUILD_MAX_FAILURES} builds failed in a row. Read the error on the dashboard home and click Build again.` },
   ready: { state: "done" },
 };
 

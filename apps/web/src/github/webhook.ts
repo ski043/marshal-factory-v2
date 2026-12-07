@@ -1,5 +1,5 @@
-import { hintKick, type JobId, recipeTouched, type RepoFullName, syncRepoKey, type TaskStarter, watchHintKick } from "@factory/core";
-import { type Db, isRegisteredRepo, kickJobs, recordDelivery } from "@factory/db";
+import { hintKick, type JobId, mainPushTouches, type RepoFullName, syncRepoKey, type TaskStarter, watchHintKick } from "@factory/core";
+import { type Db, isRegisteredRepo, kickJobs, loadRepoRecipe, recordDelivery } from "@factory/db";
 import { type Delivery, parseDelivery, WEBHOOK_MAX_BYTES } from "@factory/github";
 
 export interface WebhookDeps {
@@ -56,11 +56,15 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
   return new Response(null, { status: 202 });
 }
 
-/** A push to main of a registered repo that may have changed its recipe. */
+/**
+ * A push to main of a registered repo that may have changed its recipe or its warm snapshot's files, judged by the recipe
+ * last read. The task computes the warm key from main's tree, so a push this lets through by mistake builds nothing.
+ */
 async function recipeSyncOf(db: Db, delivery: Delivery): Promise<{ repo: RepoFullName; after: string } | null> {
   const push = delivery.mainPush;
-  if (!push || !delivery.repo || !recipeTouched(push.touched) || !(await isRegisteredRepo(db, delivery.repo))) return null;
-  return { repo: delivery.repo, after: push.after };
+  if (!push || !delivery.repo || !(await isRegisteredRepo(db, delivery.repo))) return null;
+  const recipe = (await loadRepoRecipe(db, delivery.repo))?.recipe?.recipe;
+  return mainPushTouches(recipe, push.touched) ? { repo: delivery.repo, after: push.after } : null;
 }
 
 async function syncRecipe(deps: WebhookDeps, repo: RepoFullName, after: string) {

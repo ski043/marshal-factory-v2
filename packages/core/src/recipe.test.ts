@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { globToRegExp } from "./globs";
-import { buildScript, buildStepOf, canonicalRecipe, logExcerpt, missingEnv, missingSecretsStep, parseCheckResults, parseRecipe, recipeEgress, SETUP_EXCERPT_MAX, redactSecrets, SecretValue, secretsFile, setupExcerpt, setupSecretNames, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
+import { buildScript, buildStepOf, canonicalRecipe, logExcerpt, missingEnv, missingSecretsStep, parseCheckResults, parseRecipe, recipeEgress, SETUP_EXCERPT_MAX, redactSecrets, SecretValue, secretsFile, setupExcerpt, setupSecretNames, UNMERGED_RECIPE_PATH, mainPushTouches, warmKeyTouched } from "./recipe";
 
 const valid = { system: ["libvips-dev"], runtimes: { node: "22", bun: "1.4.4" }, setup: ["bun install --frozen-lockfile"], checks: { test: "bun test", lint: "bun run lint" } };
 const parsed = parseRecipe(JSON.stringify(valid));
@@ -100,6 +100,14 @@ describe("warm key", () => {
 
   test("without a recipe the defaults apply", () => {
     expect(warmKeyTouched(undefined, ["go.sum"])).toBe(true);
+  });
+
+  test("a push to main is read again when it touches the recipe or a warm key file, or GitHub did not list its files", () => {
+    expect(mainPushTouches(recipe, ["src/a.ts", "README.md"])).toBe(false);
+    expect(mainPushTouches(recipe, ["src/a.ts", "bun.lock"])).toBe(true);
+    expect(mainPushTouches(recipe, [".factory/setup.json"])).toBe(true);
+    expect(mainPushTouches(undefined, [".factory/setup.json"])).toBe(true);
+    expect(mainPushTouches(recipe, null)).toBe(true);
   });
 });
 

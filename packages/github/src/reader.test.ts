@@ -132,3 +132,23 @@ test("readFile reads a file's text at a ref, null where no file is, and never mi
   github.installations.delete(repo);
   await expect(reader().readFile(repo, ".factory/setup.json", after)).rejects.toThrow("returned 404");
 });
+
+test("treeFiles lists a commit's files with their blob shas in one read, and says when GitHub cut the listing short", async () => {
+  const before = github.refs.get(`${repo}#main`) ?? "";
+  const after = github.pushAsHuman(repo, "main", { "bun.lock": "lock 1\n", "apps/web/bun.lock": "lock 2\n" });
+  const read = reader();
+  const calls = github.calls.length;
+  const listed = await read.treeFiles(repo, after);
+  expect(github.calls.slice(calls).filter((c) => c.path.includes("/git/")).map((c) => `${c.method} ${c.path}`)).toEqual([`GET /repos/${repo}/git/trees/${after}?recursive=1`]);
+  expect(listed.truncated).toBe(false);
+  const lock = listed.files.find((f) => f.path === "apps/web/bun.lock");
+  expect(lock?.sha).toBe(new Bun.CryptoHasher("sha1").update("blob 7\0lock 2\n").digest("hex"));
+  expect((await read.treeFiles(repo, before)).files.some((f) => f.path === "bun.lock"), "the commit decides the files").toBe(false);
+
+  github.treeListingLimit = 1;
+  try {
+    expect((await read.treeFiles(repo, after)).truncated).toBe(true);
+  } finally {
+    github.treeListingLimit = Number.POSITIVE_INFINITY;
+  }
+});

@@ -103,14 +103,17 @@ export function recipeRead(text: string | null): RecipeRead {
   return parsed.ok ? { kind: "ok", recipe: parsed.recipe } : { kind: "invalid", error: parsed.error };
 }
 
-/** Whether a push to main may have changed the recipe; null is a push whose file list GitHub did not send whole. */
-export const recipeTouched = (touched: readonly string[] | null) => touched === null || touched.includes(RECIPE_PATH);
-
 export const warmKeyOf = (recipe: Recipe) => [...(recipe.warmKey ?? DEFAULT_WARM_KEY), RECIPE_PATH];
 
 /** Whether a push touching these files makes the warm image stale. */
 export const warmKeyTouched = (recipe: Recipe | undefined, files: readonly string[]) =>
   files.some((file) => file === RECIPE_PATH || matchesAny(file, recipe ? warmKeyOf(recipe) : DEFAULT_WARM_KEY));
+
+/**
+ * Whether a push to main may have changed the recipe or its warm snapshot's files, so main is read again; null is a push
+ * whose file list GitHub did not send whole.
+ */
+export const mainPushTouches = (recipe: Recipe | undefined, touched: readonly string[] | null) => touched === null || warmKeyTouched(recipe, touched);
 
 const canonical = (value: unknown): unknown =>
   Array.isArray(value)
