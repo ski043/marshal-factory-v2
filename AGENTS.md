@@ -76,7 +76,6 @@ Read the doc that matches your task before you change code. Do not read them all
 
 - `bun run typecheck` runs `tsc` twice. A web type error shows only in the second pass.
 - "Driver" means two things. It is the process inside the sandbox, and it is also the person who has taken over a job (`jobs.driver`). The glossary separates them.
-- Live updates use Postgres `LISTEN` and `NOTIFY`. Render provisions a Key Value instance, but no code reads it.
 - `packages/driver/dist` exists only after `bun run build:driver`.
 - The scripts in `apps/web/scripts/*-check.ts` are manual live checks against a real database. `lens-check.ts` skips the owner check on purpose. Never copy that into app code.
 

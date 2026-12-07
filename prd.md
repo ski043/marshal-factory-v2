@@ -50,7 +50,7 @@ Metrics are a filter: a feature request that moves none of these waits.
 
 **Platform**
 
-- Everything runs on Render: Web Service, Workflows, Sandboxes, Postgres, Key Value and a Cron Job, all declared in one `render.yaml` Blueprint with a Deploy to Render button.
+- Everything runs on Render: Web Service, Workflows, Sandboxes, Postgres and a Cron Job, all declared in one `render.yaml` Blueprint with a Deploy to Render button.
 
 **Sources.** Each one turns an incoming request into a job.
 
@@ -140,7 +140,7 @@ Metrics are a filter: a feature request that moves none of these waits.
 
 ### 5.1 Deploy and set up (owner)
 
-1. Click **Deploy to Render** in the README. Render creates the Web Service, Workflow service, Postgres, Key Value and Cron Job, and generates the factory's encryption and session secrets.
+1. Click **Deploy to Render** in the README. Render creates the Web Service, Workflow service, Postgres and Cron Job, and generates the factory's encryption and session secrets. The deploy form asks once each for the GitHub OAuth client id and secret, the owner's GitHub login, a Render API key and an optional Anthropic API key. Nothing needs filling in after the deploy.
 2. Open the dashboard and sign in with GitHub as the owner login set at deploy. Add a passkey.
 3. The setup checklist walks through:
    - creating the GitHub App (manifest flow, one click)

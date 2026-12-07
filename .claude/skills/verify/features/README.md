@@ -36,3 +36,5 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Sign-in and the owner gate](./auth.md) covers signed-out redirects, 401s on streams, the owner binding and refused accounts.
 - [Connections](./connections.md) covers the Connect page for harness credentials.
 - [Repositories](./repositories.md) covers adding, disabling and enabling repositories, and the webhook that disables a repository the GitHub App lost.
+- [Base snapshot](./base-snapshot.md) covers the dashboard card for the base sandbox snapshot and its `Build again` button.
+- [Setup checklist](./setup.md) covers the `/setup` page, its step states, the header link and the home page line.

@@ -16,6 +16,7 @@ export { type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projec
 export { admitLlmCall, closeLlmAccess, type LlmAdmission, type LlmCallEnd, type LlmCallRequest, type LlmCallResult, type LlmRefusal, llmTurnRefusal, llmTurnToken, settleLlmCall, turnOfLlmToken } from "./llm";
 export { type LogEvent, readJob, readStream, streamHead } from "./read";
 export { addRepo, disableRepos, isEnabledRepo, listRepos, type RepoRow, seedRepo, setRepoEnabled } from "./repos";
+export { loadSetupFacts } from "./setup";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
 export { type AttemptAt, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";

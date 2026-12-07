@@ -31,7 +31,7 @@ import { runTurn } from "./turn/run-turn";
 
 task({ name: "ping", plan: "starter" }, () => ({ ok: true, runtime: `bun ${Bun.version}` }));
 
-task({ name: "buildBaseSnapshot", plan: "starter", timeoutSeconds: 3_600 }, (ctx) => runBuildBaseSnapshot(ctx.metadata.taskRunId ?? `local:${randomUUID()}`));
+task({ name: "buildBaseSnapshot", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.buildBaseSnapshot, retry: RETRY.buildBaseSnapshot }, (ctx) => runBuildBaseSnapshot(ctx.metadata.taskRunId ?? `local:${randomUUID()}`));
 
 const RunOps = z.strictObject({ crashAt: z.string(), workspace: z.literal("scratch") }).partial().optional();
 

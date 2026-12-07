@@ -1,4 +1,4 @@
-import { ActivityIcon, FolderGitIcon, KeyRoundIcon, LogOutIcon, PlugIcon } from "lucide-react";
+import { ActivityIcon, FolderGitIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, PlugIcon } from "lucide-react";
 import Link from "next/link";
 import { signOut } from "@/app/actions";
 import { InboxLink } from "@/components/inbox/inbox-link";
@@ -14,7 +14,7 @@ export function SiteHeader({ login }: { login: string }) {
       <div className="flex h-12 items-center justify-between gap-2 px-4 sm:gap-4">
         <Link href="/" className="flex shrink-0 items-center gap-2 text-sm font-semibold tracking-tight whitespace-nowrap">
           <span aria-hidden className="size-2 rounded-full bg-foreground" />
-          Marshal Factory
+          <span className={label}>Marshal Factory</span>
         </Link>
         <div className="flex min-w-0 items-center gap-0.5 sm:gap-1">
           <span className="mr-2 hidden text-xs text-muted-foreground sm:inline">{login}</span>
@@ -26,6 +26,10 @@ export function SiteHeader({ login }: { login: string }) {
           <Link href="/repos" aria-label="Repositories" className={navLink}>
             <FolderGitIcon aria-hidden className="sm:hidden" />
             <span className={label}>Repositories</span>
+          </Link>
+          <Link href="/setup" aria-label="Setup" className={navLink}>
+            <ListChecksIcon aria-hidden className="sm:hidden" />
+            <span className={label}>Setup</span>
           </Link>
           <Link href="/connect" aria-label="Connect" className={navLink}>
             <KeyRoundIcon aria-hidden className="sm:hidden" />

@@ -1,5 +1,6 @@
 export * from "./actors";
 export * from "./assessment";
+export * from "./base-build";
 export * from "./board";
 export * from "./branch";
 export * from "./commands";
@@ -30,3 +31,4 @@ export * from "./trusted-checks";
 export * from "./turns";
 export * from "./effects";
 export * from "./watch";
+export * from "./setup";

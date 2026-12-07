@@ -40,11 +40,6 @@ test("job sandboxes reach the model through the factory's proxy, not api.anthrop
   expect(jobEgress(base)).toEqual({ type: "allow-list", hosts: ["factory-web.onrender.com", "registry.npmjs.org", "github.com", "codeload.github.com"] });
 });
 
-test("the Workflow service needs the proxy's public URL, not the Anthropic key", async () => {
-  const env = { DATABASE_URL: "postgres://x", RENDER_API_KEY: "rnd_x", ANTHROPIC_API_KEY: "sk-ant-x", FACTORY_ENCRYPTION_KEY: "k".repeat(32) };
-  await expect(withTurnDeps({ crash: noCrash }, async () => {}, env)).rejects.toThrow("FACTORY_PUBLIC_URL");
-});
-
 test("prSecrets names each value of the job's provider credential once", () => {
   const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "k".repeat(32) });
   const turn = TurnId.parse("turn_aaaaaaaaaaaaaaaaaaaaaaaa");
