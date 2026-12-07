@@ -90,7 +90,7 @@ export const turnRequested = defineEvent(
 
 export const turnDispatched = defineEvent("attempt", "turn.dispatched", 1, z.strictObject({ turn_id: TurnId, generation: z.number().int().positive(), run_id: runId }));
 
-/** `recipe_hash` pins the repo's recipe for the attempt; null when the repo had none, absent before recipes existed. */
+/** `recipe_hash` pins the repo's recipe for the attempt. A repo with none writes no key, so a reader older than recipes still parses it. */
 export const sandboxReserved = defineEvent("attempt", "sandbox.reserved", 1, z.strictObject({ name: sandboxName, recipe_hash: RecipeHash.nullable().optional() }));
 
 export const sandboxAttached = defineEvent("attempt", "sandbox.attached", 1, z.strictObject({ name: sandboxName, sandbox_id: SandboxId, snapshot_id: SnapshotId }));

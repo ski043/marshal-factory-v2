@@ -266,7 +266,14 @@ export function scrubCredentials(text: string, envNames: readonly string[] = [])
 export const SETUP_EXCERPT_MAX = 4_000;
 
 /** The scrubbed end of a failed setup's log, for the owner: the recipe's env names are redacted wherever they are set. */
-export const setupExcerpt = (log: string, recipe: Recipe) => logExcerpt(log, (recipe.env ?? []).map((e) => e.name)).slice(-SETUP_EXCERPT_MAX);
+/** NUL and lone surrogates, which Postgres jsonb refuses. */
+const UNSTORABLE = /\u0000|\p{Cs}/gu;
+
+/** The log's tail, storable in an event: a cut that leaves the low half of a pair at the start drops it. */
+export function setupExcerpt(log: string, recipe: Recipe): string {
+  const tail = logExcerpt(log, (recipe.env ?? []).map((e) => e.name)).replace(UNSTORABLE, "").slice(-SETUP_EXCERPT_MAX);
+  return /^[\udc00-\udfff]/.test(tail) ? tail.slice(1) : tail;
+}
 
 export function logExcerpt(text: string, envNames: readonly string[] = [], maxLines = 25) {
   return scrubCredentials(text, envNames)

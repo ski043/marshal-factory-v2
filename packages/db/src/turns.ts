@@ -192,7 +192,7 @@ function factEvent(p: TurnProgress, fact: TurnFact): NewEvent {
   const turn_id = p.turn.id;
   switch (fact.kind) {
     case "sandbox_reserved":
-      return { type: sandboxReserved, source, payload: { name: fact.name, recipe_hash: fact.recipeHash }, idempotencyKey: `sandbox-reserved:${of}` };
+      return { type: sandboxReserved, source, payload: { name: fact.name, ...(fact.recipeHash && { recipe_hash: fact.recipeHash }) }, idempotencyKey: `sandbox-reserved:${of}` };
     case "sandbox_attached":
       return { type: sandboxAttached, source, payload: { name: fact.name, sandbox_id: fact.sandboxId, snapshot_id: fact.snapshotId }, idempotencyKey: `sandbox-attached:${of}` };
     case "workspace_prepared":

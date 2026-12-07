@@ -195,7 +195,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         "attempt 8 pr.dispatched",
       ]);
       const reserved = (await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt))).find((e) => e.type === "sandbox.reserved");
-      expect(reserved?.payload, "a repo with no recipe pins none").toEqual({ name: expect.any(String), recipe_hash: null });
+      expect(reserved?.payload, "a repo with no recipe writes the reservation a reader older than recipes parses").toEqual({ name: expect.any(String) });
     },
     TIMEOUT,
   );
