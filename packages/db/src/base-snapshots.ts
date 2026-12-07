@@ -1,5 +1,5 @@
-import { BaseSnapshotBuildId, type ProvisionHash, type SandboxGroupId, type SandboxId, type SnapshotId } from "@factory/core";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { type BaseBuildState, type BaseBuildStatus, BaseSnapshotBuildId, baseBuildState, type ProvisionHash, type SandboxGroupId, type SandboxId, type SnapshotId } from "@factory/core";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { randomUUID } from "node:crypto";
 import type { Database, Queryable } from "./pool";
@@ -56,6 +56,25 @@ export async function readyBaseSnapshot(db: Queryable, provisionHash: ProvisionH
   if (!row) return null;
   const build = toBuild(row);
   return build.status === "ready" ? build : null;
+}
+
+const newestFirst = [desc(baseSnapshots.startedAt), desc(baseSnapshots.id)];
+
+export async function baseSnapshotStatuses(db: Queryable, provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId | null): Promise<BaseBuildStatus[]> {
+  const group = sandboxGroupId === null ? isNull(baseSnapshots.sandboxGroupId) : eq(baseSnapshots.sandboxGroupId, sandboxGroupId);
+  const rows = await db.select({ status: baseSnapshots.status }).from(baseSnapshots).where(and(eq(baseSnapshots.provisionHash, provisionHash), group)).orderBy(...newestFirst);
+  return rows.map((row) => row.status);
+}
+
+export interface BaseSnapshotOverview {
+  state: BaseBuildState;
+  newest: BaseSnapshotBuild;
+}
+
+export async function newestBaseSnapshotOverview(db: Queryable): Promise<BaseSnapshotOverview | null> {
+  const [row] = await db.select().from(baseSnapshots).orderBy(...newestFirst).limit(1);
+  if (!row) return null;
+  return { state: baseBuildState(await baseSnapshotStatuses(db, row.provisionHash, row.sandboxGroupId)), newest: toBuild(row) };
 }
 
 export interface BuildLease {

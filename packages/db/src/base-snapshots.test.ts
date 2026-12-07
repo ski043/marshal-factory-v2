@@ -5,6 +5,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import {
   abandonStaleBaseSnapshotBuild,
+  newestBaseSnapshotOverview,
   type BuildLease,
   claimBaseSnapshotBuild,
   getBaseSnapshotBuild,
@@ -218,5 +219,43 @@ describeDb("base snapshot builds on Postgres", () => {
     await expect(pg.db.insert(baseSnapshots).values(row(1)).execute()).rejects.toMatchObject({ cause: { constraint: "base_snapshots_building_has_lease" } });
     await pg.db.insert(baseSnapshots).values({ ...row(2), leaseOwner: "a", heartbeatAt: new Date() });
     await expect(pg.db.insert(baseSnapshots).values({ ...row(3), leaseOwner: "b", heartbeatAt: new Date() }).execute()).rejects.toMatchObject({ cause: { constraint: "base_snapshots_one_building" } });
+  });
+});
+
+describeDb("the base snapshot overview on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 2);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const fail = async (provisionHash: ProvisionHash, error: string) => {
+    const lease = await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID());
+    if (lease.kind !== "claimed") throw new Error(`expected a claim, got ${lease.kind}`);
+    await markBaseSnapshotFailed(pg.db, lease.lease, error);
+  };
+
+  test("it describes the newest build's provision: nothing, then failures up to exhausted, then a newer provision", async () => {
+    expect(await newestBaseSnapshotOverview(pg.db)).toBeNull();
+
+    const old = hash();
+    await fail(old, "install exited 1");
+    expect(await newestBaseSnapshotOverview(pg.db)).toMatchObject({ state: { kind: "missing", failures: 1 }, newest: { status: "failed", error: "install exited 1" } });
+    await fail(old, "install exited 2");
+    await fail(old, "install exited 3");
+    expect(await newestBaseSnapshotOverview(pg.db)).toMatchObject({ state: { kind: "exhausted", failures: 3 }, newest: { status: "failed", error: "install exited 3" } });
+
+    const next = hash();
+    const lease = await claimBaseSnapshotBuild(pg.db, next, sandbox.groupId, randomUUID());
+    expect(await newestBaseSnapshotOverview(pg.db)).toMatchObject({ state: { kind: "building" }, newest: { status: "building", provisionHash: next } });
+    if (lease.kind !== "claimed") throw new Error(`expected a claim, got ${lease.kind}`);
+    await markBaseSnapshotReady(pg.db, lease.lease, snapshot(1));
+    expect(await newestBaseSnapshotOverview(pg.db)).toMatchObject({ state: { kind: "ready" }, newest: { status: "ready", snapshotId: snapshot(1) } });
   });
 });
