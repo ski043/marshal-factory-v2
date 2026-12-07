@@ -1,15 +1,14 @@
 import { createHash, randomBytes } from "node:crypto";
-import { type ActorId, actorOf, decideSeatChange, type GitHubAccount, INVITE_TTL_MS, JobId, normalizeLogin, type Seat, type SeatDecisions, type SeatState } from "@factory/core";
+import { type ActorId, actorOf, decideSeatChange, type GitHubAccount, INVITE_TTL_MS, JobId, normalizeLogin, type Seat, type SeatDecisions } from "@factory/core";
 import { memberInvited, memberJoined, memberRemoved } from "@factory/events";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db, Queryable, Tx } from "./pool";
 import { accounts, events, jobs, members, sessions } from "./schema";
 import { handBackFrom } from "./intents";
-import { insertEvents, isDeadlock, VersionConflict } from "./store";
+import { insertEvents, VersionConflict, withRetries } from "./store";
 import { memberStream } from "./streams";
 
 const SOURCE = "web";
-const MAX_TRIES = 3;
 
 export const hashInviteToken = (token: string): string => createHash("sha256").update(token).digest("hex");
 
@@ -53,7 +52,7 @@ export async function seatFor(db: Queryable, account: GitHubAccount): Promise<Se
   return login === null ? null : seatOfLogin(db, login);
 }
 
-export type MemberRow = Pick<MemberRecord, "login" | "githubLogin" | "invitedBy" | "invitedAt" | "joinedAt" | "removedAt" | "expiresAt"> & { state: SeatState };
+export type MemberRow = Pick<MemberRecord, "login" | "state" | "githubLogin" | "invitedBy" | "invitedAt" | "joinedAt" | "removedAt" | "expiresAt">;
 
 export async function listMembers(db: Queryable): Promise<MemberRow[]> {
   return db
@@ -71,23 +70,13 @@ export async function listMembers(db: Queryable): Promise<MemberRow[]> {
     .orderBy(members.login);
 }
 
-/** What an invite link's landing page may show: the login it invites, while the link can still admit someone. */
+/** The login an invite link names and when it expires. An expired invite is returned too, so the landing page can say it expired; the join decision checks expiry itself. */
 export async function inviteByToken(db: Queryable, token: string): Promise<{ login: string; expiresAt: Date } | null> {
   const [row] = await db
     .select({ login: members.login, expiresAt: members.expiresAt })
     .from(members)
     .where(and(eq(members.tokenHash, hashInviteToken(token)), eq(members.state, "invited")));
   return row?.expiresAt ? { login: row.login, expiresAt: row.expiresAt } : null;
-}
-
-async function withRetries<T>(attempt: () => Promise<T>): Promise<T> {
-  for (let tries = 1; ; tries++) {
-    try {
-      return await attempt();
-    } catch (error) {
-      if (!(error instanceof VersionConflict || isDeadlock(error)) || tries >= MAX_TRIES) throw error;
-    }
-  }
 }
 
 const keyed = async (tx: Tx, key: string) => (await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key))).length > 0;
@@ -153,7 +142,8 @@ export async function removeMember(db: Db, input: { login: string; by: ActorId; 
   return withRetries(() =>
     db.transaction(async (tx): Promise<RemoveResult> => {
       const row = await lockSeat(tx, login);
-      const decision = (await keyed(tx, key)) ? ({ kind: "unchanged" } as const) : decideSeatChange(row ? seatOf(row) : null, { kind: "remove" }, input.now);
+      const alreadyRemoved = await keyed(tx, key);
+      const decision = alreadyRemoved ? ({ kind: "unchanged" } as const) : decideSeatChange(row ? seatOf(row) : null, { kind: "remove" }, input.now);
       if (decision.kind === "refuse") return { kind: "refused", reason: decision.reason };
       if (decision.kind === "remove") {
         const payload = { login, by: input.by, request_id: input.requestId, was: decision.was };
@@ -182,6 +172,9 @@ async function handBackJobsOf(tx: Tx, githubId: string, by: ActorId, requestId: 
   if (drivers.length === 0) return [];
   const driven = await tx.select({ id: jobs.id }).from(jobs).where(inArray(jobs.driver, drivers)).orderBy(jobs.id);
   const handed: JobId[] = [];
-  for (const { id } of driven) if (await handBackFrom(tx, by, JobId.parse(id), drivers, requestId)) handed.push(JobId.parse(id));
+  for (const { id } of driven) {
+    const job = JobId.parse(id);
+    if (await handBackFrom(tx, by, job, drivers, requestId)) handed.push(job);
+  }
   return handed;
 }

@@ -5,7 +5,7 @@ import { loadBoardRow } from "./board";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
 import type { Db, Tx } from "./pool";
 import { accounts, events, jobs, members } from "./schema";
-import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
+import { insertEvents, type NewEvent, withRetries } from "./store";
 import { commandIdOf } from "./jobs";
 import { streamHead } from "./read";
 import { attemptStream, jobStream } from "./streams";
@@ -72,8 +72,6 @@ export type IntentRefusal =
 export type IntentResult = { ok: true; intent: string } | ({ ok: false } & IntentRefusal);
 
 export type IntentState = { ok: true; intent: string; kicked: boolean } | ({ ok: false } & IntentRefusal);
-
-const MAX_TRIES = 3;
 
 export function recordIntent(db: Db, me: Actor, job: JobId, intent: Intent): Promise<IntentResult> {
   switch (intent.kind) {
@@ -403,16 +401,6 @@ async function recordAnswer(db: Db, me: Actor, job: JobId, intent: Extract<Inten
       return { ok: true, intent: key };
     }),
   );
-}
-
-async function withRetries(attempt: () => Promise<IntentResult>): Promise<IntentResult> {
-  for (let tries = 1; ; tries++) {
-    try {
-      return await attempt();
-    } catch (error) {
-      if (!(error instanceof VersionConflict || isDeadlock(error)) || tries >= MAX_TRIES) throw error;
-    }
-  }
 }
 
 export async function submitIntent(db: Db, tasks: () => Promise<TaskStarter>, me: Actor, job: JobId, intent: Intent): Promise<IntentState> {

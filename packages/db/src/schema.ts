@@ -1,5 +1,6 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
 import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import { SEAT_STATES } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
@@ -7,6 +8,8 @@ import { bigint, bigserial, boolean, check, customType, doublePrecision, index, 
 
 /** The human types as a SQL literal list. The partial index and listActivity share it, so the planner can prove the index covers the query. */
 export const HUMAN_TYPE_LIST = sql.raw(HUMAN_TYPES.map((type) => `'${type}'`).join(", "));
+
+const SEAT_STATE_LIST = sql.raw(SEAT_STATES.map((state) => `'${state}'`).join(", "));
 
 /** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
@@ -230,7 +233,7 @@ export const members = pgTable(
   },
   (t) => [
     uniqueIndex("members_active_github_id").on(t.githubId).where(sql`${t.state} = 'active'`),
-    check("members_state", sql`${t.state} in ('invited', 'active', 'removed')`),
+    check("members_state", sql`${t.state} in (${SEAT_STATE_LIST})`),
     check("members_invited_has_token", sql`${t.state} <> 'invited' or (${t.tokenHash} is not null and ${t.expiresAt} is not null)`),
     check("members_active_has_account", sql`${t.state} <> 'active' or ${t.githubId} is not null`),
   ],
