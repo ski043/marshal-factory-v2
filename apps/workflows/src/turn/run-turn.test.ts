@@ -1044,8 +1044,8 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
     const CODEX_FIXTURE = `${REPO_ROOT}packages/testing/fixtures/acp/codex-fake-login.acp.jsonl`;
     const inputOf = (turn: TurnId) => TurnInput.parse(JSON.parse(readFileSync(turnPaths(`${api.root}/factory`, turn).input, "utf8")));
     const signIn = (authFile: string) => saveConnection(pg.db, LLM_KEY, "codex", { method: "subscription", authFile, signedInAt: new Date() }, actorOf("owner"));
-    const codexAgent = (script: string) => ({
-      FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `${script}; exec bun '${FAKE_ACP_AGENT}' '${CODEX_FIXTURE}'`]),
+    const codexAgent = (script: string, delayMs = 0) => ({
+      FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `${script}; FAKE_ACP_DELAY_MS=${delayMs} exec bun '${FAKE_ACP_AGENT}' '${CODEX_FIXTURE}'`]),
       FACTORY_AGENT_USER: "",
       FACTORY_WORKSPACE_ROOT: `${api.root}/workspace`,
       FACTORY_CREDS_ROOT: `${api.root}/factory/creds`,
@@ -1149,7 +1149,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
           const owner = JSON.parse(readFileSync(`${api.root}/factory/turns/${s.claimed.turn}/owner.json`, "utf8")) as { pid: number };
           process.kill(owner.pid, "SIGKILL");
         };
-        const s = await scenario({ sandboxEnv: codexAgent(`cp '${refreshed}' "$CODEX_HOME/auth.json" && touch '${copied}'`), crash: killDriver }, { claim: { harness: "codex" } });
+        const s = await scenario({ sandboxEnv: codexAgent(`cp '${refreshed}' "$CODEX_HOME/auth.json" && touch '${copied}'`, 1000), crash: killDriver }, { claim: { harness: "codex" } });
         expect(await runTurn(s.deps, s.claimed.turn, run("trn-wb-lost"))).toEqual({ turnId: s.claimed.turn, outcome: "failed_lost" });
         expect(killed).toBe(true);
         expect((await unsealConnection(pg.db, LLM_KEY, "codex"))?.secret, "the refreshed file is sealed back").toEqual({ method: "subscription", authFile: readFileSync(refreshed, "utf8") });
