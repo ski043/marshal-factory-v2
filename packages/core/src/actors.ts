@@ -1,22 +1,31 @@
 import { z } from "zod";
 
 const USER = /^user:([A-Za-z0-9_-]{1,64})$/;
+const GITHUB = /^github:(\d{1,20})\/([A-Za-z0-9_-]{1,64})$/;
 
-export const ActorId = z.string().regex(/^(user:[A-Za-z0-9_-]{1,64}|factory)$/, "expected user:<id> or factory").brand<"ActorId">();
+export const ActorId = z
+  .string()
+  .regex(/^(user:[A-Za-z0-9_-]{1,64}|github:\d{1,20}\/[A-Za-z0-9_-]{1,64}|factory)$/, "expected user:<id>, github:<id>/<login> or factory")
+  .brand<"ActorId">();
 export type ActorId = z.infer<typeof ActorId>;
 
 export const FACTORY_ACTOR = ActorId.parse("factory");
 
-export type ActorRef = { kind: "user"; id: string } | { kind: "factory" } | { kind: "legacy"; login: string };
+/** `github`: a GitHub user with no factory account, acting on an issue. The numeric id is the identity; the login is a display snapshot. */
+export type ActorRef = { kind: "user"; id: string } | { kind: "github"; id: number; login: string } | { kind: "factory" } | { kind: "legacy"; login: string };
 
-/** A GitHub login has no colon, so a legacy `by` never reads as a user id. */
+/** A GitHub login has no colon, so a legacy `by` never reads as a user id or a GitHub actor. */
 export function parseActor(by: string): ActorRef {
   if (by === "factory") return { kind: "factory" };
   const user = USER.exec(by);
-  return user ? { kind: "user", id: user[1]! } : { kind: "legacy", login: by };
+  if (user) return { kind: "user", id: user[1]! };
+  const github = GITHUB.exec(by);
+  return github ? { kind: "github", id: Number(github[1]), login: github[2]! } : { kind: "legacy", login: by };
 }
 
 export const actorOf = (userId: string): ActorId => ActorId.parse(`user:${userId}`);
+
+export const githubActor = (id: number, login: string): ActorId => ActorId.parse(`github:${id}/${login}`);
 
 export const ROLES = ["owner", "member"] as const;
 export type Role = (typeof ROLES)[number];

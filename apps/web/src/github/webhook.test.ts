@@ -1,23 +1,26 @@
-import { AttemptNumber, HINT_BUCKET_MS, jobId, RepoFullName, reportMoveId, type TaskStarter, TurnId } from "@factory/core";
-import { append, attemptStream, createDatabase, type Database, dueWakes, insertEvents, jobStream, moveStage, schema, seedRepo } from "@factory/db";
+import { AttemptNumber, AS_FACTORY, HINT_BUCKET_MS, jobId, RepoFullName, reportMoveId, type TaskStarter, TurnId } from "@factory/core";
+import { append, attemptStream, claimJob, createDatabase, type Database, dueWakes, insertEvents, jobStream, moveStage, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { attemptStarted, jobClaimed, prOpened } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, webhookRequest } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { like } from "drizzle-orm";
+import { eq, like } from "drizzle-orm";
 import { handleGitHubWebhook, type WebhookDeps } from "./webhook";
 
 const SECRET = "route-secret";
 const REPO = "ski043/marshal-factory-demo";
 const HEAD = "a".repeat(40);
 
-function recordingTasks(): TaskStarter & { keys: string[] } {
+function recordingTasks(): TaskStarter & { keys: string[]; started: { task: string; args: unknown[] }[] } {
   const keys: string[] = [];
+  const started: { task: string; args: unknown[] }[] = [];
   return {
     keys,
-    start: async (_task, _args, key) => {
+    started,
+    start: async (task, args, key) => {
       keys.push(key);
+      started.push({ task, args });
       return { runId: `run-${keys.length}` };
     },
     status: async () => "running",
@@ -116,5 +119,68 @@ describeDb("POST /api/github/webhook", () => {
     expect((await handleGitHubWebhook(webhookRequest(SECRET, "check_run", checkCompleted), d)).status).toBe(202);
     await settled();
     expect((await dueWakes(pg.db, new Date(Date.now() + 1_000), 1_000)).map((w) => w.job)).toContain(job);
+  });
+
+  const issueEvent = (action: string, number: number, { label = "factory", isPr = false, bot = false } = {}) =>
+    JSON.stringify({
+      action,
+      issue: { number, title: "Fix the login bug", body: "It answers 500.", labels: [{ name: label }], ...(isPr ? { pull_request: { url: "x" } } : {}) },
+      label: { name: label },
+      sender: { id: 101, login: bot ? "renovate[bot]" : "alice", type: bot ? "Bot" : "User" },
+      repository: { full_name: REPO, default_branch: "main" },
+    });
+  const verdictOf = async (delivery: string) => (await pg.db.select({ payload: schema.events.payload }).from(schema.events).where(eq(schema.events.stream, `delivery:github:${delivery}`)))[0]?.payload;
+
+  test("the factory label on an issue starts one ingestSource after the response; its redelivery starts nothing", async () => {
+    const delivery = randomUUID();
+    const { d, tasks, settled } = deps();
+    expect((await handleGitHubWebhook(webhookRequest(SECRET, "issues", issueEvent("labeled", 42), { delivery }), d)).status).toBe(202);
+    await settled();
+    expect(tasks.keys).toEqual([`ingest:github:${delivery}`]);
+    expect(tasks.started).toEqual([
+      {
+        task: "ingestSource",
+        args: [{ delivery, event: { kind: "file", ref: { source: "github", repo: REPO, number: 42 }, repo: REPO, task: "Fix the login bug\n\nIt answers 500.", by: { source: "github", id: 101, login: "alice" } } }],
+      },
+    ]);
+    expect(await verdictOf(delivery)).toMatchObject({ event: "issues.labeled", verdict: `filing ${REPO}#42` });
+
+    const again = deps();
+    await handleGitHubWebhook(webhookRequest(SECRET, "issues", issueEvent("labeled", 42), { delivery }), again.d);
+    await again.settled();
+    expect(again.tasks.keys, "a redelivery starts nothing").toEqual([]);
+  });
+
+  test.each([
+    ["a label on a pull request", issueEvent("labeled", 43, { isPr: true }), "ignored: pull request"],
+    ["another label", issueEvent("labeled", 44, { label: "bug" }), "ignored: other label"],
+    ["a bot's label", issueEvent("labeled", 45, { bot: true }), "ignored: bot"],
+    ["the label removed", issueEvent("unlabeled", 46), "ignored: action"],
+  ])("%s starts nothing and records why", async (_name, body, verdict) => {
+    const delivery = randomUUID();
+    const { d, tasks, settled } = deps();
+    expect((await handleGitHubWebhook(webhookRequest(SECRET, "issues", body, { delivery }), d)).status).toBe(202);
+    await settled();
+    expect(tasks.keys).toEqual([]);
+    expect(await verdictOf(delivery)).toMatchObject({ verdict });
+  });
+
+  test("an issue that already has a job starts nothing", async () => {
+    await claimJob(pg.db, { source: "github", externalId: `${REPO}#47`, task: "Fix it", repo: RepoFullName.parse(REPO), claimedBy: AS_FACTORY.actor, harness: "claude", model: null }, 1_000);
+    const delivery = randomUUID();
+    const { d, tasks, settled } = deps();
+    await handleGitHubWebhook(webhookRequest(SECRET, "issues", issueEvent("labeled", 47), { delivery }), d);
+    await settled();
+    expect(tasks.keys).toEqual([]);
+    expect(await verdictOf(delivery)).toMatchObject({ verdict: `already filed ${REPO}#47` });
+  });
+
+  test("a start that fails still answers 202 and is logged", async () => {
+    const logged: string[] = [];
+    const failing: TaskStarter = { start: async () => Promise.reject(new Error("429")), status: async () => "unknown", cancel: async () => "not_found" };
+    const { d, settled } = deps({ tasks: async () => failing, log: (msg) => void logged.push(msg) });
+    expect((await handleGitHubWebhook(webhookRequest(SECRET, "issues", issueEvent("labeled", 48)), d)).status).toBe(202);
+    await settled();
+    expect(logged).toContain("ingestSource did not start; labeling the issue again retries it");
   });
 });

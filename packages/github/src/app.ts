@@ -10,7 +10,7 @@ export interface AppCredentials {
 }
 
 type Level = "read" | "write";
-export type Permissions = Readonly<Partial<Record<"contents" | "pull_requests" | "checks" | "statuses" | "actions", Level>>>;
+export type Permissions = Readonly<Partial<Record<"contents" | "pull_requests" | "checks" | "statuses" | "actions" | "issues", Level>>>;
 
 export const GRANTS = {
   clone: { contents: "read" },
@@ -22,6 +22,8 @@ export const GRANTS = {
   logs: { actions: "read" },
   merge: { contents: "write" },
   comment: { pull_requests: "write" },
+  issueRead: { issues: "read" },
+  issueComment: { issues: "write" },
   // revertPullRequest writes the revert branch and opens the PR. GitHub documents no permission for it; P2-17's spike proved this pair for merge, squash and rebase.
   revert: { contents: "write", pull_requests: "write" },
 } as const satisfies Record<string, Permissions>;

@@ -3,6 +3,7 @@ import { z } from "zod";
 import { type AppCredentials, type Grant, gitHubApp, GrantMissing } from "./app";
 import { type CloseAnswer, type CloseHooks, closePull } from "./close";
 import { upsertComment } from "./comments";
+import { type IssueRead, readIssue, type RepoRole, repoRole } from "./issues";
 import { type Fetch, GITHUB_API, GitHubError, gitHubCall, gitHubGraphQL, RATE_LIMIT_RETRY, type RetryPolicy, repoPath } from "./http";
 import { type GrantCall, type MergeAnswer, type MergePin, mergePull } from "./merge";
 import { type FindRevert, findRevert, type GraphQLCall, type RevertPull, type RevertTarget, revertPullRequest, revertTarget } from "./revert";
@@ -48,6 +49,10 @@ export interface PrReader {
   revertTarget(repo: RepoFullName, number: number): Promise<RevertTarget>;
   revert(repo: RepoFullName, target: Pick<RevertTarget, "id">, text: { title: string; body: string }): Promise<RevertPull>;
   findRevert(repo: RepoFullName, number: number, marker: string, options?: FindRevert): Promise<(RevertPull & { author: string | null }) | null>;
+  issue(repo: RepoFullName, number: number): Promise<IssueRead>;
+  repoRole(repo: RepoFullName, login: string): Promise<RepoRole>;
+  /** Comments as the App's bot on a plain issue, which the pull request `upsertComment` grant cannot reach. */
+  upsertIssueComment(repo: RepoFullName, number: number, marker: string, body: string): Promise<{ commentId: number; action: "created" | "edited" }>;
   reads(): { gets: number; posts: number; requests: number };
 }
 
@@ -154,6 +159,12 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
   const call: GrantCall = async (repo, grant, request, schema) => {
     const authorization = `token ${await token(repo, grant)}`;
     return gitHubCall(counted, { ...request, path: `${repoPath(repo)}${request.path}`, authorization }, schema, retry);
+  };
+  let bot: Promise<string> | undefined;
+  const botLogin = () => {
+    bot ??= app.botLogin();
+    bot.catch(() => (bot = undefined));
+    return bot;
   };
   const graphql: GraphQLCall = async (repo, grant, request, data) => gitHubGraphQL(counted, `token ${await token(repo, grant)}`, request, data, retry);
   const get = <S extends z.ZodType>(repo: RepoFullName, grant: ReadGrant, path: string, schema: S) => call(repo, grant, { method: "GET", path }, schema);
@@ -277,6 +288,9 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     revertTarget: (repo, number) => revertTarget(graphql, repo, number),
     revert: (repo, target, text) => revertPullRequest(graphql, repo, target, text),
     findRevert: (repo, number, marker, options) => findRevert(call, repo, number, marker, options),
+    issue: (repo, number) => readIssue(call, repo, number),
+    repoRole: (repo, login) => repoRole(call, repo, login),
+    upsertIssueComment: async (repo, number, marker, body) => upsertComment(call, repo, number, marker, body, await botLogin(), "issueComment"),
     reads: () => ({ ...counts }),
   };
 }

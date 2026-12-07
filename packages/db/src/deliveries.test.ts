@@ -118,13 +118,13 @@ describeDb("recordDelivery on Postgres", () => {
   test("an event the factory does not read is recorded as ignored, and the setup page lists the newest first with their durations", async () => {
     const r = repo();
     const received = new Date(Date.now() - 40);
-    const ignored = delivery("issues", { action: "labeled" }, r);
+    const ignored = delivery("discussion", { action: "created" }, r);
     expect(await recordDelivery(pg.db, ignored, received)).toEqual({ duplicate: false, jobs: [], watched: [] });
     const review = delivery("pull_request_review", { action: "submitted", pull_request: { number: 1, head: { sha: "a".repeat(40) } }, review: { state: "changes_requested" } }, r);
     await recordDelivery(pg.db, review, received);
     const [newest, next] = await recentDeliveries(pg.db, 2);
     expect(newest).toMatchObject({ id: review.id, event: "pull_request_review.submitted (changes_requested)", verdict: "no job", jobs: 0 });
-    expect(next).toMatchObject({ id: ignored.id, event: "issues.labeled", verdict: "ignored" });
+    expect(next).toMatchObject({ id: ignored.id, event: "discussion.created", verdict: "ignored" });
     expect(next!.ms).toBeGreaterThanOrEqual(40);
   });
 

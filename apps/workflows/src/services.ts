@@ -16,6 +16,7 @@ import { migrate } from "@factory/db/migrate";
 import { authSecretValues, driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, type PrReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
+import { githubLink } from "@factory/sources/link";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, webServiceUrl, workflowSlug } from "@factory/sandbox";
 import type { CommandCrashHook } from "./command/crash";
 import type { CommandDeps } from "./command/run-command";
@@ -25,6 +26,7 @@ import type { LoginDeps } from "./connect/login";
 import type { ConfigureWebhookDeps } from "./ops/configure-webhook";
 import type { PrDeps } from "./pr/open-pr";
 import type { ReconcileDeps } from "./reconcile/reconcile";
+import type { IngestSourceDeps } from "./sources/ingest-source";
 import type { SpikeLensDeps } from "./ops/spike-lens";
 import { type CrashHook, noCrash } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
@@ -293,6 +295,24 @@ export async function withReconcileDeps<T>(run: (deps: ReconcileDeps) => Promise
       baseTarget: async () => ({ provisionHash: baseProvision().hash, groupId: await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID) }),
       clock: () => new Date(),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reconcile", msg, ...fields })),
+    });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withIngestDeps<T>(run: (deps: IngestSourceDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "RENDER_API_KEY", "FACTORY_ENCRYPTION_KEY");
+  const apiKey = env.RENDER_API_KEY as string;
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
+  try {
+    const reader = await readerOf(database.db, env);
+    return await run({
+      db: database.db,
+      tasks: async () => renderTasks(apiKey, await workflowSlug(apiKey, env)),
+      maxRunning: maxRunningJobs(env),
+      links: { github: reader ? githubLink(reader, database.db) : null },
+      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "sources", msg, ...fields })),
     });
   } finally {
     await database.end();

@@ -19,10 +19,14 @@ export interface PollTargets {
 /** The outbound half of a source. It holds source credentials, so only Workflow tasks build one. */
 export interface SourceLink<S extends ExternalSource = ExternalSource> {
   readonly source: S;
+  /** The factory actor this user acts as, or null when the source shows they may not do `act`. */
   verify(user: SourceUser, ref: SourceRef, act: SourceAct): Promise<Actor | null>;
   current(ref: SourceRef): Promise<SourceThread>;
-  /** Writes or edits the one comment `marker` names, searching from `since` so a replay edits instead of posting twice. */
-  post(ref: SourceRef, marker: string, body: string, since: Date | null): Promise<{ commentId: number; action: "created" | "edited" }>;
-  /** The events the source's current state implies, for threads a missed webhook left behind. */
-  scan(targets: PollTargets): AsyncIterable<SourceEvent>;
+  /** Writes or edits the one comment `marker` names on the thread, so a repeat edits instead of posting twice. */
+  post(ref: SourceRef, marker: string, body: string): Promise<{ commentId: number; action: "created" | "edited" }>;
+  /** The events the source's current state implies, for threads a missed webhook left behind. A source with no polling backup has none. */
+  scan?(targets: PollTargets): AsyncIterable<SourceEvent>;
 }
+
+export * from "./github-link";
+export * from "./ingest";

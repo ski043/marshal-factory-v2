@@ -1,7 +1,9 @@
+import { z } from "zod";
 import { type JobId, jobId, RepoFullName, sourceOf } from "./ids";
 
 /** The source thread a job came from. The job id encodes it, so it is never stored. */
-export type SourceRef = { source: "github"; repo: RepoFullName; number: number };
+export const SourceRef = z.strictObject({ source: z.literal("github"), repo: RepoFullName, number: z.number().int().positive() });
+export type SourceRef = z.infer<typeof SourceRef>;
 export type ExternalSource = SourceRef["source"];
 
 const GITHUB_THREAD = /^([\w.-]+\/[\w.-]+)#([1-9]\d{0,14})$/;

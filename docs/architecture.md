@@ -68,16 +68,34 @@ render.yaml
 
 ### Job sources
 
-Job ids carry a source (`dashboard`, `github`, `linear` or `slack`, `SOURCES` in `packages/core/src/ids.ts`). Only the dashboard creates jobs today.
+Job ids carry a source (`dashboard`, `github`, `linear` or `slack`, `SOURCES` in `packages/core/src/ids.ts`). The dashboard form and GitHub issues create jobs today.
 
 Every job enters through `intake` in `packages/sources` (`@factory/sources`). It refuses a repo that is not registered and enabled (`repo_unavailable`), claims the job with `claimJob`, and then starts the first turn or kicks the reactor. A failed start is logged, not thrown: the claim stands, and the reconcile cron or the job's wake row recovers it. A source other than the form gets the `claude` harness and no model. The New job form's `startJob` calls `intake`. The form keeps its own check that the harness is connected, because that is form UX.
 
 A source thread lives in the job id, so it is never stored. `SourceRef` in `packages/core/src/source-ref.ts` maps a GitHub issue to the job `github:<owner>/<name>#<number>` (`jobIdOf`) and back (`sourceRefOf`).
 
-The package also declares the seam a source plugs into. Nothing implements it yet.
+The package also declares the seam a source plugs into.
 
 - `SourceAdapter` (`@factory/sources`) is the inbound half. It parses one verified delivery into one `SourceEvent`: `file`, `stop`, `answer` or `ignore`. It is pure, so the web app can run it.
-- `SourceLink` (`@factory/sources/link`) is the outbound half. It verifies who may act on a thread, reads the thread, posts comments by marker, and scans for missed events. It needs source credentials, so only Workflow tasks build one. Lint bans `@factory/sources/link` in `apps/web`.
+- `SourceLink` (`@factory/sources/link`) is the outbound half. It verifies who may act on a thread, reads the thread, and posts comments by marker. A source with a polling backup also scans for missed events. It needs source credentials, so only Workflow tasks build one. Lint bans `@factory/sources/link` in `apps/web`.
+- `ingest` (`@factory/sources/link`) applies one `SourceEvent`. It is the only code that turns a source event into a claim or a refusal.
+
+#### GitHub issues
+
+Adding the `factory` label to an issue files it as a job in the issue's own repo. The task is the issue's title and body.
+
+1. The webhook records the `issues` delivery, parses it with `githubIssues`, and asks `admits` whether the issue still needs a job. If it does, the webhook starts `ingestSource` after the response, under the key `ingest:github:<delivery id>`. The delivery's verdict says what happened, such as `filing acme/web#42` or `ignored: other label`. A start that fails is logged. Labeling the issue again retries it.
+2. `ingestSource` reads the issue again. It claims nothing when the issue is closed or no longer has the label, so a late or out-of-order delivery cannot file a withdrawn issue. The task text comes from this read, not from the delivery.
+3. It refuses a repo that is not registered and enabled, and a person who may not file. Each refusal is one comment on the issue, found again by its marker and edited on a repeat. A refusal creates no job.
+4. Otherwise it calls `intake` as the person who added the label.
+
+Who files:
+
+- A GitHub user whose account is linked to a factory principal acts as that principal (`user:<id>`). Today that is only the owner.
+- Anyone else acts as the GitHub actor `github:<numeric id>/<login>` with the `member` role. The activity log shows them as `@login`. A GitHub actor never takes over a job.
+- Either way, the person needs `write`, `maintain` or `admin` on the repo (`role_name` from `GET /repos/{r}/collaborators/{login}/permission`). Triage can add a label, but a filed job pushes code and may merge.
+
+A label on a pull request, any other label, a bot's label, removing the label, closing the issue and comments file nothing yet.
 
 ## 4. Data model
 
@@ -129,6 +147,7 @@ Tasks are small, single-purpose, and safe to retry. Each one starts by loading t
 | `buildBaseSnapshot()` | the `reconcile` task when the shipped script's hash has no `ready` and no `building` row in the target group, under the key `buildBaseSnapshot:<hash12>:<group>:<rows>:<hour>`, where `<rows>` counts that hash and group's `base_snapshots` rows and `<hour>` is the tick's hour since the epoch. A repeated tick in the same hour reuses the key until the build writes its row, and every settled build moves the key on. A run that dies before it writes its row is started again the next hour. Reconcile stops after 3 failed builds in a row since the last `ready` or `gone` one. The owner then sees the error on the dashboard home and can press Build again, which starts the task under `buildBaseSnapshot:again:<newest row id>` | Resolve the target sandbox group (`RENDER_SANDBOX_GROUP_ID`, or the workspace's default group). Take a Postgres session advisory lock for the script's sha256 and that group on a connection of its own, so builds of one hash in one group run one at a time: a second concurrent call waits, then finds the first one's snapshot ready. Postgres drops the lock when its holder's connection dies, so a `building` row found under the lock belongs to a dead attempt, whatever its age. Then return the ready `base_snapshots` row for the script's sha256 in that group if Render still reports its snapshot `available`. A snapshot Render answers 404 for, or reports `failed`, retires its row as `gone`, and the build goes on. Any other API error fails the task and leaves the row `ready`. Otherwise mark any `building` row for that hash and group `failed` as abandoned, terminate the builder sandboxes named after it, write a new `building` row, create a builder sandbox named after it in the target group under the install-time allow-list (npm, GitHub, Debian), store its id as soon as create returns, run `base.sh install` and `base.sh verify` (pinned Bun, `claude-agent-acp`, ACP SDK, `runner` user, `/workspace`, `/opt/factory`), capture a filesystem snapshot that never expires, mark the row `ready` or `failed`, and terminate the builder either way |
 | `connectLogin(input)` | Connections → Connect account | Short-lived sandbox runs the provider's login, the device code goes to the browser, and the resulting credential files are saved encrypted (§8) |
 | `reconcile({ at })` | the cron, once a minute, keyed by the minute | Kicks `advanceJob` for up to 40 due wakes, abandons stuck base snapshot builds, starts `buildBaseSnapshot` when the current base snapshot is missing (`baseBuildState` in `packages/core/src/base-build.ts`), sweeps orphan sandboxes every 10 minutes, and prunes `task_attempts` hourly (`apps/workflows/src/reconcile/reconcile.ts`) |
+| `ingestSource({ delivery, event })` | the GitHub webhook, for an issue event that `admits` passes | Runs `ingest` (`@factory/sources/link`): reads the issue again, refuses with one marked comment or claims the job through `intake`. Every step dedupes, so it retries up to 3 times |
 | `configureWebhook()` | the Configure webhook button on `/setup/github-app` | Generates a new webhook secret, points the App's webhook at `<public URL>/api/github/webhook` (§10), and stores the secret sealed |
 
 ### 5.2 One agent turn
@@ -373,7 +392,9 @@ A Blueprint gives the Workflow service a slug with a random suffix (the first de
 
 The Blueprint sets no public URL either, since no Blueprint property gives a web service's public URL. Sign-in takes its base URL from `BETTER_AUTH_URL` when it is set (local dev, a custom domain) and otherwise from `RENDER_EXTERNAL_URL`, which Render sets on every web service. GitHub sends the OAuth callback to `<base URL>/api/auth/callback/github`, so each deploy's GitHub OAuth app names its own URL. Render does not set `RENDER_EXTERNAL_URL` on the Workflow service. Each workflow task that needs the public URL (the model proxy base URL, the job egress allow-list and the GitHub webhook URL) takes `FACTORY_PUBLIC_URL` when it is set. Otherwise it reads `serviceDetails.url` of the web service named `FACTORY_WEB_NAME` (default `factory-web`) from the Render API once per run (`webServiceUrl` in `@factory/sandbox`).
 
-The GitHub App is created with the manifest flow from the owner-only page `/setup/github-app`. The page posts a manifest to `github.com/settings/apps/new`. It asks for contents and pull requests write, and for metadata, checks, statuses and actions read. It subscribes to the `check_run`, `check_suite`, `status`, `pull_request`, `pull_request_review` and `push` events and points the webhook at `/api/github/webhook` (`REQUIRED_APP_CONFIG` in `packages/github/src/config.ts`). Its `state` carries an expiry and a nonce, with an HMAC over them and the owner's session id under `BETTER_AUTH_SECRET`, so a callback from another session is refused. The nonce is stored in Better Auth's `verifications` table and deleted by the first callback, so each state works once. The callback also refuses an App whose owner is not the signed-in owner (`wrong_owner`). The callback at `/setup/github-app/callback` exchanges the code (`POST /app-manifests/{code}/conversions`) and seals the App's secrets into `github_app`. The code is single-use, so a reload finds the stored App instead of converting again. That way, a viewer never pastes the key by hand, and the key is usable at once, with no env write or redeploy. The page then links to the App's install page and lists where it is installed.
+The GitHub App is created with the manifest flow from the owner-only page `/setup/github-app`. The page posts a manifest to `github.com/settings/apps/new`. It asks for contents, pull requests and issues write, and for metadata, checks, statuses and actions read. It subscribes to the `check_run`, `check_suite`, `status`, `pull_request`, `pull_request_review`, `push`, `issues` and `issue_comment` events and points the webhook at `/api/github/webhook` (`REQUIRED_APP_CONFIG` in `packages/github/src/config.ts`). Its `state` carries an expiry and a nonce, with an HMAC over them and the owner's session id under `BETTER_AUTH_SECRET`, so a callback from another session is refused. The nonce is stored in Better Auth's `verifications` table and deleted by the first callback, so each state works once. The callback also refuses an App whose owner is not the signed-in owner (`wrong_owner`). The callback at `/setup/github-app/callback` exchanges the code (`POST /app-manifests/{code}/conversions`) and seals the App's secrets into `github_app`. The code is single-use, so a reload finds the stored App instead of converting again. That way, a viewer never pastes the key by hand, and the key is usable at once, with no env write or redeploy. The page then links to the App's install page and lists where it is installed.
+
+An App made before the factory read issues lacks the issues permission and the two issue events. The setup page lists what is missing. The App owner adds `issues: write` and ticks `issues` and `issue_comment` in the App's settings, because no API changes an App's events. Then each installation's owner approves the new permission on GitHub. Until then the factory files no issue.
 
 ## 11. Future: the terminal
 
