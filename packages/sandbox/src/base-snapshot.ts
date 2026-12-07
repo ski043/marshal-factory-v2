@@ -11,7 +11,7 @@ export const BASE_SCRIPT_PATH = `${FACTORY_DIR}/base.sh`;
 
 export const BUILDER_EGRESS: NetworkPolicy = {
   type: "allow-list",
-  hosts: ["registry.npmjs.org", "github.com", "codeload.github.com", "objects.githubusercontent.com", "deb.debian.org"],
+  hosts: ["registry.npmjs.org", "github.com", "codeload.github.com", "objects.githubusercontent.com", "deb.debian.org", "downloads.cursor.com"],
 };
 
 const BUILDER_TIMEOUT_SECONDS = 3_600;
@@ -36,6 +36,9 @@ export const ToolVersions = z.strictObject({
   git: z.string().min(1),
   claudeAgentAcp: z.string().min(1),
   acpSdk: z.string().min(1),
+  codexAcp: z.string().min(1),
+  cursorAgent: z.string().min(1),
+  grok: z.string().min(1),
   runnerUid: z.number().int().positive(),
 });
 export type ToolVersions = z.infer<typeof ToolVersions>;
