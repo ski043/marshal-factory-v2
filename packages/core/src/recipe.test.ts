@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { globToRegExp } from "./globs";
-import { buildScript, canonicalRecipe, missingEnv, parseCheckResults, parseRecipe, logExcerpt, recipeEgress, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
+import { buildScript, buildStepOf, canonicalRecipe, missingEnv, parseCheckResults, parseRecipe, logExcerpt, recipeEgress, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
 
 const valid = { system: ["libvips-dev"], runtimes: { node: "22", bun: "1.4.4" }, setup: ["bun install --frozen-lockfile"], checks: { test: "bun test", lint: "bun run lint" } };
 const parsed = parseRecipe(JSON.stringify(valid));
@@ -104,20 +104,42 @@ describe("warm key", () => {
 });
 
 describe("buildScript", () => {
-  const script = buildScript(recipe, "/work/repo", { checks: true });
+  const script = buildScript(recipe, "/work/repo", { checks: true, user: null });
 
-  test("installs system packages and stops at a failing setup command", () => {
+  test("installs system packages and stops at a failing setup command, naming its exit code", () => {
     expect(script).toContain("apt-get install -y --no-install-recommends libvips-dev || exit 10");
-    expect(script).toContain('echo YnVuIGluc3RhbGwgLS1mcm96ZW4tbG9ja2ZpbGU= | base64 -d)" || exit 20');
+    expect(script).toContain('echo YnVuIGluc3RhbGwgLS1mcm96ZW4tbG9ja2ZpbGU= | base64 -d)" || { st=$?; echo "== setup 1 exited $st"; exit 20; }');
+  });
+
+  test("with a user, setup and check commands run as that user and installs stay root's", () => {
+    const lines = buildScript(recipe, "/workspace/D1", { checks: true, user: "runner" }).split("\n");
+    expect(lines).toContain('as_agent() { runuser -u runner -- env HOME="$agent_home" USER=runner LOGNAME=runner "$@"; }');
+    expect(lines.filter((line) => line.includes("bash -c") && !line.startsWith("as_agent "))).toEqual([]);
+    expect(lines.filter((line) => line.startsWith("as_agent "))).toHaveLength(3);
+    expect(lines.find((line) => line.startsWith("apt-get update && apt-get install"))).toBeDefined();
+    expect(() => buildScript(recipe, "/r", { checks: false, user: "runner; rm -rf /" })).toThrow("is not a user name");
+  });
+
+  test("moves Debian's apt sources to HTTPS before anything runs apt, and only then", () => {
+    const rewrite = (r: typeof recipe) => buildScript(r, "/r", { checks: false, user: null }).split("\n").findIndex((line) => line.includes("https://deb.debian.org/"));
+    const lines = script.split("\n");
+    expect(rewrite(recipe)).toBeGreaterThan(-1);
+    expect(rewrite(recipe)).toBeLessThan(lines.findIndex((line) => line.startsWith("apt-get update")));
+    expect(rewrite({ setup: ["true"], checks: {}, runtimes: { node: "22" } })).toBeGreaterThan(-1);
+    expect(rewrite({ setup: ["true"], checks: {}, runtimes: { bun: "1.4.4" } })).toBe(-1);
+  });
+
+  test("names each exit code's step, the timeout's included", () => {
+    expect([10, 20, 124, 137, 3].map(buildStepOf)).toEqual(["installing the system packages failed", "a setup command failed", "setup ran past its time limit", "setup was killed", "setup exited 3"]);
   });
 
   test("encodes commands as UTF-8 base64", () => {
-    expect(buildScript({ setup: ["echo héllo ✓"], checks: {} }, "/r", { checks: false })).toContain("echo ZWNobyBow6lsbG8g4pyT | base64 -d");
+    expect(buildScript({ setup: ["echo héllo ✓"], checks: {} }, "/r", { checks: false, user: null })).toContain("echo ZWNobyBow6lsbG8g4pyT | base64 -d");
   });
 
   test("records check exit codes only when asked to run checks", () => {
     expect(script).toContain("printf '%s\\t%s\\n' test $? >> /work/onboarding/checks.tsv");
-    expect(buildScript(recipe, "/work/repo", { checks: false })).not.toContain("checks.tsv");
+    expect(buildScript(recipe, "/work/repo", { checks: false, user: null })).not.toContain("checks.tsv");
   });
 
   test("reads check results back, ignoring unknown checks", () => {

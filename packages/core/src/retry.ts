@@ -59,6 +59,7 @@ const OUTCOME_TEXT: Readonly<Record<TurnOutcome, string>> = {
   failed_no_github_app: "no GitHub App was set up",
   failed_github_not_installed: "the GitHub App was not installed on the repository",
   failed_not_connected: "the job's harness was not connected",
+  failed_setup: "the repository's setup failed",
 };
 
 function failureText(failure: RetryRecord["failure"]): string {

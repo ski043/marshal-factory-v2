@@ -32,7 +32,15 @@ alarm($wall);
 exit($killed ? 137 : $timedOut ? 124 : ($? & 127 ? 128 + ($? & 127) : $? >> 8));
 `;
 
-const SHIMS = { flock: FLOCK_SHIM, timeout: TIMEOUT_SHIM } as const;
+/** util-linux `setsid <command…>`, which the base image has and macOS lacks. Like it, it forks first when it leads a process group. */
+const SETSID_SHIM = `#!/usr/bin/env perl
+use POSIX ();
+if (getpgrp(0) == $$) { my $pid = fork() // die "setsid: $!"; exit 0 if $pid; }
+POSIX::setsid() or die "setsid: $!";
+exec(@ARGV) or die "setsid: $ARGV[0]: $!";
+`;
+
+const SHIMS = { flock: FLOCK_SHIM, timeout: TIMEOUT_SHIM, setsid: SETSID_SHIM } as const;
 
 function toolsPath(root: string): string {
   const missing = Object.entries(SHIMS).filter(([tool]) => !Bun.which(tool));

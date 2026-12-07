@@ -7,7 +7,7 @@ The Inbox lists the jobs that need a person, most urgent first: questions, PRs t
 - `inbox-empty` shows `Nothing needs you` when no job needs a person. Local.
 - `inbox-question` lists the factory's question with `Your answer` and `Send answer`. Local: every local job asks one after turn 1, because its PR cannot open.
 - `inbox-answer` starts a follow-up turn that resumes the agent's session. Local.
-- `inbox-failed` lists a failed job with its reason, `Dismiss` and `Retry job`. Local, after a stop.
+- `inbox-failed` lists a failed job with its reason, `Dismiss` and `Retry job`. Local, after a stop. A job whose repository setup failed reads `The repository's setup failed: <step> (exit <code>).` Local, through `checks/setup.ts`.
 - `inbox-review` lists a PR to review with approve and request changes, and `inbox-revert` lists a failed revert. Render only, because local jobs never open a PR.
 - `activity-filed` lists `octocat filed <title>` after a job is submitted. Local.
 - `activity-actions` lists `octocat stopped <title>` and the other intents a person records. Local for any press the page accepts.

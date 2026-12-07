@@ -16,11 +16,11 @@ export { type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projec
 export { admitLlmCall, closeLlmAccess, type LlmAdmission, type LlmCallEnd, type LlmCallRequest, type LlmCallResult, type LlmRefusal, llmTurnRefusal, llmTurnToken, settleLlmCall, turnOfLlmToken } from "./llm";
 export { type LogEvent, readJob, readStream, streamHead } from "./read";
 export { addRepo, disableRepos, isEnabledRepo, isRegisteredRepo, listRepos, type RepoRow, seedRepo, setRepoEnabled } from "./repos";
-export { listRepoRecipes, loadRepoRecipe, recipeHashOf, recordRecipeRead, type RepoRecipe, unreadRecipeRepos } from "./recipes";
+export { listRepoRecipes, loadPinnedRecipe, loadRepoRecipe, recipeHashOf, recordRecipeRead, type RepoRecipe, unreadRecipeRepos } from "./recipes";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
 export { type AttemptAt, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";
-export { endLostTurn, endPendingTurn, endTurnUnlessDecided, harnessOfTurn, loadTurnProgress, recordTurnFact, turnCostUsd, type TurnFact, turnHome, UnknownTurn } from "./turns";
+export { endLostTurn, endPendingTurn, endTurnUnlessDecided, harnessOfTurn, loadTurnProgress, recordTurnFact, type SetupResult, turnCostUsd, type TurnFact, turnHome, UnknownTurn } from "./turns";
 export * as schema from "./schema";
 export * from "./streams";
 export { append, type Appended, type AppendOptions, insertEvents, MAX_PAYLOAD_BYTES, type NewEvent, PayloadTooLarge, VersionConflict } from "./store";

@@ -47,6 +47,12 @@ describe("the attempt rule", () => {
     expect(Object.keys(ATTEMPT_SCOPE).sort()).toEqual([...jobTypes].sort());
   });
 
+  test("a sandbox.reserved stored before recipes still parses, with no pinned recipe", () => {
+    expect(factory.sandboxReserved.payload.parse({ name: "fx-old" }).recipe_hash ?? null).toBeNull();
+    expect(factory.sandboxReserved.payload.parse({ name: "fx-new", recipe_hash: "a".repeat(64) }).recipe_hash).toBe("a".repeat(64) as never);
+    expect(() => factory.sandboxReserved.payload.parse({ name: "fx-bad", recipe_hash: "nope" })).toThrow();
+  });
+
   test("a writer stamps no attempt on attempt 1, so its rows parse on a build older than the attempt rule", () => {
     expect(factory.attemptIfLater(1 as never)).toBeUndefined();
     expect(factory.attemptIfLater(2 as never)).toBe(2 as never);

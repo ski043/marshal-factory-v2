@@ -1,11 +1,12 @@
 import { nextTurnStep, openPrKey, type SandboxId, type TaskAttempt, TURN_DEADLINE_MS, type TurnId, type TurnOutcome, turnPrompt, type TurnProgress, type TurnStep } from "@factory/core";
-import { endTurnUnlessDecided, kickJob, kickWaitingJobs, loadPrHandoff, loadTurnProgress, recordPrResult, recordTurnFact, stopRequested, turnCostUsd } from "@factory/db";
+import { endTurnUnlessDecided, kickJob, kickWaitingJobs, loadPrHandoff, loadRepoRecipe, loadTurnProgress, recordPrResult, recordTurnFact, stopRequested, turnCostUsd } from "@factory/db";
 import { driverHost, type TurnAuth, type TurnInputFields, turnInputIssue } from "@factory/driver/host";
 import { classify, type Failure } from "../failure";
 import type { OpenPrInput } from "../pr/open-pr";
 import { jobPolicy, recordSignIn, turnCredential, writeBackLogin } from "./connection";
 import type { TurnDeps } from "./deps";
 import { attachSandbox, prepareWorkspace, refreshBase } from "./ensure-sandbox";
+import { setupWorkspace } from "./setup-workspace";
 import { type StreamEnd, streamTurn } from "./stream-turn";
 
 export interface TurnResult {
@@ -42,6 +43,7 @@ const GIVE_UP: { readonly [K in ActiveStep["kind"]]: GiveUp } = {
   reserve_sandbox: { kind: "end_turn", outcome: "failed_start" },
   attach_sandbox: { kind: "end_turn", outcome: "failed_start" },
   prepare_workspace: { kind: "end_turn", outcome: "failed_start" },
+  setup_workspace: { kind: "end_turn", outcome: "failed_start" },
   refresh_base: { kind: "end_turn", outcome: "failed_start" },
   start_turn: { kind: "end_turn", outcome: "failed_start" },
   follow: { kind: "end_turn", outcome: "failed_lost" },
@@ -101,9 +103,11 @@ const STREAM_OUTCOMES: { readonly [K in Exclude<StreamEnd["kind"], "finished">]:
 async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep, runId: string): Promise<void> {
   const { db, crash } = deps;
   switch (step.kind) {
-    case "reserve_sandbox":
-      if ((await recordTurnFact(db, p, { kind: "sandbox_reserved", name: step.name })) === "recorded") await crash("after-reserve");
+    case "reserve_sandbox": {
+      const recipeHash = (await loadRepoRecipe(db, p.job.repo))?.recipe?.hash ?? null;
+      if ((await recordTurnFact(db, p, { kind: "sandbox_reserved", name: step.name, recipeHash })) === "recorded") await crash("after-reserve");
       return;
+    }
     case "attach_sandbox": {
       const egress = await jobPolicy(deps, p);
       if (egress.kind === "not_connected") {
@@ -130,6 +134,13 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
       if (prepared.kind === "blocked") return writeBackAndEnd(deps, p, prepared.outcome);
       await crash("after-prepare");
       await recordTurnFact(db, p, { kind: "workspace_prepared", path: prepared.path, baseSha: prepared.baseSha, mode: prepared.mode });
+      return;
+    }
+    case "setup_workspace": {
+      const result = await setupWorkspace(deps, p, step.sandboxId, step.recipe);
+      await crash("after-setup");
+      await recordTurnFact(db, p, { kind: "workspace_set_up", result });
+      deps.log(result.ok ? "workspace set up" : "workspace setup failed", { turn: p.turn.id, run: runId, recipe: step.recipe, ...(!result.ok && { exitCode: result.exitCode, step: result.step }) });
       return;
     }
     case "refresh_base": {

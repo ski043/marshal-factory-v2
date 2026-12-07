@@ -1,5 +1,5 @@
 import { ActorId, type BoardRow, boardCard, causeOf, type CommandFact, commandsOf, INBOX_FAILED_MAX_AGE_MS, inboxItemOf, NO_COMMANDS, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type HarnessId, type JobId, type Readable, type RepoFullName, type Stage, TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
-import { commandEnded, commandRequested, commandStarted, prDispatched, sandboxReleased, prFailed, prOpened, StoredPrFailure, turnRequested } from "@factory/events";
+import { commandEnded, commandRequested, commandStarted, prDispatched, sandboxReleased, prFailed, prOpened, StoredPrFailure, turnRequested, workspaceSetUp } from "@factory/events";
 import { type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 import { type QuestionRow, questionOf } from "./question";
@@ -48,6 +48,8 @@ interface Raw extends Record<string, unknown> {
   command_facts: RawCommandFact[] | null;
   sandbox_live: boolean;
   pr_pushing: boolean;
+  setup_step: string | null;
+  setup_exit_code: number | null;
 }
 
 interface RawCommandFact {
@@ -117,7 +119,8 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
       coalesce(a.sandbox_id is not null and a.workspace_path is not null and not exists (
         select 1 from events r where r.stream = 'job:' || j.id and r.type = ${sandboxReleased.type} and (r.payload->>'attempt')::int = j.attempt
       ), false) as sandbox_live,
-      m.at as merged_at, m.watch_state, m.watch_detail, m.revert_number, m.revert_retried
+      m.at as merged_at, m.watch_state, m.watch_detail, m.revert_number, m.revert_retried,
+      su.step as setup_step, su.exit_code as setup_exit_code
     from jobs j
     left join attempts a on a.job = j.id and a.n = j.attempt
     left join merges m on m.job = j.id and m.attempt = j.attempt and m.via = 'factory' 
@@ -134,6 +137,11 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
       where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${sql.join(COMMAND_FACT_TYPES.map((type) => sql`${type}`), sql`, `)})
         and exists (select 1 from events c where c.stream = 'attempt:' || j.id || '#' || j.attempt and c.type = ${commandRequested.type})
     ) cmd on true
+    left join lateral (
+      select e.payload->>'step' as step, (e.payload->>'exit_code')::int as exit_code from events e
+      where j.stage = 'failed' and e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type = ${workspaceSetUp.type} and e.payload->>'ok' = 'false'
+      limit 1
+    ) su on true
     where ${where}
     order by j.stage_at desc, j.id
     limit ${limit}`);
@@ -166,6 +174,7 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
     commands: r.command_facts ? commandsOf(r.command_facts.map(commandFactOf)) : NO_COMMANDS,
     sandboxLive: r.sandbox_live,
     prPushing: r.pr_pushing,
+    setupFailure: r.setup_step !== null && r.setup_exit_code !== null ? { step: r.setup_step, exitCode: r.setup_exit_code } : null,
   }));
 }
 

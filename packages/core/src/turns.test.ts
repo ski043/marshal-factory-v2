@@ -64,6 +64,7 @@ describe("turn outcomes", () => {
       attemptVersion: 3,
       sandbox: { state: "attached", name: "fx-a", sandboxId: SandboxId.parse("sbx-abc") },
       workspace: { path: "/workspace/D1", baseSha: "a".repeat(40) },
+      setup: { state: "none" },
       turn: {
         id: TurnId.parse("turn_1"),
         n: 1,

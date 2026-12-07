@@ -9,6 +9,7 @@ The owner describes a change on `/` and starts a job. The browser lands on the j
 - `job-timeline` streams rows (`Queued`, `Turn 1 requested`, `Turn 1 started in sandbox …`, tool calls, stage reports, `PR requested: …`, the agent's message, `Turn 1 ended: done · $…`). Local.
 - `job-reload` keeps every row after a reload mid-turn and adds no duplicate. Local.
 - `job-reconnect` shows `Reconnecting`, then `Live`, after the network drops under the open stream. Local.
+- `job-setup` runs the repository's recipe in the job's sandbox before turn 1 starts, when the repository has one. The timeline shows `Pinned the repository's recipe <short hash> for this attempt.` and `Ran the repository's setup.` A setup that fails shows `Setup failed: <step> (exit <code>).` with the end of its log under `Setup log`, ends the turn `the repository's setup failed`, and fails the job. Local, with setup commands that only write inside the scratch checkout, because `LocalSandboxApi` runs them on this machine as you. Real apt installs, pinned runtimes, `runuser` as the agent user and the recipe's egress hosts are Render only.
 - `job-pr` turns `PR requested` into a pushed branch and an open PR. Render only. Locally `openPr` settles as `failed: scratch_workspace`, and the job moves to `waiting` with a question.
 
 ## How to get to it (user POV)
@@ -29,6 +30,7 @@ Preconditions:
 - **Reload.** Reload after `Turn 1 started`. The rows come back, and new rows keep arriving.
 - **Reconnect.** Call `context.setOffline(true)` for a few seconds mid-turn, then `false`. The page shows `Reconnecting`, then `Live`, and the final row count matches a page that never went offline.
 - **Proof.** `db.sh job <id>` lists the events. `db.sh cursors <id>` prints nothing. The timeline has one row per displayed event and no row repeats.
+- **Setup.** Serve a fake GitHub whose repository holds `.factory/setup.json`, add it on `/repos` and wait for its recipe (see [Repositories](./repositories.md)), then pick it in `getByRole("combobox", { name: "Repository" })` and start a job. The rows above appear before `Turn 1 started`. The setup ran in `$FACTORY_LOCAL_SANDBOX_ROOT/workspace/<job key>/`, where a marker file the recipe wrote proves it. On the attempt stream `workspace.set_up` sits between `workspace.prepared` and `turn.started`. For a failing recipe, `getByLabel("Setup log")` holds the scrubbed end of the log, the attempt has no `turn.started`, and `turn.ended` reads `failed_setup`. `bun .claude/skills/verify/checks/setup.ts` runs both.
 
 ## Gotchas
 

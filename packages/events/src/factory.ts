@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { HARNESS_IDS, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { HARNESS_IDS, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RecipeHash, RepoFullName, SandboxId, SETUP_EXCERPT_MAX, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, MODEL_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -90,7 +90,8 @@ export const turnRequested = defineEvent(
 
 export const turnDispatched = defineEvent("attempt", "turn.dispatched", 1, z.strictObject({ turn_id: TurnId, generation: z.number().int().positive(), run_id: runId }));
 
-export const sandboxReserved = defineEvent("attempt", "sandbox.reserved", 1, z.strictObject({ name: sandboxName }));
+/** `recipe_hash` pins the repo's recipe for the attempt; null when the repo had none, absent before recipes existed. */
+export const sandboxReserved = defineEvent("attempt", "sandbox.reserved", 1, z.strictObject({ name: sandboxName, recipe_hash: RecipeHash.nullable().optional() }));
 
 export const sandboxAttached = defineEvent("attempt", "sandbox.attached", 1, z.strictObject({ name: sandboxName, sandbox_id: SandboxId, snapshot_id: SnapshotId }));
 
@@ -99,6 +100,17 @@ export const workspacePrepared = defineEvent(
   "workspace.prepared",
   1,
   z.strictObject({ path: z.string().min(1).max(300), base_sha: sha, mode: z.enum(["scratch", "clone"]) }),
+);
+
+/** The pinned recipe's setup ran in the attempt's sandbox. A failure names its step and keeps the scrubbed end of the log. */
+export const workspaceSetUp = defineEvent(
+  "attempt",
+  "workspace.set_up",
+  1,
+  z.discriminatedUnion("ok", [
+    z.strictObject({ ok: z.literal(true) }),
+    z.strictObject({ ok: z.literal(false), exit_code: z.number().int(), step: z.string().min(1).max(200), excerpt: z.string().max(SETUP_EXCERPT_MAX) }),
+  ]),
 );
 
 export const baseRefreshed = defineEvent("attempt", "base.refreshed", 1, z.strictObject({ turn_id: TurnId, base_sha: sha }));

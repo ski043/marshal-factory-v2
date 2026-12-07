@@ -6,6 +6,7 @@ import {
   JobId,
   OUTCOMES,
   outcomeOf,
+  type RecipeHash,
   RepoFullName,
   type SandboxId,
   settleMoveId,
@@ -16,6 +17,7 @@ import {
   type TurnLife,
   type TurnOutcome,
   type TurnProgress,
+  type WorkspaceSetup,
 } from "@factory/core";
 import {
   baseRefreshed,
@@ -30,6 +32,7 @@ import {
   turnRequested,
   turnStarted,
   workspacePrepared,
+  workspaceSetUp,
 } from "@factory/events";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { sandboxNameOf } from "./jobs";
@@ -44,10 +47,13 @@ import { attemptStream, turnStream } from "./streams";
 import { turnHead } from "./turn-log";
 import { wakeJob } from "./wakes";
 
+export type SetupResult = { ok: true } | { ok: false; exitCode: number; step: string; excerpt: string };
+
 export type TurnFact =
-  | { kind: "sandbox_reserved"; name: string }
+  | { kind: "sandbox_reserved"; name: string; recipeHash: RecipeHash | null }
   | { kind: "sandbox_attached"; name: string; sandboxId: SandboxId; snapshotId: SnapshotId }
   | { kind: "workspace_prepared"; path: string; baseSha: string; mode: "scratch" | "clone" }
+  | { kind: "workspace_set_up"; result: SetupResult }
   | { kind: "base_refreshed"; baseSha: string }
   | { kind: "turn_started"; runId: string; sandboxId: SandboxId; deadline: Date }
   | { kind: "turn_ended"; outcome: TurnOutcome; lastSeq: number; costUsd: number | null }
@@ -82,6 +88,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
       let attemptVersion = 0;
       let sandbox: SandboxSlot = { state: "none", name: sandboxNameOf(job, attempt) };
       let workspace: TurnProgress["workspace"] = null;
+      let setup: WorkspaceSetup = { state: "none" };
       let requested: Pick<TurnProgress["turn"], "n" | "kind" | "prompt" | "model" | "resume"> | null = null;
       let life: TurnLife = { phase: "pending" };
       let prSettled = false;
@@ -89,9 +96,12 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
       for (const fact of await readStream(tx, attemptStream(job, attempt), 0, 10_000)) {
         attemptVersion = fact.streamVersion;
         switch (fact.type) {
-          case sandboxReserved.type:
-            sandbox = { state: "reserved", name: sandboxReserved.payload.parse(fact.payload).name };
+          case sandboxReserved.type: {
+            const { name, recipe_hash } = sandboxReserved.payload.parse(fact.payload);
+            sandbox = { state: "reserved", name };
+            setup = recipe_hash ? { state: "pending", recipe: recipe_hash } : { state: "none" };
             break;
+          }
           case sandboxAttached.type: {
             const { name, sandbox_id } = sandboxAttached.payload.parse(fact.payload);
             sandbox = { state: "attached", name, sandboxId: sandbox_id };
@@ -102,6 +112,9 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
             workspace = { path, baseSha: base_sha };
             break;
           }
+          case workspaceSetUp.type:
+            if (setup.state !== "none") setup = { state: workspaceSetUp.payload.parse(fact.payload).ok ? "ok" : "failed", recipe: setup.recipe };
+            break;
           case turnRequested.type: {
             const { turn_id, n, kind, prompt, model, resume } = turnRequested.payload.parse(fact.payload);
             if (turn_id === turn) requested = { n, kind, prompt, model, resume: resume ? { sessionId: resume.session_id } : null };
@@ -154,6 +167,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
         attemptVersion,
         sandbox,
         workspace,
+        setup,
         turn: {
           id: turn,
           ...requested,
@@ -178,11 +192,16 @@ function factEvent(p: TurnProgress, fact: TurnFact): NewEvent {
   const turn_id = p.turn.id;
   switch (fact.kind) {
     case "sandbox_reserved":
-      return { type: sandboxReserved, source, payload: { name: fact.name }, idempotencyKey: `sandbox-reserved:${of}` };
+      return { type: sandboxReserved, source, payload: { name: fact.name, recipe_hash: fact.recipeHash }, idempotencyKey: `sandbox-reserved:${of}` };
     case "sandbox_attached":
       return { type: sandboxAttached, source, payload: { name: fact.name, sandbox_id: fact.sandboxId, snapshot_id: fact.snapshotId }, idempotencyKey: `sandbox-attached:${of}` };
     case "workspace_prepared":
       return { type: workspacePrepared, source, payload: { path: fact.path, base_sha: fact.baseSha, mode: fact.mode }, idempotencyKey: `workspace-prepared:${of}` };
+    case "workspace_set_up": {
+      const { result } = fact;
+      const payload = result.ok ? { ok: true as const } : { ok: false as const, exit_code: result.exitCode, step: result.step, excerpt: result.excerpt };
+      return { type: workspaceSetUp, source, payload, idempotencyKey: `workspace-set-up:${of}` };
+    }
     case "base_refreshed":
       return { type: baseRefreshed, source, payload: { turn_id, base_sha: fact.baseSha }, idempotencyKey: `base-refreshed:${turn_id}` };
     case "turn_started":

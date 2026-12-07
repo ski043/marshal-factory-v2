@@ -31,6 +31,7 @@ const progress = (key: string): TurnProgress => ({
   attemptVersion: 0,
   sandbox: { state: "attached", name: key, sandboxId },
   workspace: null,
+  setup: { state: "none" },
   turn: {
     id: TurnId.parse(`turn_${key}`),
     n: 1,

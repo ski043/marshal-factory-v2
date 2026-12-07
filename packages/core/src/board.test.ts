@@ -38,6 +38,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   commands: NO_COMMANDS,
   sandboxLive: true,
   prPushing: false,
+  setupFailure: null,
   ...over,
 });
 
@@ -78,7 +79,7 @@ describe("the board", () => {
   });
 
   test("a failed job whose last turn failed needs attention with that outcome; a done turn or a working stage needs none", () => {
-    expect(boardCard(row({ stage: "failed", turn: { id: TURN, kind: "start", state: "failed", outcome: "failed_sandbox", since } })).attention).toEqual({ kind: "failed", outcome: "failed_sandbox" });
+    expect(boardCard(row({ stage: "failed", turn: { id: TURN, kind: "start", state: "failed", outcome: "failed_sandbox", since } })).attention).toEqual({ kind: "failed", outcome: "failed_sandbox", setup: null });
     expect(boardCard(row({ stage: "failed", turn: { id: TURN, kind: "start", state: "done", outcome: "done", since } })).attention).toBeNull();
     expect(boardCard(row({ stage: "implementing", turn: { id: TURN, kind: "start", state: "failed", outcome: "failed_agent", since } })).attention).toBeNull();
   });
@@ -105,7 +106,7 @@ describe("the board", () => {
   test("a stop shows Stopping until the job is terminal, and an interrupted turn of a working job shows Interrupted", () => {
     const interrupted = { id: TURN, kind: "start", state: "cancelled", outcome: "interrupted", since } as const;
     expect(boardCard(row({ stopRequested: true, turn: { ...interrupted, state: "running", outcome: null } })).attention).toEqual({ kind: "stopping" });
-    expect(boardCard(row({ stopRequested: true, stage: "failed", turn: { ...interrupted, outcome: "cancelled" } })).attention).toEqual({ kind: "failed", outcome: "cancelled" });
+    expect(boardCard(row({ stopRequested: true, stage: "failed", turn: { ...interrupted, outcome: "cancelled" } })).attention).toEqual({ kind: "failed", outcome: "cancelled", setup: null });
     expect(boardCard(row({ turn: interrupted })).attention).toEqual({ kind: "interrupted", turn: TURN });
     expect(boardCard(row({ stage: "merged", turn: interrupted })).attention).toBeNull();
   });

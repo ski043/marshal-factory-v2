@@ -56,6 +56,7 @@ import {
   turnRequested,
   turnStarted,
   workspacePrepared,
+  workspaceSetUp,
   baseRefreshed,
 } from "./factory";
 
@@ -88,6 +89,7 @@ export const FACTORY_SPECS = [
   sandboxReserved,
   sandboxAttached,
   workspacePrepared,
+  workspaceSetUp,
   baseRefreshed,
   turnStarted,
   turnEnded,
