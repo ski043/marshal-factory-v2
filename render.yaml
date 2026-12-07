@@ -6,12 +6,6 @@ databases:
     ipAllowList: []
 
 services:
-  - type: keyvalue
-    name: factory-kv
-    region: oregon
-    plan: free
-    ipAllowList: []
-
   - type: web
     name: factory-web
     runtime: node
@@ -38,12 +32,13 @@ services:
         sync: false
       - key: RENDER_API_KEY
         sync: false
-      - key: FACTORY_DEMO_REPO
-        value: ski043/marshal-factory-demo
       - key: ANTHROPIC_API_KEY
         sync: false
-      - key: FACTORY_MAX_RUNNING_JOBS
-        sync: false
+      - key: FACTORY_WORKFLOW_SLUG
+        fromService:
+          type: workflow
+          name: factory-workflows
+          property: slug
       - fromGroup: factory-shared
 
   - type: workflow
@@ -60,11 +55,10 @@ services:
           name: factory-db
           property: connectionString
       - key: RENDER_API_KEY
-        sync: false
-      - key: FACTORY_PUBLIC_URL
-        sync: false
-      - key: FACTORY_MAX_RUNNING_JOBS
-        sync: false
+        fromService:
+          type: web
+          name: factory-web
+          envVarKey: RENDER_API_KEY
       - fromGroup: factory-shared
 
   - type: cron
@@ -79,7 +73,15 @@ services:
       - key: BUN_VERSION
         value: 1.4.5
       - key: RENDER_API_KEY
-        sync: false
+        fromService:
+          type: web
+          name: factory-web
+          envVarKey: RENDER_API_KEY
+      - key: FACTORY_WORKFLOW_SLUG
+        fromService:
+          type: workflow
+          name: factory-workflows
+          property: slug
 
 envVarGroups:
   - name: factory-shared
