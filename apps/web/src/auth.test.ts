@@ -1,10 +1,10 @@
 import { actorOf } from "@factory/core";
 import { migrate } from "@factory/db/migrate";
-import { createDatabase, type Database, schema } from "@factory/db";
+import { createDatabase, type Database, hashInviteToken, inviteMember, removeMember, schema, seatFor } from "@factory/db";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
-import { type Auth, authConfig, type AuthConfig, authorizeOwner, createAuth, deniedPath } from "./auth";
+import { type Auth, authConfig, type AuthConfig, createAuth, decideAndRecordSignIn, deniedPath } from "./auth";
 import { HUBOT, OCTOCAT, signIn } from "./test-sign-in";
 
 const BASE = "http://factory.test";
@@ -222,7 +222,7 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
     try {
       await rival.query("begin");
       await rival.query("insert into owner_binding (github_id, github_login) values ('583231', 'octocat')");
-      const loser = authorizeOwner(pg.db, { ownerLogin: "octocat", ownerId: undefined }, { id: "999999", login: "octocat" });
+      const loser = decideAndRecordSignIn(pg.db, { ownerLogin: "octocat", ownerId: undefined }, { id: "999999", login: "octocat" }, null);
       while ((await rival.query("select 1 from pg_locks where not granted")).rowCount === 0) await Bun.sleep(5);
       await rival.query("commit");
       expect(await loser).toMatchObject({ kind: "refuse", refusal: { reason: "owner_account_mismatch" } });
@@ -347,5 +347,105 @@ describeDb("the session gate", () => {
     const created = await (await auth.$context).internalAdapter.createSession(user!.id);
     expect(created?.userId).toBe(user!.id);
     expect(await sessionsOf(user!.id)).toHaveLength(2);
+  });
+});
+
+describeDb("signing in through an invite link", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  const OWNER = actorOf("owner");
+  const DAY = 24 * 60 * 60 * 1000;
+  const errorOf = (callback: Response) => new URL(callback.headers.get("location") ?? "", BASE).searchParams.get("error");
+  const users = async () => pg.db.select({ id: schema.users.id, githubLogin: schema.users.githubLogin }).from(schema.users);
+  const invite = async (login: string, now = new Date()) => {
+    const invited = await inviteMember(pg.db, { login, by: OWNER, requestId: crypto.randomUUID(), ownerLogin: CONFIG.ownerLogin, now });
+    if (invited.kind !== "invited") throw new Error(`invite of ${login} was ${invited.kind}`);
+    return invited.token;
+  };
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 2);
+  });
+  afterEach(async () => {
+    await pg.db.delete(schema.users);
+    await pg.db.delete(schema.ownerBinding);
+    await pg.db.delete(schema.members);
+    await pg.db.delete(schema.events);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  test("the token's hash rides the OAuth state into validateUserInfo, joins the seat, and the session is a member's", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    const token = await invite("hubot");
+    const stored: string[] = [];
+    const { callback, cookie } = await signIn(auth, HUBOT, BASE, token, async () => {
+      stored.push(...(await pg.db.select({ value: schema.verifications.value }).from(schema.verifications)).map((row) => row.value));
+    });
+    expect(stored.some((value) => value.includes(hashInviteToken(token))), "the OAuth state holds the token's hash").toBe(true);
+    expect(stored.filter((value) => value.includes(token)), "no verifications row holds the token").toEqual([]);
+    expect(callback.headers.get("location")).toBe("/");
+    expect(await seatFor(pg.db, { id: String(HUBOT.id), login: HUBOT.login })).toMatchObject({ state: "active", githubId: String(HUBOT.id) });
+    const [user] = await users();
+    expect(await auth.admit(new Headers({ cookie }))).toMatchObject({ kind: "admitted", principal: { id: user!.id, login: "hubot", role: "member" } });
+
+    const again = await signIn(auth, HUBOT, BASE);
+    expect(again.callback.headers.get("location"), "once joined, the GitHub id admits without the link").toBe("/");
+  });
+
+  test.each([
+    ["no token", undefined, "invite_invalid"],
+    ["a wrong token", "not-the-token", "invite_invalid"],
+  ])("an invited login that brings %s is refused and leaves no user", async (_name, token, reason) => {
+    await invite("hubot");
+    const { callback } = await signIn(createAuth(CONFIG, pg.db), HUBOT, BASE, token);
+    expect(errorOf(callback)).toBe(reason);
+    expect(await users()).toEqual([]);
+  });
+
+  test("an expired link is refused as expired", async () => {
+    const token = await invite("hubot", new Date(Date.now() - 8 * DAY));
+    expect(errorOf((await signIn(createAuth(CONFIG, pg.db), HUBOT, BASE, token)).callback)).toBe("invite_expired");
+  });
+
+  test("another GitHub account cannot use hubot's link", async () => {
+    const token = await invite("hubot");
+    const mona = { ...HUBOT, id: 1, login: "mona", email: "mona@example.com" };
+    expect(errorOf((await signIn(createAuth(CONFIG, pg.db), mona, BASE, token)).callback)).toBe("invite_invalid");
+  });
+
+  test("a revoked link is refused", async () => {
+    const token = await invite("hubot");
+    await removeMember(pg.db, { login: "hubot", by: OWNER, requestId: crypto.randomUUID(), now: new Date() });
+    expect(errorOf((await signIn(createAuth(CONFIG, pg.db), HUBOT, BASE, token)).callback)).toBe("invite_invalid");
+  });
+
+  test("a removed member's sessions end, their next request is refused, and a fresh sign-in is refused", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    const { cookie } = await signIn(auth, HUBOT, BASE, await invite("hubot"));
+    await removeMember(pg.db, { login: "hubot", by: OWNER, requestId: crypto.randomUUID(), now: new Date() });
+    expect(await pg.db.select().from(schema.sessions)).toEqual([]);
+    expect(await auth.admit(new Headers({ cookie }))).toEqual({ kind: "signed_out" });
+    expect(errorOf((await signIn(auth, HUBOT, BASE)).callback)).toBe("not_invited");
+    const [user] = await users();
+    expect(await auth.admitUser(user!.id), "the session gate refuses a session made any other way").toEqual({ kind: "refused", refusal: { reason: "not_invited", githubLogin: "hubot" } });
+  });
+
+  test("a GitHub account whose verified email is the owner's is not linked to the owner's user", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    expect((await signIn(auth, OCTOCAT, BASE)).callback.headers.get("location")).toBe("/");
+    const lookalike = { ...HUBOT, email: OCTOCAT.email };
+    const { callback } = await signIn(auth, lookalike, BASE, await invite("hubot"));
+    expect(errorOf(callback)).toBe("account_not_linked");
+    const linked = await pg.db.select({ userId: schema.accounts.userId, accountId: schema.accounts.accountId }).from(schema.accounts);
+    expect(linked.map((row) => row.accountId)).toEqual([String(OCTOCAT.id)]);
+    expect(await users()).toEqual([expect.objectContaining({ githubLogin: "octocat" })]);
+  });
+
+  test("the owner login cannot be invited, so the owner always signs in as owner", async () => {
+    expect(await inviteMember(pg.db, { login: "OCTOCAT", by: OWNER, requestId: crypto.randomUUID(), ownerLogin: CONFIG.ownerLogin, now: new Date() })).toEqual({ kind: "refused", reason: "is_owner" });
   });
 });

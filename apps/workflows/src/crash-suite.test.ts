@@ -1,5 +1,6 @@
 import { type Actor, actorOf, AttemptNumber, boardCard, CommandId, inboxItemOf, JOB_LIMITS, type JobId, kickKey, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter } from "@factory/core";
 import { attemptStream, type Claimed, claimJob, commandIdOf, commandStream, createDatabase, type Database, type Db, type Intent, jobStream, loadBoardRow, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, seedRepo, submitIntent, type TurnFact } from "@factory/db";
+import { seatMember } from "@factory/db/testing";
 import { migrate } from "@factory/db/migrate";
 import { prReader, supersededMarker } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -78,6 +79,7 @@ describeDb("the Phase 3 crash suite", () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
     await seedRepo(pg.db, RepoFullName.parse("acme/web"));
+    for (const member of ["alice", "bob"]) await seatMember(pg.db, actorOf(member));
   });
   afterAll(async () => {
     await pg?.end();

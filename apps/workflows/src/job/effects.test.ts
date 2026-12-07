@@ -1,5 +1,6 @@
 import { actorOf, type Autonomy, commentEffectId, decideMerge, JOB_LIMITS, type Effect, type MergeAssessment, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
 import { type Claimed, claimJob, createDatabase, type Database, loadJobProgress, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
+import { seatMember } from "@factory/db/testing";
 import { migrate } from "@factory/db/migrate";
 import { jobCommentMarker, prReader, revertMarker } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -27,6 +28,7 @@ describeDb("the merge, revert and comment effects", () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
     await seedRepo(pg.db, RepoFullName.parse("acme/web"));
+    for (const member of ["alice", "bob"]) await seatMember(pg.db, actorOf(member));
   });
   afterAll(async () => {
     await pg?.end();

@@ -24,6 +24,9 @@ import {
   attentionDismissed,
   commandEnded,
   commandOutput,
+  memberInvited,
+  memberJoined,
+  memberRemoved,
   commandRequested,
   commandStarted,
   driverChanged,
@@ -118,6 +121,9 @@ export const FACTORY_SPECS = [
   commandStarted,
   commandEnded,
   commandOutput,
+  memberInvited,
+  memberJoined,
+  memberRemoved,
 ] as const;
 
 export const EVENT_SPECS = [...TURN_SPECS, ...FACTORY_SPECS] as const;

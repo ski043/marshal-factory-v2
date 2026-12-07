@@ -1,9 +1,10 @@
 import { decideSignIn, describeRefusal, type GitHubAccount, type OwnerBinding, type Principal, principalOf, type SignInDecision, type SignInRefusal } from "@factory/core";
-import { type Db, schema } from "@factory/db";
+import { type Db, endSessionsOf, hashInviteToken, joinMember, schema, seatFor } from "@factory/db";
 import { betterAuth } from "better-auth";
+import { getOAuthState } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { db } from "./services";
 
 const REQUIRED = ["BETTER_AUTH_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"] as const;
@@ -31,39 +32,36 @@ export function authConfig(env: Record<string, string | undefined>): AuthConfig 
   };
 }
 
-const BIND_ATTEMPTS = 3;
+const DECIDE_ATTEMPTS = 3;
 
-export type OwnerDecision = Exclude<SignInDecision, { kind: "bind" }>;
+export type Authorized = Extract<SignInDecision, { kind: "allow" | "refuse" }>;
 
 export type OwnerSettings = Pick<AuthConfig, "ownerLogin" | "ownerId">;
 
-export async function authorizeOwner(database: Db, owner: OwnerSettings, account: GitHubAccount): Promise<OwnerDecision> {
+export async function decideAndRecordSignIn(database: Db, owner: OwnerSettings, account: GitHubAccount, presentedTokenHash: string | null): Promise<Authorized> {
   for (let attempt = 1; ; attempt++) {
     const [binding = null] = await database
       .select({ githubId: schema.ownerBinding.githubId, githubLogin: schema.ownerBinding.githubLogin })
       .from(schema.ownerBinding);
-    const decision = decideSignIn({ account, ownerLogin: owner.ownerLogin, pinnedOwnerId: owner.ownerId, binding });
+    const seat = await seatFor(database, account);
+    const decision = decideSignIn({ account, ownerLogin: owner.ownerLogin, pinnedOwnerId: owner.ownerId, binding, seat, presentedTokenHash, now: new Date() });
     if (decision.kind === "refuse") {
       const loud = decision.refusal.reason === "owner_account_mismatch";
-      const line = { level: loud ? "error" : "warn", msg: "owner refused", reason: decision.refusal.reason, githubId: account.id, githubLogin: account.login, boundGithubId: binding?.githubId };
+      const line = { level: loud ? "error" : "warn", msg: "sign-in refused", reason: decision.refusal.reason, githubId: account.id, githubLogin: account.login, boundGithubId: binding?.githubId };
       (loud ? console.error : console.warn)(JSON.stringify(line));
     }
-    if (decision.kind !== "bind") return decision;
-    if (await compareAndSetBinding(database, binding, decision.binding)) {
-      if (binding) console.warn(JSON.stringify({ level: "warn", msg: "owner rebound", from: binding, to: decision.binding }));
-      if (binding && binding.githubId !== decision.binding.githubId) await purgeSessionsOf(database, binding.githubId);
+    if (decision.kind === "allow" || decision.kind === "refuse") return decision;
+    if (decision.kind === "join" && (await joinMember(database, decision)) === "joined") {
+      console.warn(JSON.stringify({ level: "info", msg: "member joined", login: decision.login, githubId: decision.githubId }));
       return { kind: "allow", role: decision.role };
     }
-    if (attempt === BIND_ATTEMPTS) throw new Error("The owner binding kept changing while signing in.");
+    if (decision.kind === "bind" && (await compareAndSetBinding(database, binding, decision.binding))) {
+      if (binding) console.warn(JSON.stringify({ level: "warn", msg: "owner rebound", from: binding, to: decision.binding }));
+      if (binding && binding.githubId !== decision.binding.githubId) await endSessionsOf(database, binding.githubId);
+      return { kind: "allow", role: decision.role };
+    }
+    if (attempt === DECIDE_ATTEMPTS) throw new Error("The owner binding or the seat kept changing while signing in.");
   }
-}
-
-async function purgeSessionsOf(database: Db, githubId: string): Promise<void> {
-  const holders = database
-    .select({ userId: schema.accounts.userId })
-    .from(schema.accounts)
-    .where(and(eq(schema.accounts.providerId, "github"), eq(schema.accounts.accountId, githubId)));
-  await database.delete(schema.sessions).where(inArray(schema.sessions.userId, holders));
 }
 
 async function compareAndSetBinding(database: Db, current: OwnerBinding | null, next: OwnerBinding): Promise<boolean> {
@@ -98,6 +96,22 @@ export function deniedPath(denial: NotAdmitted): string {
 
 export const HTTP_AUTH_ROUTES: readonly string[] = ["/api/auth/callback/github"];
 
+const INVITE_STATE_KEY = "invite";
+
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * The `additionalData` that carries an invite through the OAuth state. Better Auth stores that state in `verifications`, so
+ * it carries the token's hash and the token itself is never written. Only the server starts a GitHub sign-in, so only the
+ * server sets it.
+ */
+export const inviteData = (token: string): Record<string, string> => ({ [INVITE_STATE_KEY]: hashInviteToken(token) });
+
+async function presentedInviteHash(): Promise<string | null> {
+  const invite: unknown = (await getOAuthState())?.[INVITE_STATE_KEY];
+  return typeof invite === "string" && SHA256_HEX.test(invite) ? invite : null;
+}
+
 const WITHOUT_TOKENS = { accessToken: null, refreshToken: null, idToken: null, accessTokenExpiresAt: null, refreshTokenExpiresAt: null };
 const discardOAuthTokens = async <A extends object>(account: A) => ({ data: { ...account, ...WITHOUT_TOKENS } });
 
@@ -107,8 +121,8 @@ export function createAuth(config: AuthConfig, database: Db) {
       .select({ id: schema.accounts.accountId })
       .from(schema.accounts)
       .where(and(eq(schema.accounts.userId, user.id), eq(schema.accounts.providerId, "github")));
-    const decision: OwnerDecision = github
-      ? await authorizeOwner(database, config, { id: github.id, login: user.githubLogin })
+    const decision: Authorized = github
+      ? await decideAndRecordSignIn(database, config, { id: github.id, login: user.githubLogin }, null)
       : { kind: "refuse", refusal: { reason: "not_invited", githubLogin: user.githubLogin } };
     if (decision.kind === "allow") return { kind: "admitted", principal: principalOf(user, decision.role) };
     await (await betterAuthInstance.$context).internalAdapter.deleteUserSessions(user.id);
@@ -127,13 +141,15 @@ export function createAuth(config: AuthConfig, database: Db) {
     database: drizzleAdapter(database, { provider: "pg", schema: schema.authTables }),
     telemetry: { enabled: false },
     onAPIError: { errorURL: "/sign-in/error" },
+    // Admission reads one GitHub account per user, so a sign-in never attaches a second account to a user by a shared email.
+    account: { accountLinking: { disableImplicitLinking: true } },
     user: {
       additionalFields: { githubLogin: { type: "string", required: true } },
       // Gates creating, linking and signing in a user, so a refusal leaves no user and no session behind.
       validateUserInfo: async ({ source }) => {
         const account = source.oauth?.providerId === "github" ? githubAccount(source.oauth.profile) : null;
         if (!account) return { error: "github_profile_invalid", errorDescription: "GitHub returned no account id and login." };
-        const decision = await authorizeOwner(database, config, account);
+        const decision = await decideAndRecordSignIn(database, config, account, await presentedInviteHash());
         if (decision.kind === "allow") return;
         return { error: decision.refusal.reason, errorDescription: describeRefusal(decision.refusal) };
       },

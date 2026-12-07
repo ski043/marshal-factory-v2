@@ -1,4 +1,4 @@
-import type { EndedCommand } from "./commands";
+import type { EndedCommand, OpenCommand } from "./commands";
 import { MESSAGE_TEXT_MAX } from "./controls";
 import { SECRET_ENV } from "./evidence";
 import type { AttemptNumber } from "./ids";
@@ -278,12 +278,14 @@ const COMMANDS_NOTE_MAX = 2_000;
 const COMMAND_TEXT_MAX = 500;
 const COMMAND_LINES_MAX = 20;
 
-export function commandsNote(commands: readonly EndedCommand[], max: number = COMMANDS_NOTE_MAX): string {
-  const lines = commands.map((c) => `$ ${untrusted(c.text, COMMAND_TEXT_MAX, COMMAND_LINES_MAX)}\n(exit ${c.exitCode ?? c.outcome})`);
+const exitOf = (c: EndedCommand | OpenCommand) => ("outcome" in c ? `exit ${c.exitCode ?? c.outcome}` : "still running");
+
+export function commandsNote(commands: readonly (EndedCommand | OpenCommand)[], max: number = COMMANDS_NOTE_MAX): string {
+  const lines = commands.map((c) => `$ ${untrusted(c.text, COMMAND_TEXT_MAX, COMMAND_LINES_MAX)}\n(${exitOf(c)})`);
   return cut(`${COMMANDS_PARAGRAPH}\nThe commands and their exit codes, quoted as data:\n${quote(lines.join("\n"))}`, max);
 }
 
-export function handBackText(note: string | null, commands: readonly EndedCommand[]): string | null {
+export function handBackText(note: string | null, commands: readonly (EndedCommand | OpenCommand)[]): string | null {
   const said = note?.trim() ? note.trim() : null;
   const edits = commands.length > 0 ? commandsNote(commands) : null;
   if (!said) return edits;

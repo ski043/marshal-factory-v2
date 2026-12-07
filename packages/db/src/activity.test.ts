@@ -1,10 +1,11 @@
-import { actorOf, AS_FACTORY, type JobId, RepoFullName } from "@factory/core";
+import { actorOf, AS_FACTORY, RepoFullName } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { activityQuery, listActivity, newestActivity } from "./activity";
+import { type ActivityEntry, activityQuery, listActivity, newestActivity } from "./activity";
+import { inviteMember, joinMember, removeMember } from "./members";
 import { ownerPrincipal, resolveActors } from "./actors";
 import { recordIntent } from "./intents";
 import { claimJob } from "./jobs";
@@ -20,7 +21,13 @@ describe("the activity catalog", () => {
     expect(intents.length).toBeGreaterThan(0);
     for (const type of intents) expect(HUMAN_TYPES as readonly string[], type).toContain(type);
   });
+
+  test("every seat fact is activity", () => {
+    for (const type of ["member.invited", "member.joined", "member.removed"]) expect(HUMAN_TYPES as readonly string[]).toContain(type);
+  });
 });
+
+const subjectOf = (e: ActivityEntry) => (e.subject.kind === "job" ? e.subject.job : `member ${e.subject.login}`);
 
 describeDb("activity on Postgres", () => {
   let database: TestDatabase;
@@ -51,7 +58,7 @@ describeDb("activity on Postgres", () => {
     expect(await recordIntent(pg.db, { actor: OWNER, role: "owner" }, a.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
 
     const first = await listActivity(pg.db, { limit: 3 });
-    const row = (e: { job: JobId; action: string; actor: string }) => [e.job, e.action, e.actor];
+    const row = (e: ActivityEntry) => [subjectOf(e), e.action, e.actor];
     expect(first.entries.map(row)).toEqual([
       [a.job, "stopped", OWNER],
       [b.job, "interrupted", OWNER],
@@ -80,7 +87,20 @@ describeDb("activity on Postgres", () => {
     expect(await recordIntent(pg.db, AS_FACTORY, c.job, { kind: "stop", requestId: null, reason: "pr_closed" })).toMatchObject({ ok: true });
     expect(await newestActivity(pg.db)).toBe(before);
     const page = await listActivity(pg.db, { limit: 1 });
-    expect(page.entries.map((e) => [e.job, e.action])).toEqual([[c.job, "filed"]]);
+    expect(page.entries.map((e) => [subjectOf(e), e.action])).toEqual([[c.job, "filed"]]);
+  });
+
+  test("a seat's invite, join and removal are listed under the login, with no job", async () => {
+    const invited = await inviteMember(pg.db, { login: "Hubot", by: OWNER, requestId: randomUUID(), ownerLogin: "octocat", now: new Date() });
+    expect(invited.kind).toBe("invited");
+    expect(await joinMember(pg.db, { login: "hubot", githubId: "480938", githubLogin: "Hubot", atVersion: 1 })).toBe("joined");
+    expect(await removeMember(pg.db, { login: "hubot", by: OWNER, requestId: randomUUID(), now: new Date() })).toMatchObject({ kind: "removed", was: "member" });
+    const page = await listActivity(pg.db, { limit: 3 });
+    expect(page.entries.map((e) => [subjectOf(e), e.action, e.actor])).toEqual([
+      ["member hubot", "removed", OWNER],
+      ["member hubot", "joined", "Hubot"],
+      ["member hubot", "invited", OWNER],
+    ]);
   });
 
   test("resolveActors leaves a legacy login as written", async () => {
