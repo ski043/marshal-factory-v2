@@ -18,6 +18,8 @@ export function baseBuildState(newestFirst: readonly BaseBuildStatus[]): BaseBui
   return failures >= BASE_BUILD_MAX_FAILURES ? { kind: "exhausted", failures } : { kind: "missing", failures };
 }
 
-export const baseBuildKey = (hash: ProvisionHash, group: SandboxGroupId, priorBuilds: number): string => `buildBaseSnapshot:${hash.slice(0, 12)}:${group}:${priorBuilds}`;
+/** The hour lets a run that died before it wrote its row be retried once Render's dedupe no longer returns it. */
+export const baseBuildKey = (hash: ProvisionHash, group: SandboxGroupId, priorBuilds: number, at: Date): string =>
+  `buildBaseSnapshot:${hash.slice(0, 12)}:${group}:${priorBuilds}:${Math.floor(at.getTime() / 3_600_000)}`;
 
 export const baseBuildAgainKey = (exhaustingBuild: BaseSnapshotBuildId): string => `buildBaseSnapshot:again:${exhaustingBuild}`;

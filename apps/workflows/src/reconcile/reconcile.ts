@@ -48,14 +48,14 @@ async function kickDueJobs(deps: ReconcileDeps) {
   return { due: due.length, kicked, lagMs: due[0] ? now.getTime() - due[0].wakeAt.getTime() : null };
 }
 
-async function settleBaseBuilds(deps: ReconcileDeps) {
+async function settleBaseBuilds(deps: ReconcileDeps, at: Date) {
   const abandoned = await abandonStaleBaseSnapshotBuilds(deps.db, BUILD_LEASE.staleMs);
   for (const id of abandoned) await terminateBuilder(deps.sandboxes, id, deps.log);
   const { provisionHash, groupId } = await deps.baseTarget();
   const statuses = await baseSnapshotStatuses(deps.db, provisionHash, groupId);
   const state = baseBuildState(statuses);
   if (state.kind !== "missing") return { abandoned: abandoned.length, base: state.kind };
-  await deps.tasks.start("buildBaseSnapshot", [], baseBuildKey(provisionHash, groupId, statuses.length));
+  await deps.tasks.start("buildBaseSnapshot", [], baseBuildKey(provisionHash, groupId, statuses.length, at));
   return { abandoned: abandoned.length, base: "started" as const };
 }
 
@@ -80,7 +80,7 @@ export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Pro
   const at = new Date(input.at);
   const tick: ReconcileTick = {
     kicks: await isolated(() => kickDueJobs(deps)),
-    builds: await isolated(() => settleBaseBuilds(deps)),
+    builds: await isolated(() => settleBaseBuilds(deps, at)),
     sweep: every(at, RECONCILE.sweepEveryMinutes) ? await isolated(() => sweepOrphans(deps)) : "not_this_minute",
     prune: every(at, RECONCILE.pruneEveryMinutes) ? await isolated(async () => ({ deleted: await pruneTaskAttempts(deps.db) })) : "not_this_minute",
   };

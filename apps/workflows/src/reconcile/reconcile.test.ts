@@ -168,12 +168,13 @@ describeDb("reconcile against Postgres", () => {
     const fresh = await build(10, ProvisionHash.parse("b".repeat(64)));
     const builder = await w.sandboxes.create({ name: stuck, groupId: group, source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
 
-    expect((await reconcile(w.deps, { at: OFF_MINUTE(new Date()).toISOString() })).builds).toEqual({ abandoned: 1, base: "started" });
+    const at = OFF_MINUTE(new Date());
+    expect((await reconcile(w.deps, { at: at.toISOString() })).builds).toEqual({ abandoned: 1, base: "started" });
     const rows = await pg.db.select({ id: schema.baseSnapshots.id, status: schema.baseSnapshots.status }).from(schema.baseSnapshots);
     expect(rows.find((r) => r.id === stuck)?.status).toBe("failed");
     expect(rows.find((r) => r.id === fresh)?.status).toBe("building");
     expect(w.api.sandboxes.get(builder.id)?.status).toBe("terminated");
-    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, group, 1)]);
+    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, group, 1, at)]);
   });
 
   const baseBuilds = (starts: { task: TaskName; key: string }[]) => starts.filter((s) => s.task === "buildBaseSnapshot").map((s) => s.key);
@@ -193,15 +194,24 @@ describeDb("reconcile against Postgres", () => {
     }
   }
 
-  const tickAt = () => ({ at: OFF_MINUTE(new Date()).toISOString() });
+  const TICK = OFF_MINUTE(new Date());
+  const tickAt = (at = TICK) => ({ at: at.toISOString() });
 
   test("with no base snapshot build, a tick starts one, and a tick before its row exists reuses the key", async () => {
     const w = world(() => new Date());
     expect((await reconcile(w.deps, tickAt())).builds).toEqual({ abandoned: 0, base: "started" });
     expect((await reconcile(w.deps, tickAt())).builds).toEqual({ abandoned: 0, base: "started" });
-    const key = baseBuildKey(w.target.provisionHash, w.target.groupId, 0);
+    const key = baseBuildKey(w.target.provisionHash, w.target.groupId, 0, TICK);
     expect(baseBuilds(w.starts)).toEqual([key, key]);
     expect([...w.runs.keys()].filter((k) => k.startsWith("buildBaseSnapshot:")), "Render runs one build for the repeated key").toEqual([key]);
+  });
+
+  test("a build run that died before it wrote its row is started again under a new key the next hour", async () => {
+    const w = world(() => new Date());
+    const nextHour = new Date(TICK.getTime() + 3_600_000);
+    await reconcile(w.deps, tickAt());
+    await reconcile(w.deps, tickAt(nextHour));
+    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, w.target.groupId, 0, TICK), baseBuildKey(w.target.provisionHash, w.target.groupId, 0, nextHour)]);
   });
 
   test("a ready or live building base snapshot starts nothing", async () => {
@@ -219,7 +229,7 @@ describeDb("reconcile against Postgres", () => {
     expect((await reconcile(w.deps, tickAt())).builds).toEqual({ abandoned: 0, base: "started" });
     await seedBuilds(w.target, ["failed"]);
     await reconcile(w.deps, tickAt());
-    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, w.target.groupId, 1), baseBuildKey(w.target.provisionHash, w.target.groupId, 2)]);
+    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, w.target.groupId, 1, TICK), baseBuildKey(w.target.provisionHash, w.target.groupId, 2, TICK)]);
 
     await seedBuilds(w.target, ["failed"]);
     expect((await reconcile(w.deps, tickAt())).builds).toEqual({ abandoned: 0, base: "exhausted" });
@@ -230,7 +240,7 @@ describeDb("reconcile against Postgres", () => {
     const w = world(() => new Date());
     await seedBuilds(w.target, ["failed", "failed", "failed", "gone", "failed"]);
     expect((await reconcile(w.deps, tickAt())).builds).toEqual({ abandoned: 0, base: "started" });
-    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, w.target.groupId, 5)]);
+    expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, w.target.groupId, 5, TICK)]);
   });
 
   test("the sweep runs every 10th minute, terminates old orphans and settled builders, and keeps young and live sandboxes", async () => {
