@@ -1,5 +1,7 @@
 import { type AgentEvent, encodeLine, MESSAGE_PART_MAX, PATH_MAX, PREVIEW_MAX } from "@factory/events";
+import { TurnId } from "@factory/core";
 import { expect, test } from "bun:test";
+import { DRIVER_PROTOCOL, secretValuesOf, type TurnInput } from "../protocol";
 import { Secrets } from "./secrets";
 
 const SHA = "3f786850e387550fdab836ed7e6dc881de23001b";
@@ -28,4 +30,29 @@ test("a scrubbed field that outgrows its cap is clipped back to it, so the event
     expect(JSON.stringify(scrubbed)).not.toContain(secret);
     expect(() => encodeLine(1, new Date(), scrubbed)).not.toThrow();
   }
+});
+
+test("every string of 20+ characters in a login file is scrubbed from events, and a short one is kept", () => {
+  const access = `eyJhbGciOi${"a".repeat(30)}`;
+  const refresh = `rt_${"r".repeat(40)}`;
+  const login = JSON.stringify({ "https://auth.x.ai::b1a00492": { key: access, nested: [{ refresh }] }, auth_mode: "chatgpt", expires: 1_800_000_000 });
+  const turn = TurnId.parse("turn_secrets");
+  const input: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null, harness: "grok", auth: { kind: "file", text: login } };
+  const event = new Secrets({}, secretValuesOf(input)).event(finished(`cat auth.json\n${access}\n${refresh}\nauth_mode=chatgpt`));
+  expect(event).toMatchObject({ payload: { output: "cat auth.json\n[redacted]\n[redacted]\nauth_mode=chatgpt" } });
+});
+
+test("a login file that is not JSON is a secret as a whole", () => {
+  const turn = TurnId.parse("turn_secrets");
+  const text = "opaque-login-blob-0123456789";
+  const input: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null, harness: "codex", auth: { kind: "file", text } };
+  expect(secretValuesOf(input)).toEqual([text]);
+});
+
+test("a tail cut through a secret keeps no part of it", () => {
+  const secret = `sk-${"q".repeat(40)}`;
+  const secrets = new Secrets({}, [secret]);
+  const tail = secrets.tail(`said ${secret}${"z".repeat(1_980)}`, 2_000);
+  expect(tail).not.toContain(secret.slice(20));
+  expect(tail).toContain("[redacted]");
 });

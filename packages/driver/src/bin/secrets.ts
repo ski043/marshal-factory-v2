@@ -20,6 +20,11 @@ export class Secrets {
     this.values = [...this.values, value].sort((a, b) => b.length - a.length);
   }
 
+  /** Scrubs before cutting, so a cut never leaves part of a secret the scrub can no longer match. */
+  tail(text: string, chars: number): string {
+    return this.scrub(text).slice(-chars);
+  }
+
   scrub(text: string): string {
     let out = text;
     for (const value of this.values) out = out.split(value).join(REDACTED);

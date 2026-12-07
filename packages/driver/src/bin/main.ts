@@ -1,11 +1,12 @@
 import { CommandId, TurnId } from "@factory/core";
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fchmodSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   AgentPid,
   ChangeSetRefused,
+  CREDS_ROOT,
   DRIVER_PROTOCOL,
   FOLLOW_EXIT,
   type ReapResult,
@@ -21,7 +22,7 @@ import { collectChanges, containsBase } from "./changes";
 import { execCommand, parseExecCommand, stopCommand } from "./exec-command";
 import { agentOf } from "./lens";
 import { claimTurn, ownerState, selfOwner } from "./claim";
-import { CLAUDE, type HarnessProfile } from "./claude";
+import { HARNESS_PROFILES, type HarnessProfile } from "./harness";
 import { follow } from "./follow";
 import { LogWriter } from "./log";
 import { Secrets } from "./secrets";
@@ -78,7 +79,8 @@ async function start(paths: TurnPaths): Promise<StartResult> {
   if (owner.kind === "alive") return { kind: "running", pid: owner.owner.pid };
   if (owner.kind === "dead") return endsWithTerminal(paths.log) ? { kind: "finished" } : { kind: "lost" };
 
-  const err = openSync(paths.err, "a", 0o644);
+  const err = openSync(paths.err, "a", 0o600);
+  fchmodSync(err, 0o600);
   const child = spawn(process.execPath, [driverPath, "run", paths.dir.slice(paths.dir.lastIndexOf("/") + 1)], { detached: true, stdio: ["ignore", err, err] });
   closeSync(err);
   child.unref();
@@ -88,21 +90,22 @@ async function start(paths: TurnPaths): Promise<StartResult> {
     if (now.kind !== "absent") return now.owner.pid === child.pid ? { kind: "started", pid: now.owner.pid } : { kind: "running", pid: now.owner.pid };
     await sleep(50);
   }
-  return { kind: "start_failed", detail: tailOf(paths.err) };
+  return { kind: "start_failed", detail: new Secrets(process.env, secretValuesOf(input)).tail(errOf(paths.err), 2_000) };
 }
 
-const tailOf = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").slice(-2_000) : "");
+const errOf = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
 
 async function run(paths: TurnPaths): Promise<void> {
   if (claimTurn(paths, selfOwner(new Date())) === "taken") return;
   const input = readInput(paths);
   if (input === "missing" || "invalid" in input) throw new Error(`input.json is ${input === "missing" ? "missing" : "invalid"} after the claim`);
-  const profile = harnessProfile();
+  const profile = harnessProfile(input);
   await runDriver({
     paths,
     input: { ...input, cwd: workspaceOf(input) },
     log: LogWriter.open(paths.log, new Secrets(process.env, secretValuesOf(input))),
     profile,
+    credsRoot: CREDS_ROOT,
     reportMcp: `${dirname(driverPath)}/report-mcp.mjs`,
     user: agentUser(profile),
     record: process.env.FACTORY_ACP_RECORD === "1",
@@ -121,7 +124,7 @@ function changes(paths: TurnPaths, baseSha: string | undefined) {
   const input = readInput(paths);
   if (input === "missing" || "invalid" in input) throw new Error(`input.json is ${input === "missing" ? "missing" : "invalid"}`);
   const workspace = workspaceOf(input);
-  const user = agentUser(harnessProfile());
+  const user = agentUser(harnessProfile(input));
   let set: ReturnType<typeof collectChanges>;
   try {
     set = collectChanges(workspace, user, baseSha, {
@@ -140,12 +143,12 @@ function changes(paths: TurnPaths, baseSha: string | undefined) {
 }
 
 /** Test and local-sandbox overrides; production sets none. */
-function harnessProfile(): HarnessProfile {
+function harnessProfile(input: TurnInput): HarnessProfile {
   const command = process.env.FACTORY_AGENT_COMMAND;
   const user = process.env.FACTORY_AGENT_USER;
   const cancelGrace = process.env.FACTORY_CANCEL_GRACE_MS;
   return {
-    ...CLAUDE,
+    ...HARNESS_PROFILES[input.harness],
     ...(command ? { command: JSON.parse(command) as string[] } : {}),
     ...(user === undefined ? {} : { user: user === "" ? null : user }),
     ...(cancelGrace ? { cancelGraceMs: Number(cancelGrace) } : {}),

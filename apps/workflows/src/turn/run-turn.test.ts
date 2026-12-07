@@ -271,7 +271,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const s = await scenario({ crash });
       expect((await runTurn(s.deps, s.claimed.turn, run("trn-llm"))).outcome).toBe("done");
       const input = TurnInput.parse(JSON.parse(readFileSync(turnPaths(`${api.root}/factory`, s.claimed.turn).input, "utf8")));
-      expect(input.llm).toEqual({ base_url: "https://factory.test/api/llm", token: llmTurnToken(LLM_KEY, s.claimed.turn) });
+      expect({ harness: input.harness, auth: input.auth }).toEqual({ harness: "claude", auth: { kind: "proxy", base_url: "https://factory.test/api/llm", token: llmTurnToken(LLM_KEY, s.claimed.turn) } });
       const ended = (await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt))).find((e) => e.type === "turn.ended");
       const agentReported = (await pg.db.select().from(schema.turns).where(eq(schema.turns.id, s.claimed.turn)))[0]?.sessionCostUsd;
       expect(agentReported).not.toBe(0.0025);

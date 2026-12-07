@@ -36,7 +36,7 @@ export async function driverRoot() {
       const paths = turnPaths(root, turn);
       mkdirSync(paths.control, { recursive: true });
       if (input) {
-        const fields: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null, llm: { base_url: "https://factory.test/api/llm", token: FIXTURE_LLM_TOKEN } };
+        const fields: TurnInput = { protocol: DRIVER_PROTOCOL, turn_id: turn, input_id: turn, prompt: "p", resume: null, cwd: "/workspace/demo", model: null, harness: "claude", auth: { kind: "proxy", base_url: "https://factory.test/api/llm", token: FIXTURE_LLM_TOKEN } };
         writeFileSync(paths.input, JSON.stringify(fields));
       }
       return { turn, paths };
