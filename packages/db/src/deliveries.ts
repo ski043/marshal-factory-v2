@@ -3,6 +3,7 @@ import { DELIVERY_JOBS_MAX, deliveryRecorded } from "@factory/events";
 import type { Delivery, HintTargets } from "@factory/github";
 import { sql } from "drizzle-orm";
 import type { Db, Queryable } from "./pool";
+import { disableRepos } from "./repos";
 import { append } from "./store";
 import { DeliveryId, deliveryStream } from "./streams";
 import { hintJob } from "./wakes";
@@ -25,6 +26,14 @@ async function jobsFor(db: Queryable, repo: string, t: HintTargets): Promise<{ i
   return rows.map((r) => ({ id: r.id, watched: r.watched }));
 }
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+function verdictOf(d: Delivery, jobs: JobId[]): string {
+  if (d.lostRepos.length > 0) return `lost access to ${plural(d.lostRepos.length, "repo", "repos")}`;
+  if (!d.targets) return "ignored";
+  return jobs.length === 0 ? "no job" : `hinted ${plural(jobs.length, "job", "jobs")}`;
+}
+
 /** `watched` names the hinted jobs that are merged and watching main, which the caller kicks on a coarser bucket. */
 export async function recordDelivery(db: Db, d: Delivery, receivedAt: Date, clock: () => Date = () => new Date()): Promise<{ duplicate: boolean; jobs: JobId[]; watched: JobId[] }> {
   const id = DeliveryId.parse(d.id);
@@ -32,12 +41,14 @@ export async function recordDelivery(db: Db, d: Delivery, receivedAt: Date, cloc
     const found = d.repo && d.targets ? await jobsFor(tx, d.repo, d.targets) : [];
     const jobs = found.map((j) => j.id);
     const watched = found.filter((j) => j.watched).map((j) => j.id);
-    const verdict = !d.targets ? "ignored" : jobs.length === 0 ? "no job" : `hinted ${jobs.length} ${jobs.length === 1 ? "job" : "jobs"}`;
+    const verdict = verdictOf(d, jobs);
     const payload = { event: d.name, verdict, jobs, ms: Math.max(0, clock().getTime() - receivedAt.getTime()), ...(d.reviewState ? { review_state: d.reviewState } : {}) };
     const key = `delivery:github:${id}`;
     const [recorded] = await append(tx, deliveryStream("github", id), [{ type: deliveryRecorded, source: "github", payload, idempotencyKey: key }]);
     if (!recorded?.inserted) return { duplicate: true, jobs: [], watched: [] };
     for (const job of jobs) await hintJob(tx, job);
+    // Only a first delivery disables: a late redelivery must not undo an owner who re-added access and enabled the repo since.
+    await disableRepos(tx, d.lostRepos);
     return { duplicate: false, jobs, watched };
   });
 }

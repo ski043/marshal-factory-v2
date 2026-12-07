@@ -82,3 +82,45 @@ test("an App whose settings hold no webhook URL reads as no hook, and an update 
   expect(await app().setHook({ url: "https://factory.test/api/github/webhook", secret: "s" })).toEqual({ url: "https://factory.test/api/github/webhook", content_type: "json" });
   expect(await app().hook()).toEqual({ url: "https://factory.test/api/github/webhook", content_type: "json" });
 });
+
+test("installationRepos lists every repo each installation reaches, with its installation and visibility", async () => {
+  github.seedRepo("acme/api", { "README.md": "api\n" }, 88);
+  github.seedRepo("acme/web", { "README.md": "web\n" }, 88);
+  github.privateRepos.add("acme/api");
+
+  expect(await app().installationRepos()).toEqual([
+    { fullName: RepoFullName.parse("acme/api"), installationId: 88, private: true },
+    { fullName: RepoFullName.parse("acme/web"), installationId: 88, private: false },
+    { fullName: repo, installationId: 77, private: false },
+  ]);
+});
+
+test("installationRepos reads with metadata-only tokens and revokes each one", async () => {
+  github.seedRepo("acme/web", { "README.md": "web\n" }, 88);
+  await app().installationRepos();
+
+  expect(github.minted.map((token) => [token.repositories, token.permissions])).toEqual([
+    ["all", { metadata: "read" }],
+    ["all", { metadata: "read" }],
+  ]);
+  expect(github.calls.filter((call) => call.method === "DELETE" && call.path === "/installation/token")).toHaveLength(2);
+  const probe = await github.fetch("https://api.github.com/installation/repositories", { headers: { authorization: "token ghs_fake0" } });
+  expect(probe.status, "a revoked token reads nothing").toBe(401);
+});
+
+test("installationRepos pages past GitHub's 100 repos per page", async () => {
+  const names = Array.from({ length: 205 }, (_, i) => RepoFullName.parse(`acme/r${String(i).padStart(3, "0")}`));
+  for (const name of names) github.installations.set(name, 88);
+
+  const reached = await app().installationRepos();
+  expect(reached.filter((r) => r.installationId === 88).map((r) => r.fullName)).toEqual(names);
+  const pages = github.calls.filter((call) => call.path.startsWith("/installation/repositories")).map((call) => new URL(call.path, "https://api.github.com").searchParams.get("page"));
+  expect(pages.sort(), "three pages for 205 repos, one for the other installation's single repo").toEqual(["1", "1", "2", "3"]);
+});
+
+test("installationRepos revokes its token even when a page read fails", async () => {
+  const failing: typeof github.fetch = async (url, init) => (url.includes("/installation/repositories") ? Response.json({ message: "Server Error" }, { status: 500 }) : github.fetch(url, init));
+
+  await expect(app(failing).installationRepos()).rejects.toThrow("returned 500");
+  expect(github.calls.filter((call) => call.method === "DELETE")).toHaveLength(1);
+});

@@ -1,4 +1,5 @@
 import type { TaskStarter } from "@factory/core";
+import { type Fetch, GITHUB_API } from "@factory/github";
 import { createDatabase, type Database, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { createLens, LENS_LIMITS, type Lens, loadLensScript } from "@factory/driver/lens";
 import { localWorkflowsRequested, renderSandboxApi, renderTasks, resolveWorkspaceId, workflowSlug } from "@factory/sandbox";
@@ -96,4 +97,17 @@ export function llmProxyDeps(): LlmProxyDeps {
     openCalls: noOpenCalls(),
   };
   return llm;
+}
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * The verify harness serves a fake GitHub on a loopback port. FACTORY_LOCAL_GITHUB_API_URL reaches it only off Render, with local
+ * workflows requested, and at a loopback address, so a stray value on a deploy leaves the dashboard on api.github.com.
+ */
+export function gitHubFetch(env: Record<string, string | undefined>, fetchFn: Fetch = fetch): Fetch {
+  const local = env.FACTORY_LOCAL_GITHUB_API_URL;
+  if (!local || !localWorkflowsRequested(env) || !LOOPBACK.has(new URL(local).hostname)) return fetchFn;
+  const base = local.replace(/\/$/, "");
+  return (url, init) => fetchFn(url.startsWith(GITHUB_API) ? base + url.slice(GITHUB_API.length) : url, init);
 }

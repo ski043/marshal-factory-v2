@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { createDatabase } from "@factory/db";
 import { describeDb, freshDatabase, type StallProxy, stallProxy } from "@factory/testing";
 import { checkHealth } from "./health";
-import { pingDatabase } from "./services";
+import { gitHubFetch, pingDatabase } from "./services";
 
 const viaProxy = (url: string, proxy: StallProxy) => {
   const routed = new URL(url);
@@ -29,4 +29,28 @@ describeDb("a connection that stops answering without closing", () => {
     expect((await probe()).health.db).toBe("error");
     expect((await probe()).health.db).toBe("ok");
   }, 60_000);
+});
+
+test("the local GitHub seam stays off on Render, without local workflows, and for a non-loopback address", async () => {
+  const seen: string[] = [];
+  const recording = async (url: string) => {
+    seen.push(url);
+    return new Response(null, { status: 204 });
+  };
+  const local = { FACTORY_LOCAL_GITHUB_API_URL: "http://127.0.0.1:4555", RENDER_USE_LOCAL_DEV: "true" };
+  const envs = [
+    local,
+    { ...local, RENDER: "true" },
+    { ...local, RENDER_USE_LOCAL_DEV: undefined },
+    { ...local, FACTORY_LOCAL_GITHUB_API_URL: "https://github.example.com" },
+    { RENDER_USE_LOCAL_DEV: "true" },
+  ];
+  for (const env of envs) await gitHubFetch(env, recording)("https://api.github.com/app/installations?per_page=100", {});
+  expect(seen).toEqual([
+    "http://127.0.0.1:4555/app/installations?per_page=100",
+    "https://api.github.com/app/installations?per_page=100",
+    "https://api.github.com/app/installations?per_page=100",
+    "https://api.github.com/app/installations?per_page=100",
+    "https://api.github.com/app/installations?per_page=100",
+  ]);
 });

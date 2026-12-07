@@ -1,5 +1,6 @@
 import { listConnections, listRepos } from "@factory/db";
 import { GitBranchIcon } from "lucide-react";
+import Link from "next/link";
 import { randomUUID } from "node:crypto";
 import { Board } from "@/components/board/board";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -26,7 +27,9 @@ export default async function Home() {
                 <GitBranchIcon />
               </EmptyMedia>
               <EmptyTitle>No repository to work on</EmptyTitle>
-              <EmptyDescription>Set FACTORY_DEMO_REPO on the web service and redeploy to register one.</EmptyDescription>
+              <EmptyDescription>
+                Add one on the <Link href="/repos">Repositories</Link> page.
+              </EmptyDescription>
             </EmptyHeader>
           </Empty>
         )}

@@ -1,4 +1,4 @@
-import { ActivityIcon, KeyRoundIcon, LogOutIcon, PlugIcon } from "lucide-react";
+import { ActivityIcon, FolderGitIcon, KeyRoundIcon, LogOutIcon, PlugIcon } from "lucide-react";
 import Link from "next/link";
 import { signOut } from "@/app/actions";
 import { InboxLink } from "@/components/inbox/inbox-link";
@@ -22,6 +22,10 @@ export function SiteHeader({ login }: { login: string }) {
           <Link href="/activity" aria-label="Activity" className={navLink}>
             <ActivityIcon aria-hidden className="sm:hidden" />
             <span className={label}>Activity</span>
+          </Link>
+          <Link href="/repos" aria-label="Repositories" className={navLink}>
+            <FolderGitIcon aria-hidden className="sm:hidden" />
+            <span className={label}>Repositories</span>
           </Link>
           <Link href="/connect" aria-label="Connect" className={navLink}>
             <KeyRoundIcon aria-hidden className="sm:hidden" />

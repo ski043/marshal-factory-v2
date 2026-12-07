@@ -1,5 +1,5 @@
 import { AttemptNumber, HINT_BUCKET_MS, jobId, RepoFullName, reportMoveId, type TaskStarter, TurnId } from "@factory/core";
-import { append, attemptStream, createDatabase, type Database, dueWakes, insertEvents, jobStream, moveStage, schema, seedRepo } from "@factory/db";
+import { append, attemptStream, createDatabase, type Database, dueWakes, insertEvents, isEnabledRepo, jobStream, moveStage, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { attemptStarted, jobClaimed, prOpened } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, webhookRequest } from "@factory/testing";
@@ -116,5 +116,23 @@ describeDb("POST /api/github/webhook", () => {
     expect((await handleGitHubWebhook(webhookRequest(SECRET, "check_run", checkCompleted), d)).status).toBe(202);
     await settled();
     expect((await dueWakes(pg.db, new Date(Date.now() + 1_000), 1_000)).map((w) => w.job)).toContain(job);
+  });
+
+  test("a repo removed from the App's installation is disabled, and nothing is kicked", async () => {
+    const lost = RepoFullName.parse(`acme/lost-${randomUUID().slice(0, 8)}`);
+    await seedRepo(pg.db, lost);
+    const removed = JSON.stringify({
+      action: "removed",
+      installation: { id: 7 },
+      repository_selection: "selected",
+      repositories_added: [],
+      repositories_removed: [{ id: 1, name: lost.split("/")[1], full_name: lost, private: true }],
+    });
+    const { d, tasks, settled } = deps();
+    expect((await handleGitHubWebhook(webhookRequest(SECRET, "installation_repositories", removed), d)).status).toBe(202);
+    await settled();
+    expect(await isEnabledRepo(pg.db, lost)).toBe(false);
+    expect(await isEnabledRepo(pg.db, RepoFullName.parse(REPO)), "a repo the delivery does not name stays enabled").toBe(true);
+    expect(tasks.keys).toEqual([]);
   });
 });

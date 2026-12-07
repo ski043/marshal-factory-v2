@@ -81,6 +81,29 @@ describe("parseDelivery", () => {
 
   test("an event the factory does not read is recorded as other, with nothing to hint", () => {
     expect(delivered("issues", { action: "labeled", repository })).toMatchObject({ kind: "ok", delivery: { event: "other", name: "issues.labeled", repo: "acme/web", targets: null } });
-    expect(delivered("ping", { zen: "Keep it logically awesome.", hook_id: 1 })).toMatchObject({ kind: "ok", delivery: { event: "other", name: "ping", repo: null, targets: null } });
+    expect(delivered("ping", { zen: "Keep it logically awesome.", hook_id: 1 })).toMatchObject({ kind: "ok", delivery: { event: "other", name: "ping", repo: null, targets: null, lostRepos: [] } });
+  });
+
+  const installation = { id: 77, account: { login: "acme" } };
+  const refs = (...names: string[]) => names.map((full_name, i) => ({ id: i + 1, name: full_name.split("/")[1], full_name, private: false }));
+
+  test("repos removed from the installation are lost; repos added are not", () => {
+    const removed = delivered("installation_repositories", { action: "removed", installation, repository_selection: "selected", repositories_added: [], repositories_removed: refs("acme/web", "acme/api") });
+    expect(removed).toMatchObject({ kind: "ok", delivery: { event: "installation_repositories", name: "installation_repositories.removed", repo: null, targets: null, lostRepos: ["acme/web", "acme/api"] } });
+    const added = delivered("installation_repositories", { action: "added", installation, repository_selection: "selected", repositories_added: refs("acme/new"), repositories_removed: [] });
+    expect(added).toMatchObject({ kind: "ok", delivery: { lostRepos: [] } });
+  });
+
+  test.each(["deleted", "suspend"])("an installation %s loses every repo it lists", (action) => {
+    expect(delivered("installation", { action, installation, repositories: refs("acme/web") })).toMatchObject({ kind: "ok", delivery: { event: "installation", name: `installation.${action}`, lostRepos: ["acme/web"] } });
+    expect(delivered("installation", { action, installation }), "GitHub may leave the list out").toMatchObject({ kind: "ok", delivery: { lostRepos: [] } });
+  });
+
+  test.each(["created", "unsuspend", "new_permissions_accepted"])("an installation %s loses nothing", (action) => {
+    expect(delivered("installation", { action, installation, repositories: refs("acme/web") })).toMatchObject({ kind: "ok", delivery: { lostRepos: [] } });
+  });
+
+  test("a removal whose repo list is malformed is refused", () => {
+    expect(delivered("installation_repositories", { action: "removed", installation, repositories_removed: [{ full_name: "not a repo" }] })).toEqual({ kind: "refused", status: 400 });
   });
 });
