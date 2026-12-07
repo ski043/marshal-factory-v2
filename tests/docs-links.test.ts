@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
 
@@ -20,6 +20,12 @@ function relativeLinkTargets(markdown: string): string[] {
     .map((target) => target.split("#")[0]!);
 }
 
+function isGitIgnored(path: string): boolean {
+  return [path, `${path}/`].some(
+    (candidate) => Bun.spawnSync(["git", "check-ignore", "-q", candidate], { cwd: ROOT, env: { ...process.env } }).exitCode === 0,
+  );
+}
+
 function backtickedRepoPaths(markdown: string): string[] {
   return [...markdown.matchAll(/`((?:apps|packages|docs|tests)\/[^`*<>\s]+)`/g)].map((match) => match[1]!);
 }
@@ -36,8 +42,8 @@ describe("docs links", () => {
 
   test.each(["AGENTS.md", "docs/conventions.md"])("every repo path that %s names in backticks exists", (file) => {
     const missing = backtickedRepoPaths(readFileSync(join(ROOT, file), "utf8")).filter(
-      (path) => !existsSync(join(ROOT, path)),
+      (path) => !existsSync(join(ROOT, path)) && !isGitIgnored(path),
     );
-    expect(missing.map((path) => relative(ROOT, join(ROOT, path)))).toEqual([]);
+    expect(missing).toEqual([]);
   });
 });
