@@ -51,7 +51,7 @@ const TokenResponse = z.object({
 });
 
 const Installations = z.array(
-  z.object({ id: z.number().int().positive(), account: z.object({ login: z.string() }).nullable(), permissions: Granted.default({}), events: z.array(z.string()).default([]) }),
+  z.object({ id: z.number().int().positive(), account: z.object({ login: z.string() }).nullable(), permissions: Granted.default({}), events: z.array(z.string()).default([]), suspended_at: z.string().nullable().default(null) }),
 );
 export type Installations = z.infer<typeof Installations>;
 
@@ -154,7 +154,7 @@ export function gitHubApp(credentials: AppCredentials, options: GitHubAppOptions
     },
     installations,
     async installationRepos() {
-      const perInstallation = await Promise.all((await installations()).map((installation) => reposOf(installation.id)));
+      const perInstallation = await Promise.all((await installations()).filter((installation) => installation.suspended_at === null).map((installation) => reposOf(installation.id)));
       return perInstallation.flat().sort((a, b) => a.fullName.localeCompare(b.fullName));
     },
     setHook: ({ url, secret }) =>

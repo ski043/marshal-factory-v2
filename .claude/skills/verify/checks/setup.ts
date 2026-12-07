@@ -1,144 +1,103 @@
-import { parseRecipe, RECIPE_PATH } from "@factory/core";
-import { recipeHashOf } from "@factory/db";
-import { $ } from "bun";
-import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { BaseSnapshotBuildId, ProvisionHash, type SetupStepId, type SetupStepState } from "@factory/core";
+import { createDatabase, saveGitHubApp, schema, sealingKeysFrom, setWebhookSecret } from "@factory/db";
+import { sql } from "drizzle-orm";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Locator, Page } from "playwright";
 import { openDashboard } from "../scripts/drive";
-import { serveFakeGitHub } from "../scripts/fake-github";
 
-const TURN_BUDGET_MS = 600_000;
-const db = join(import.meta.dir, "../scripts/db.sh");
-const suffix = randomUUID().slice(0, 6);
-const MARKER = "setup-marker.txt";
+const runDir = process.env.VERIFY_RUN_DIR ?? join(import.meta.dir, "../../../../.verify/current");
+const env = Object.fromEntries(
+  readFileSync(join(runDir, "env"), "utf8")
+    .split("\n")
+    .flatMap((line) => (line.includes("=") ? [[line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]] : [])),
+);
+if (!env.DATABASE_URL) throw new Error(`${runDir}/env has no DATABASE_URL`);
+const database = createDatabase(env.DATABASE_URL, 2);
+const keys = sealingKeysFrom(env);
+const WEBHOOK_SECRET = "verify-setup";
 
-/** LocalSandboxApi runs setup on this machine, so both recipes only write inside the job's scratch checkout or print. */
-const RECIPES = {
-  ok: { setup: [`echo verify-setup > ${MARKER}`, `pwd >> ${MARKER}`], checks: {} },
-  fails: { setup: ["echo installing", "echo 'npm ERR! verify boom' >&2; exit 1", `echo never > ${MARKER}`], checks: {} },
-} as const;
-const repos = { ok: `acme/setup-ok-${suffix}`, fails: `acme/setup-fails-${suffix}` } as const;
-const shortOf = (recipe: object) => {
-  const parsed = parseRecipe(JSON.stringify(recipe));
-  if (!parsed.ok) throw new Error(`the check's recipe must parse: ${parsed.error}`);
-  return recipeHashOf(parsed.recipe).slice(0, 12);
-};
+const [seeded] = (await database.db.execute<{ count: number }>(sql`select (select count(*) from github_app) + (select count(*) from jobs) + (select count(*) from base_snapshots) as count`)).rows;
+if (Number(seeded?.count) !== 0) throw new Error("the setup check needs a fresh run: down.sh, then up.sh, then run it before any other check");
 
-const rows = async (query: string) => (await $`${db} rows ${query}`.text()).trim();
-const check = (ok: boolean, message: string) => {
-  if (!ok) throw new Error(message);
-};
-
-function runEnv(): Record<string, string> {
-  const file = join(process.env.VERIFY_RUN_DIR ?? join(import.meta.dir, "../../../../.verify/current"), "env");
-  return Object.fromEntries([...readFileSync(file, "utf8").matchAll(/^([A-Z_]+)=(.*)$/gm)].map((m) => [m[1]!, m[2]!]));
-}
-
-async function reloadUntil(page: Page, path: string, target: Locator, what: string, timeoutMs = 60_000) {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    await page.goto(path);
-    if (await target.isVisible()) return;
-    if (Date.now() > deadline) throw new Error(`${path} never showed ${what}`);
-    await Bun.sleep(1_000);
-  }
-}
-
-const served = await serveFakeGitHub({
-  [repos.ok]: { installation: 7, files: { "README.md": "setup check\n", [RECIPE_PATH]: JSON.stringify(RECIPES.ok) } },
-  [repos.fails]: { installation: 7, files: { "README.md": "setup check\n", [RECIPE_PATH]: JSON.stringify(RECIPES.fails) } },
-});
 const dashboard = await openDashboard("setup");
 const { page, note, capture } = dashboard;
 
-async function addRepo(repo: string, short: string) {
-  await page.goto("/repos");
-  await page.getByRole("button", { name: `Add ${repo}` }).click();
-  await page.getByRole("status").getByText(`${repo} added.`).waitFor();
-  const row = page.getByRole("list", { name: "Registered repositories" }).getByRole("listitem", { name: repo });
-  await reloadUntil(page, "/repos", row.getByText(`Recipe ${short}.`), `Recipe ${short}.`);
+async function statesOnSetup(): Promise<Record<SetupStepId, SetupStepState>> {
+  await page.goto("/setup");
+  const rows = await page.locator("[data-step]").evaluateAll((items) => items.map((item) => [item.getAttribute("data-step"), item.getAttribute("data-state")]));
+  return Object.fromEntries(rows) as Record<SetupStepId, SetupStepState>;
 }
 
-async function startJob(repo: string, task: string): Promise<string> {
-  await page.goto("/");
-  await page.getByRole("combobox", { name: "Repository" }).selectOption(repo);
-  await page.getByRole("textbox", { name: "Task" }).fill(task);
-  await page.getByRole("button", { name: "Start job" }).click();
-  await page.waitForURL(/\/jobs\/[^/]+$/);
-  return decodeURIComponent(new URL(page.url()).pathname.split("/").at(-1) ?? "");
+function expectStates(step: string, actual: Record<string, string>, expected: Record<SetupStepId, SetupStepState>) {
+  note({ step, states: actual });
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${step}: expected ${JSON.stringify(expected)}, page shows ${JSON.stringify(actual)}`);
 }
 
-async function proveLog(job: string, name: string) {
-  await Bun.write(join(dashboard.evidence, `db-job-${name}.txt`), await $`${db} job ${job}`.text());
-  const repeats = (await $`${db} cursors ${job}`.text()).trim();
-  check(repeats === "", `stream versions repeat for ${job}:\n${repeats}`);
-}
+const FRESH = { sign_in: "done", passkey: "coming", github_app: "todo", install_app: "todo", provider: "done", base_snapshot: "todo", repo: "done", first_job: "todo" } as const;
 
 try {
-  const okShort = shortOf(RECIPES.ok);
-  const failsShort = shortOf(RECIPES.fails);
-  await addRepo(repos.ok, okShort);
-  await addRepo(repos.fails, failsShort);
-  await capture("01-repos-with-recipes", "main");
-  note({ step: "both repos read", ok: okShort, fails: failsShort });
+  await page.goto("/");
+  const homeLine = page.getByRole("link", { name: "Open the setup checklist" });
+  await homeLine.waitFor();
+  note({ step: "home line", remaining: await page.locator("main [data-setup-remaining]").getAttribute("data-setup-remaining") });
+  await capture("01-home-fresh", "main");
+  await homeLine.click();
+  await page.waitForURL(/\/setup$/);
+  expectStates("fresh", await statesOnSetup(), FRESH);
+  await capture("02-setup-fresh");
 
-  const timeline = page.getByRole("list", { name: "Timeline" });
-  const okJob = await startJob(repos.ok, `verify setup ok ${new Date().toISOString()}`);
-  await timeline.getByText(`Pinned the repository's recipe ${okShort} for this attempt.`).waitFor({ timeout: 60_000 });
-  await timeline.getByText("Ran the repository's setup.").waitFor({ timeout: 120_000 });
-  await timeline.getByText("Turn 1 started").waitFor({ timeout: 60_000 });
-  await capture("02-setup-ran-turn-started", "main");
-  const key = await rows(`select key from jobs where id = '${okJob}'`);
-  const marker = join(runEnv().FACTORY_LOCAL_SANDBOX_ROOT ?? "", "workspace", key, MARKER);
-  check(existsSync(marker), `setup wrote no ${marker}`);
-  const markerText = readFileSync(marker, "utf8");
-  check(markerText.startsWith("verify-setup\n") && markerText.trim().endsWith(`/workspace/${key}`), `the marker reads ${JSON.stringify(markerText)}`);
-  const order = await rows(
-    `select string_agg(type, ',' order by stream_version) from events where stream = (select 'attempt:' || id || '#' || attempt from jobs where id = '${okJob}') and type in ('sandbox.reserved','workspace.prepared','workspace.set_up','turn.started')`,
-  );
-  check(order === "sandbox.reserved,workspace.prepared,workspace.set_up,turn.started", `the attempt's setup facts read ${order}`);
-  note({ step: "setup ran before the turn", job: okJob, marker, markerText, order });
-  await timeline.getByText(/Turn 1 ended/).waitFor({ timeout: TURN_BUDGET_MS });
-  await capture("03-ok-turn-ended", "main");
-  await proveLog(okJob, "ok");
+  await page.goto("/connect");
+  await page.getByRole("link", { name: "Setup" }).click();
+  await page.waitForURL(/\/setup$/);
+  note({ step: "header link reaches /setup", ok: true });
 
-  const failJob = await startJob(repos.fails, `verify setup fails ${new Date().toISOString()}`);
-  await timeline.getByText("Setup failed: a setup command failed (exit 20).").waitFor({ timeout: 120_000 });
-  const log = page.getByLabel("Setup log");
-  await log.getByText("npm ERR! verify boom").waitFor();
-  check((await log.textContent())?.includes("== setup 2 exited 1") ?? false, "the excerpt does not name the failing command's exit");
-  await timeline.getByText("Turn 1 ended: the repository's setup failed").waitFor({ timeout: 60_000 });
-  await capture("04-setup-failed-job-page", "main");
-  const failed = await rows(`select stage || '|' || coalesce(stage_event_id, '-') from jobs where id = '${failJob}'`);
-  check(failed.startsWith("failed|turn_failed:"), `the failing job reads ${failed}`);
-  const payload = await rows(`select payload::text from events where type = 'workspace.set_up' and stream = (select 'attempt:' || id || '#' || attempt from jobs where id = '${failJob}')`);
-  const outcome = await rows(`select payload->>'outcome' from events where type = 'turn.ended' and stream = (select 'attempt:' || id || '#' || attempt from jobs where id = '${failJob}')`);
-  const started = await rows(`select count(*) from events where type = 'turn.started' and stream = (select 'attempt:' || id || '#' || attempt from jobs where id = '${failJob}')`);
-  check(outcome === "failed_setup" && started === "0", `the failing turn ended ${outcome} with ${started} turn.started`);
-  check(!existsSync(join(runEnv().FACTORY_LOCAL_SANDBOX_ROOT ?? "", "workspace", await rows(`select key from jobs where id = '${failJob}'`), MARKER)), "setup ran past its failing command");
-  note({ step: "failed setup fails the job", job: failJob, stage: failed, outcome, payload: JSON.parse(payload) });
-  await proveLog(failJob, "fails");
+  await database.db.insert(schema.baseSnapshots).values({
+    id: BaseSnapshotBuildId.parse(`base_${randomUUID()}`),
+    provisionHash: ProvisionHash.parse(randomBytes(32).toString("hex")),
+    status: "failed",
+    error: "verify: seeded failure",
+    finishedAt: sql`now()`,
+  });
+  const failed = await statesOnSetup();
+  expectStates("base snapshot failed", failed, FRESH);
+  const failedDetail = await page.locator('[data-step="base_snapshot"]').innerText();
+  if (!failedDetail.includes("The last build failed")) throw new Error(`base snapshot step reads ${failedDetail}`);
+  await capture("03-setup-base-failed");
 
-  await page.goto("/inbox");
-  const items = page.getByRole("region", { name: "Inbox items" });
-  await items.getByText("The repository's setup failed: a setup command failed (exit 20).").waitFor({ timeout: 30_000 });
-  await capture("05-inbox-failed-setup", "main");
-  note({ step: "the Inbox names the failed setup" });
-
-  const rebuild = await $`${db} rebuild-check`.nothrow().quiet();
-  await Bun.write(join(dashboard.evidence, "rebuild-check.txt"), rebuild.stdout.toString() + rebuild.stderr.toString());
-  check(rebuild.exitCode === 0, `rebuild-check exited ${rebuild.exitCode}`);
-  note({ step: "projections equal a replay", rebuildExit: rebuild.exitCode });
-
-  for (const repo of Object.values(repos)) {
-    await page.goto("/repos");
-    await page.getByRole("button", { name: `Disable ${repo}` }).click();
-    await page.getByRole("status").getByText(`${repo} disabled.`).waitFor();
+  await page.goto("/");
+  await page.getByRole("textbox", { name: "Task" }).fill(`verify setup ${new Date().toISOString()}`);
+  await page.getByRole("button", { name: "Start job" }).click();
+  await page.waitForURL(/\/jobs\/[^/]+$/);
+  note({ step: "filed the first job through the form", job: decodeURIComponent(page.url().split("/").at(-1) ?? "") });
+  const deadline = Date.now() + 120_000;
+  let afterJob = await statesOnSetup();
+  while (afterJob.base_snapshot !== "done" && Date.now() < deadline) {
+    await page.waitForTimeout(2_000);
+    afterJob = await statesOnSetup();
   }
-  note({ step: "disabled the check's repos, so the New job form defaults to the demo repo again for later checks" });
-  console.log(JSON.stringify({ ok: true, okJob, failJob, evidence: dashboard.evidence }));
+  expectStates("job filed, base snapshot ready", afterJob, { ...FRESH, base_snapshot: "done", first_job: "done" });
+  await capture("04-setup-job-filed");
+
+  await saveGitHubApp(
+    database.db,
+    keys,
+    { appId: 1, slug: "marshal-factory-verify", htmlUrl: "https://github.com/apps/marshal-factory-verify", ownerLogin: "octocat", clientId: "Iv1.verify" },
+    { clientSecret: "verify", webhookSecret: null, privateKey: "verify" },
+  );
+  await setWebhookSecret(database.db, keys, WEBHOOK_SECRET);
+  expectStates("app created, secret stored", await statesOnSetup(), { ...FRESH, github_app: "done", install_app: "done", base_snapshot: "done", first_job: "done" });
+  const summary = await page.locator("[data-setup-remaining]").getAttribute("data-setup-remaining");
+  if (summary !== "0") throw new Error(`setup reports ${summary} steps left`);
+  await capture("06-setup-complete");
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Start job" }).waitFor();
+  if ((await page.getByRole("link", { name: "Open the setup checklist" }).count()) !== 0) throw new Error("the home page still links to setup after every step is done");
+  await capture("07-home-complete", "main");
+  note({ step: "home hides the setup line once complete", ok: true });
+  console.log(JSON.stringify({ ok: true, evidence: dashboard.evidence }));
 } finally {
   await dashboard.close();
-  await served.stop();
+  await database.end();
 }
