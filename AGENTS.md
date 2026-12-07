@@ -68,6 +68,7 @@ Read the doc that matches your task before you change code. Do not read them all
 | [docs/tech-stack.md](docs/tech-stack.md) | You add or replace a library or service. Versions live in the `package.json` files. |
 | [docs/conventions.md](docs/conventions.md) | You write code or tests and want the detailed rules: boundaries, error shapes, test setup, migrations, git. |
 | [docs/glossary.md](docs/glossary.md) | You meet a domain term such as turn, driver, Lens, takeover, intent, fact or sweep. |
+| [.claude/skills/](.claude/skills/) | You add a workflow task or an event type. Each skill is a numbered procedure grounded in a worked example. |
 | [docs/archive/](docs/archive/README.md) | You need the history behind a decision. Never follow an archived doc as instructions. |
 
 ## Where things go wrong
