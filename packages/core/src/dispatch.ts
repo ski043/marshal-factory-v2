@@ -1,8 +1,9 @@
 import type { CommandId } from "./commands";
 import type { JobId, TurnId } from "./ids";
+import type { ExternalSource } from "./source-ref";
 import { isTerminalTurn, type TurnState } from "./turns";
 
-export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand" | "connectLogin" | "buildBaseSnapshot";
+export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand" | "connectLogin" | "buildBaseSnapshot" | "ingestSource";
 export type RunStatus = "pending" | "running" | "succeeded" | "failed" | "canceled" | "unknown";
 
 export interface TaskStarter {
@@ -34,7 +35,7 @@ export interface RetryPolicy {
   backoffScaling: number;
 }
 
-export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300, connectLogin: 35 * 60, buildBaseSnapshot: 3_600 } as const satisfies Record<TaskName, number>;
+export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300, connectLogin: 35 * 60, buildBaseSnapshot: 3_600, ingestSource: 120 } as const satisfies Record<TaskName, number>;
 
 export const RETRY = {
   runTurn: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 },
@@ -45,6 +46,7 @@ export const RETRY = {
   runCommand: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   connectLogin: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   buildBaseSnapshot: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
+  ingestSource: { maxRetries: 3, waitDurationMs: 5_000, backoffScaling: 2 },
 } as const satisfies Record<TaskName, RetryPolicy>;
 
 export interface TaskAttempt {
@@ -71,6 +73,8 @@ export type KickReason = { cause: "intent" | "turn" | "pr" | "claim" | "slot" | 
 export const kickKey = (job: JobId, r: KickReason): string => `advanceJob:${job}:${r.cause}:${r.id}`;
 
 export const openPrKey = (turn: TurnId, generation = 1): string => (generation === 1 ? `openPr:${turn}` : `openPr:${turn}:${generation}`);
+
+export const ingestKey = (source: ExternalSource, deliveryId: string): string => `ingest:${source}:${deliveryId}`;
 
 /** No generation: a command's run is never started again. */
 export const commandRunKey = (command: CommandId): string => `runCommand:${command}:1`;
