@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 export function GET(request: Request): Promise<Response> {
   return streamBoard(request, {
-    isOwner: async (headers) => (await auth().enforceOwner(headers)).kind === "owner",
+    isAdmitted: async (headers) => (await auth().admit(headers)).kind === "admitted",
     read: async () => (await listBoard(db().db)).map((row) => boardCard(row)),
     hub: hub(),
   });

@@ -1,6 +1,6 @@
 # Repositories
 
-The owner-only Repositories page lists the registered repositories with their Enabled or Disabled state, and below them the repositories the GitHub App's installations reach that are not registered yet. The owner adds a repository, and disables or enables a registered one. The New job form offers only enabled repositories. Each registered repository shows what the factory last read from `.factory/setup.json` on its main: not read yet, no recipe, the recipe's short hash and read time, or why the file is not a recipe and which good recipe is kept. When GitHub tells the factory that the App lost a repository, the webhook disables it, and the page marks it `GitHub App has no access`.
+The owner-only Repositories page (`requireCan("change_settings")`; a member gets a 404, checked by `checks/members.ts`) lists the registered repositories with their Enabled or Disabled state, and below them the repositories the GitHub App's installations reach that are not registered yet. The owner adds a repository, and disables or enables a registered one. The New job form offers only enabled repositories. Each registered repository shows what the factory last read from `.factory/setup.json` on its main: not read yet, no recipe, the recipe's short hash and read time, or why the file is not a recipe and which good recipe is kept. When GitHub tells the factory that the App lost a repository, the webhook disables it, and the page marks it `GitHub App has no access`.
 
 ## Sub-features
 

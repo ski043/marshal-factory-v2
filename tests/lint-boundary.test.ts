@@ -109,31 +109,32 @@ describe("apps/web write boundary", () => {
   });
 });
 
-describe("server actions check the owner first", () => {
+describe("server actions admit the caller first", () => {
+  const RULE = "factory/actions-require-principal";
   const actionErrors = async (code: string) => {
     const [result] = await eslint.lintText(code, { filePath: "apps/web/src/jobs/probe.ts" });
-    return (result?.messages ?? []).map((m) => m.ruleId);
+    return (result?.messages ?? []).map((m) => m.ruleId).filter((rule) => rule === RULE);
   };
-  const gate = 'import { requireOwner } from "../owner";\n';
+  const gate = 'import { requireCan, requirePrincipal } from "../principal";\n';
 
   test.each([
     ['"use server";\nexport async function act() { return 1; }'],
-    [`"use server";\n${gate}export async function act(form: FormData) { const x = form.get("a"); await requireOwner(); return x; }`],
-    [`"use server";\n${gate}export const act = async () => { return requireOwner(); };`],
-  ])("refuses an action that does not start with await requireOwner(): %p", async (code) => {
-    expect(await actionErrors(code)).toContain("factory/actions-require-owner");
+    [`"use server";\n${gate}export async function act(form: FormData) { const x = form.get("a"); await requirePrincipal(); return x; }`],
+    [`"use server";\n${gate}export const act = async () => { return requirePrincipal(); };`],
+    [`"use server";\n${gate}export async function act(action: "change_settings") { await requireCan(action); }`],
+    [`"use server";\n${gate}export async function act() { await requireCan(); }`],
+    ['"use server";\nexport async function act() { await requireSomethingElse(); return 1; }'],
+  ])("refuses an action that does not start with an admission gate: %p", async (code) => {
+    expect(await actionErrors(code)).toContain(RULE);
   });
 
-  test("allows an action that starts with it, and ignores modules that are not server actions", async () => {
-    expect(await actionErrors(`"use server";\n${gate}export async function act() { const owner = await requireOwner(); return owner; }`)).toEqual([]);
-    expect(await actionErrors("export async function helper() { return 1; }")).toEqual([]);
-  });
-
-  test("an action that starts with await requirePrincipal() passes, and one with neither gate fails", async () => {
-    const principal = 'import { requirePrincipal } from "../principal";\n';
-    expect(await actionErrors(`"use server";\n${principal}export async function act() { const me = await requirePrincipal(); return me; }`)).toEqual([]);
-    expect(await actionErrors(`"use server";\n${principal}export const act = async () => { await requirePrincipal(); return 1; };`)).toEqual([]);
-    expect(await actionErrors(`"use server";\n${principal}export async function act() { const x = 1; await requirePrincipal(); return x; }`)).toContain("factory/actions-require-owner");
-    expect(await actionErrors('"use server";\nexport async function act() { await requireSomethingElse(); return 1; }')).toContain("factory/actions-require-owner");
+  test.each([
+    [`"use server";\n${gate}export async function act() { const me = await requirePrincipal(); return me; }`],
+    [`"use server";\n${gate}export const act = async () => { await requirePrincipal(); return 1; };`],
+    [`"use server";\n${gate}export async function act() { await requireCan("change_settings"); }`],
+    [`"use server";\n${gate}export const act = async () => { const me = await requireCan("manage_members"); return me; };`],
+    ["export async function helper() { return 1; }"],
+  ])("allows an action that starts with await requirePrincipal() or await requireCan(<literal>), and ignores other modules: %p", async (code) => {
+    expect(await actionErrors(code)).toEqual([]);
   });
 });

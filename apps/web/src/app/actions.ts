@@ -3,10 +3,10 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { auth } from "../auth";
-import { requireOwner } from "../owner";
+import { requirePrincipal } from "../principal";
 
 export async function signOut(): Promise<never> {
-  await requireOwner();
+  await requirePrincipal();
   await auth().api.signOut({ headers: await headers() });
   redirect("/sign-in");
 }

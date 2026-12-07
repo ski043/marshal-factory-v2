@@ -1,6 +1,6 @@
 import { openDashboard } from "../scripts/drive";
 
-const PAGES = ["/", "/inbox", "/activity", "/connect", "/jobs/dashboard:nope"];
+const PAGES = ["/", "/inbox", "/activity", "/connect", "/members", "/repos", "/jobs/dashboard:nope"];
 const STREAMS = ["/api/board/stream", "/api/activity/stream", "/api/jobs/dashboard:nope/stream", "/api/jobs/dashboard:nope/lens/diff"];
 
 const dashboard = await openDashboard("auth-gate", { as: "anonymous" });

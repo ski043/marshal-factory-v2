@@ -4,7 +4,7 @@ import { RepoFullName, syncRepoKey } from "@factory/core";
 import { addRepo, isRegisteredRepo, setRepoEnabled } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { requireOwner } from "../../../owner";
+import { requireCan } from "../../../principal";
 import { db, tasks } from "../../../services";
 import { reachableRepos, sameRepo } from "./reach";
 import { REPOS_PATH, resultPath } from "./result";
@@ -32,7 +32,7 @@ async function startRecipeRead(repo: RepoFullName, requestId: string): Promise<b
 const RepoForm = z.object({ repo: RepoFullName, requestId: z.uuid() });
 
 export async function addRepository(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const parsed = RepoForm.safeParse({ repo: form.get("repo"), requestId: form.get("requestId") });
   if (!parsed.success) redirect(REPOS_PATH);
   const name = await reached(parsed.data.repo);
@@ -43,7 +43,7 @@ export async function addRepository(form: FormData): Promise<void> {
 }
 
 export async function refreshRecipe(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const parsed = RepoForm.safeParse({ repo: form.get("repo"), requestId: form.get("requestId") });
   if (!parsed.success) redirect(REPOS_PATH);
   const { repo, requestId } = parsed.data;
@@ -52,7 +52,7 @@ export async function refreshRecipe(form: FormData): Promise<void> {
 }
 
 export async function setRepositoryEnabled(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const repo = RepoFullName.safeParse(form.get("repo"));
   const enabled = form.get("enabled");
   if (!repo.success || (enabled !== "true" && enabled !== "false")) redirect(REPOS_PATH);

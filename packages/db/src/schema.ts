@@ -1,5 +1,6 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import { SEAT_STATES } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
@@ -7,6 +8,8 @@ import { bigint, bigserial, boolean, check, customType, doublePrecision, index, 
 
 /** The human types as a SQL literal list. The partial index and listActivity share it, so the planner can prove the index covers the query. */
 export const HUMAN_TYPE_LIST = sql.raw(HUMAN_TYPES.map((type) => `'${type}'`).join(", "));
+
+const SEAT_STATE_LIST = sql.raw(SEAT_STATES.map((state) => `'${state}'`).join(", "));
 
 /** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
@@ -220,7 +223,7 @@ export const accounts = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [unique("accounts_provider_account").on(t.providerId, t.accountId), index("accounts_user").on(t.userId)],
+  (t) => [unique("accounts_provider_account").on(t.providerId, t.accountId), uniqueIndex("accounts_user_provider").on(t.userId, t.providerId)],
 );
 
 export const verifications = pgTable(
@@ -234,6 +237,51 @@ export const verifications = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("verifications_identifier").on(t.identifier)],
+);
+
+/** A projection of the `member:<login>` streams: one row per invited login, kept after removal so it can be invited again. */
+export const members = pgTable(
+  "members",
+  {
+    login: text("login").primaryKey(),
+    state: text("state").$type<SeatState>().notNull(),
+    githubId: text("github_id"),
+    githubLogin: text("github_login"),
+    tokenHash: text("token_hash"),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    invitedBy: text("invited_by").$type<ActorId>().notNull(),
+    invitedAt: timestamp("invited_at", { withTimezone: true }).notNull(),
+    joinedAt: timestamp("joined_at", { withTimezone: true }),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+    version: integer("version").notNull(),
+  },
+  (t) => [
+    uniqueIndex("members_active_github_id").on(t.githubId).where(sql`${t.state} = 'active'`),
+    check("members_state", sql`${t.state} in (${SEAT_STATE_LIST})`),
+    check("members_invited_has_token", sql`${t.state} <> 'invited' or (${t.tokenHash} is not null and ${t.expiresAt} is not null)`),
+    check("members_active_has_account", sql`${t.state} <> 'active' or ${t.githubId} is not null`),
+  ],
+);
+
+/** Better Auth's passkey model: `publicKey` is the base64 COSE key, `transports` a comma-separated list. */
+export const passkeys = pgTable(
+  "passkeys",
+  {
+    id: text("id").primaryKey(),
+    name: text("name"),
+    publicKey: text("public_key").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    credentialID: text("credential_id").notNull().unique(),
+    counter: integer("counter").notNull(),
+    deviceType: text("device_type").notNull(),
+    backedUp: boolean("backed_up").notNull(),
+    transports: text("transports"),
+    aaguid: text("aaguid"),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow(),
+  },
+  (t) => [index("passkeys_user").on(t.userId)],
 );
 
 /** Logins can be reassigned on GitHub; ids cannot. */
@@ -353,7 +401,7 @@ export const llmClosedTurns = pgTable("llm_closed_turns", {
   closedAt: timestamp("closed_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
-export const authTables = { user: users, session: sessions, account: accounts, verification: verifications };
+export const authTables = { user: users, session: sessions, account: accounts, verification: verifications, passkey: passkeys };
 
 /** One row per Workflow task run: how many attempts of it have started, since a plain Render task is not told its attempt number. */
 export const taskAttempts = pgTable(

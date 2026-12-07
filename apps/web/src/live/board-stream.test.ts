@@ -117,6 +117,6 @@ test("a burst of wakes reads the board at most once per coalesce window", async 
 });
 
 test("a request without the owner gets a 401 and no stream", async () => {
-  const response = await streamBoard(new Request("http://factory.test/api/board/stream"), { isOwner: async () => false, read: async () => [], hub: { onAny: () => () => {} } });
+  const response = await streamBoard(new Request("http://factory.test/api/board/stream"), { isAdmitted: async () => false, read: async () => [], hub: { onAny: () => () => {} } });
   expect(response.status).toBe(401);
 });

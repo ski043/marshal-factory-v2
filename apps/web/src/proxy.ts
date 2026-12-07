@@ -1,14 +1,14 @@
 import { type NextRequest, NextResponse } from "next/server";
-import { auth, deniedPath, type OwnerCheck } from "./auth";
+import { auth, deniedPath, type NotAdmitted } from "./auth";
 import { contentSecurityPolicy, NONCE_HEADER } from "./security";
 
 const PUBLIC_PATHS = [/^\/sign-in(\/|$)/, /^\/api\/auth\//, /^\/api\/health$/, /^\/api\/github\/webhook$/];
 
 export const isPublicPath = (pathname: string) => PUBLIC_PATHS.some((path) => path.test(pathname));
 
-export function denied(url: URL, check: Exclude<OwnerCheck, { kind: "owner" }>): Response {
-  if (url.pathname.startsWith("/api/")) return new NextResponse("Sign in as the owner.", { status: 401 });
-  return NextResponse.redirect(new URL(deniedPath(check), url));
+export function denied(url: URL, denial: NotAdmitted): Response {
+  if (url.pathname.startsWith("/api/")) return new NextResponse("Sign in.", { status: 401 });
+  return NextResponse.redirect(new URL(deniedPath(denial), url));
 }
 
 export async function proxy(request: NextRequest) {
@@ -26,8 +26,8 @@ export async function proxy(request: NextRequest) {
 }
 
 async function gate(request: NextRequest, pass: () => NextResponse): Promise<Response> {
-  const check = await auth().enforceOwner(request.headers);
-  return check.kind === "owner" ? pass() : denied(request.nextUrl, check);
+  const admission = await auth().admit(request.headers);
+  return admission.kind === "admitted" ? pass() : denied(request.nextUrl, admission);
 }
 
 /** `/api/llm` is the sandbox's model proxy: it authenticates by turn token, and the gate must not buffer its bodies. */
