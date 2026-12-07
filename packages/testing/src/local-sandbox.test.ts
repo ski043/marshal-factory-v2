@@ -112,7 +112,7 @@ test("the deadline reaches the command's children, as coreutils timeout signals 
   }
 }, 10_000);
 
-test("a command that ignores TERM past its wall time is killed after the grace, and timeout still ends 124", async () => {
+test("a command that ignores TERM past its wall time is killed after the grace, and timeout ends 137 as coreutils does", async () => {
   const api = new LocalSandboxApi();
   try {
     const { id } = await api.create({});
@@ -120,7 +120,7 @@ test("a command that ignores TERM past its wall time is killed after the grace, 
     const started = Date.now();
     let code = -1;
     for await (const event of await api.exec(id, `timeout -k 1 1 perl -e '$SIG{TERM} = "IGNORE"; sleep 4; open(my $f, ">", "${marker}")'`)) if (event.type === "exit") code = event.exit_code;
-    expect(code).toBe(124);
+    expect(code).toBe(137);
     expect(Date.now() - started).toBeLessThan(3_500);
     await Bun.sleep(3_000);
     expect(await Bun.file(marker).exists()).toBe(false);
