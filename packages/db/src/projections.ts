@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { agentQuestionId, type AttemptNumber, attemptOfMergeId, canTurnTransition, endsHold, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, summarize, TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, supersededHead, type AttemptNumber, attemptOfMergeId, canTurnTransition, endsHold, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, summarize, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
   answerRecorded,
@@ -41,7 +41,7 @@ import {
   turnStarted,
   workspacePrepared,
 } from "@factory/events";
-import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gt, lt, sql } from "drizzle-orm";
 import type { Db, Tx } from "./pool";
 import { type QuestionRow, questionRow } from "./question";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
@@ -150,14 +150,13 @@ const jobsProjection: Projection = {
       case checksFinished.type: {
         const { job, attempt } = attemptKey(event);
         const finished = checksFinished.payload.parse(event.payload);
-        // A late result for a head whose checks were superseded stays in the log but does not replace the newer head's.
-        const [latest] = await tx
+        const started = await tx
           .select({ sha: sql<string>`${events.payload}->>'sha'` })
           .from(events)
           .where(and(eq(events.stream, event.stream), eq(events.type, checksStarted.type), lt(events.streamVersion, event.streamVersion)))
-          .orderBy(desc(events.streamVersion))
-          .limit(1);
-        if (latest && latest.sha !== finished.sha) return;
+          .orderBy(asc(events.streamVersion));
+        // Reads only events before this one, so db:rebuild folds it the same way.
+        if (supersededHead(started.map((row) => row.sha), finished.sha)) return;
         await tx.update(jobs).set({ evidence: summarize(finished, event.createdAt) }).where(ofCurrentAttempt(job, attempt));
         return;
       }

@@ -304,6 +304,28 @@ describeDb("jobs projection", () => {
     expect((await checkRebuild(pg.db)).tables.find((t) => t.table === "jobs")!.differing[id], "db:rebuild --check").toBeUndefined();
   });
 
+  test("a newer head's result recorded before its start still replaces the older head's on jobs.evidence", async () => {
+    const id = newJob();
+    const [older, newer] = ["c".repeat(40), "d".repeat(40)];
+    const finished = (sha: string) => ({
+      type: checksFinished,
+      source,
+      payload: { jobKey: "FAC-13", attempt: 1, repo: "acme/web", sha, clean: true, producer: "runner", source: "recipe", error: null, checks: [{ name: "test", command: "bun test", exitCode: 0, startedAt: new Date(0).toISOString(), durationMs: 5, outputTail: "", passed: true }] },
+    }) as const;
+    await pg.db.transaction(async (tx) => {
+      await claim(tx, id, "FAC-13");
+      await startAttempt(tx, id, 1);
+      await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [
+        { type: checksStarted, source, payload: { sha: older, run_id: "trn-old" } },
+        finished(older),
+        finished(newer),
+        { type: checksStarted, source, payload: { sha: newer, run_id: "trn-new" } },
+      ]);
+    });
+    expect((await row(id))?.evidence?.sha).toBe(newer);
+    expect((await checkRebuild(pg.db)).tables.find((t) => t.table === "jobs")!.differing[id], "db:rebuild --check").toBeUndefined();
+  });
+
   test("a late pr.opened or pr.failed from attempt 1 after attempt 2 started changes no row", async () => {
     const { id } = await retriedJob();
     const before = await row(id);

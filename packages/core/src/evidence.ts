@@ -265,3 +265,13 @@ export function formatDuration(ms: number) {
   const s = Math.round(ms / 1000);
   return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
 }
+
+/**
+ * Whether a checks result is for a head the PR has moved past: that head's checks started, and another head's started after
+ * them. A result whose start is not recorded yet is not superseded, because the reactor starts the run before it records
+ * the start.
+ */
+export function supersededHead(started: readonly string[], sha: string): boolean {
+  const last = started.lastIndexOf(sha);
+  return last >= 0 && started.slice(last + 1).some((other) => other !== sha);
+}
