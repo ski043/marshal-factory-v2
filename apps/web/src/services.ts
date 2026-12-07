@@ -1,4 +1,4 @@
-import { RepoFullName, type TaskStarter, usdToNanoUsd } from "@factory/core";
+import { type TaskStarter, usdToNanoUsd } from "@factory/core";
 import { createDatabase, type Database, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { createLens, LENS_LIMITS, type Lens, loadLensScript } from "@factory/driver/lens";
 import { localWorkflowsRequested, renderSandboxApi, renderTasks, resolveWorkspaceId, workflowSlug } from "@factory/sandbox";
@@ -15,7 +15,7 @@ export const DRIVER_TIMEOUT_MS = 1_500;
 
 let database: Database | undefined;
 
-function env(name: "DATABASE_URL" | "RENDER_API_KEY" | "FACTORY_DEMO_REPO" | "ANTHROPIC_API_KEY"): string {
+function env(name: "DATABASE_URL" | "RENDER_API_KEY" | "ANTHROPIC_API_KEY"): string {
   const value = process.env[name];
   if (!value) throw new Error(`${name} is not set`);
   return value;
@@ -72,8 +72,6 @@ export function reads(): LensReads {
   sharedReads.factoryLensReads ??= lensReads({ now: Date.now, cacheMs: LENS_LIMITS.cacheMs, concurrent: LENS_LIMITS.concurrent });
   return sharedReads.factoryLensReads;
 }
-
-export const demoRepo = () => RepoFullName.parse(env("FACTORY_DEMO_REPO"));
 
 export const sealingKey = (): SealingKeys => sealingKeysFrom(process.env);
 
