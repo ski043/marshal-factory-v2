@@ -57,3 +57,21 @@ describe("sweepDecision", () => {
     expect(sweepDecision({ id: "srv-x", name: null, createdAt: old }, none, now)).toEqual({ sweep: false });
   });
 });
+
+describe("sweepDecision for a checks sandbox", () => {
+  const name = "chk-0123456789abcdef01234567";
+  const at = (ageMs: number) => ({ id: "srv-c", name, createdAt: new Date(now.getTime() - ageMs) });
+
+  test("it stays while its run may still use it, named by checks.started or not yet", () => {
+    for (const owner of [none, { kind: "checks", finished: false }] as const) {
+      expect(sweepDecision(at(SWEEP.unownedGraceMs), owner, now), owner.kind).toEqual({ sweep: false });
+      expect(sweepDecision(at(SWEEP.checksKeepMs - 1), owner, now), owner.kind).toEqual({ sweep: false });
+    }
+  });
+
+  test("it goes once its result is recorded, or once it is older than any run of runChecks can last", () => {
+    expect(sweepDecision(at(SWEEP.unownedGraceMs), { kind: "checks", finished: true }, now)).toEqual({ sweep: true, reason: "checks_over" });
+    expect(sweepDecision(at(SWEEP.checksKeepMs), none, now)).toEqual({ sweep: true, reason: "checks_over" });
+    expect(sweepDecision(at(SWEEP.unownedGraceMs - 1), { kind: "checks", finished: true }, now), "the young grace holds for every sandbox").toEqual({ sweep: false });
+  });
+});

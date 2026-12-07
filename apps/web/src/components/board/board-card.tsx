@@ -1,7 +1,7 @@
 "use client";
 
 import type { BoardCard as Card } from "@factory/core";
-import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, EyeIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestIcon, HandIcon, MessageCircleQuestionIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
+import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, EyeIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestIcon, HandIcon, ListChecksIcon, MessageCircleQuestionIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
 import { Who } from "@/components/activity/actor-names";
@@ -146,6 +146,18 @@ function Ci({ ci }: { ci: Card["ci"] }) {
   );
 }
 
+const EVIDENCE_TONE = { success: "text-success", destructive: "text-destructive", warning: "text-warning", muted: "text-muted-foreground" } as const;
+
+function Evidence({ line }: { line: Card["evidence"] }) {
+  if (!line) return null;
+  return (
+    <p className={`flex items-center gap-1 text-xs ${EVIDENCE_TONE[line.tone]}`} data-evidence={line.tone}>
+      <ListChecksIcon aria-hidden className="size-3 shrink-0" />
+      <span className="truncate">{line.text}</span>
+    </p>
+  );
+}
+
 export function BoardCard({ card, now, movedAt }: { card: Card; now: number | null; movedAt: number | undefined }) {
   const arriving = movedAt !== undefined && now !== null && now - movedAt < ARRIVAL_MS;
   return (
@@ -178,6 +190,7 @@ export function BoardCard({ card, now, movedAt }: { card: Card; now: number | nu
       </p>
       <Attention card={card} />
       <Ci ci={card.ci} />
+      <Evidence line={card.evidence} />
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         {card.live?.state === "running" ? <Spinner className="size-3 shrink-0" aria-label="Working" /> : null}
         <span className="shrink-0 font-mono">{card.key}</span>

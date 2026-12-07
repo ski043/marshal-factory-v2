@@ -1,5 +1,6 @@
 import { type Action, type ActorId, can, type Principal, type Role } from "./actors";
 import type { CommandsView } from "./commands";
+import { type EvidenceLine, evidenceLine, type EvidenceSummary } from "./evidence";
 import type { HarnessId } from "./harness";
 import type { JobId, RepoFullName, TurnId } from "./ids";
 import { type ItemKey, dismissibleItemOf } from "./inbox";
@@ -73,6 +74,9 @@ export interface BoardRow {
   prPushing: boolean;
   /** The current attempt's failed setup, from its workspace.set_up fact. */
   setupFailure: SetupFailure | null;
+  /** jobs.evidence: the attempt's latest checks.finished, and jobs.pr_head to hold it against. */
+  evidence: EvidenceSummary | null;
+  prHead: string | null;
 }
 
 export interface SetupFailure {
@@ -102,10 +106,12 @@ export type Attention =
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry" | "turns" | "commands" | "sandboxLive" | "prPushing" | "setupFailure"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry" | "turns" | "commands" | "sandboxLive" | "prPushing" | "setupFailure" | "evidence" | "prHead"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
+  /** The recipe's checks the factory ran, as evidenceLine words them. */
+  evidence: EvidenceLine | null;
   acts: ActionState;
 }
 
@@ -328,8 +334,8 @@ export function attentionOf(row: BoardRow, now: Date): Attention | null {
 }
 
 export function boardCard(full: BoardRow, now: Date = new Date()): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, turns: _t, commands: _c, sandboxLive: _l, prPushing: _pp, setupFailure: _sf, ...row } = full;
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, turns: _t, commands: _c, sandboxLive: _l, prPushing: _pp, setupFailure: _sf, evidence, prHead, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
-  const card = { ...row, live, attention: attentionOf(full, now), ci: ciOf(full) };
+  const card = { ...row, live, attention: attentionOf(full, now), ci: ciOf(full), evidence: evidenceLine(evidence, prHead, { expected: false }) };
   return { ...card, acts: actionStateOf(full, dismissibleItemOf(card, now)) };
 }

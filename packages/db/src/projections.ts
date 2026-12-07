@@ -1,8 +1,9 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/projections.ts@21ce196
-import { agentQuestionId, type AttemptNumber, attemptOfMergeId, canTurnTransition, endsHold, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, TurnId, type TurnState } from "@factory/core";
+import { agentQuestionId, type AttemptNumber, attemptOfMergeId, canTurnTransition, endsHold, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, summarize, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
   answerRecorded,
+  checksFinished,
   attemptOf,
   attemptRetryRefused,
   attemptRetryRequested,
@@ -65,6 +66,7 @@ export const ATTEMPT_RESET = {
   prHead: null,
   prState: null,
   checks: null,
+  evidence: null,
   prHeadOwned: null,
   prMergeable: null,
   question: null,
@@ -142,6 +144,11 @@ const jobsProjection: Projection = {
         const { number, url, head_sha } = prOpened.payload.parse(event.payload);
         const { job, attempt } = attemptKey(event);
         await tx.update(jobs).set({ prNumber: number, prUrl: url, prHead: head_sha }).where(ofCurrentAttempt(job, attempt));
+        return;
+      }
+      case checksFinished.type: {
+        const { job, attempt } = attemptKey(event);
+        await tx.update(jobs).set({ evidence: summarize(checksFinished.payload.parse(event.payload), event.createdAt) }).where(ofCurrentAttempt(job, attempt));
         return;
       }
       case controlRequested.type: {

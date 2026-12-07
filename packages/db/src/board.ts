@@ -1,4 +1,4 @@
-import { ActorId, type BoardRow, boardCard, causeOf, type CommandFact, commandsOf, INBOX_FAILED_MAX_AGE_MS, inboxItemOf, NO_COMMANDS, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type HarnessId, type JobId, type Readable, type RepoFullName, type Stage, TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
+import { ActorId, type BoardRow, boardCard, parseSummary, causeOf, type CommandFact, commandsOf, INBOX_FAILED_MAX_AGE_MS, inboxItemOf, NO_COMMANDS, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type HarnessId, type JobId, type Readable, type RepoFullName, type Stage, TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
 import { commandEnded, commandRequested, commandStarted, prDispatched, sandboxReleased, prFailed, prOpened, StoredPrFailure, turnRequested, workspaceSetUp } from "@factory/events";
 import { type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
@@ -50,6 +50,8 @@ interface Raw extends Record<string, unknown> {
   pr_pushing: boolean;
   setup_step: string | null;
   setup_exit_code: number | null;
+  evidence: unknown;
+  pr_head: string | null;
 }
 
 interface RawCommandFact {
@@ -107,7 +109,7 @@ export async function loadBoardRow(db: Queryable, job: JobId): Promise<BoardRow 
 
 async function readRows(db: Queryable, where: SQL, limit: number | null): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
-    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.harness, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry, j.dismissed_item, j.driver, j.driver_since, j.driver_active_at, cmd.facts as command_facts,
+    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.harness, j.pr_number, j.pr_url, j.pr_head, j.evidence, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry, j.dismissed_item, j.driver, j.driver_since, j.driver_active_at, cmd.facts as command_facts,
       (select count(*)::int from turns where job = j.id and attempt = j.attempt) as turns,
       cost.usd as cost_usd, t.id as turn_id, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
@@ -175,6 +177,8 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
     sandboxLive: r.sandbox_live,
     prPushing: r.pr_pushing,
     setupFailure: r.setup_step === null ? null : { step: r.setup_step, exitCode: r.setup_exit_code },
+    evidence: parseSummary(r.evidence),
+    prHead: r.pr_head,
   }));
 }
 

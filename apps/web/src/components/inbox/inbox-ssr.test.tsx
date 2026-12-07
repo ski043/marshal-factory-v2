@@ -28,6 +28,7 @@ const failedAgo = (n: number, age: number): BoardCard => ({
   live: null,
   attention: null,
   ci: null,
+  evidence: null,
   acts: { stage: "failed", attempt: 1, stopRequested: false, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, pushing: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0, sandbox: "none" },
 });
 

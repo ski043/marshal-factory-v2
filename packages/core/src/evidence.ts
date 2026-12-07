@@ -46,6 +46,10 @@ export const evidenceShape = {
   checks: z.array(evidenceCheckSchema).max(MAX_EVIDENCE_CHECKS),
 };
 export const evidencePayloadSchema = z.object(evidenceShape);
+
+export const CHECKS_ERROR_MAX = 2_000;
+/** Why the runner recorded no check results at all: the commit could not be fetched, or its run ended without one. */
+export const checksError = z.string().max(CHECKS_ERROR_MAX).nullable();
 export type EvidencePayload = z.infer<typeof evidencePayloadSchema>;
 
 const checkSummarySchema = evidenceCheckSchema.pick({ name: true, passed: true, exitCode: true, durationMs: true });
@@ -59,10 +63,12 @@ export const evidenceSummarySchema = z.object({
   source: z.enum(CHECK_SOURCES),
   at: z.string(),
   checks: z.array(checkSummarySchema),
+  error: checksError.optional(),
 });
 export type EvidenceSummary = z.infer<typeof evidenceSummarySchema>;
 
-export const summarize = (e: Pick<EvidencePayload, "sha" | "attempt" | "clean" | "producer" | "source" | "checks">, at: Date): EvidenceSummary => ({
+export const summarize = (e: Pick<EvidencePayload, "sha" | "attempt" | "clean" | "producer" | "source" | "checks"> & { error?: string | null }, at: Date): EvidenceSummary => ({
+  ...(e.error ? { error: e.error } : {}),
   sha: e.sha,
   attempt: e.attempt,
   clean: e.clean,
@@ -243,6 +249,7 @@ export function evidenceLine(summary: EvidenceSummary | null, headSha: string | 
   const passed = summary.checks.filter((c) => c.passed).length;
   const count = `${passed}/${summary.checks.length} check${summary.checks.length === 1 ? "" : "s"}`;
   const at = shortSha(summary.sha);
+  if (summary.error) return { text: `Checks did not run at ${at}`, tone: "warning" };
   if (summary.checks.length === 0) return { text: `No checks defined · ${at}`, tone: "warning" };
   if (!summary.clean) return { text: `Not verified at ${at} · uncommitted changes`, tone: "warning" };
   if (passed < summary.checks.length) return { text: `Checks failed at ${at} · ${count}`, tone: "destructive" };

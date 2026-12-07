@@ -11,8 +11,11 @@ import {
   attemptBranch,
   clipText,
   type ControlId,
+  type ChecksRun,
   type CommandFact,
   commandsOf,
+  planChecks,
+  type RecipeHash,
   type ControlState,
   type Driver,
   JOB_LIMITS,
@@ -41,6 +44,8 @@ import {
   attemptRetryRequested,
   attemptStarted,
   attemptOf,
+  checksFinished,
+  checksStarted,
   clip,
   commandEnded,
   commandRequested,
@@ -83,6 +88,7 @@ import { type PrState, prStateOf } from "./pr";
 import type { Db, Queryable } from "./pool";
 import { questionOf } from "./question";
 import { readStream, streamHead } from "./read";
+import { loadPinnedRecipe } from "./recipes";
 import { jobsAhead } from "./requests";
 import { events, jobs, jobWakes, repos, turns as turnRows } from "./schema";
 import { moveStage } from "./stage";
@@ -93,7 +99,7 @@ import { wakeJob } from "./wakes";
 
 const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opened: "opened" } as const satisfies Record<PrState, TurnView["pr"]>;
 
-export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | Exclude<ReactorFact, { kind: "command_ended" }>;
+export type JobFact = { kind: "sandbox_released"; sandboxId: SandboxId } | { kind: "control_delivered"; control: ControlId; turn: TurnId } | Exclude<ReactorFact, { kind: "command_ended" | "checks_lost" }>;
 
 export interface ProgressPolicy {
   keptSandboxMs?: number;
@@ -128,6 +134,10 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
         if (view) effects.set(id, { ...view, state });
       };
       const observedHeads: { sha: string; at: Date }[] = [];
+      let latestHead: { sha: string; at: Date } | null = null;
+      const headAt = (sha: string, at: Date) => {
+        if (!latestHead || at >= latestHead.at) latestHead = { sha, at };
+      };
       let driver: Driver | null = null;
       const driverActed = (by: string, at: Date) => {
         if (driver?.by === by && at > driver.lastActiveAt) driver = { ...driver, lastActiveAt: at };
@@ -171,6 +181,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
           if (of !== attempt) continue;
           observed = { fingerprint, state: observation.state, author: observation.author };
           observedHeads.push({ sha: observation.headSha, at: fact.createdAt });
+          headAt(observation.headSha, fact.createdAt);
         } else if (fact.type === mergeRecorded.type) {
           const { attempt: of, via, sha, number, method, main_before } = mergeRecorded.payload.parse(fact.payload);
           if (of === attempt) merge = { id: mergeIdOf(job, attempt), via, sha, number, method: method ?? null, mainBefore: main_before ?? null, at: fact.createdAt, ended: [], retry: null };
@@ -215,6 +226,9 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
         if (!first || at < first) headSeenAt.set(sha, at);
       };
       const commandFacts: CommandFact[] = [];
+      let pinned: RecipeHash | null = null;
+      const checkRuns = new Map<string, ChecksRun>();
+      const checked = new Set<string>();
       const update = (id: TurnId, change: Partial<TurnView>) => {
         const turn = turns.get(id);
         if (turn) turns.set(id, { ...turn, ...change });
@@ -226,9 +240,12 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
           case attemptStarted.type:
             opened = attemptStarted.payload.parse(fact.payload).retry ?? null;
             break;
-          case sandboxReserved.type:
-            sandbox = { state: "reserved", name: sandboxReserved.payload.parse(fact.payload).name };
+          case sandboxReserved.type: {
+            const { name, recipe_hash } = sandboxReserved.payload.parse(fact.payload);
+            sandbox = { state: "reserved", name };
+            pinned = recipe_hash ?? null;
             break;
+          }
           case sandboxAttached.type: {
             const { name, sandbox_id } = sandboxAttached.payload.parse(fact.payload);
             sandbox = { state: "attached", name, sandboxId: sandbox_id };
@@ -270,6 +287,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
             commandFacts.push({ kind: "pr_settled", turn: turn_id, failure: null });
             prNumber = number;
             prUrl = url;
+            headAt(head_sha, fact.createdAt);
             ownedHeads.add(head_sha);
             turnOfHead.set(head_sha, turn_id);
             seeHead(head_sha, fact.createdAt);
@@ -289,6 +307,15 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
           case commandStarted.type: {
             const { id, run_id } = commandStarted.payload.parse(fact.payload);
             commandFacts.push({ kind: "command_started", id, runId: run_id });
+            break;
+          }
+          case checksStarted.type: {
+            const { sha, run_id } = checksStarted.payload.parse(fact.payload);
+            checkRuns.set(sha, { runId: run_id, startedAt: fact.createdAt });
+            break;
+          }
+          case checksFinished.type: {
+            checked.add(checksFinished.payload.parse(fact.payload).sha);
             break;
           }
           case commandEnded.type: {
@@ -318,6 +345,9 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
         .from(turnRows)
         .where(eq(turnRows.job, job));
       const live = views.find((t) => t.id === liveId) ?? null;
+      const recipe = pinned ? await loadPinnedRecipe(tx, pinned) : null;
+      // The closure assigns latestHead, which TypeScript cannot see, so it would narrow the variable to its initial null.
+      const prHead = latestHead as { sha: string } | null;
       return {
         job: { id: job, key: row.key, repo: RepoFullName.parse(row.repo), task: row.task ?? row.title, branch: attemptBranch(row.key, attempt), stage: row.stage, stageAt: row.stageAt, stageCause, version: jobVersion },
         wake: { version: wake?.version ?? 0, hintedAt: wake?.hintedAt ?? null },
@@ -333,7 +363,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
         },
         capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
         spend: { usd: Number(spent?.usd ?? 0), jobUsd: Number(spent?.jobUsd ?? 0) },
-        pr: prNumber === null ? null : { number: prNumber, url: prUrl, headSeenAt, observed, assessments },
+        pr: prNumber === null || !prHead ? null : { number: prNumber, url: prUrl, head: prHead.sha, headSeenAt, observed, assessments },
         merge,
         policy: { autonomy: row.autonomy, keptSandboxMs },
         decision,
@@ -341,6 +371,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
         effects,
         driver,
         commands: commandsOf(commandFacts),
+        checks: { planned: recipe !== null && planChecks({ recipe, packageJson: null, files: [] }).checks.length > 0, started: checkRuns, finished: checked },
       };
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },

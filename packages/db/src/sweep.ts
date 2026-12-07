@@ -1,5 +1,6 @@
 import { AttemptNumber, type BaseSnapshotBuildId, JobId, type SandboxOwner, SWEEP } from "@factory/core";
 import { eq, inArray } from "drizzle-orm";
+import { checksOwners } from "./checks";
 import { sandboxNameOf } from "./jobs";
 import type { Queryable } from "./pool";
 import { attempts, baseSnapshots, jobs } from "./schema";
@@ -26,5 +27,6 @@ export async function sandboxOwners(db: Queryable, names: readonly string[]): Pr
       owners.set(row.id, { kind: "build", building: row.status === "building" });
     }
   }
+  for (const [name, owner] of await checksOwners(db, names.filter((name) => name.startsWith(SWEEP.checksPrefix)))) owners.set(name, owner);
   return owners;
 }

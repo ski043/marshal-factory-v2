@@ -20,13 +20,14 @@ import { SpikeLensInput, spikeLens } from "./ops/spike-lens";
 import { SpikeRevertInput, spikeRevert } from "./ops/spike-revert";
 import { ConnectLoginInput, connectLogin } from "./connect/login";
 import { commandKillAt, noCommandCrash, parseCommandKill } from "./command/crash";
+import { RunChecksInput, runChecks } from "./checks/run-checks";
 import { RunCommandInput, runCommand } from "./command/run-command";
 import { AdvanceInput, advanceJob } from "./job/advance-job";
 import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { ReconcileInput, reconcile } from "./reconcile/reconcile";
 import { SyncRepoInput, syncRepo } from "./repo/sync-repo";
-import { withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps } from "./services";
+import { withChecksDeps, withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps } from "./services";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -61,6 +62,10 @@ task({ name: "runCommand", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS
   const { crashAt } = CommandOps.parse(ops) ?? {};
   return withCommandDeps(crashAt ? commandKillAt(parseCommandKill(crashAt)) : noCommandCrash, (deps) => runCommand(deps, RunCommandInput.parse(input)));
 });
+
+task({ name: "runChecks", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.runChecks, retry: RETRY.runChecks }, (ctx, input: unknown) =>
+  withChecksDeps(() => {}, async (deps) => runChecks(deps, RunChecksInput.parse(input), await beginTaskAttempt(deps.db, "runChecks", ctx.metadata.taskRunId))),
+);
 
 task({ name: "reconcile", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.reconcile, retry: RETRY.reconcile }, (_ctx, input: unknown) =>
   withReconcileDeps((deps) => reconcile(deps, ReconcileInput.parse(input))),

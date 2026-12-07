@@ -137,7 +137,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
       return;
     }
     case "setup_workspace": {
-      const result = await setupWorkspace(deps, p, step.sandboxId, step.recipe);
+      const result = await setupWorkspace(deps, p.job, step.sandboxId, step.recipe);
       await crash("after-setup");
       await recordTurnFact(db, p, { kind: "workspace_set_up", result });
       deps.log(result.ok ? "workspace set up" : "workspace setup failed", { turn: p.turn.id, run: runId, recipe: step.recipe, ...(!result.ok && { exitCode: result.exitCode, step: result.step }) });

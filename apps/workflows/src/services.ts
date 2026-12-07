@@ -18,6 +18,7 @@ import { authSecretValues, driverHost, type DriverHostOptions } from "@factory/d
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, gitHubFetch, prReader, type PrReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, webServiceUrl, workflowSlug } from "@factory/sandbox";
+import type { ChecksDeps } from "./checks/run-checks";
 import type { CommandCrashHook } from "./command/crash";
 import type { CommandDeps } from "./command/run-command";
 import type { JobCrashHook } from "./job/crash";
@@ -246,6 +247,11 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
   } finally {
     await database.end();
   }
+}
+
+/** A runChecks run needs what a turn's run needs to make a sandbox, fetch the repo and run its setup. */
+export function withChecksDeps<T>(crash: ChecksDeps["crash"], run: (deps: ChecksDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  return withTurnDeps({ crash: noCrash }, (deps) => run({ ...deps, crash }), env);
 }
 
 export async function withCommandDeps<T>(crash: CommandCrashHook, run: (deps: CommandDeps) => Promise<T>, env: Env = process.env): Promise<T> {

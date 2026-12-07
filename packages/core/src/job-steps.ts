@@ -29,6 +29,8 @@ export const JOB_LIMITS = {
   conflictRounds: 3,
   reviewRounds: 5,
   turnsPerAttempt: 15,
+  /** How often a live runChecks run's status is read; its checks.finished wakes the job sooner. */
+  checksPollMs: 10 * 60_000,
 } as const;
 
 /** GitHub answers `mergeable: null` while it computes. */
@@ -103,9 +105,25 @@ export interface PrRetry {
 export interface PrView {
   number: number;
   url: string;
+  /** The newest head the attempt knows: its latest pr.opened or pr.observed, whichever came last. */
+  head: string;
   headSeenAt: ReadonlyMap<string, Date>;
   observed: { fingerprint: string; state: PrSnapshot["state"]; author: string } | null;
   assessments: ReadonlyMap<string, MergeAssessment | null>;
+}
+
+/** A runChecks run the reactor started for one head of the attempt. */
+export interface ChecksRun {
+  runId: string;
+  startedAt: Date;
+}
+
+export interface ChecksView {
+  /** The attempt's pinned recipe names at least one check. */
+  planned: boolean;
+  /** By head sha. A fast run can finish before its start is recorded, so the two are kept apart. */
+  started: ReadonlyMap<string, ChecksRun>;
+  finished: ReadonlySet<string>;
 }
 
 export interface RecordedDecision extends MergeVerdict {
@@ -175,6 +193,7 @@ export interface JobProgress {
   effects: ReadonlyMap<EffectId, EffectView>;
   driver: Driver | null;
   commands: CommandsView;
+  checks: ChecksView;
 }
 
 export interface RunMemory {
@@ -229,7 +248,7 @@ export type Evidence = { kind: "ci"; ci: CiEvidence } | { kind: "review"; review
 
 export type EvidenceRead = { key: string; read: Evidence } | { key: string; failed: "refused" | "outage"; reason: string };
 
-export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr" | "effect" | "watch" | "driver" | "command";
+export type WaitReason = "turn" | "slot" | "answer" | "kept_sandbox" | "settled" | "ci" | "mergeability" | "owner" | "pr" | "effect" | "watch" | "driver" | "command" | "checks";
 
 export interface TurnMove {
   stage: Stage;
@@ -259,6 +278,7 @@ export type JobStep =
   | { kind: "perform_effect"; effect: Effect; attempt: number; fresh: boolean; gate: (MergeInput & { observed: PrObservation }) | null }
   | { kind: "dispatch_command"; command: CommandId; sandboxId: SandboxId }
   | { kind: "end_lost_command"; command: CommandId; sandboxId: SandboxId | null }
+  | { kind: "start_checks"; sha: string }
   | { kind: "record"; fact: ReactorFact }
   | { kind: "wait"; until: Date | null; on: WaitReason; handover?: string };
 
@@ -271,7 +291,8 @@ export type ReactorFact =
   | ({ kind: "watch_ended"; mergeId: string } & WatchEnded)
   | { kind: "attempt_opened"; record: RetryRecord }
   | { kind: "retry_refused"; requestId: string; reason: RetryRefusal; detail: string }
-  | { kind: "command_ended"; command: CommandId; outcome: "refused" };
+  | { kind: "command_ended"; command: CommandId; outcome: "refused" }
+  | { kind: "checks_lost"; sha: string; status: RunStatus };
 
 export type RetryRefusal = "pr_not_owned" | "close_refused" | "close_failed";
 
@@ -909,6 +930,25 @@ export function decideCommand(p: JobProgress, reads: RunMemory, now: Date): JobS
   return RUN_IS_OVER[run] ? { kind: "end_lost_command", command: command.id, sandboxId: liveSandbox(p) } : wait(later(now, COMMAND_POLL_MS), "command");
 }
 
+/**
+ * The pinned recipe's checks run once per head of the attempt, in a sandbox of their own (the runChecks task). A run that
+ * is over without checks.finished is recorded as lost under the same key a result would take, so the head is not started
+ * again: Render hands back the same run for a repeated key.
+ */
+export function decideChecks(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  const head = p.pr?.head;
+  if (!p.checks.planned || !head || isTerminal(p) || p.intents.stop) return null;
+  if (p.checks.finished.has(head)) return null;
+  const run = p.checks.started.get(head);
+  if (!run) return { kind: "start_checks", sha: head };
+  const status = reads.runs.get(run.runId);
+  if (status === undefined) {
+    const due = later(run.startedAt, JOB_LIMITS.checksPollMs);
+    return now < due ? wait(due, "checks") : { kind: "check_run", runId: run.runId };
+  }
+  return RUN_IS_OVER[status] ? { kind: "record", fact: { kind: "checks_lost", sha: head, status } } : wait(later(now, JOB_LIMITS.checksPollMs), "checks");
+}
+
 type Decide = (p: JobProgress, reads: RunMemory, now: Date) => JobStep | null;
 
 export interface Decider {
@@ -925,6 +965,7 @@ export const DECIDERS: readonly Decider[] = [
   { name: "decidePrDispatch", decide: decidePrDispatch },
   { name: "decidePrRetry", decide: decidePrRetry },
   { name: "decideSettle", decide: decideSettle },
+  { name: "decideChecks", decide: decideChecks },
   { name: "decideRetry", decide: decideRetry },
   { name: "decideQuestion", decide: decideQuestion },
   { name: "decideStart", decide: decideStart },

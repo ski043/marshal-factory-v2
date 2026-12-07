@@ -29,6 +29,7 @@ export type Over = {
   retry?: JobProgress["retry"];
   driver?: JobProgress["driver"];
   commands?: JobProgress["commands"];
+  checks?: Partial<JobProgress["checks"]>;
 };
 
 export function progress(over: Over = {}): JobProgress {
@@ -51,6 +52,7 @@ export function progress(over: Over = {}): JobProgress {
     effects: over.effects ?? new Map(),
     driver: over.driver ?? null,
     commands: over.commands ?? NO_COMMANDS,
+    checks: { planned: false, started: new Map(), finished: new Set(), ...over.checks },
   };
 }
 
@@ -73,7 +75,7 @@ export const mergeView = (over: Partial<MergeView> = {}): MergeView => ({ id: "d
 
 export const HEAD = "a".repeat(40);
 export const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
-export const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, url: "https://github.com/ski043/marshal-factory-demo/pull/7", headSeenAt: new Map([[HEAD, stageAt]]), observed: null, assessments: new Map([[HEAD, confident]]), ...over });
+export const prView = (over: Partial<PrView> = {}): PrView => ({ number: 7, url: "https://github.com/ski043/marshal-factory-demo/pull/7", head: HEAD, headSeenAt: new Map([[HEAD, stageAt]]), observed: null, assessments: new Map([[HEAD, confident]]), ...over });
 
 export function observation(over: Partial<PrObservation> = {}): PrObservation {
   return {

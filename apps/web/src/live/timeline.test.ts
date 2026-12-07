@@ -577,3 +577,26 @@ describe("commands", () => {
     expect(jobActions(actsOf(turn), owner).runCommand, "the first turn is still pending").toEqual({ no: "turn_live" });
   });
 });
+
+describe("the recipe's checks", () => {
+  const HEAD = "a".repeat(40);
+  const NEXT = "b".repeat(40);
+  const check = (name: "test" | "lint", passed: boolean) => ({ name, command: `bun run ${name}`, exitCode: passed ? 0 : 1, startedAt: new Date(0).toISOString(), durationMs: 1_200, outputTail: passed ? "" : "error: lint failed", passed });
+  const finished = (sha: string, checks: ReturnType<typeof check>[], error: string | null = null) =>
+    at({ type: "checks.finished", payload: { jobKey: "d-abc", attempt: 1, repo: RepoFullName.parse("acme/web"), sha, clean: true, producer: "runner", source: "recipe", checks, error } }, "attempt");
+
+  test("a start shows a running panel; the result replaces it and lands in the timeline with each check", () => {
+    const running = foldFeed(EMPTY_VIEW, [...claimed(), at({ type: "checks.started", payload: { sha: HEAD, run_id: "trn-c" } }, "attempt")]);
+    expect(running.checks).toMatchObject({ sha: HEAD, running: true });
+    expect(running.items.at(-1)).toMatchObject({ kind: "notice", text: "Started the recipe's checks at aaaaaaa in a sandbox of their own." });
+    const done = foldFeed(running, [finished(HEAD, [check("test", true), check("lint", false)])]);
+    expect(done.checks).toMatchObject({ sha: HEAD, running: false, error: null, checks: [{ name: "test", passed: true }, { name: "lint", passed: false, outputTail: "error: lint failed" }] });
+    expect(done.items.at(-1)).toMatchObject({ kind: "checks", sha: HEAD, error: null });
+  });
+
+  test("an older head's late result stays in the timeline but does not replace a newer head's running checks", () => {
+    const view = foldFeed(EMPTY_VIEW, [...claimed(), at({ type: "checks.started", payload: { sha: NEXT, run_id: "trn-n" } }, "attempt"), finished(HEAD, [check("test", true)])]);
+    expect(view.checks).toMatchObject({ sha: NEXT, running: true });
+    expect(view.items.at(-1)).toMatchObject({ kind: "checks", sha: HEAD });
+  });
+});

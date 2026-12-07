@@ -5,6 +5,7 @@ import {
   missingSecretsStep,
   type Recipe,
   type RecipeHash,
+  type RepoFullName,
   redactSecrets,
   SECRET_MIN_LENGTH,
   type SandboxId,
@@ -12,7 +13,6 @@ import {
   secretsFile,
   setupExcerpt,
   setupSecretNames,
-  type TurnProgress,
 } from "@factory/core";
 import { loadPinnedRecipe, type RepoSecret, type SetupResult } from "@factory/db";
 import { FACTORY_ROOT } from "@factory/driver/host";
@@ -109,7 +109,7 @@ function scanScript(f: Files, checkout: string, user: string | null): string {
   ].join("\n");
 }
 
-async function leftBehind(deps: TurnDeps, sandboxId: SandboxId, f: Files, checkout: string, secrets: readonly RepoSecret[]): Promise<SetupResult | null> {
+async function leftBehind(deps: SetupDeps, sandboxId: SandboxId, f: Files, checkout: string, secrets: readonly RepoSecret[]): Promise<SetupResult | null> {
   const scanned = secrets.filter((s) => s.value.length >= SECRET_MIN_LENGTH);
   if (scanned.length === 0) return null;
   await deps.sandboxes.writeFile(sandboxId, f.scan, scanned.map((s) => `${s.value}\n`).join(""));
@@ -138,22 +138,37 @@ function missingSecrets(recipe: Recipe, saved: readonly RepoSecret[]): SetupResu
   return { ok: false, exitCode: null, step: missingSecretsStep(missing), excerpt: excerpt.slice(0, SETUP_EXCERPT_MAX) };
 }
 
+/** The saved secrets the recipe's commands get (core `setupSecretNames`). */
+export function recipeSecrets(recipe: Recipe, saved: readonly RepoSecret[]): RepoSecret[] {
+  const names = setupSecretNames(recipe, saved.map((s) => s.name));
+  return saved.filter((s) => names.includes(s.name));
+}
+
+/** What setup needs from a run: a turn's run, or a runChecks run in a sandbox of its own. */
+export type SetupDeps = Pick<TurnDeps, "db" | "sandboxes" | "driver" | "workspace" | "repoSecrets" | "timings" | "clock"> & { crash: (point: "after-setup-launch") => void | Promise<void> };
+
+/** The checkout is `<workspace root>/<key>`, and the key names setup's files, so each checkout's setup runs once. */
+export interface SetupTarget {
+  repo: RepoFullName;
+  key: string;
+}
+
 /**
  * The pinned recipe's setup, detached from this run: a retried task or a zombie run launches it again and waits for the
  * same exit code, and a crash between the exec and the fact converges on the code the first launch wrote. The repo's
  * secrets reach the setup commands through a root-only file the script sources and removes; then every value is looked
  * for wherever the agent could read it.
  */
-export async function setupWorkspace(deps: TurnDeps, p: TurnProgress, sandboxId: SandboxId, pinned: RecipeHash): Promise<SetupResult> {
+export async function setupWorkspace(deps: SetupDeps, target: SetupTarget, sandboxId: SandboxId, pinned: RecipeHash): Promise<SetupResult> {
   const recipe = await loadPinnedRecipe(deps.db, pinned);
-  const saved = await deps.repoSecrets(p.job.repo);
+  const saved = await deps.repoSecrets(target.repo);
   const missing = missingSecrets(recipe, saved);
   if (missing) return missing;
-  const names = setupSecretNames(recipe, saved.map((s) => s.name));
-  const secrets = saved.filter((s) => names.includes(s.name));
+  const secrets = recipeSecrets(recipe, saved);
+  const names = secrets.map((s) => s.name);
   const values = secrets.map((s) => s.value);
-  const f = setupFiles(deps, p.job.key);
-  const checkout = `${deps.workspace.rootInSandbox}/${p.job.key}`;
+  const f = setupFiles(deps, target.key);
+  const checkout = `${deps.workspace.rootInSandbox}/${target.key}`;
   const { setupMs } = deps.timings;
   await deps.sandboxes.execOrThrow(sandboxId, ["set -e", ...ownDir(f.dir, "0700")].join("\n"));
   const draft = `${f.script}.${randomBytes(6).toString("hex")}`;

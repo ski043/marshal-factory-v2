@@ -1,5 +1,5 @@
-import { actorOf, agentQuestionId, GITHUB_READS, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, commandIdOf, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
+import { actorOf, agentQuestionId, checksKey, GITHUB_READS, type Recipe, type RecipeHash, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
+import { appendTurnLines, type Claimed, claimJob, commandIdOf, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordRecipeRead, recordTurnFact, recipeHashOf, schema, seedRepo, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
 import { type ParsedLine, prOpened, turnRequested } from "@factory/events";
@@ -508,9 +508,10 @@ describeDb("advanceJob against Postgres", () => {
 
   const HEAD = "d".repeat(40);
 
-  async function withPr() {
+  async function withPr({ recipeHash = null }: { recipeHash?: RecipeHash | null } = {}) {
     const c = await claim();
-    await record(c.turn, [...attached, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
+    const [reserved, ...rest] = attached;
+    await record(c.turn, [{ ...reserved!, kind: "sandbox_reserved", name: "fx-reactor", recipeHash }, ...rest, { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null }, { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 }]);
     await recordPrResult(pg.db, await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null }), { kind: "opened", number: 1, url: "https://github.com/acme/web/pull/1", headSha: HEAD }, "trn-pr-1");
     const github = new FakeGitHub();
     github.seedRepo("acme/web", { "README.md": "hi\n" });
@@ -586,6 +587,48 @@ describeDb("advanceJob against Postgres", () => {
     expect(stored?.observation.reviews[0]?.body).toBe(`${"x".repeat(998)}…`);
     expect(stored?.observation.files[0]?.path).toBe("src/ab.ts");
     expect((await jobRow(c))?.checks).toEqual({ kind: "read", value: { kind: "pending", names: ["test "] } });
+  });
+
+  test("a PR head with pinned checks starts one runChecks: two kicks start it once, a new head starts another, a repo without checks none", async () => {
+    const recipe: Recipe = { setup: [], checks: { test: "bun test" } };
+    await recordRecipeRead(pg.db, RepoFullName.parse("acme/web"), "f".repeat(40), { kind: "ok", recipe }, new Date());
+    const { c, github, deps: d, tasks } = await withPr({ recipeHash: recipeHashOf(recipe) });
+    github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
+    await Promise.all([advanceJob(d, { job: c.job }), advanceJob(d, { job: c.job })]);
+    const checksStarts = () => tasks.starts.filter((s) => s.task === "runChecks").map((s) => s.key);
+    expect(new Set(checksStarts())).toEqual(new Set([checksKey(c.job, c.attempt, HEAD)]));
+    expect(await attemptFacts(c, "checks.started"), "two kicks record one start").toHaveLength(1);
+    const before = checksStarts().length;
+    await advanceJob(d, { job: c.job });
+    expect(checksStarts(), "a live run is not started again").toHaveLength(before);
+
+    const NEXT = "e".repeat(40);
+    github.refs.set("acme/web#factory/pr-1", NEXT);
+    github.checkRuns.set(NEXT, [{ id: 4, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
+    await advanceJob({ ...d, clock: () => new Date(Date.now() + JOB_LIMITS.quietPrPollMs) }, { job: c.job });
+    expect(new Set(checksStarts())).toEqual(new Set([checksKey(c.job, c.attempt, HEAD), checksKey(c.job, c.attempt, NEXT)]));
+    expect((await attemptFacts(c, "checks.started")).map((e) => (e.payload as { sha: string }).sha)).toEqual([HEAD, NEXT]);
+
+    const plain = await withPr();
+    github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
+    await advanceJob(plain.deps, { job: plain.c.job });
+    expect(plain.tasks.starts.filter((s) => s.task === "runChecks"), "no pinned recipe, no checks").toEqual([]);
+  });
+
+  test("a runChecks run that ended without a result is recorded lost once, and its head is not started again", async () => {
+    const recipe: Recipe = { setup: [], checks: { lint: "true" } };
+    await recordRecipeRead(pg.db, RepoFullName.parse("acme/web"), "f".repeat(40), { kind: "ok", recipe }, new Date());
+    const { c, github, deps: d, tasks } = await withPr({ recipeHash: recipeHashOf(recipe) });
+    github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
+    await advanceJob(d, { job: c.job });
+    const later = { ...d, clock: () => new Date(Date.now() + JOB_LIMITS.checksPollMs + 60_000) };
+    await advanceJob(later, { job: c.job });
+    await advanceJob(later, { job: c.job });
+    const [lost, ...more] = await attemptFacts(c, "checks.finished");
+    expect(more).toEqual([]);
+    expect(lost?.payload).toMatchObject({ sha: HEAD, producer: "runner", checks: [], error: "The check run ended (failed) without recording a result." });
+    expect(tasks.starts.filter((s) => s.task === "runChecks")).toHaveLength(1);
+    expect((await jobRow(c))?.evidence).toMatchObject({ sha: HEAD, error: "The check run ended (failed) without recording a result." });
   });
 
   /** A reader whose every mint GitHub refuses the way it does for a suspended installation. */
