@@ -243,6 +243,20 @@ describeDb("reconcile against Postgres", () => {
     expect(baseBuilds(w.starts)).toEqual([baseBuildKey(w.target.provisionHash, w.target.groupId, 5, TICK)]);
   });
 
+  test("the sources poll starts on every fifth minute, once per tick, and not in between", async () => {
+    const w = world(() => new Date());
+    const fifth = new Date(Math.floor(Date.now() / 300_000) * 300_000 + 300_000);
+    const polls = () => w.starts.filter((s) => s.task === "pollSources").map((s) => s.key);
+    expect((await reconcile(w.deps, { at: new Date(fifth.getTime() + 60_000).toISOString() })).poll).toBe("not_this_minute");
+    expect(polls()).toEqual([]);
+
+    expect((await reconcile(w.deps, { at: fifth.toISOString() })).poll).toMatchObject({ runId: expect.any(String) });
+    await reconcile(w.deps, { at: fifth.toISOString() });
+    expect(polls(), "a repeated tick starts under the same key, so Render runs it once").toEqual([`pollSources:${fifth.getTime() / 300_000}`, `pollSources:${fifth.getTime() / 300_000}`]);
+    await reconcile(w.deps, { at: new Date(fifth.getTime() + 300_000).toISOString() });
+    expect(new Set(polls()).size).toBe(2);
+  });
+
   test("the sweep runs every 10th minute, terminates old orphans and settled builders, and keeps young and live sandboxes", async () => {
     const live = await claim().then(started);
     const w = world(() => new Date());
