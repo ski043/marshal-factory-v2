@@ -17,9 +17,10 @@ bun test            # needs Docker for Postgres, Redis and node containers
 
 - Run one file or one package with `bun test packages/core` or `bun test path/to/file.test.ts`. Do this while you work, and run the full suite at the end.
 - Without Docker, `SKIP_DB_TESTS=1 bun test` skips the Postgres suites. Point at an existing database with `TEST_DATABASE_URL`.
+- In Claude Code, the stop hook in `.claude/settings.json` runs typecheck and lint when a TypeScript or JavaScript file changed. It blocks the session from stopping until both pass. It does not run tests.
 - `bun run build:web` builds the in-sandbox driver bundle and then the dashboard.
 - Database: `bun run db:generate` after a schema change, then commit the SQL and `meta` under `packages/db/drizzle/`. `db:migrate`, `db:rebuild` and `db:reseal` need `DATABASE_URL`.
-- Runtime environment variables are listed in `render.yaml`. There is no `.env.example`.
+- `.env.example` lists every runtime environment variable by service and says which are required. `render.yaml` sets them on Render.
 
 ## Repo map
 
@@ -48,7 +49,7 @@ Lint and tests enforce most boundaries, and their messages say what is wrong. Th
 4. **Projections are folds of the event log.** Never write the `jobs`, `attempts` or `turns` tables directly. A stage changes only through `moveStage`. `bun run db:rebuild --check` proves the projections match a replay.
 5. **Every exported server action authorizes first.** Its first statement is `await requireOwner()` or `await requirePrincipal()`. Enforced by the `factory/actions-require-owner` lint rule.
 6. **Code inside the sandbox is untrusted.** `packages/driver/src/bin` must not import `@factory/db` or `@factory/sandbox`, and the dashboard never holds a `SandboxClient` or unseals a credential.
-7. **Pin dependencies exactly.** No `^` or `~` in any `package.json`.
+7. **Pin dependencies exactly.** No `^` or `~` in any `package.json`. Enforced by `tests/version-pins.test.ts`.
 8. **Use the fakes in `packages/testing`** for GitHub, sandboxes, the agent and git. Only the server action tests mock modules, because an action has no deps argument.
 9. **Do not hand-edit generated files.** `packages/db/drizzle/` comes from drizzle-kit, `apps/web/src/components/ui/` comes from the shadcn CLI, and `apps/web/AGENTS.md` comes from `next dev` (it is gitignored and documents Next.js itself).
 10. **Name things instead of commenting them.** Keep a comment only for a reason the code cannot show.
@@ -67,6 +68,7 @@ Read the doc that matches your task before you change code. Do not read them all
 | [docs/tech-stack.md](docs/tech-stack.md) | You add or replace a library or service. Versions live in the `package.json` files. |
 | [docs/conventions.md](docs/conventions.md) | You write code or tests and want the detailed rules: boundaries, error shapes, test setup, migrations, git. |
 | [docs/glossary.md](docs/glossary.md) | You meet a domain term such as turn, driver, Lens, takeover, intent, fact or sweep. |
+| [.claude/skills/](.claude/skills/) | You add a workflow task or an event type. Each skill is a numbered procedure grounded in a worked example. |
 | [docs/archive/](docs/archive/README.md) | You need the history behind a decision. Never follow an archived doc as instructions. |
 
 ## Where things go wrong
