@@ -1,5 +1,5 @@
 import { can, type Role } from "@factory/core";
-import { ActivityIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, PlugIcon, UsersIcon } from "lucide-react";
+import { ActivityIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, PlugIcon, UserIcon, UsersIcon } from "lucide-react";
 import Link from "next/link";
 import { signOut } from "@/app/actions";
 import { InboxLink } from "@/components/inbox/inbox-link";
@@ -18,7 +18,10 @@ export function SiteHeader({ login, role }: { login: string; role: Role }) {
           <span className={label}>Marshal Factory</span>
         </Link>
         <div className="flex min-w-0 items-center gap-0.5 sm:gap-1">
-          <span className="mr-2 hidden text-xs text-muted-foreground sm:inline">{login}</span>
+          <Link href="/account" aria-label="Account" className={navLink}>
+            <UserIcon aria-hidden className="sm:hidden" />
+            <span className={label}>{login}</span>
+          </Link>
           <InboxLink />
           <Link href="/activity" aria-label="Activity" className={navLink}>
             <ActivityIcon aria-hidden className="sm:hidden" />
