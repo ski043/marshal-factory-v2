@@ -12,7 +12,7 @@ import { createDatabase, type Database } from "./pool";
 import { checkRebuild } from "./projections";
 import { readStream } from "./read";
 import { seedRepo } from "./repos";
-import { accounts, jobs, sessions, users } from "./schema";
+import { accounts, jobs, passkeys, sessions, users } from "./schema";
 import { insertEvents } from "./store";
 import { attemptStream, jobStream, memberStream } from "./streams";
 
@@ -156,13 +156,14 @@ describeDb("members on Postgres", () => {
     await pg.db.insert(users).values({ id: userId, name: login, email: `${login}@example.test`, githubLogin: account.login });
     await pg.db.insert(accounts).values({ id: `acc-${account.id}`, userId, providerId: "github", accountId: account.id });
     await pg.db.insert(sessions).values({ id: `s-${account.id}`, token: `t-${account.id}`, userId, expiresAt: new Date(Date.now() + 60_000) });
+    await pg.db.insert(passkeys).values({ id: `pk-${account.id}`, publicKey: "key", userId, credentialID: `cred-${account.id}`, counter: 0, deviceType: "singleDevice", backedUp: false });
     return { account, login, userId, me: { actor: actorOf(userId), role: "member" } as const };
   };
   const claim = async () => started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT)).job;
   const driverOf = async (job: JobId) => (await pg.db.select({ driver: jobs.driver }).from(jobs).where(eq(jobs.id, job)))[0]?.driver;
   const takeOver = (me: Actor, job: JobId) => recordIntent(pg.db, me, job, { kind: "take_over", displaces: null, requestId: randomUUID() });
 
-  test("removing a member ends their sessions and hands back every job they drive in the same transaction", async () => {
+  test("removing a member ends their sessions, deletes their passkeys and hands back every job they drive in the same transaction", async () => {
     const { login, userId, me } = await member();
     const jobsHeld = [await claim(), await claim()];
     for (const job of jobsHeld) expect(await takeOver(me, job)).toMatchObject({ ok: true });
@@ -170,6 +171,7 @@ describeDb("members on Postgres", () => {
     const requestId = randomUUID();
     expect(await remove(login, requestId)).toEqual({ kind: "removed", login, was: "member", handedBack: [...jobsHeld].sort() });
     expect(await pg.db.select().from(sessions).where(eq(sessions.userId, userId))).toEqual([]);
+    expect(await pg.db.select().from(passkeys).where(eq(passkeys.userId, userId))).toEqual([]);
     for (const job of jobsHeld) {
       expect(await driverOf(job)).toBeNull();
       const changes = (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "driver.changed").map((e) => e.payload);
