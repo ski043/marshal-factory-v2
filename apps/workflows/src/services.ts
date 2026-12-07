@@ -230,14 +230,13 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
   const apiKey = env.RENDER_API_KEY as string;
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
   const tasks = renderTasks(apiKey, await workflowSlug(apiKey, env));
-  const publicUrl = await webServiceUrl(apiKey, env);
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   try {
     const wiring: JobWiring = {
       db: database.db,
       tasks,
       sandboxes,
-      turnDeps: () => turnDepsOf(database.db, sandboxes, tasks, publicUrl, { crash: noCrash }, env),
+      turnDeps: async () => turnDepsOf(database.db, sandboxes, tasks, await webServiceUrl(apiKey, env), { crash: noCrash }, env),
       prReader: () => readerOf(database.db, env, REACTOR_READ_RETRY),
     };
     return await run(jobDepsOf(wiring, runId, crash, env));
