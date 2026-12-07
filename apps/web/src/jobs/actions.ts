@@ -4,7 +4,7 @@ import { ActorId, ANSWER_TEXT_MAX, type Answer, AttemptNumber, COMMAND_LIMITS, C
 import { controlIntent, type IntentRefusal, resolveActors, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { jobPath } from "./paths";
+import { jobPath } from "@factory/core";
 import { commandMessage, dismissMessage, driverMessage, NO_TEXT, retryJobMessage } from "./refusals";
 import { retryPr as retry } from "./retry-pr";
 import { NewJobForm, notConnected, startJob } from "./start-job";

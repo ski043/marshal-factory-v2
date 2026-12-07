@@ -118,3 +118,17 @@ test("the rules are asked for the raw base branch, not the clipped label", async
   const pull = await reader().pull(repo, 1);
   expect([pull.baseBranch, pull.baseRef.length]).toEqual([branch, SNAPSHOT_LIMITS.name]);
 });
+
+test("an issue comment written after `since` is found in one list call on a thread past one page; without `since` paging still finds it", async () => {
+  github.seedIssue(repo, 40);
+  const old = new Date(Date.now() - 3_600_000);
+  for (let i = 0; i < 120; i++) github.comments.push({ id: 100 + i, number: 40, body: `chatter ${i}`, type: "User", updatedAt: old });
+  const since = new Date(Date.now() - 60_000);
+  const marker = "<!-- factory:note -->";
+  const posted = await reader().upsertIssueComment(repo, 40, marker, `first\n\n${marker}`, since);
+  expect(posted.action).toBe("created");
+  expect(await reader().upsertIssueComment(repo, 40, marker, `again\n\n${marker}`, since)).toEqual({ commentId: posted.commentId, action: "edited" });
+  const lists = github.calls.filter((c) => c.method === "GET" && c.path.includes("/issues/40/comments")).map((c) => c.path);
+  expect(lists, "the list asks GitHub for comments since then").toEqual([expect.stringContaining(`since=${encodeURIComponent(since.toISOString())}`), expect.stringContaining("since=")]);
+  expect(await reader().upsertIssueComment(repo, 40, marker, `paged\n\n${marker}`), "the comment sits past the first page of older chatter").toEqual({ commentId: posted.commentId, action: "edited" });
+});

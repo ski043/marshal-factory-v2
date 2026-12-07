@@ -110,6 +110,7 @@ function Control({ item }: { item: Of<"control"> }) {
     ) : (
       <>
         <Who actor={control.by} className="text-muted-foreground" /> {CONTROL_TEXT[control.kind]}
+        {control.reason === "source" ? " from its GitHub issue" : null}
       </>
     );
   return (

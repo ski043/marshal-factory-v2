@@ -9,7 +9,7 @@ export const taskOf = (title: string, body: string): string => clip(body.trim() 
 export const SourceUser = z.strictObject({ source: SourceRef.shape.source, id: z.number().int().positive(), login: z.string().min(1).max(100) });
 export type SourceUser = z.infer<typeof SourceUser>;
 
-export const IgnoreWhy = z.enum(["not_issues", "other_label", "pull_request", "bot", "action", "unrecognized"]);
+export const IgnoreWhy = z.enum(["not_issues", "other_label", "pull_request", "bot", "outsider", "unrecognized"]);
 export type IgnoreWhy = z.infer<typeof IgnoreWhy>;
 
 /** JSON-safe, because it travels as a task argument. */

@@ -52,7 +52,7 @@ export interface PrReader {
   issue(repo: RepoFullName, number: number): Promise<IssueRead>;
   repoRole(repo: RepoFullName, login: string): Promise<RepoRole>;
   /** Comments as the App's bot on a plain issue, which the pull request `upsertComment` grant cannot reach. */
-  upsertIssueComment(repo: RepoFullName, number: number, marker: string, body: string): Promise<{ commentId: number; action: "created" | "edited" }>;
+  upsertIssueComment(repo: RepoFullName, number: number, marker: string, body: string, since?: Date | null): Promise<{ commentId: number; action: "created" | "edited" }>;
   reads(): { gets: number; posts: number; requests: number };
 }
 
@@ -290,7 +290,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
     findRevert: (repo, number, marker, options) => findRevert(call, repo, number, marker, options),
     issue: (repo, number) => readIssue(call, repo, number),
     repoRole: (repo, login) => repoRole(call, repo, login),
-    upsertIssueComment: async (repo, number, marker, body) => upsertComment(call, repo, number, marker, body, await botLogin(), "issueComment"),
+    upsertIssueComment: async (repo, number, marker, body, since) => upsertComment(call, repo, number, marker, body, await botLogin(), { grant: "issueComment", since: since ?? null }),
     reads: () => ({ ...counts }),
   };
 }

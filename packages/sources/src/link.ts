@@ -22,8 +22,11 @@ export interface SourceLink<S extends ExternalSource = ExternalSource> {
   /** The factory actor this user acts as, or null when the source shows they may not do `act`. */
   verify(user: SourceUser, ref: SourceRef, act: SourceAct): Promise<Actor | null>;
   current(ref: SourceRef): Promise<SourceThread>;
-  /** Writes or edits the one comment `marker` names on the thread, so a repeat edits instead of posting twice. */
-  post(ref: SourceRef, marker: string, body: string): Promise<{ commentId: number; action: "created" | "edited" }>;
+  /**
+   * Writes or edits the one comment `marker` names on the thread, so a repeat edits instead of posting twice. `since`: no
+   * earlier write under this marker can predate it, so the search for one may start there.
+   */
+  post(ref: SourceRef, marker: string, body: string, since?: Date | null): Promise<{ commentId: number; action: "created" | "edited" }>;
   /** The events the source's current state implies, for threads a missed webhook left behind. A source with no polling backup has none. */
   scan?(targets: PollTargets): AsyncIterable<SourceEvent>;
 }

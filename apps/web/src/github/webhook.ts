@@ -58,17 +58,22 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
   return new Response(null, { status: 202 });
 }
 
+const VERDICTS = {
+  file: { admitted: "filing", refused: "already filed" },
+  stop: { admitted: "stopping", refused: "no running job for" },
+  answer: { admitted: "answering", refused: "no open question on" },
+} as const satisfies Record<Exclude<SourceEvent["kind"], "ignore">, { admitted: string; refused: string }>;
+
 function verdictOf(event: SourceEvent, admitted: boolean): string {
   if (event.kind === "ignore") return `ignored: ${event.why.replaceAll("_", " ")}`;
-  if (event.kind !== "file") return "ignored";
-  return admitted ? `filing ${externalIdOf(event.ref)}` : `already filed ${externalIdOf(event.ref)}`;
+  return `${VERDICTS[event.kind][admitted ? "admitted" : "refused"]} ${externalIdOf(event.ref)}`;
 }
 
 async function ingestLater(deps: WebhookDeps, delivery: string, event: SourceEvent) {
   try {
     await (await deps.tasks()).start("ingestSource", [{ delivery, event }], ingestKey("github", delivery));
   } catch (error) {
-    (deps.log ?? log)("ingestSource did not start; labeling the issue again retries it", { delivery, error: String(error) });
+    (deps.log ?? log)("ingestSource did not start; the event applies only if the issue changes again", { delivery, error: String(error) });
   }
 }
 

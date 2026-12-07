@@ -10,6 +10,6 @@ export type { MergeAnswer, MergePin } from "./merge";
 export { type BranchHeads, DIGEST_TRAILER, FactoryBranch, type PushRefusal, type Secret } from "./push";
 export * from "./pulls";
 export type { RevertPull, RevertTarget } from "./revert";
-export { prBody, prTitle } from "./text";
+export { neutralize, prBody, prTitle } from "./text";
 export * from "./reader";
 export * from "./webhook";

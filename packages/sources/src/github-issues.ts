@@ -4,18 +4,28 @@ import { type IgnoreWhy, type SourceAdapter, type SourceEvent, taskOf } from "./
 /** The label that files an issue with the factory. */
 export const FACTORY_LABEL = "factory";
 
+/** GitHub's own word on a commenter, free to read: anyone else's comment costs no task start. Repo write is checked later. */
+const INSIDERS: ReadonlySet<string> = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);
+
 const ignore = (why: IgnoreWhy): SourceEvent => ({ kind: "ignore", why });
 
-/** Only filing is read so far: removing the label, closing and comments are ignored until the factory can stop and answer from an issue. */
 export const githubIssues: SourceAdapter<"github", IssueDelivery> = {
   source: "github",
   parse(d) {
     if (d.isPr) return ignore("pull_request");
     const user = d.kind === "comment" ? d.author : d.sender;
     if (user.bot) return ignore("bot");
-    if (d.kind !== "label" || !d.added) return ignore("action");
-    if (d.label !== FACTORY_LABEL) return ignore("other_label");
     const ref = { source: "github", repo: d.repo, number: d.number } as const;
-    return { kind: "file", ref, repo: d.repo, task: taskOf(d.title, d.body), by: { source: "github", id: user.id, login: user.login } };
+    const by = { source: "github", id: user.id, login: user.login } as const;
+    switch (d.kind) {
+      case "label":
+        if (d.label !== FACTORY_LABEL) return ignore("other_label");
+        return d.added ? { kind: "file", ref, repo: d.repo, task: taskOf(d.title, d.body), by } : { kind: "stop", ref, why: "unlabeled", by };
+      case "closed":
+        return { kind: "stop", ref, why: "closed", by };
+      case "comment":
+        if (!INSIDERS.has(d.author.association)) return ignore("outsider");
+        return { kind: "answer", ref, replyId: String(d.commentId), body: d.body, at: d.createdAt, by };
+    }
   },
 };

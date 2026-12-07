@@ -82,9 +82,9 @@ The package also declares the seam a source plugs into.
 
 #### GitHub issues
 
-Adding the `factory` label to an issue files it as a job in the issue's own repo. The task is the issue's title and body.
+Adding the `factory` label to an issue files it as a job in the issue's own repo. The task is the issue's title and body. Removing the label or closing the issue stops the job. A reply on the issue answers the job's open question. The factory comments on the issue when it takes the job, when it asks a question, and when the job fails.
 
-1. The webhook records the `issues` delivery, parses it with `githubIssues`, and asks `admits` whether the issue still needs a job. If it does, the webhook starts `ingestSource` after the response, under the key `ingest:github:<delivery id>`. The delivery's verdict says what happened, such as `filing acme/web#42` or `ignored: other label`. A start that fails is logged. Labeling the issue again retries it.
+1. The webhook records the `issues` or `issue_comment` delivery, parses it with `githubIssues`, and asks `admits` whether the event needs a task: a label on an issue with no job, a stop for a running job, or a reply to a waiting one. If it does, the webhook starts `ingestSource` after the response, under the key `ingest:github:<delivery id>`. The delivery's verdict says what happened, such as `filing acme/web#42`, `stopping acme/web#42` or `ignored: other label`. A start that fails is logged, and the event applies only if the issue changes again.
 2. `ingestSource` reads the issue again. It claims nothing when the issue is closed or no longer has the label, so a late or out-of-order delivery cannot file a withdrawn issue. The task text comes from this read, not from the delivery.
 3. It refuses a repo that is not registered and enabled, and a person who may not file. Each refusal is one comment on the issue, found again by its marker and edited on a repeat. A refusal creates no job.
 4. Otherwise it calls `intake` as the person who added the label.
@@ -95,7 +95,19 @@ Who files:
 - Anyone else acts as the GitHub actor `github:<numeric id>/<login>` with the `member` role. The activity log shows them as `@login`. A GitHub actor never takes over a job.
 - Either way, the person needs `write`, `maintain` or `admin` on the repo (`role_name` from `GET /repos/{r}/collaborators/{login}/permission`). Triage can add a label, but a filed job pushes code and may merge.
 
-A label on a pull request, any other label, a bot's label, removing the label, closing the issue and comments file nothing yet.
+Stopping from the issue:
+
+- `githubIssues` maps the label removed and the issue closed to a `stop` event. `admits` passes it only for a job that is neither failed nor merged, so "Fixes #42" closing the issue after the merge does nothing.
+- `ingestSource` reads the issue again and stops nothing while it is open and labeled, so a removal delivered after the label came back is dropped. It records a `stop` intent as the person who removed the label or closed the issue, with reason `source` and the request id `uuidOf("stop", job, attempt)`. GitHub already required triage for the label and triage or authorship to close, so a stop reads no permission. The control file is a `stop`, and the stop ladder and `stopKey` dedupe a repeat.
+
+Answering from the issue:
+
+- `githubIssues` maps a new comment by an `OWNER`, `MEMBER` or `COLLABORATOR` to an `answer` event. Anyone else's comment, a bot's comment (including the factory's own notes) and an edited comment are ignored. `admits` passes an answer only while the job waits.
+- `ingestSource` drops a reply written before the question was asked (`jobs.question.asked_at`), and a reply by someone without repo `write`, `maintain` or `admin`. It reads the reply with `parseAnswer` (`packages/core/src/questions.ts`): quoted lines are skipped, a first line of `2`, `2.` or `2) a note` picks option 2, a first line equal to an option picks it, and anything else is free text. It records an `answer` intent with the request id `uuidOf("answer", <owner>/<name>#<number>, <comment id>)`. The first answer wins, from the dashboard or the issue.
+
+Notes on the issue are the `source_note` effect (see 5.4). `decideSourceNotes` plans the claim note once per job, a note for each question while the job waits, with its options numbered, and a note for each failure unless a person stopped the job. A note posts while a person has taken the job over. One that gives up after its retries never blocks the job. The claim note links the job page through `FACTORY_PUBLIC_URL`.
+
+A label on a pull request, any other label, a bot's label or close, and a comment on a pull request do nothing.
 
 ## 4. Data model
 
@@ -147,7 +159,7 @@ Tasks are small, single-purpose, and safe to retry. Each one starts by loading t
 | `buildBaseSnapshot()` | the `reconcile` task when the shipped script's hash has no `ready` and no `building` row in the target group, under the key `buildBaseSnapshot:<hash12>:<group>:<rows>:<hour>`, where `<rows>` counts that hash and group's `base_snapshots` rows and `<hour>` is the tick's hour since the epoch. A repeated tick in the same hour reuses the key until the build writes its row, and every settled build moves the key on. A run that dies before it writes its row is started again the next hour. Reconcile stops after 3 failed builds in a row since the last `ready` or `gone` one. The owner then sees the error on the dashboard home and can press Build again, which starts the task under `buildBaseSnapshot:again:<newest row id>` | Resolve the target sandbox group (`RENDER_SANDBOX_GROUP_ID`, or the workspace's default group). Take a Postgres session advisory lock for the script's sha256 and that group on a connection of its own, so builds of one hash in one group run one at a time: a second concurrent call waits, then finds the first one's snapshot ready. Postgres drops the lock when its holder's connection dies, so a `building` row found under the lock belongs to a dead attempt, whatever its age. Then return the ready `base_snapshots` row for the script's sha256 in that group if Render still reports its snapshot `available`. A snapshot Render answers 404 for, or reports `failed`, retires its row as `gone`, and the build goes on. Any other API error fails the task and leaves the row `ready`. Otherwise mark any `building` row for that hash and group `failed` as abandoned, terminate the builder sandboxes named after it, write a new `building` row, create a builder sandbox named after it in the target group under the install-time allow-list (npm, GitHub, Debian), store its id as soon as create returns, run `base.sh install` and `base.sh verify` (pinned Bun, `claude-agent-acp`, ACP SDK, `runner` user, `/workspace`, `/opt/factory`), capture a filesystem snapshot that never expires, mark the row `ready` or `failed`, and terminate the builder either way |
 | `connectLogin(input)` | Connections → Connect account | Short-lived sandbox runs the provider's login, the device code goes to the browser, and the resulting credential files are saved encrypted (§8) |
 | `reconcile({ at })` | the cron, once a minute, keyed by the minute | Kicks `advanceJob` for up to 40 due wakes, abandons stuck base snapshot builds, starts `buildBaseSnapshot` when the current base snapshot is missing (`baseBuildState` in `packages/core/src/base-build.ts`), sweeps orphan sandboxes every 10 minutes, and prunes `task_attempts` hourly (`apps/workflows/src/reconcile/reconcile.ts`) |
-| `ingestSource({ delivery, event })` | the GitHub webhook, for an issue event that `admits` passes | Runs `ingest` (`@factory/sources/link`): reads the issue again, refuses with one marked comment or claims the job through `intake`. Every step dedupes, so it retries up to 3 times |
+| `ingestSource({ delivery, event })` | the GitHub webhook, for an issue event that `admits` passes | Runs `ingest` (`@factory/sources/link`): for a label, reads the issue again, then refuses with one marked comment or claims the job through `intake`; for a stop or an answer, checks the issue or the replier and records the intent through `submitIntent`. Every step dedupes, so it retries up to 3 times |
 | `configureWebhook()` | the Configure webhook button on `/setup/github-app` | Generates a new webhook secret, points the App's webhook at `<public URL>/api/github/webhook` (§10), and stores the secret sealed |
 
 ### 5.2 One agent turn
@@ -178,7 +190,7 @@ The driver runs detached and writes every event as a numbered line of `/opt/fact
 
 ### 5.4 Effects
 
-Every GitHub write the reactor makes is an `Effect` (`packages/core/src/effects.ts`): `merge_pr`, `revert_pr`, `merge_revert`, `pr_comment` or `close_pr`, each with an id derived from its cause. There is no outbox table. The reactor's `perform_effect` step (`apps/workflows/src/job/perform.ts`) records `effect.started` on the job stream with a 5-minute lease, does the call, and records `effect.finished` or `effect.failed` (`packages/db/src/effects.ts`). A failure retries with backoff from 30 s up to 15 minutes, 6 attempts in all, then gives up. A retried run finds the effect `done` and does nothing.
+Every GitHub write the reactor makes is an `Effect` (`packages/core/src/effects.ts`): `merge_pr`, `revert_pr`, `merge_revert`, `pr_comment`, `close_pr` or `source_note`, each with an id derived from its cause. There is no outbox table. The reactor's `perform_effect` step (`apps/workflows/src/job/perform.ts`) records `effect.started` on the job stream with a 5-minute lease, does the call, and records `effect.finished` or `effect.failed` (`packages/db/src/effects.ts`). A failure retries with backoff from 30 s up to 15 minutes, 6 attempts in all, then gives up. A retried run finds the effect `done` and does nothing. A comment is found again by its marker. A `source_note` searches the issue only for comments updated since a minute before the effect first started, so a replay finds its own note on a thread past one page of 100 comments.
 
 ### 5.5 Takeover
 

@@ -25,6 +25,6 @@ export function githubLink(client: IssueClient, db: Queryable): SourceLink<"gith
       const issue = await client.issue(ref.repo, ref.number);
       return { open: issue.open, filed: issue.labels.includes(FACTORY_LABEL), title: issue.title, body: issue.body };
     },
-    post: (ref, marker, body) => client.upsertIssueComment(ref.repo, ref.number, markerOf(marker), `${body}\n\n${markerOf(marker)}`),
+    post: (ref, marker, body, since) => client.upsertIssueComment(ref.repo, ref.number, markerOf(marker), `${body}\n\n${markerOf(marker)}`, since),
   };
 }
