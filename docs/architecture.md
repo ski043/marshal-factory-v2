@@ -39,7 +39,7 @@ From Render's Sandboxes and Workflows docs (public beta, checked 2026-11-23):
 |---|---|---|
 | **web** | Web Service (always on) | Dashboard UI; REST/server actions; the GitHub App webhook receiver (`/api/github/webhook`); SSE live feed; Better Auth; triggering Workflow runs; reading a sandbox for the Diff and Files tabs through `Lens`, three typed reads that change nothing (§6.2); the model proxy at `/api/llm` (§8) |
 | **workflows** | Workflow service | Every pipeline task (§5.1): the job reactor `advanceJob` (PR loop, merges, reverts, stops, retries), agent turns, `openPr`, base snapshot builds, subscription logins, and the Command box's `runCommand` |
-| **reconcile** | Cron Job (every minute) | Starts the `reconcile` workflow task, which kicks jobs whose wake is due, abandons stuck base snapshot builds, starts a base snapshot build when none is ready, sweeps sandboxes no job owns (every 10 minutes) and prunes `task_attempts` (hourly) |
+| **reconcile** | Cron Job (every minute) | Starts the `reconcile` workflow task, which kicks jobs whose wake is due, abandons stuck base snapshot builds, starts a base snapshot build when none is ready, sweeps sandboxes no job owns (every 10 minutes), starts the sources poll `pollSources` (every 5 minutes) and prunes `task_attempts` (hourly) |
 | **db** | Render Postgres | All durable state (§4), and the `events` NOTIFY channel for live updates (§7) |
 | **sandbox** | Render Sandbox | One per job attempt, plus short-lived ones for base snapshot builds and subscription logins |
 
@@ -59,13 +59,65 @@ packages/
   driver/         In-sandbox driver and the report MCP server (two bundles, uploaded per turn), plus DriverHost for the Workflow side
   github/         GitHub App client: tokens, push through the Git Data API, PRs, checks, merge, revert, webhook verification
   events/         Event specs (each tagged with its stream kind), the registry, and the driver's line codec
+  sources/        Job intake (`intake`), and the seam a job source plugs into: `SourceAdapter` in, `SourceLink` out
   testing/        Fakes for GitHub, the sandbox and the ACP agent; Postgres and Redis test containers; fixtures
 render.yaml
 ```
 
 `core` imports nothing from the others and has no side effects. Everything with side effects takes its dependencies as arguments, so the fakes in `testing/` can stand in for them (V1's `*-deps.ts` pattern).
 
-Job ids carry a source (`dashboard`, `github`, `linear` or `slack`, `SOURCES` in `packages/core/src/ids.ts`), but only the dashboard creates jobs today. There is no source adapter package.
+### Job sources
+
+Job ids carry a source (`dashboard`, `github`, `linear` or `slack`, `SOURCES` in `packages/core/src/ids.ts`). The dashboard form and GitHub issues create jobs today.
+
+Every job enters through `intake` in `packages/sources` (`@factory/sources`). It refuses a repo that is not registered and enabled (`repo_unavailable`), claims the job with `claimJob`, and then starts the first turn or kicks the reactor. A failed start is logged, not thrown: the claim stands, and the reconcile cron or the job's wake row recovers it. A source other than the form gets the `claude` harness and no model. The New job form's `startJob` calls `intake`. The form keeps its own check that the harness is connected, because that is form UX.
+
+A source thread lives in the job id, so it is never stored. `SourceRef` in `packages/core/src/source-ref.ts` maps a GitHub issue to the job `github:<owner>/<name>#<number>` (`jobIdOf`) and back (`sourceRefOf`).
+
+The package also declares the seam a source plugs into.
+
+- `SourceAdapter` (`@factory/sources`) is the inbound half. It parses one verified delivery into one `SourceEvent`: `file`, `stop`, `answer` or `ignore`. It is pure, so the web app can run it.
+- `SourceLink` (`@factory/sources/link`) is the outbound half. It verifies who may act on a thread, reads the thread, and posts comments by marker. A source with a polling backup also scans for missed events. It needs source credentials, so only Workflow tasks build one. Lint bans `@factory/sources/link` in `apps/web`.
+- `ingest` (`@factory/sources/link`) applies one `SourceEvent`. It is the only code that turns a source event into a claim or a refusal.
+
+#### GitHub issues
+
+Adding the `factory` label to an issue files it as a job in the issue's own repo. The task is the issue's title and body. Removing the label or closing the issue stops the job. A reply on the issue answers the job's open question. The factory comments on the issue when it takes the job, when it asks a question, and when the job fails.
+
+1. The webhook records the `issues` or `issue_comment` delivery, parses it with `githubIssues`, and asks `admits` whether the event needs a task: a label on an issue with no job, a stop for a running job, or a reply to a waiting one. If it does, the webhook starts `ingestSource` after the response, under the key `ingest:github:<delivery id>`. The delivery's verdict says what happened, such as `filing acme/web#42`, `stopping acme/web#42` or `ignored: other label`. A start that fails is logged, and the poll applies the event within 5 minutes (see Missed webhooks).
+2. `ingestSource` reads the issue again. It claims nothing when the issue is closed or no longer has the label, so a late or out-of-order delivery cannot file a withdrawn issue. The task text comes from this read, not from the delivery.
+3. It refuses a repo that is not registered and enabled, and a person who may not file. Each refusal is one comment on the issue, found again by its marker and edited on a repeat. A refusal creates no job.
+4. Otherwise it calls `intake` as the person who added the label.
+
+Who files:
+
+- A GitHub user whose account is linked to a factory principal acts as that principal (`user:<id>`). Today that is only the owner.
+- Anyone else acts as the GitHub actor `github:<numeric id>/<login>` with the `member` role. The activity log shows them as `@login`. A GitHub actor never takes over a job.
+- Either way, the person needs `write`, `maintain` or `admin` on the repo (`role_name` from `GET /repos/{r}/collaborators/{login}/permission`). Triage can add a label, but a filed job pushes code and may merge.
+
+Stopping from the issue:
+
+- `githubIssues` maps the label removed and the issue closed to a `stop` event. `admits` passes it only for a job that is neither failed nor merged, so "Fixes #42" closing the issue after the merge does nothing.
+- `ingestSource` reads the issue again and stops nothing while it is open and labeled, so a removal delivered after the label came back is dropped. It records a `stop` intent as the person who removed the label or closed the issue, with reason `source` and the request id `uuidOf("stop", job, attempt)`. GitHub already required triage for the label and triage or authorship to close, so a stop reads no permission. The control file is a `stop`, and the stop ladder and `stopKey` dedupe a repeat.
+
+Answering from the issue:
+
+- `githubIssues` maps a new comment by an `OWNER`, `MEMBER` or `COLLABORATOR` to an `answer` event. Anyone else's comment, a bot's comment (including the factory's own notes) and an edited comment are ignored. `admits` passes an answer only while the job waits.
+- `ingestSource` drops a reply written before the question was asked (`jobs.question.asked_at`), and a reply by someone without repo `write`, `maintain` or `admin`. It reads the reply with `parseAnswer` (`packages/core/src/questions.ts`): quoted lines are skipped, a first line of `2`, `2.` or `2) a note` picks option 2, a first line equal to an option picks it, and anything else is free text. It records an `answer` intent with the request id `uuidOf("answer", <owner>/<name>#<number>, <comment id>)`. The first answer wins, from the dashboard or the issue.
+
+Notes on the issue are the `source_note` effect (see 5.4). `decideSourceNotes` plans the claim note once per job, a note for each question while the job waits, with its options numbered, and a note for each failure unless a person stopped the job. A note posts while a person has taken the job over. One that gives up after its retries never blocks the job. The claim note links the job page through `FACTORY_PUBLIC_URL`.
+
+A label on a pull request, any other label, a bot's label or close, and a comment on a pull request do nothing.
+
+Missed webhooks:
+
+- Every 5 minutes, `reconcile` starts `pollSources` under the key `pollSources:<tick>`, where the tick is the 5-minute bucket. So a missed delivery or a lost `ingestSource` start applies within 5 minutes. Reconcile holds no GitHub client. The poll adds one task start per 5 minutes to the Render budget.
+- `pollTargets` reads the enabled repos and the `github:` jobs. `githubLink.scan` keeps no cursor. It compares GitHub's current state with those rows and yields the events a webhook would have delivered. It builds each event with `githubIssues.parse`, so the webhook's filters apply. `pollSources` runs `ingest` on each event in-process, so every check and dedupe key is the same as on the webhook path. An event that throws is logged, and the rest of the tick still applies.
+- File: one `GET /repos/{r}/issues?labels=factory&state=open&per_page=100` per enabled repo. Pull requests in the list are skipped. For an issue with no job, the poll reads its timeline (`GET /issues/{n}/timeline`) to find who added the label last, and files as that person. It skips the issue when a refusal comment is at least as new as that label, so a refused issue is not refused again every tick. A label added again after the refusal is filed again.
+- Stop: a job that is neither failed, merged nor stopping, whose issue is missing from its repo's list, gets a `stop` with no person. `ingest` reads the issue again and records the stop as the factory. When the list is a full page, the issue may be on a later page, so that `ingest` read counts against the budget.
+- Answer: for each waiting job, `GET /issues/{n}/comments?since=<asked at>`. Each comment `githubIssues.parse` maps to an `answer` goes to `ingest`, which drops a reply written before the question.
+- Budget (`POLL` in `packages/sources/src/github-link.ts`): at most 60 reads and 10 new claims per tick. A tick cut short logs `poll cut short by its budget`. Each list starts one row further along each tick (rows sorted by repo or job id, rotated by the tick number), so repeated truncation still reaches every row within as many ticks as there are rows. The reads `ingest` makes for an event are not counted.
+- The timeline read sees only its first 100 entries. On an issue with a longer timeline, the poll may not find the labeler, and only the webhook files it.
 
 ## 4. Data model
 
@@ -119,7 +171,9 @@ Tasks are small, single-purpose, and safe to retry. Each one starts by loading t
 | `buildBaseSnapshot()` | the `reconcile` task when the shipped script's hash has no `ready` and no `building` row in the target group, under the key `buildBaseSnapshot:<hash12>:<group>:<rows>:<hour>`, where `<rows>` counts that hash and group's `base_snapshots` rows and `<hour>` is the tick's hour since the epoch. A repeated tick in the same hour reuses the key until the build writes its row, and every settled build moves the key on. A run that dies before it writes its row is started again the next hour. Reconcile stops after 3 failed builds in a row since the last `ready` or `gone` one. The owner then sees the error on the dashboard home and can press Build again, which starts the task under `buildBaseSnapshot:again:<newest row id>` | Resolve the target sandbox group (`RENDER_SANDBOX_GROUP_ID`, or the workspace's default group). Take a Postgres session advisory lock for the script's sha256 and that group on a connection of its own, so builds of one hash in one group run one at a time: a second concurrent call waits, then finds the first one's snapshot ready. Postgres drops the lock when its holder's connection dies, so a `building` row found under the lock belongs to a dead attempt, whatever its age. Then return the ready `base_snapshots` row for the script's sha256 in that group if Render still reports its snapshot `available`. A snapshot Render answers 404 for, or reports `failed`, retires its row as `gone`, and the build goes on. Any other API error fails the task and leaves the row `ready`. Otherwise mark any `building` row for that hash and group `failed` as abandoned, terminate the builder sandboxes named after it, write a new `building` row, create a builder sandbox named after it in the target group under the install-time allow-list (npm, GitHub, Debian), store its id as soon as create returns, run `base.sh install` and `base.sh verify` (pinned Bun, `claude-agent-acp`, ACP SDK, `runner` user, `/workspace`, `/opt/factory`), capture a filesystem snapshot that never expires, mark the row `ready` or `failed`, and terminate the builder either way |
 | `connectLogin(input)` | Connections → Connect account | Short-lived sandbox runs the provider's login, the device code goes to the browser, and the resulting credential files are saved encrypted (§8) |
 | `syncRepo({ repo })` | Add and Refresh recipe on `/repos`, a push to main that may touch the recipe, reconcile | Reads the recipe on the repo's main and records it in `recipes` and `repo_recipes` (§5.7) |
-| `reconcile({ at })` | the cron, once a minute, keyed by the minute | Kicks `advanceJob` for up to 40 due wakes, abandons stuck base snapshot builds, starts `syncRepo` for up to 5 enabled repos whose recipe was never read, starts `buildBaseSnapshot` when the current base snapshot is missing (`baseBuildState` in `packages/core/src/base-build.ts`), sweeps orphan sandboxes every 10 minutes, and prunes `task_attempts` hourly (`apps/workflows/src/reconcile/reconcile.ts`) |
+| `reconcile({ at })` | the cron, once a minute, keyed by the minute | Kicks `advanceJob` for up to 40 due wakes, abandons stuck base snapshot builds, starts `syncRepo` for up to 5 enabled repos whose recipe was never read, starts `buildBaseSnapshot` when the current base snapshot is missing (`baseBuildState` in `packages/core/src/base-build.ts`), sweeps orphan sandboxes every 10 minutes, starts `pollSources` every 5 minutes, and prunes `task_attempts` hourly (`apps/workflows/src/reconcile/reconcile.ts`) |
+| `ingestSource({ delivery, event })` | the GitHub webhook, for an issue event that `admits` passes | Runs `ingest` (`@factory/sources/link`): for a label, reads the issue again, then refuses with one marked comment or claims the job through `intake`; for a stop or an answer, checks the issue or the replier and records the intent through `submitIntent`. Every step dedupes, so it retries up to 3 times |
+| `pollSources({ at })` | `reconcile`, every 5 minutes, keyed by the 5-minute tick | Scans each enabled repo's labeled issues, the open `github:` jobs' issues and the waiting jobs' replies, and runs `ingest` on every event a missed webhook left behind (see Missed webhooks in §3). Not retried: the next tick reads again (`apps/workflows/src/sources/poll-sources.ts`) |
 | `configureWebhook()` | the Configure webhook button on `/setup/github-app` | Generates a new webhook secret, points the App's webhook at `<public URL>/api/github/webhook` (§10), and stores the secret sealed |
 
 ### 5.2 One agent turn
@@ -152,7 +206,7 @@ The driver runs detached and writes every event as a numbered line of `/opt/fact
 
 ### 5.4 Effects
 
-Every GitHub write the reactor makes is an `Effect` (`packages/core/src/effects.ts`): `merge_pr`, `revert_pr`, `merge_revert`, `pr_comment` or `close_pr`, each with an id derived from its cause. There is no outbox table. The reactor's `perform_effect` step (`apps/workflows/src/job/perform.ts`) records `effect.started` on the job stream with a 5-minute lease, does the call, and records `effect.finished` or `effect.failed` (`packages/db/src/effects.ts`). A failure retries with backoff from 30 s up to 15 minutes, 6 attempts in all, then gives up. A retried run finds the effect `done` and does nothing.
+Every GitHub write the reactor makes is an `Effect` (`packages/core/src/effects.ts`): `merge_pr`, `revert_pr`, `merge_revert`, `pr_comment`, `close_pr` or `source_note`, each with an id derived from its cause. There is no outbox table. The reactor's `perform_effect` step (`apps/workflows/src/job/perform.ts`) records `effect.started` on the job stream with a 5-minute lease, does the call, and records `effect.finished` or `effect.failed` (`packages/db/src/effects.ts`). A failure retries with backoff from 30 s up to 15 minutes, 6 attempts in all, then gives up. A retried run finds the effect `done` and does nothing. A comment is found again by its marker. A `source_note` searches the issue only for comments updated since a minute before the effect first started, so a replay finds its own note on a thread past one page of 100 comments.
 
 ### 5.5 Takeover
 
@@ -389,7 +443,9 @@ A Blueprint gives the Workflow service a slug with a random suffix (the first de
 
 The Blueprint sets no public URL either, since no Blueprint property gives a web service's public URL. Sign-in takes its base URL from `BETTER_AUTH_URL` when it is set (local dev, a custom domain) and otherwise from `RENDER_EXTERNAL_URL`, which Render sets on every web service. GitHub sends the OAuth callback to `<base URL>/api/auth/callback/github`, so each deploy's GitHub OAuth app names its own URL. Render does not set `RENDER_EXTERNAL_URL` on the Workflow service. Each workflow task that needs the public URL (the model proxy base URL, the job egress allow-list and the GitHub webhook URL) takes `FACTORY_PUBLIC_URL` when it is set. Otherwise it reads `serviceDetails.url` of the web service named `FACTORY_WEB_NAME` (default `factory-web`) from the Render API once per run (`webServiceUrl` in `@factory/sandbox`).
 
-The GitHub App is created with the manifest flow from the owner-only page `/setup/github-app`. The page posts a manifest to `github.com/settings/apps/new`. It asks for contents and pull requests write, and for metadata, checks, statuses and actions read. It subscribes to the `check_run`, `check_suite`, `status`, `pull_request`, `pull_request_review` and `push` events and points the webhook at `/api/github/webhook` (`REQUIRED_APP_CONFIG` in `packages/github/src/config.ts`). GitHub also sends every App the `installation` and `installation_repositories` events, which no App can subscribe to, so `REQUIRED_APP_CONFIG` leaves them out. Its `state` carries an expiry and a nonce, with an HMAC over them and the owner's session id under `BETTER_AUTH_SECRET`, so a callback from another session is refused. The nonce is stored in Better Auth's `verifications` table and deleted by the first callback, so each state works once. The callback also refuses an App whose owner is not the signed-in owner (`wrong_owner`). The callback at `/setup/github-app/callback` exchanges the code (`POST /app-manifests/{code}/conversions`) and seals the App's secrets into `github_app`. The code is single-use, so a reload finds the stored App instead of converting again. That way, a viewer never pastes the key by hand, and the key is usable at once, with no env write or redeploy. The page then links to the App's install page and lists where it is installed.
+The GitHub App is created with the manifest flow from the owner-only page `/setup/github-app`. The page posts a manifest to `github.com/settings/apps/new`. It asks for contents, pull requests and issues write, and for metadata, checks, statuses and actions read. It subscribes to the `check_run`, `check_suite`, `status`, `pull_request`, `pull_request_review`, `push`, `issues` and `issue_comment` events and points the webhook at `/api/github/webhook` (`REQUIRED_APP_CONFIG` in `packages/github/src/config.ts`). GitHub also sends every App the `installation` and `installation_repositories` events, which no App can subscribe to, so `REQUIRED_APP_CONFIG` leaves them out. Its `state` carries an expiry and a nonce, with an HMAC over them and the owner's session id under `BETTER_AUTH_SECRET`, so a callback from another session is refused. The nonce is stored in Better Auth's `verifications` table and deleted by the first callback, so each state works once. The callback also refuses an App whose owner is not the signed-in owner (`wrong_owner`). The callback at `/setup/github-app/callback` exchanges the code (`POST /app-manifests/{code}/conversions`) and seals the App's secrets into `github_app`. The code is single-use, so a reload finds the stored App instead of converting again. That way, a viewer never pastes the key by hand, and the key is usable at once, with no env write or redeploy. The page then links to the App's install page and lists where it is installed.
+
+An App made before the factory read issues lacks the issues permission and the two issue events. The setup page lists what is missing. The App owner adds `issues: write` and ticks `issues` and `issue_comment` in the App's settings, because no API changes an App's events. Then each installation's owner approves the new permission on GitHub. Until then the factory files no issue.
 
 ## 11. Future: the terminal
 

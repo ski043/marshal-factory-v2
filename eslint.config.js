@@ -31,7 +31,9 @@ const WEB_CREDENTIALS = "apps/web never unseals a provider credential: unsealCon
 const WEB_SANDBOX =
   "apps/web reads a sandbox only through createLens (@factory/driver/lens): three typed reads and no upload. SandboxClient and driverHost can exec and write, which belongs to Workflow tasks.";
 const WEB_RAW_API = "apps/web/src/services.ts is the one place that holds the raw sandbox API, to build the Lens from it.";
-const WEB_BY_NAME = "apps/web imports a package by its @factory name, so the boundary rules above apply to it.";
+const WEB_SOURCE_LINK =
+  "apps/web may not import @factory/sources/link: a source link reads and writes the source with App credentials, which belongs to Workflow tasks. The web app parses deliveries with @factory/sources.";
+const WEB_BY_NAME ="apps/web imports a package by its @factory name, so the boundary rules above apply to it.";
 
 const webImports = (sandbox) => [
   "error",
@@ -43,12 +45,14 @@ const webImports = (sandbox) => [
     ],
     patterns: [
       { regex: "^@factory/driver(?!/lens$)", message: WEB_SANDBOX },
+      { regex: "^@factory/sources/link$", message: WEB_SOURCE_LINK },
       { regex: "^\\.{1,2}/(.*/)?packages/", message: WEB_BY_NAME },
     ],
   },
 ];
 const WEB_DYNAMIC = [
   { selector: "ImportExpression[source.value=/^@factory\\/(sandbox|driver)(\\/|$)/]", message: WEB_SANDBOX },
+  { selector: "ImportExpression[source.value='@factory/sources/link']", message: WEB_SOURCE_LINK },
   { selector: "ImportExpression[source.type!='Literal']", message: WEB_BY_NAME },
   { selector: "CallExpression[callee.name='require']", message: WEB_BY_NAME },
 ];

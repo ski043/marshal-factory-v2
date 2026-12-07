@@ -42,6 +42,7 @@ export const EFFECT_ORIGIN = {
   merge_revert: "factory",
   "merge_pr:owner": "human",
   close_pr: "human",
+  source_note: "world",
 } as const satisfies Record<EffectClass, Origin>;
 
 export const FACT_ORIGIN = {

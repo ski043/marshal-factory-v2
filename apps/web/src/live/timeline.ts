@@ -10,6 +10,7 @@ import {
   type Answer,
   answerText,
   type ControlKind,
+  type ControlReason,
   controlOf,
   type DecisionRow,
   DEFAULT_JOB_HARNESS,
@@ -100,7 +101,7 @@ export interface ControlView {
   kind: ControlKind;
   text: string | null;
   by: string;
-  reason: "owner" | "pr_closed";
+  reason: ControlReason;
   phase: ControlPhase;
   /** How a steer was applied: inside its turn, or as a turn of its own after its turn ended without it. */
   appliedAs: "prompt" | "turn" | null;
