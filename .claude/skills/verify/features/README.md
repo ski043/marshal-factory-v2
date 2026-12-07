@@ -21,7 +21,7 @@ This directory is the maintained source for verifying the dashboard's user-facin
 - Capture the action and the state after it with `capture(step)`, and record facts with `note({...})`.
 - Database proof: `db.sh job <id>` saved next to the screenshots, `db.sh cursors <id>` empty, and `db.sh rebuild-check` exit 0 after any mutation.
 - `browser.log` in the evidence folder has no `pageerror` and no unexpected `http 5xx`.
-- When the local service lacks the task a path needs, report that path as not verified locally, and name the missing task from `logs/workflows.log` (`Task Not found: local/<task>`).
+- When a path needs GitHub, the Lens or a real agent, report it as not verified locally. Name what blocked it: a `Task Not found: local/<task>` line in `logs/workflows.log`, a Lens 500, or the recording not applying a steer.
 
 ## Feature entry contract
 
@@ -31,7 +31,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 - [New job and live timeline](./new-job.md) covers the job form, the job page header, the live timeline, reloads, and the stored events behind each row.
 - [Board](./board.md) covers the stage columns, the job cards and the board's live updates.
-- [Job controls](./job-controls.md) covers Stop, Interrupt, Steer, Take over, Hand back and the Diff, Files and Command tabs.
+- [Job controls](./job-controls.md) covers Stop, Interrupt, Steer, Take over, Hand back, Retry and the Command, Diff and Files tabs.
 - [Inbox and activity](./inbox-and-activity.md) covers the Inbox items and the activity log of what people did.
 - [Sign-in and the owner gate](./auth.md) covers signed-out redirects, 401s on streams, the owner binding and refused accounts.
 - [Connections](./connections.md) covers the Connect page for harness credentials.

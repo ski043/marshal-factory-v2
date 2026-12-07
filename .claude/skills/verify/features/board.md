@@ -7,7 +7,8 @@ The board on `/` shows every job as a card in its stage column and moves cards l
 - `board-columns` shows the regions `Queued`, `Triage`, `Investigating`, `Implementing`, `Verifying`, `PR · CI`, `Waiting on you` and `Merged`, each with a count. Local.
 - `board-card` shows the title, repo, key, age and cost, and links to the job page. Local.
 - `board-live` moves a card between columns as the agent reports stages. Local.
-- `board-stopping` marks a card whose stop was requested. Local (the mark only; the job never ends locally).
+- `board-waiting` puts a job with an open question in `Waiting on you`. Local.
+- `board-failed` adds a `Failed` region once a job has failed, and puts the job there. Local, after a stop.
 
 ## How to get to it (user POV)
 
@@ -28,4 +29,5 @@ Preconditions:
 ## Gotchas
 
 - The live status text at the bottom of the board reads `Connecting` for a moment after a navigation. Wait for `Live` before you count on a live move.
-- `PR · CI`, `Waiting on you` and `Merged` stay empty locally. They need a PR, a question or a merge, and the default fixture produces none of these.
+- `PR · CI` and `Merged` stay empty locally, because no PR ever opens.
+- The `Failed` region exists only while a failed job is on the board. On an empty database there are eight regions, not nine.

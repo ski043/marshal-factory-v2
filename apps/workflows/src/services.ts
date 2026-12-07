@@ -13,9 +13,9 @@ import {
   writeBackLogin,
 } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { authSecretValues, driverHost } from "@factory/driver/host";
+import { authSecretValues, driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
+import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, type PrReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
 import type { CommandCrashHook } from "./command/crash";
 import type { CommandDeps } from "./command/run-command";
@@ -175,7 +175,55 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
   }
 }
 
-/** advanceJob follows a stopped turn itself (its runTurn run was cancelled), so it carries what runTurn's loop needs. */
+export interface SandboxWiring {
+  db: Db;
+  tasks: TaskStarter;
+  sandboxes: SandboxClient;
+  driver?: DriverHostOptions;
+}
+
+export interface JobWiring extends SandboxWiring {
+  /** advanceJob follows a stopped turn itself (its runTurn run was cancelled), so it carries what runTurn's loop needs. */
+  turnDeps: () => Promise<TurnDeps>;
+  prReader: () => Promise<PrReader | null>;
+}
+
+export function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCrashHook, env: Env): JobDeps {
+  const host = (sandboxId: Parameters<typeof driverHost>[1]) => driverHost(wiring.sandboxes, sandboxId, wiring.driver);
+  return {
+    db: wiring.db,
+    runId,
+    tasks: wiring.tasks,
+    maxRunning: maxRunningJobs(env),
+    keptSandboxMs: keptSandboxMs(env, JOB_LIMITS.keptSandboxMs),
+    llmSettleMs: LLM_SETTLE_MS,
+    sandboxes: wiring.sandboxes,
+    deliverControl: (sandboxId, turn, message) => host(sandboxId).control(turn, message),
+    stopCommand: (sandboxId, id) => host(sandboxId).stopCommand(id),
+    async followTurn(turn) {
+      await runTurn(await wiring.turnDeps(), turn, { runId: `advanceJob:${turn}`, last: false });
+    },
+    prReader: wiring.prReader,
+    crash,
+    clock: () => new Date(),
+    sleep: (ms) => sleep(ms),
+    log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reactor", msg, ...fields })),
+  };
+}
+
+export function commandDepsOf(wiring: SandboxWiring, crash: CommandCrashHook): CommandDeps {
+  const host = (sandboxId: Parameters<typeof driverHost>[1]) => driverHost(wiring.sandboxes, sandboxId, wiring.driver);
+  return {
+    db: wiring.db,
+    tasks: wiring.tasks,
+    exec: (sandboxId, command, onData) => host(sandboxId).execCommand(command.id, command.workspace, command.text, onData),
+    stop: (sandboxId, id) => host(sandboxId).stopCommand(id),
+    crash,
+    clock: () => new Date(),
+    log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "command", msg, ...fields })),
+  };
+}
+
 export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (deps: JobDeps) => Promise<T>, env: Env = process.env): Promise<T> {
   required(env, ...TURN_ENV);
   const apiKey = env.RENDER_API_KEY as string;
@@ -183,26 +231,14 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
   const tasks = renderTasks(apiKey, await workflowSlug(apiKey, env));
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   try {
-    return await run({
+    const wiring: JobWiring = {
       db: database.db,
-      runId,
       tasks,
-      maxRunning: maxRunningJobs(env),
-      keptSandboxMs: keptSandboxMs(env, JOB_LIMITS.keptSandboxMs),
-      llmSettleMs: LLM_SETTLE_MS,
       sandboxes,
-      deliverControl: (sandboxId, turn, message) => driverHost(sandboxes, sandboxId).control(turn, message),
-      stopCommand: (sandboxId, id) => driverHost(sandboxes, sandboxId).stopCommand(id),
-      async followTurn(turn) {
-        const deps = await turnDepsOf(database.db, sandboxes, tasks, { crash: noCrash }, env);
-        await runTurn(deps, turn, { runId: `advanceJob:${turn}`, last: false });
-      },
+      turnDeps: () => turnDepsOf(database.db, sandboxes, tasks, { crash: noCrash }, env),
       prReader: () => readerOf(database.db, env, REACTOR_READ_RETRY),
-      crash,
-      clock: () => new Date(),
-      sleep: (ms) => sleep(ms),
-      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reactor", msg, ...fields })),
-    });
+    };
+    return await run(jobDepsOf(wiring, runId, crash, env));
   } finally {
     await database.end();
   }
@@ -214,15 +250,7 @@ export async function withCommandDeps<T>(crash: CommandCrashHook, run: (deps: Co
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   try {
-    return await run({
-      db: database.db,
-      tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
-      exec: (sandboxId, command, onData) => driverHost(sandboxes, sandboxId).execCommand(command.id, command.workspace, command.text, onData),
-      stop: (sandboxId, id) => driverHost(sandboxes, sandboxId).stopCommand(id),
-      crash,
-      clock: () => new Date(),
-      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "command", msg, ...fields })),
-    });
+    return await run(commandDepsOf({ db: database.db, tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)), sandboxes }, crash));
   } finally {
     await database.end();
   }

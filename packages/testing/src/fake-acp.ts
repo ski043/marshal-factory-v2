@@ -15,6 +15,10 @@ export const readAcpFixture = (path: string): AcpRecord[] =>
     .filter(Boolean)
     .map((line) => JSON.parse(line) as AcpRecord);
 
+/**
+ * A follow-up turn loads the session the recording created and keeps its mode, so a live session/load replays a
+ * recorded session/new, and a recorded session/set_mode the live driver does not send is skipped with its response.
+ */
 async function replay(records: AcpRecord[], delayMs: number): Promise<void> {
   const inbox: Record<string, unknown>[] = [];
   let wake: (() => void) | null = null;
@@ -48,6 +52,7 @@ async function replay(records: AcpRecord[], delayMs: number): Promise<void> {
   };
 
   const ids = new Map<unknown, unknown>();
+  const skipped = new Set<unknown>();
   let socket: string | null = null;
   let recordedPrompt: unknown = null;
   /** Claude's session takes the next prompt after a cancel (spike 02 S3), so a steer prompt resumes the recording, answering under the new prompt's id. */
@@ -67,7 +72,12 @@ async function replay(records: AcpRecord[], delayMs: number): Promise<void> {
     const { frame } = record;
     if (record.dir === "out") {
       const live = await next();
-      if (live.method !== frame.method) {
+      if (frame.method === "session/set_mode" && live.method !== frame.method) {
+        inbox.unshift(live);
+        skipped.add(frame.id);
+        continue;
+      }
+      if (live.method !== frame.method && !(frame.method === "session/new" && live.method === "session/load")) {
         process.stderr.write(`fake-acp: expected ${String(frame.method ?? "a response")}, got ${String(live.method ?? "a response")}\n`);
         process.exit(3);
       }
@@ -78,6 +88,7 @@ async function replay(records: AcpRecord[], delayMs: number): Promise<void> {
       }
       if (live.method === "session/new" || live.method === "session/load") socket = socketOf(live) ?? socket;
     } else if (record.dir === "in") {
+      if (frame.method === undefined && skipped.has(frame.id)) continue;
       if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
       if (cancelled) await steered();
       send(frame.method === undefined && frame.id !== undefined ? { ...frame, id: ids.get(frame.id) ?? frame.id } : frame);
