@@ -27,6 +27,7 @@ const HOST_SIDE = "packages/driver/src/host.ts runs on the Workflow side: it spe
 
 const WEB_WRITES =
   "apps/web writes events only through claimJob, dispatchTurn and reviveTurn: append, appendTurnLines, recordTurnFact and moveStage belong to the Workflow side.";
+const WEB_CREDENTIALS = "apps/web never unseals a provider credential: unsealConnection and unseal belong to the Workflow side, and the Connect screen reads only listConnections.";
 const WEB_SANDBOX =
   "apps/web reads a sandbox only through createLens (@factory/driver/lens): three typed reads and no upload. SandboxClient and driverHost can exec and write, which belongs to Workflow tasks.";
 const WEB_RAW_API = "apps/web/src/services.ts is the one place that holds the raw sandbox API, to build the Lens from it.";
@@ -35,7 +36,11 @@ const WEB_BY_NAME = "apps/web imports a package by its @factory name, so the bou
 const webImports = (sandbox) => [
   "error",
   {
-    paths: [{ name: "@factory/db", importNames: ["append", "appendTurnLines", "recordTurnFact", "moveStage"], message: WEB_WRITES }, sandbox],
+    paths: [
+      { name: "@factory/db", importNames: ["append", "appendTurnLines", "recordTurnFact", "moveStage"], message: WEB_WRITES },
+      { name: "@factory/db", importNames: ["unsealConnection", "unseal"], message: WEB_CREDENTIALS },
+      sandbox,
+    ],
     patterns: [
       { regex: "^@factory/driver(?!/lens$)", message: WEB_SANDBOX },
       { regex: "^\\.{1,2}/(.*/)?packages/", message: WEB_BY_NAME },

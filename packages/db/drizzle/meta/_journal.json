@@ -204,6 +204,13 @@
       "when": 1796019311845,
       "tag": "0028_jobs_driver",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1796059893406,
+      "tag": "0029_connections",
+      "breakpoints": true
     }
   ]
 }

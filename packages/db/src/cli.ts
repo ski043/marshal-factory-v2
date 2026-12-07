@@ -1,3 +1,4 @@
+import { resealConnections } from "./connections";
 import { resealGitHubApp } from "./github-app";
 import { migrate } from "./migrate";
 import { createDatabase } from "./pool";
@@ -33,6 +34,7 @@ switch (command) {
     const database = createDatabase(url, 1);
     try {
       console.log(`github_app.secrets: ${await resealGitHubApp(database.db, keys)}`);
+      console.log(`connections.secret: ${JSON.stringify(await resealConnections(database.db, keys))}`);
     } finally {
       await database.end();
     }

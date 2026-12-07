@@ -8,6 +8,7 @@ export * from "./cursor";
 export * from "./dispatch";
 export * from "./evidence";
 export * from "./globs";
+export * from "./harness";
 export * from "./inbox";
 export * from "./ids";
 export * from "./job-steps";

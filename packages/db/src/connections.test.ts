@@ -1,0 +1,97 @@
+import { actorOf } from "@factory/core";
+import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { deleteConnection, listConnections, saveConnection, unsealConnection } from "./connections";
+import { migrate } from "./migrate";
+import { createDatabase, type Database } from "./pool";
+import { connections } from "./schema";
+import { sealingKeysFrom, unseal } from "./sealed";
+
+const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
+const owner = actorOf("owner-1");
+const CODEX_KEY = "sk-test-p4-codexkey000000004f2a";
+const AUTH_FILE = JSON.stringify({ tokens: { refresh_token: "rt-test-0000000000000000000000" } });
+
+describeDb("connections on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  const secretOf = async (provider: "codex" | "grok") => (await pg.db.select().from(connections)).find((row) => row.provider === provider)?.secret;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 2);
+  });
+  afterEach(async () => {
+    await pg.db.delete(connections);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  test("a saved key is sealed under connections.secret:<provider>, and the Grok purpose cannot open a Codex ciphertext", async () => {
+    const saved = await saveConnection(pg.db, keys, "codex", { method: "api_key", apiKey: CODEX_KEY }, owner);
+
+    expect(saved).toMatchObject({ provider: "codex", method: "api_key", hint: "key ending 4f2a" });
+    const sealed = await secretOf("codex");
+    expect(sealed).not.toContain(CODEX_KEY);
+    expect(JSON.parse(unseal(keys, "connections.secret:codex", sealed!))).toEqual({ api_key: CODEX_KEY });
+    expect(() => unseal(keys, "connections.secret:grok", sealed!)).toThrow();
+
+    await saveConnection(pg.db, keys, "grok", { method: "api_key", apiKey: "xai-test-p4-grokkey0000" }, owner);
+    await pg.db.update(connections).set({ secret: sealed! });
+    await expect(unsealConnection(pg.db, keys, "grok")).rejects.toThrow();
+    expect((await unsealConnection(pg.db, keys, "codex"))?.secret).toEqual({ method: "api_key", apiKey: CODEX_KEY });
+  });
+
+  test("saving a subscription replaces the API key", async () => {
+    await saveConnection(pg.db, keys, "codex", { method: "api_key", apiKey: CODEX_KEY }, owner);
+    await saveConnection(pg.db, keys, "codex", { method: "subscription", authFile: AUTH_FILE, signedInAt: new Date("2026-11-30T12:00:00Z") }, owner);
+
+    const rows = await pg.db.select().from(connections);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ provider: "codex", method: "subscription", hint: "signed in 2026-11-30", updatedBy: owner });
+    expect((await unsealConnection(pg.db, keys, "codex"))?.secret).toEqual({ method: "subscription", authFile: AUTH_FILE });
+  });
+
+  test("listConnections returns no secret field", async () => {
+    await saveConnection(pg.db, keys, "grok", { method: "api_key", apiKey: "xai-test-p4-grokkey9876" }, owner);
+    await saveConnection(pg.db, keys, "codex", { method: "api_key", apiKey: CODEX_KEY }, owner);
+
+    const listed = await listConnections(pg.db);
+    expect(listed.map((row) => Object.keys(row).sort())).toEqual([
+      ["hint", "method", "provider", "updatedAt"],
+      ["hint", "method", "provider", "updatedAt"],
+    ]);
+    expect(listed.map((row) => [row.provider, row.hint])).toEqual([
+      ["codex", "key ending 4f2a"],
+      ["grok", "key ending 9876"],
+    ]);
+    expect(JSON.stringify(listed)).not.toContain("sk-test-p4");
+  });
+
+  test("delete removes the provider's row and reports whether there was one", async () => {
+    await saveConnection(pg.db, keys, "codex", { method: "api_key", apiKey: CODEX_KEY }, owner);
+    expect(await deleteConnection(pg.db, "codex")).toBe(true);
+    expect(await deleteConnection(pg.db, "codex")).toBe(false);
+    expect(await unsealConnection(pg.db, keys, "codex")).toBeNull();
+  });
+
+  test("db:reseal re-seals a connection under the new key", async () => {
+    const OLD = randomBytes(32).toString("base64");
+    const NEW = randomBytes(32).toString("base64");
+    await saveConnection(pg.db, sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: OLD }), "codex", { method: "api_key", apiKey: CODEX_KEY }, owner);
+    const newOnly = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: NEW });
+    await expect(unsealConnection(pg.db, newOnly, "codex")).rejects.toThrow();
+
+    const cli = Bun.spawnSync(["bun", `${import.meta.dir}/cli.ts`, "reseal"], {
+      env: { PATH: process.env.PATH, DATABASE_URL: database.url, FACTORY_ENCRYPTION_KEY: NEW, FACTORY_ENCRYPTION_KEY_PREVIOUS: OLD },
+    });
+    expect(cli.exitCode, cli.stderr.toString()).toBe(0);
+    expect(cli.stdout.toString()).toContain('connections.secret: {"codex":"resealed"}');
+
+    expect(await secretOf("codex")).toStartWith(`v2.${newOnly.current.id}.`);
+    expect((await unsealConnection(pg.db, newOnly, "codex"))?.secret).toEqual({ method: "api_key", apiKey: CODEX_KEY });
+  });
+});
