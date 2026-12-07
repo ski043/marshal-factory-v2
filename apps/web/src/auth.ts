@@ -1,4 +1,4 @@
-import { decideSignIn, describeRefusal, type GitHubAccount, type OwnerBinding, type SignInDecision, type SignInRefusal } from "@factory/core";
+import { decideSignIn, describeRefusal, type GitHubAccount, type OwnerBinding, type Principal, principalOf, type SignInDecision, type SignInRefusal } from "@factory/core";
 import { type Db, schema } from "@factory/db";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
@@ -86,10 +86,14 @@ function githubAccount(profile: Record<string, unknown> | undefined): GitHubAcco
   return (typeof id === "number" || typeof id === "string") && typeof login === "string" ? { id: String(id), login } : null;
 }
 
-export type OwnerCheck = { kind: "owner"; user: { id: string; githubLogin: string }; sessionId: string } | { kind: "signed_out" } | { kind: "refused"; refusal: SignInRefusal };
+export type UserAdmission = { kind: "admitted"; principal: Principal } | { kind: "refused"; refusal: SignInRefusal };
 
-export function deniedPath(check: Exclude<OwnerCheck, { kind: "owner" }>): string {
-  return check.kind === "signed_out" ? "/sign-in" : `/sign-in/error?error=${check.refusal.reason}`;
+export type Admission = { kind: "admitted"; principal: Principal; sessionId: string } | { kind: "signed_out" } | { kind: "refused"; refusal: SignInRefusal };
+
+export type NotAdmitted = Exclude<Admission, { kind: "admitted" }>;
+
+export function deniedPath(denial: NotAdmitted): string {
+  return denial.kind === "signed_out" ? "/sign-in" : `/sign-in/error?error=${denial.refusal.reason}`;
 }
 
 export const HTTP_AUTH_ROUTES: readonly string[] = ["/api/auth/callback/github"];
@@ -98,6 +102,25 @@ const WITHOUT_TOKENS = { accessToken: null, refreshToken: null, idToken: null, a
 const discardOAuthTokens = async <A extends object>(account: A) => ({ data: { ...account, ...WITHOUT_TOKENS } });
 
 export function createAuth(config: AuthConfig, database: Db) {
+  async function decide(user: { id: string; githubLogin: string }): Promise<UserAdmission> {
+    const [github] = await database
+      .select({ id: schema.accounts.accountId })
+      .from(schema.accounts)
+      .where(and(eq(schema.accounts.userId, user.id), eq(schema.accounts.providerId, "github")));
+    const decision: OwnerDecision = github
+      ? await authorizeOwner(database, config, { id: github.id, login: user.githubLogin })
+      : { kind: "refuse", refusal: { reason: "not_invited", githubLogin: user.githubLogin } };
+    if (decision.kind === "allow") return { kind: "admitted", principal: principalOf(user, decision.role) };
+    await (await betterAuthInstance.$context).internalAdapter.deleteUserSessions(user.id);
+    return { kind: "refused", refusal: decision.refusal };
+  }
+
+  async function admitUser(userId: string): Promise<UserAdmission> {
+    const [user] = await database.select({ id: schema.users.id, githubLogin: schema.users.githubLogin }).from(schema.users).where(eq(schema.users.id, userId));
+    if (!user) throw new Error(`No user ${userId} to admit.`);
+    return decide(user);
+  }
+
   const betterAuthInstance = betterAuth({
     secret: config.secret,
     baseURL: config.baseURL,
@@ -128,6 +151,10 @@ export function createAuth(config: AuthConfig, database: Db) {
         create: { before: discardOAuthTokens },
         update: { before: discardOAuthTokens },
       },
+      // Better Auth re-validates only OAuth sign-ins, so any other way to a session must pass the same admission rule here.
+      session: {
+        create: { before: async (session) => ((await admitUser(session.userId)).kind === "admitted" ? undefined : false) },
+      },
     },
     plugins: [nextCookies()],
   });
@@ -135,23 +162,14 @@ export function createAuth(config: AuthConfig, database: Db) {
   const handler = (request: Request): Promise<Response> =>
     HTTP_AUTH_ROUTES.includes(new URL(request.url).pathname) ? betterAuthInstance.handler(request) : Promise.resolve(new Response("Not found.", { status: 404 }));
 
-  async function enforceOwner(headers: Headers): Promise<OwnerCheck> {
+  async function admit(headers: Headers): Promise<Admission> {
     const session = await betterAuthInstance.api.getSession({ headers });
     if (!session) return { kind: "signed_out" };
-    const { user } = session;
-    const [github] = await database
-      .select({ id: schema.accounts.accountId })
-      .from(schema.accounts)
-      .where(and(eq(schema.accounts.userId, user.id), eq(schema.accounts.providerId, "github")));
-    const decision: OwnerDecision = github
-      ? await authorizeOwner(database, config, { id: github.id, login: user.githubLogin })
-      : { kind: "refuse", refusal: { reason: "not_invited", githubLogin: user.githubLogin } };
-    if (decision.kind === "allow") return { kind: "owner", user: { id: user.id, githubLogin: user.githubLogin }, sessionId: session.session.id };
-    await (await betterAuthInstance.$context).internalAdapter.deleteUserSessions(user.id);
-    return { kind: "refused", refusal: decision.refusal };
+    const admission = await decide(session.user);
+    return admission.kind === "admitted" ? { ...admission, sessionId: session.session.id } : admission;
   }
 
-  return { ...betterAuthInstance, handler, enforceOwner };
+  return { ...betterAuthInstance, handler, admit, admitUser };
 }
 
 export type Auth = ReturnType<typeof createAuth>;

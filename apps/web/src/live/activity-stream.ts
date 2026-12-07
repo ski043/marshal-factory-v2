@@ -4,13 +4,13 @@ import type { JobHub } from "./hub";
 export type ActivityFrame = { newest: number };
 
 export interface ActivityStreamDeps {
-  isOwner(headers: Headers): Promise<boolean>;
+  isAdmitted(headers: Headers): Promise<boolean>;
   newest(): Promise<number>;
   hub: Pick<JobHub, "onAny">;
   timing?: BoardTiming;
 }
 
-export function activityStream(deps: Omit<ActivityStreamDeps, "isOwner"> & { allowed(): Promise<boolean> }, signal: AbortSignal): ReadableStream<Uint8Array> {
+export function activityStream(deps: Omit<ActivityStreamDeps, "isAdmitted"> & { allowed(): Promise<boolean> }, signal: AbortSignal): ReadableStream<Uint8Array> {
   let sent: number | null = null;
   const source = { read: deps.newest, subscribe: (wake: () => void) => deps.hub.onAny(wake), allowed: deps.allowed };
   return liveStream<number, ActivityFrame>(source, signal, deps.timing ?? BOARD_TIMING, (newest) => {
@@ -21,8 +21,8 @@ export function activityStream(deps: Omit<ActivityStreamDeps, "isOwner"> & { all
 }
 
 export async function streamActivity(request: Request, deps: ActivityStreamDeps): Promise<Response> {
-  if (!(await deps.isOwner(request.headers))) return new Response("Sign in as the owner to follow the activity log.", { status: 401 });
-  return new Response(activityStream({ ...deps, allowed: () => deps.isOwner(request.headers) }, request.signal), {
+  if (!(await deps.isAdmitted(request.headers))) return new Response("Sign in to follow the activity log.", { status: 401 });
+  return new Response(activityStream({ ...deps, allowed: () => deps.isAdmitted(request.headers) }, request.signal), {
     headers: { "content-type": "text/event-stream; charset=utf-8", "cache-control": "no-cache, no-transform", connection: "keep-alive", "x-accel-buffering": "no" },
   });
 }

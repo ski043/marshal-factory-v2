@@ -3,11 +3,11 @@
 import { SETUP_PATH } from "@factory/github";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { requireOwner } from "../../../owner";
+import { requireCan } from "../../../principal";
 import { tasks } from "../../../services";
 
 export async function configureWebhook(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const requestId = z.uuid().parse(form.get("requestId"));
   let result: string;
   try {
