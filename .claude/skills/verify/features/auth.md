@@ -2,6 +2,8 @@
 
 Only the owner named at deploy (`FACTORY_OWNER_GITHUB_LOGIN`) can use the dashboard. A signed-out visitor is sent to `/sign-in` from every page, and every API and live stream answers 401. The first owner sign-in binds the owner to that GitHub account id, and other accounts are refused.
 
+One admission check decides this. `admit()` in `apps/web/src/auth.ts` runs in the proxy, the live streams and the lens route. Pages and server actions call `requirePrincipal()`, or `requireCan(action)` for owner-only surfaces, from `apps/web/src/principal.ts`. A Better Auth `session.create.before` hook runs the same rule through `admitUser()`, so no session is ever created for a person who is not admitted.
+
 ## Sub-features
 
 - `auth-redirect` sends every dashboard page to `/sign-in` when signed out. Local.
@@ -10,6 +12,7 @@ Only the owner named at deploy (`FACTORY_OWNER_GITHUB_LOGIN`) can use the dashbo
 - `auth-bind` binds the owner on first sign-in. Local (`up.sh` does it, and `doctor.sh` checks the binding).
 - `auth-refuse` refuses a GitHub account that is not the owner and leaves no session behind. Local.
 - `auth-signout` ends the session with `Sign out`. Local.
+- `auth-owner-nav` shows `Connect` and `GitHub App` in the header only to a role that may `change_settings`. Today only the owner signs in, so the owner sees both. Local.
 
 ## How to get to it (user POV)
 
