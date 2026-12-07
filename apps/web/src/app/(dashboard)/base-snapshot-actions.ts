@@ -3,11 +3,11 @@
 import { baseBuildAgainKey } from "@factory/core";
 import { newestBaseSnapshotOverview } from "@factory/db";
 import { redirect } from "next/navigation";
-import { requireOwner } from "../../owner";
+import { requireCan } from "../../principal";
 import { db, tasks } from "../../services";
 
 export async function buildBaseSnapshotAgain(): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const overview = await newestBaseSnapshotOverview(db().db);
   if (overview?.state.kind !== "exhausted") redirect("/");
   try {

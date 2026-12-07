@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { HARNESS_IDS, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RecipeHash, RepoFullName, SandboxId, SETUP_EXCERPT_MAX, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { ActorId, GITHUB_LOGIN, HARNESS_IDS, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt, RecipeHash, SETUP_EXCERPT_MAX } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, MODEL_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -411,3 +411,20 @@ export const commandOutput = defineEvent(
   1,
   z.strictObject({ id: CommandId, seq: count, stream: z.enum(["out", "err"]), text: z.string().max(COMMAND_LIMITS.chunkBytes) }),
 );
+
+const seatLogin = z.string().regex(GITHUB_LOGIN, "expected a lowercase GitHub login");
+const tokenHash = z.string().regex(/^[0-9a-f]{64}$/, "expected a sha256 hex digest");
+
+/** The owner invites a GitHub login, on `member:<login>`. A re-invite appends another, which replaces the token. Key `member.invited:<login>:<request_id>`. */
+export const memberInvited = defineEvent(
+  "member",
+  "member.invited",
+  1,
+  z.strictObject({ login: seatLogin, token_hash: tokenHash, expires_at: z.iso.datetime(), by: ActorId, request_id: z.uuid() }),
+);
+
+/** The invited login signed in through its link. No user exists yet when it is recorded, so it names the GitHub account instead of a `by`. Key `member.joined:<login>@<version>:<github_id>`. */
+export const memberJoined = defineEvent("member", "member.joined", 1, z.strictObject({ login: seatLogin, github_id: id, github_login: name }));
+
+/** The owner revokes an invite (`was: "invited"`) or removes a member (`was: "member"`). Key `member.removed:<login>:<request_id>`. */
+export const memberRemoved = defineEvent("member", "member.removed", 1, z.strictObject({ login: seatLogin, by: ActorId, request_id: z.uuid(), was: z.enum(["invited", "member"]) }));

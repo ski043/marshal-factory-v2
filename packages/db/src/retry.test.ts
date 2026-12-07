@@ -137,7 +137,7 @@ describeDb("Retry job on Postgres", () => {
     expect(next).toMatchObject({ job: { stage: "queued", stageCause: "retry", branch: `factory/${next.job.key}-a2` }, attempt: { n: 2, retryRecord: record, turns: [] }, retry: null });
     expect(next.spend, "the loop cap counts attempt 2 only, and the job total stays").toMatchObject({ usd: 0, jobUsd: 4 });
     const check = await checkRebuild(pg.db);
-    expect(check.tables.map((t) => Object.keys(t.differing).filter((key) => key.startsWith(c.job)))).toEqual([[], []]);
+    expect(check.tables.map((t) => Object.keys(t.differing).filter((key) => key.startsWith(c.job)))).toEqual([[], [], []]);
   });
 
   test("a retried job with no free slot stays queued and is kicked when one frees", async () => {

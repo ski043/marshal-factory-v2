@@ -1,4 +1,4 @@
-import type { Auth } from "./auth";
+import { type Auth, inviteData } from "./auth";
 
 export type GitHubProfile = { id: number; login: string; name: string; email: string; avatar_url: string };
 export const OCTOCAT: GitHubProfile = { id: 583231, login: "octocat", name: "The Octocat", email: "octocat@example.com", avatar_url: "https://avatars.example/octocat" };
@@ -24,12 +24,18 @@ function fakeGitHub(profile: GitHubProfile) {
 
 const cookiesOf = (response: Response) => response.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
 
-export async function signIn(auth: Auth, profile: GitHubProfile, base = "http://factory.test") {
+/**
+ * Runs GitHub sign-in as the invite landing page starts it when `invite` is given, and as the sign-in page does otherwise.
+ * `whileAtGitHub` runs after the sign-in started and before GitHub calls back.
+ */
+export async function signIn(auth: Auth, profile: GitHubProfile, base = "http://factory.test", invite?: string, whileAtGitHub?: () => Promise<void>) {
   const restore = fakeGitHub(profile);
   try {
-    const start = await auth.api.signInSocial({ body: { provider: "github", callbackURL: "/" }, headers: new Headers({ origin: base }), asResponse: true });
+    const body = { provider: "github", callbackURL: "/", ...(invite === undefined ? {} : { additionalData: inviteData(invite) }) };
+    const start = await auth.api.signInSocial({ body, headers: new Headers({ origin: base }), asResponse: true });
     const { url } = (await start.json()) as { url: string };
     const state = new URL(url).searchParams.get("state") ?? "";
+    await whileAtGitHub?.();
     const callback = await auth.handler(
       new Request(`${base}/api/auth/callback/github?code=code-${profile.id}&state=${encodeURIComponent(state)}`, { headers: { cookie: cookiesOf(start) } }),
     );

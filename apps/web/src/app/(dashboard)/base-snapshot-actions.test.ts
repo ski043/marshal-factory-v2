@@ -12,8 +12,8 @@ let database: Database | undefined;
 const started: { task: string; args: unknown[]; key: string }[] = [];
 let startFails = false;
 
-mock.module("../../owner", () => ({
-  requireOwner: async () => signedIn ?? redirect("/sign-in"),
+mock.module("../../principal", () => ({
+  requireCan: async () => signedIn ?? redirect("/sign-in"),
 }));
 mock.module("../../services", () => ({
   ...services,

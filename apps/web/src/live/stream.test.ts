@@ -86,7 +86,7 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
   });
 
   const deps = (over: Partial<StreamDeps> = {}): StreamDeps => ({
-    isOwner: async (headers) => (await auth().enforceOwner(headers)).kind === "owner",
+    isAdmitted: async (headers) => (await auth().admit(headers)).kind === "admitted",
     exists: async (job) => (await db.db.select({ id: schema.jobs.id }).from(schema.jobs).where(eq(schema.jobs.id, job))).length > 0,
     read: (job, after) => readJobFeed(db.db, job, after),
     hub,
@@ -324,7 +324,7 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
 
     test("a session the owner check now refuses gets a 401", async () => {
       const c = await claim();
-      const ownerChanged = deps({ isOwner: async (headers) => (await createAuth({ ...AUTH, ownerLogin: "hubot" }, db.db).enforceOwner(headers)).kind === "owner" });
+      const ownerChanged = deps({ isAdmitted: async (headers) => (await createAuth({ ...AUTH, ownerLogin: "hubot" }, db.db).admit(headers)).kind === "admitted" });
       const { cookie: own } = await signIn(auth(), OCTOCAT);
       const response = await streamJob(new Request(`http://factory.test/api/jobs/x/stream`, { headers: { cookie: own } }), c.job, ownerChanged);
       expect(response.status).toBe(401);
@@ -364,7 +364,7 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
       const c = await claim();
       let ownerLogin = "octocat";
       const { response, abort } = open(c, {
-        isOwner: async (headers) => (await createAuth({ ...AUTH, ownerLogin }, db.db).enforceOwner(headers)).kind === "owner",
+        isAdmitted: async (headers) => (await createAuth({ ...AUTH, ownerLogin }, db.db).admit(headers)).kind === "admitted",
         timing: { ...FEED_TIMING, ownerCheckMs: 200 },
       });
       const next = frames(await response);

@@ -9,6 +9,7 @@ import { startEffect } from "./effects";
 import { recordIntent, submitIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { claimJob } from "./jobs";
+import { seatMember } from "./testing";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
@@ -33,6 +34,7 @@ describeDb("recordIntent answers on Postgres", () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
     await seedRepo(pg.db, RepoFullName.parse("acme/web"));
+    for (const member of ["alice", "bob"]) await seatMember(pg.db, actorOf(member));
   });
   afterAll(async () => {
     await pg?.end();
@@ -503,6 +505,7 @@ describeDb("recordIntent beside the reactor on Postgres", () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
     await seedRepo(pg.db, RepoFullName.parse("acme/web"));
+    await seatMember(pg.db, actorOf("alice"));
     await pg.db.execute(sql`create function delay_merge_decided() returns trigger language plpgsql as $$
       begin if new.type in ('merge.decided', 'effect.started') then perform pg_sleep(0.5); end if; return new; end $$`);
     await pg.db.execute(sql`create trigger delay_merge_decided after insert on events for each row execute function delay_merge_decided()`);

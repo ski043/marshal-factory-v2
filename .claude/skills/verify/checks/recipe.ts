@@ -83,6 +83,9 @@ try {
     (await $`${db} sql ${`select repo, recipe_hash, main_sha, error, read_at from repo_recipes where repo = '${repo}'`}`.text()) +
       (await $`${db} sql ${`select hash, recipe from recipes where hash in ('${hash}', '${fixedHash}')`}`.text()),
   );
+  await page.getByRole("button", { name: `Disable ${repo}` }).click();
+  await row.getByText("Disabled").waitFor();
+  note({ step: "disabled the repo so the New job form keeps one default for later checks" });
   console.log(JSON.stringify({ ok: true, evidence: dashboard.evidence }));
 } finally {
   await dashboard.close();

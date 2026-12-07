@@ -17,6 +17,9 @@ import {
   type EventSpec,
   jobStageChanged,
   jobStageRefused,
+  memberInvited,
+  memberJoined,
+  memberRemoved,
   mergeApproved,
   prDispatched,
   prFailed,
@@ -100,6 +103,9 @@ export const OWNERS: ReadonlyMap<string, string> = new Map([
   [commandOutput.type, "appendCommandOutput"],
   [attemptStarted.type, "openAttempt"],
   [turnRequested.type, "requestTurn"],
+  [memberInvited.type, "inviteMember"],
+  [memberJoined.type, "joinMember"],
+  [memberRemoved.type, "removeMember"],
 ]);
 
 /**
@@ -176,3 +182,16 @@ function anyCause(error: unknown, test: (pg: PgError) => boolean): boolean {
 const isUniqueViolation = (error: unknown, constraint: string) => anyCause(error, (pg) => pg.code === "23505" && pg.constraint === constraint);
 
 export const isDeadlock = (error: unknown): boolean => anyCause(error, (pg) => pg.code === "40P01");
+
+const MAX_TRIES = 3;
+
+/** Runs `attempt` again when it lost a race on a stream version or a deadlock, up to three tries in all. */
+export async function withRetries<T>(attempt: () => Promise<T>): Promise<T> {
+  for (let tries = 1; ; tries++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (!(error instanceof VersionConflict || isDeadlock(error)) || tries >= MAX_TRIES) throw error;
+    }
+  }
+}
