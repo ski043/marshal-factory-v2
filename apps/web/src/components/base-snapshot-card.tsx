@@ -1,4 +1,4 @@
-import { BASE_BUILD_MAX_FAILURES } from "@factory/core";
+import { BASE_BUILD_MAX_FAILURES, type BaseSnapshotPhase, baseSnapshotPhase } from "@factory/core";
 import type { BaseSnapshotOverview } from "@factory/db";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -9,7 +9,7 @@ import { LocalTime } from "./local-time";
 
 const NEEDED = "Jobs and subscription sign-ins need it.";
 
-type Shown = { state: "not_started" | "building" | "ready" | "failed" | "exhausted"; badge: ReactNode; description: ReactNode; body?: ReactNode };
+type Shown = { state: BaseSnapshotPhase; badge: ReactNode; description: ReactNode; body?: ReactNode };
 
 function shownOf(overview: BaseSnapshotOverview | null): Shown {
   if (!overview) return { state: "not_started", badge: <Badge variant="outline">Not started</Badge>, description: `${NEEDED} Reconcile starts the first build within a minute.` };
@@ -21,8 +21,8 @@ function shownOf(overview: BaseSnapshotOverview | null): Shown {
       return { state: "building", badge: <Badge variant="secondary">Building</Badge>, description: <>Building since <LocalTime iso={newest.startedAt.toISOString()} />. {NEEDED}</> };
     case "missing":
       return {
-        state: newest.status === "failed" ? "failed" : "not_started",
-        badge: newest.status === "failed" ? <Badge variant="destructive">Failed</Badge> : <Badge variant="outline">Not started</Badge>,
+        state: baseSnapshotPhase(state),
+        badge: baseSnapshotPhase(state) === "failed" ? <Badge variant="destructive">Failed</Badge> : <Badge variant="outline">Not started</Badge>,
         description: `${NEEDED} Reconcile starts build ${state.failures + 1} of ${BASE_BUILD_MAX_FAILURES} within a minute.`,
         body: newest.status === "failed" ? <BuildError error={newest.error} /> : undefined,
       };
