@@ -96,7 +96,6 @@ describeDb("runCommand against Postgres", () => {
     runId: "trn-reactor",
     tasks,
     maxRunning: NO_LIMIT,
-    spendCapUsd: 60,
     keptSandboxMs: 3 * 86_400_000,
     llmSettleMs: 0,
     sandboxes: { terminate: async () => {} },

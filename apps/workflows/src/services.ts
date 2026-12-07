@@ -1,4 +1,4 @@
-import { HARNESSES, isProviderId, JOB_LIMITS, jobSpendCapUsd, keptSandboxMs, LLM_TOKEN_PATTERN, maxRunningJobs, type ProviderId, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
+import { HARNESSES, isProviderId, JOB_LIMITS, keptSandboxMs, LLM_TOKEN_PATTERN, maxRunningJobs, type ProviderId, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
 import {
   connectionMethod,
   createDatabase,
@@ -188,7 +188,6 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
       runId,
       tasks,
       maxRunning: maxRunningJobs(env),
-      spendCapUsd: jobSpendCapUsd(env, JOB_LIMITS.jobSpendUsd),
       keptSandboxMs: keptSandboxMs(env, JOB_LIMITS.keptSandboxMs),
       llmSettleMs: LLM_SETTLE_MS,
       sandboxes,

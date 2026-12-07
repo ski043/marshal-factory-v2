@@ -57,7 +57,6 @@ describeDb("the merge, revert and comment effects", () => {
       runId: "trn-advance-1",
       tasks: { start: async () => ({ runId: "trn-x" }), status: async () => "succeeded", cancel: async () => "canceled" },
       maxRunning: NO_LIMIT,
-      spendCapUsd: 60,
       keptSandboxMs: JOB_LIMITS.keptSandboxMs,
       llmSettleMs: 0,
       sandboxes: { terminate: async () => {} },

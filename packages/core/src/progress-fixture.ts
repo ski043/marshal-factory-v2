@@ -42,7 +42,7 @@ export function progress(over: Over = {}): JobProgress {
     question: over.question ?? null,
     intents: { prRetries: [], answers: new Map(), controls: [], stop: null, ...over.intents },
     capacity: over.capacity ?? { ahead: 0, max: 3 },
-    spend: over.spend ?? { usd: 0, capUsd: JOB_LIMITS.jobSpendUsd, jobUsd: 0 },
+    spend: over.spend ?? { usd: 0, jobUsd: 0 },
     pr: over.pr ?? null,
     merge: over.merge ?? null,
     policy: { autonomy: over.autonomy ?? "trial", keptSandboxMs: JOB_LIMITS.keptSandboxMs },
