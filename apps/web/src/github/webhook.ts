@@ -1,5 +1,5 @@
-import { externalIdOf, hintKick, ingestKey, type JobId, mainPushTouches, type RepoFullName, syncRepoKey, type TaskStarter, watchHintKick } from "@factory/core";
-import { type Db, isRegisteredRepo, kickJobs, loadRepoRecipe, recordDelivery } from "@factory/db";
+import { externalIdOf, hintKick, ingestKey, type JobId, type RepoFullName, syncRepoKey, type TaskStarter, watchHintKick } from "@factory/core";
+import { type Db, isRegisteredRepo, kickJobs, recordDelivery } from "@factory/db";
 import { type Delivery, parseDelivery, WEBHOOK_MAX_BYTES } from "@factory/github";
 import { admits, githubIssues, type SourceEvent } from "@factory/sources";
 
@@ -54,21 +54,21 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
   const recorded = await recordDelivery(deps.db, parsed.delivery, receivedAt, clock, event && verdictOf(event, admitted));
   say("delivery recorded", { delivery: parsed.delivery.id, event: parsed.delivery.name, duplicate: recorded.duplicate, jobs: recorded.jobs.length, ms: clock().getTime() - receivedAt.getTime() });
   if (recorded.jobs.length > 0) deps.afterResponse(() => kick(deps, recorded.jobs, recorded.watched, receivedAt));
-  const recipeSync = recorded.duplicate ? null : await recipeSyncOf(deps.db, parsed.delivery);
+  // Also on a redelivery: a first try that failed after recording would otherwise lose the read. The key dedupes the rest.
+  const recipeSync = await recipeSyncOf(deps.db, parsed.delivery);
   if (recipeSync) deps.afterResponse(() => syncRecipe(deps, recipeSync.repo, recipeSync.after));
   if (admitted && !recorded.duplicate) deps.afterResponse(() => ingestLater(deps, parsed.delivery.id, event));
   return new Response(null, { status: 202 });
 }
 
 /**
- * A push to main of a registered repo that may have changed its recipe or its warm snapshot's files, judged by the recipe
- * last read. The task computes the warm key from main's tree, so a push this lets through by mistake builds nothing.
+ * Every push to main of a registered repo: GitHub leaves paths out of large commits, so the file list cannot say the recipe
+ * or the warm key's files are unchanged. syncRepo keys the warm snapshot by content, so a push of unrelated files builds nothing.
  */
 async function recipeSyncOf(db: Db, delivery: Delivery): Promise<{ repo: RepoFullName; after: string } | null> {
-  const push = delivery.mainPush;
-  if (!push || !delivery.repo || !(await isRegisteredRepo(db, delivery.repo))) return null;
-  const recipe = (await loadRepoRecipe(db, delivery.repo))?.recipe?.recipe;
-  return mainPushTouches(recipe, push.touched) ? { repo: delivery.repo, after: push.after } : null;
+  const after = delivery.mainPush;
+  if (!after || !delivery.repo || !(await isRegisteredRepo(db, delivery.repo))) return null;
+  return { repo: delivery.repo, after };
 }
 
 async function syncRecipe(deps: WebhookDeps, repo: RepoFullName, after: string) {
