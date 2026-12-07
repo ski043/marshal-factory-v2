@@ -1,5 +1,5 @@
 import { type Actor, actorOf, AttemptNumber, boardCard, CommandId, inboxItemOf, JOB_LIMITS, type JobId, kickKey, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter } from "@factory/core";
-import { attemptStream, type Claimed, claimJob, commandIdOf, commandStream, createDatabase, type Database, type Db, type Intent, jobStream, loadBoardRow, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, submitIntent, type TurnFact } from "@factory/db";
+import { attemptStream, type Claimed, claimJob, commandIdOf, commandStream, createDatabase, type Database, type Db, type Intent, jobStream, loadBoardRow, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, seedRepo, submitIntent, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { prReader, supersededMarker } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -77,6 +77,7 @@ describeDb("the Phase 3 crash suite", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();
@@ -105,7 +106,6 @@ describeDb("the Phase 3 crash suite", () => {
     const deps: JobDeps = {
       db: pg.db,
       runId: "trn-advance-1",
-      autonomy: "auto",
       tasks: render.tasks,
       stopCommand: render.stop,
       maxRunning: NO_LIMIT,

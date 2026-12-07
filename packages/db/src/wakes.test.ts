@@ -7,6 +7,7 @@ import { claimJob } from "./jobs";
 import { loadJobProgress } from "./job-progress";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
+import { seedRepo } from "./repos";
 import { jobWakes } from "./schema";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 import { dueWakes, scheduleWake } from "./wakes";
@@ -20,6 +21,7 @@ describeDb("job_wakes on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { type Claimed, claimJob, JobDraft } from "./jobs";
+import { seedRepo } from "./repos";
 import { jobsWaitingForSlot, otherLiveJobs, requestTurn } from "./requests";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
@@ -23,6 +24,8 @@ describeDb("claimJob on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
+    await seedRepo(pg.db, RepoFullName.parse("ski043/marshal-factory-demo"));
   });
   afterAll(async () => {
     await pg?.end();

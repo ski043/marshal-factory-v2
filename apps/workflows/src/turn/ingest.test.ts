@@ -1,5 +1,5 @@
 import { RepoFullName } from "@factory/core";
-import { type Claimed, claimJob, createDatabase, type Database, type Db, jobKeyOf, readJob, readStream, schema, turnHead } from "@factory/db";
+import { type Claimed, claimJob, createDatabase, type Database, type Db, jobKeyOf, readJob, readStream, schema, seedRepo, turnHead } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type AgentEvent, encodeLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -20,6 +20,7 @@ describeDb("TurnIngester on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

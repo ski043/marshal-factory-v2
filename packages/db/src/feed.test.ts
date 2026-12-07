@@ -11,6 +11,7 @@ import { claimJob, jobKeyOf } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readJob } from "./read";
+import { seedRepo } from "./repos";
 import { moveStage } from "./stage";
 import { appendTurnLines } from "./turn-log";
 import { loadTurnProgress, recordTurnFact } from "./turns";
@@ -26,6 +27,7 @@ describeDb("the job feed on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

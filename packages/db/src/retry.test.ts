@@ -11,6 +11,7 @@ import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { checkRebuild } from "./projections";
 import { readStream } from "./read";
+import { seedRepo } from "./repos";
 import { jobsWaitingForSlot } from "./requests";
 import { retryFailedJob } from "./retry-fixture";
 import { jobs, jobWakes } from "./schema";
@@ -27,6 +28,7 @@ describeDb("Retry job on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

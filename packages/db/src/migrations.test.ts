@@ -161,4 +161,56 @@ describeDb("migrations one deploy at a time", () => {
       await database.drop();
     }
   });
+
+  test("0031 registers the repo of every job already claimed, and from then on a job needs a registered repo, also through db:rebuild", async () => {
+    const database = await freshDatabase({});
+    const source = fileURLToPath(new URL("../drizzle", import.meta.url));
+    const staged = mkdtempSync(join(tmpdir(), "factory-migrations-"));
+    mkdirSync(join(staged, "meta"));
+    const stage = (entries: typeof journal.entries) => {
+      for (const entry of entries) copyFileSync(join(source, `${entry.tag}.sql`), join(staged, `${entry.tag}.sql`));
+      writeFileSync(join(staged, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
+    };
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    const project = (name: string, repo: string) => client.query("insert into jobs (id, source, key, title, repo, stage, stage_at, attempt) values ($1, 'dashboard', $2, $3, $4, 'queued', now(), 0)", [`dashboard:${name}`, `d-${name}`, name, repo]);
+    const claim = async (name: string, repo: string) => {
+      const job = `dashboard:${name}`;
+      await client.query("insert into events (stream, stream_version, job, type, version, source, payload) values ($1, 1, $2, 'job.claimed', 1, 'test', $3)", [`job:${job}`, job, { key: `d-${name}`, title: name, repo }]);
+      await project(name, repo);
+    };
+    try {
+      stage(journal.entries.slice(0, journal.entries.findIndex((entry) => entry.tag === "0031_repos")));
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+      await claim("one", "acme/web");
+      await claim("two", "acme/web");
+      await claim("three", "acme/api");
+
+      stage(journal.entries);
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+      const registered = async () => (await client.query("select full_name, enabled, autonomy from repos order by full_name")).rows;
+      expect(await registered()).toEqual([
+        { full_name: "acme/api", enabled: true, autonomy: "auto" },
+        { full_name: "acme/web", enabled: true, autonomy: "auto" },
+      ]);
+      await expect(project("four", "acme/unknown")).rejects.toMatchObject({ constraint: "jobs_repo_repos_full_name_fk" });
+
+      const replayed = createDatabase(database.url, 1);
+      try {
+        expect(await rebuild(replayed.db), "db:rebuild truncates jobs, keeps repos, and replays every claim").toBe(3);
+      } finally {
+        await replayed.end();
+      }
+      expect(await registered()).toHaveLength(2);
+      expect((await client.query("select id, repo from jobs order by id")).rows).toEqual([
+        { id: "dashboard:one", repo: "acme/web" },
+        { id: "dashboard:three", repo: "acme/api" },
+        { id: "dashboard:two", repo: "acme/web" },
+      ]);
+    } finally {
+      await client.end();
+      rmSync(staged, { recursive: true, force: true });
+      await database.drop();
+    }
+  });
 });

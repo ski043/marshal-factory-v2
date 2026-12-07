@@ -34,7 +34,7 @@ async function advance(deps: JobDeps, input: AdvanceInput): Promise<AdvanceResul
   let reads: RunMemory = freshRunMemory(deps.runId);
   let slept = 0;
   for (let n = 0; n < MAX_STEPS_PER_RUN; ) {
-    const progress = await loadJobProgress(deps.db, input.job, deps.maxRunning, { spendCapUsd: input.ops?.spendCapUsd ?? deps.spendCapUsd, autonomy: deps.autonomy, keptSandboxMs: deps.keptSandboxMs });
+    const progress = await loadJobProgress(deps.db, input.job, deps.maxRunning, { spendCapUsd: input.ops?.spendCapUsd ?? deps.spendCapUsd, keptSandboxMs: deps.keptSandboxMs });
     const step = nextJobStep(progress, reads, deps.clock());
     const waited = step.kind === "wait" ? { on: step.on, ...(step.handover ? { handover: step.handover } : {}) } : {};
     deps.log("job step", { job: input.job, step: step.kind, ...waited, jobVersion: progress.job.version, wakeVersion: progress.wake.version });
