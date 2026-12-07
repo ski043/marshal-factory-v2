@@ -19,6 +19,8 @@ export interface JobDeps {
   /** Runs the turn's own loop in this run, which follows the driver to its end: runTurn's run was cancelled. */
   followTurn: (turn: TurnId) => Promise<void>;
   prReader: () => Promise<PrReader | null>;
+  /** The dashboard's origin, so a note on a job's source thread links to its page. */
+  publicUrl: string | null;
   crash: JobCrashHook;
   clock: () => Date;
   sleep: (ms: number) => Promise<void>;

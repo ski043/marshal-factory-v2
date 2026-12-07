@@ -207,6 +207,7 @@ export function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCrashHook,
       await runTurn(await wiring.turnDeps(), turn, { runId: `advanceJob:${turn}`, last: false });
     },
     prReader: wiring.prReader,
+    publicUrl: env.FACTORY_PUBLIC_URL ?? null,
     crash,
     clock: () => new Date(),
     sleep: (ms) => sleep(ms),

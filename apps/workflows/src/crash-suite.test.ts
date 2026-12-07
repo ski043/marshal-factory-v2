@@ -95,6 +95,25 @@ describeDb("the Phase 3 crash suite", () => {
     { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 },
   ];
 
+  const jobDeps = (github: FakeGitHub, render: Render): JobDeps => ({
+    db: pg.db,
+    runId: "trn-advance-1",
+    tasks: render.tasks,
+    stopCommand: render.stop,
+    maxRunning: NO_LIMIT,
+    keptSandboxMs: JOB_LIMITS.keptSandboxMs,
+    llmSettleMs: 0,
+    sandboxes: { terminate: async () => {} },
+    deliverControl: async () => {},
+    followTurn: async () => {},
+    publicUrl: null,
+    prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch),
+    crash: noJobCrash,
+    clock: () => new Date(),
+    sleep: async () => {},
+    log: () => {},
+  });
+
   async function atPr(): Promise<World> {
     const c: Started<Claimed> = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of attached) expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
@@ -105,23 +124,7 @@ describeDb("the Phase 3 crash suite", () => {
     github.pulls.push({ repo, number: 1, head: "factory/pr-1", base: "main", title: "Create hello.txt", body: "", state: "open", merged: null, draft: false, mergeable: true, author: github.bot.name });
     github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
     const render = fakeRender();
-    const deps: JobDeps = {
-      db: pg.db,
-      runId: "trn-advance-1",
-      tasks: render.tasks,
-      stopCommand: render.stop,
-      maxRunning: NO_LIMIT,
-      keptSandboxMs: JOB_LIMITS.keptSandboxMs,
-      llmSettleMs: 0,
-      sandboxes: { terminate: async () => {} },
-      deliverControl: async () => {},
-      followTurn: async () => {},
-      prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch),
-      crash: noJobCrash,
-      clock: () => new Date(),
-      sleep: async () => {},
-      log: () => {},
-    };
+    const deps = jobDeps(github, render);
     await advanceJob(deps, { job: c.job });
     return { c, github, render, deps };
   }
@@ -208,6 +211,22 @@ describeDb("the Phase 3 crash suite", () => {
   }
 
   const ROWS: Record<Phase3CrashPoint, () => Promise<World>> = {
+    "after-source-note": async () => {
+      const github = new FakeGitHub();
+      github.seedRepo(repo, { "README.md": "hi\n" });
+      github.seedIssue(repo, 4242);
+      const c: Started<Claimed> = await claimJob(pg.db, { source: "github", externalId: `${repo}#4242`, task: "Fix the login bug", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
+      const render = fakeRender();
+      const deps = jobDeps(github, render);
+      await expect(sigkillThrowsCrashed(() => advanceJob({ ...deps, crash: jobCrashAt("after-source-note") }, { job: c.job }))).rejects.toBeInstanceOf(Crashed);
+      const onIssue = () => github.comments.filter((cm) => cm.number === 4242);
+      expect(onIssue(), "the claim note reached the issue before the kill").toHaveLength(1);
+      await advanceJob(later(deps), { job: c.job });
+      await advanceJob(later(deps), { job: c.job });
+      expect(onIssue(), "the replay edits the note it already wrote").toHaveLength(1);
+      expect(await facts(c.job, "job", "effect.finished"), "the note is recorded once").toHaveLength(1);
+      return { c, github, render, deps };
+    },
     "after-close-comment": async () => {
       const world = await stopped();
       const { c, github, deps } = world;

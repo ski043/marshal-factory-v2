@@ -1,7 +1,7 @@
 import type { MergeAssessment } from "./assessment";
 import { COMMAND_POLL_MS, type CommandId, type CommandsView, type OpenCommand } from "./commands";
 import type { ControlId, ControlKind } from "./controls";
-import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, revertEffectId, revertMergeEffectId } from "./effects";
+import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, NOTE_LIMITS, noteEffectId, revertEffectId, revertMergeEffectId, type SourceNote } from "./effects";
 import { AttemptNumber, type JobId, type RepoFullName, type SandboxId, type TurnId } from "./ids";
 import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeMethod, type MergeVerdict, refusedReason } from "./merge-decision";
 import { clipText, type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
@@ -9,7 +9,8 @@ import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
 import { type AttemptBrief, type CiEvidence, composeStartPrompt, composeTurnPrompt, EVIDENCE_MAX, type ReviewEvidence, reviewEvidenceOf, type TurnOrigin } from "./prompts";
 import type { Answer, Question, QuestionId } from "./questions";
-import { briefOf, type RetryRecord, retryRecordOf, type RetryRequest } from "./retry";
+import { briefOf, failureText, isFailureCause, type RetryRecord, retryRecordOf, type RetryRequest } from "./retry";
+import { sourceRefOf } from "./source-ref";
 import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
 import { type Driver, driverOf, originOf } from "./takeover";
 import { type ComparedCommit, comparedCommitOf, decideWatch, type MainObservation, WATCH, WATCH_DETAIL_MAX, type WatchEnd, watchUntil } from "./watch";
@@ -48,6 +49,7 @@ const REREAD_AFTER_REFUSED_PUT = 1;
 const LIST_PULLS = 1;
 const HEAD_COMMIT = 1;
 const COMMENT_LIST = 1;
+const BOT_LOGIN = 1;
 
 export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = {
   merge_pr: 1,
@@ -55,6 +57,7 @@ export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = {
   merge_revert: MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_FILE_PAGES + REREAD_AFTER_REFUSED_PUT,
   pr_comment: COMMENT_LIST,
   close_pr: COMMENT_LIST,
+  source_note: COMMENT_LIST + BOT_LOGIN,
 };
 
 const PARENT_READ = 1;
@@ -145,7 +148,7 @@ export interface MergeView {
 }
 
 export interface JobProgress {
-  job: { id: JobId; key: string; repo: RepoFullName; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; version: number };
+  job: { id: JobId; key: string; repo: RepoFullName; task: string; branch: string; stage: Stage; stageAt: Date; stageCause: StoredCause | null; stageEventId: string | null; version: number };
   wake: { version: number; hintedAt: Date | null };
   attempt: {
     n: AttemptNumber;
@@ -349,7 +352,7 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
     if (due.kind === "wait") return wait(due.until, "effect");
     if (due.kind === "settled") return null;
     next = due;
-  } else if ([...p.effects.values()].some(isOpenEffect)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
+  } else if ([...p.effects.values()].some(holdsJob)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
   if (!p.pr && p.attempt.turns.every((t) => t.pr === "none")) return open(null);
   if (reads.prUnreadable) return wait(later(now, reads.prUnreadable.retryMs), "pr");
   let read: PullHead | null;
@@ -371,9 +374,13 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
   return { kind: "perform_effect", effect, attempt: next.attempt, fresh: next.fresh, gate: null };
 }
 
+/** A note on the source thread never holds the job up. */
+const holdsJob = (v: EffectView) => isOpenEffect(v) && v.effect.op !== "source_note";
+
 const pullUrl = (p: JobProgress, number: number) => (p.pr?.number === number ? p.pr.url : `https://github.com/${p.job.repo}/pull/${number}`);
 
-const closeOf = (p: JobProgress, requestId: string) => [...p.effects.values()].find((v) => v.effect.op === "close_pr" && v.effect.id === closeEffectId(p.job.id, v.effect.number, requestId));
+const closeOf = (p: JobProgress, requestId: string) =>
+  [...p.effects.values()].find((v): v is EffectView & { effect: EffectOf<"close_pr"> } => v.effect.op === "close_pr" && v.effect.id === closeEffectId(p.job.id, v.effect.number, requestId));
 
 const RETRY_DETAIL_MAX = 500;
 
@@ -605,6 +612,9 @@ const haltedMerge = (p: JobProgress, v: EffectView) => v.effect.op === "merge_pr
 
 const waitsForDriver = (p: JobProgress, v: EffectView) => !haltedMerge(p, v) && !ownerMerge(v.effect);
 
+/** Ops whose decider plans and retries them itself, so the generic effect loop leaves them alone. */
+const OWN_DECIDER: ReadonlySet<Effect["op"]> = new Set(["close_pr", "source_note"]);
+
 function effectStep(p: JobProgress, reads: RunMemory, now: Date, scope: EffectScope): JobStep | null {
   const waits: Wait[] = [];
   const read = currentRead(p, reads);
@@ -619,14 +629,14 @@ function effectStep(p: JobProgress, reads: RunMemory, now: Date, scope: EffectSc
     return { kind: "perform_effect", effect, attempt, fresh, gate: { ...mergeInputOf(p, read, now), observed: read } };
   };
   const skipped = (v: EffectView) => scope === "human" && waitsForDriver(p, v);
-  const open = [...p.effects.values()].filter((v) => isOpenEffect(v) && v.effect.op !== "close_pr" && !(v.effect.op === "merge_pr" && p.merge));
+  const open = [...p.effects.values()].filter((v) => isOpenEffect(v) && !OWN_DECIDER.has(v.effect.op) && !(v.effect.op === "merge_pr" && p.merge));
   for (const v of open.sort((a, b) => Number(b.effect.op === "merge_pr") - Number(a.effect.op === "merge_pr"))) {
     const next = nextEffectAttempt(v.state, reads.runId, now);
     const halted = haltedMerge(p, v);
     if (skipped(v)) continue;
     if (halted && (v.state.state === "retry" || (next.kind === "perform" && next.fresh))) {
       // An attempt may have reached GitHub before the stop: only a current read says whether it landed, so without one it waits.
-      if (!read || read.number !== v.effect.number) continue;
+      if (!read || v.effect.op !== "merge_pr" || read.number !== v.effect.number) continue;
       const landed = v.effect.op === "merge_pr" && read.state === "merged" && mergedByFactory(read, v.effect);
       if (!landed) return { kind: "cancel_effect", effect: v.effect, attempt: v.state.attempt, reason: read.state === "merged" ? MERGED_ON_GITHUB : STOPPED_MERGE };
       const step = perform(v.effect, next.kind === "perform" ? next.attempt : v.state.attempt + 1, next.kind === "perform" ? next.fresh : true);
@@ -696,6 +706,42 @@ const failureOf = (v: EffectView): string | null => {
   if (result?.kind === "refused") return result.reasons.join(" ");
   return null;
 };
+
+/** Claimed once per job, each question while it waits, and each failure unless a person stopped the job and already knows. */
+function wantedNotes(p: JobProgress): SourceNote[] {
+  const notes: SourceNote[] = [];
+  if (p.attempt.n === 1) notes.push({ kind: "claimed" });
+  const question = p.job.stage === "waiting" ? p.question : null;
+  if (question) {
+    const options = question.options.slice(0, NOTE_LIMITS.options).map((o) => clipText(o, NOTE_LIMITS.option));
+    notes.push({ kind: "question", questionId: question.id, text: clipText(question.text, NOTE_LIMITS.text), options });
+  }
+  if (p.job.stage === "failed" && p.job.stageCause !== "stop" && p.job.stageEventId) {
+    const cause = p.job.stageCause;
+    const why = isFailureCause(cause) ? failureText({ cause, outcome: p.attempt.turns.at(-1)?.outcome ?? null }) : "the job failed";
+    notes.push({ kind: "failed", stageEventId: p.job.stageEventId, text: clipText(why, NOTE_LIMITS.failure) });
+  }
+  return notes;
+}
+
+/** Writes back to the job's source thread. Its origin is world, so notes still go out while a person drives; a note that gives up never blocks the job. */
+export function decideSourceNotes(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
+  if (!sourceRefOf(p.job.id)) return null;
+  const waits: Wait[] = [];
+  for (const note of wantedNotes(p)) {
+    const id = noteEffectId(p.job.id, note);
+    const planned = p.effects.get(id);
+    const next = planned ? nextEffectAttempt(planned.state, reads.runId, now) : ({ kind: "perform", attempt: 1, fresh: true } as const);
+    if (next.kind === "settled") continue;
+    if (next.kind === "wait") {
+      waits.push(wait(next.until, "effect"));
+      continue;
+    }
+    if (!affordableGets(reads, EFFECT_GETS.source_note)) return wait(later(now, JOB_LIMITS.busyPrPollMs), "effect");
+    return { kind: "perform_effect", effect: planned?.effect ?? { op: "source_note", id, note }, attempt: next.attempt, fresh: next.fresh, gate: null };
+  }
+  return waits.reduce<Wait | null>((min, w) => (!min || (w.until && min.until && w.until < min.until) ? w : min), null);
+}
 
 export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const m = p.merge;
@@ -932,6 +978,7 @@ export const DECIDERS: readonly Decider[] = [
   { name: "decideCommand", decide: decideCommand },
   { name: "decidePr", decide: decidePr, held: decideVerdict },
   { name: "decideEffects", decide: decideEffects, held: decideHumanEffects },
+  { name: "decideSourceNotes", decide: decideSourceNotes },
   { name: "decideWatchStep", decide: decideWatchStep },
 ];
 

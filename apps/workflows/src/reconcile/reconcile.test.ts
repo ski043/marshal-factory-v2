@@ -61,7 +61,7 @@ describeDb("reconcile against Postgres", () => {
       status: async (): Promise<RunStatus> => "running",
       cancel: async () => "canceled" as const,
     };
-    const job: JobDeps = { db: pg.db, runId: "trn-test", tasks, maxRunning, keptSandboxMs: keptMs, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, prReader: async () => null, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
+    const job: JobDeps = { db: pg.db, runId: "trn-test", tasks, maxRunning, keptSandboxMs: keptMs, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, publicUrl: null, prReader: async () => null, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
     const sandboxes = new SandboxClient(api, { pollMs: 0 });
     const target = { provisionHash: ProvisionHash.parse(randomBytes(32).toString("hex")), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP) };
     const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, baseTarget: async () => target, clock, log: () => {} };
@@ -124,7 +124,7 @@ describeDb("reconcile against Postgres", () => {
     expect(queued.turn).toBeNull();
     const now = new Date();
     await advanceJob(
-      { db: pg.db, runId: "trn-test", tasks: world(() => now).deps.tasks, maxRunning: full, keptSandboxMs: JOB_LIMITS.keptSandboxMs, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, prReader: async () => null, crash: noJobCrash, clock: () => now, sleep: async () => {}, log: () => {} },
+      { db: pg.db, runId: "trn-test", tasks: world(() => now).deps.tasks, maxRunning: full, keptSandboxMs: JOB_LIMITS.keptSandboxMs, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, publicUrl: null, prReader: async () => null, crash: noJobCrash, clock: () => now, sleep: async () => {}, log: () => {} },
       { job: queued.job },
     );
     expect((await wakeOf(queued.job))?.wakeAt?.getTime()).toBe(now.getTime() + JOB_LIMITS.slotPollMs);

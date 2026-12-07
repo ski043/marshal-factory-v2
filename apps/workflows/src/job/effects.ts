@@ -5,9 +5,12 @@ import {
   type EffectOp,
   type EffectResult,
   type EffectResultOf,
+  jobPath,
   type JobProgress,
   type JobStep,
   type PullHead,
+  type SourceNote,
+  sourceRefOf,
   MERGE_REVERT_FILE_PAGES,
   MERGE_REVERT_POLL,
   mergedByFactory,
@@ -17,7 +20,8 @@ import {
 } from "@factory/core";
 import { failEffect, finishEffect, startEffect } from "@factory/db";
 import { clip } from "@factory/events";
-import { GitHubError, GrantMissing, GraphQLRefused, jobCommentMarker, type PrReader, prTitle, revertMarker, supersededMarker } from "@factory/github";
+import { GitHubError, GrantMissing, GraphQLRefused, jobCommentMarker, neutralize, type PrReader, prTitle, revertMarker, supersededMarker } from "@factory/github";
+import { githubLink } from "@factory/sources/link";
 import type { JobDeps } from "./deps";
 import { readFailureOf } from "./read-failure";
 
@@ -177,7 +181,40 @@ async function closePr(ctx: EffectContext, e: EffectOf<"close_pr">): Promise<Eff
   }
 }
 
-export const EFFECTS: { readonly [Op in EffectOp]: Perform<Op> } = { merge_pr: mergePr, revert_pr: revertPr, merge_revert: mergeRevert, pr_comment: prComment, close_pr: closePr };
+const quoted = (text: string) => neutralize(text).split("\n").map((line) => `> ${line}`).join("\n");
+
+export function noteBody(note: SourceNote, jobUrl: string | null): string {
+  switch (note.kind) {
+    case "claimed":
+      return [
+        `**Marshal Factory** is working on this issue.${jobUrl ? ` Follow the job at ${jobUrl}.` : ""}`,
+        "It comments here when it has a question or if the job fails. Remove the `factory` label or close the issue to stop it.",
+      ].join("\n\n");
+    case "question": {
+      const options = note.options.map((option, i) => `${i + 1}. ${neutralize(option)}`);
+      const ask = options.length > 0 ? "Reply with an option number, or write your answer." : "Reply with your answer.";
+      return ["**Marshal Factory** has a question:", quoted(note.text), ...(options.length > 0 ? [options.join("\n")] : []), ask].join("\n\n");
+    }
+    case "failed":
+      return `**Marshal Factory** could not finish this issue because ${note.text}.${jobUrl ? ` The owner can retry it at ${jobUrl}.` : ""}`;
+  }
+}
+
+/** A replay searches the thread from a minute before the effect first started, which no comment it wrote can predate. */
+const NOTE_SEARCH_SLACK_MS = 60_000;
+
+async function sourceNote(ctx: EffectContext, e: EffectOf<"source_note">): Promise<EffectResultOf<"source_note">> {
+  const { p, reader, deps } = ctx;
+  const ref = sourceRefOf(p.job.id);
+  if (!ref) return { kind: "refused", reasons: [`${p.job.id} came from no source thread.`] };
+  const since = new Date((p.effects.get(e.id)?.startedAt ?? deps.clock()).getTime() - NOTE_SEARCH_SLACK_MS);
+  const jobUrl = deps.publicUrl ? new URL(jobPath(p.job.id), deps.publicUrl).toString() : null;
+  const { commentId, action } = await githubLink(reader, deps.db).post(ref, e.id, noteBody(e.note, jobUrl), since);
+  await deps.crash("after-source-note");
+  return { kind: "commented", commentId, action };
+}
+
+export const EFFECTS: { readonly [Op in EffectOp]: Perform<Op> } = { merge_pr: mergePr, revert_pr: revertPr, merge_revert: mergeRevert, pr_comment: prComment, close_pr: closePr, source_note: sourceNote };
 
 const perform = <Op extends EffectOp>(ctx: EffectContext, effect: EffectOf<Op>): Promise<EffectResult> => (EFFECTS[effect.op] as Perform<Op>)(ctx, effect);
 
