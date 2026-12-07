@@ -332,10 +332,10 @@ describeDb("the session gate", () => {
     expect(await auth.admitUser(user!.id)).toMatchObject({ kind: "admitted", principal: { login: "octocat", role: "owner" } });
   });
 
-  test("refuses a session for a user who is not admitted, and ends the sessions they already hold", async () => {
+  test("refuses a session for a user who is not admitted with the refusal's reason, and ends the sessions they already hold", async () => {
     const auth = createAuth(CONFIG, pg.db);
     await insertStray(pg);
-    expect(await (await auth.$context).internalAdapter.createSession(STRAY)).toBeNull();
+    await expect((await auth.$context).internalAdapter.createSession(STRAY)).rejects.toMatchObject({ statusCode: 403, body: { code: "not_invited" } });
     expect(await sessionsOf(STRAY)).toEqual([]);
     expect(await auth.admitUser(STRAY)).toEqual({ kind: "refused", refusal: { reason: "not_invited", githubLogin: "stray" } });
   });

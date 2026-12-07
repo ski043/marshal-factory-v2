@@ -1,7 +1,8 @@
 import { decideSignIn, describeRefusal, type GitHubAccount, type OwnerBinding, type Principal, principalOf, type SignInDecision, type SignInRefusal } from "@factory/core";
+import { passkey } from "@better-auth/passkey";
 import { type Db, endSessionsOf, hashInviteToken, joinMember, schema, seatFor } from "@factory/db";
 import { betterAuth } from "better-auth";
-import { getOAuthState } from "better-auth/api";
+import { APIError, getOAuthState } from "better-auth/api";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { and, eq, sql } from "drizzle-orm";
@@ -94,7 +95,13 @@ export function deniedPath(denial: NotAdmitted): string {
   return denial.kind === "signed_out" ? "/sign-in" : `/sign-in/error?error=${denial.refusal.reason}`;
 }
 
-export const HTTP_AUTH_ROUTES: readonly string[] = ["/api/auth/callback/github"];
+export const HTTP_AUTH_ROUTES: readonly string[] = [
+  "/api/auth/callback/github",
+  "/api/auth/passkey/generate-register-options",
+  "/api/auth/passkey/verify-registration",
+  "/api/auth/passkey/generate-authenticate-options",
+  "/api/auth/passkey/verify-authentication",
+];
 
 const INVITE_STATE_KEY = "invite";
 
@@ -169,10 +176,15 @@ export function createAuth(config: AuthConfig, database: Db) {
       },
       // Better Auth re-validates only OAuth sign-ins, so any other way to a session must pass the same admission rule here.
       session: {
-        create: { before: async (session) => ((await admitUser(session.userId)).kind === "admitted" ? undefined : false) },
+        create: {
+          before: async (session) => {
+            const admission = await admitUser(session.userId);
+            if (admission.kind === "refused") throw new APIError("FORBIDDEN", { code: admission.refusal.reason, message: describeRefusal(admission.refusal) });
+          },
+        },
       },
     },
-    plugins: [nextCookies()],
+    plugins: [passkey({ rpID: new URL(config.baseURL).hostname, rpName: "Software Factory", origin: new URL(config.baseURL).origin }), nextCookies()],
   });
 
   const handler = (request: Request): Promise<Response> =>
