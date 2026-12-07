@@ -223,6 +223,6 @@ describeDb("POST /api/github/webhook", () => {
     const { d, settled } = deps({ tasks: async () => failing, log: (msg) => void logged.push(msg) });
     expect((await handleGitHubWebhook(webhookRequest(SECRET, "issues", issueEvent("labeled", 48)), d)).status).toBe(202);
     await settled();
-    expect(logged).toContain("ingestSource did not start; labeling the issue again retries it");
+    expect(logged).toContain("ingestSource did not start; the event applies only if the issue changes again");
   });
 });

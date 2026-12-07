@@ -73,7 +73,7 @@ async function ingestLater(deps: WebhookDeps, delivery: string, event: SourceEve
   try {
     await (await deps.tasks()).start("ingestSource", [{ delivery, event }], ingestKey("github", delivery));
   } catch (error) {
-    (deps.log ?? log)("ingestSource did not start; labeling the issue again retries it", { delivery, error: String(error) });
+    (deps.log ?? log)("ingestSource did not start; the event applies only if the issue changes again", { delivery, error: String(error) });
   }
 }
 
