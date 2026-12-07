@@ -26,7 +26,7 @@ export default async function Home() {
                 <GitBranchIcon />
               </EmptyMedia>
               <EmptyTitle>No repository to work on</EmptyTitle>
-              <EmptyDescription>Register a repository and enable it, then start a job here.</EmptyDescription>
+              <EmptyDescription>Set FACTORY_DEMO_REPO on the web service and redeploy to register one.</EmptyDescription>
             </EmptyHeader>
           </Empty>
         )}
