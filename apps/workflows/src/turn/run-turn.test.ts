@@ -1,5 +1,5 @@
 import { actorOf, BaseSnapshotBuildId, type Recipe, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, deleteConnection, type JobDraft, saveConnection, seedRepo, unsealConnection, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recipeHashOf, recordIntent, recordPrResult, recordRecipeRead, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
+import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, deleteConnection, type JobDraft, saveConnection, saveRepoSecret, seedRepo, unsealConnection, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recipeHashOf, recordIntent, recordPrResult, recordRecipeRead, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf, unsealRepoSecrets } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
@@ -7,7 +7,7 @@ import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox"
 import { describeDb, FAKE_ACP_AGENT, freshDatabase, GitHttpRepo, LocalSandboxApi, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { asc, eq, sql } from "drizzle-orm";
 import { auditTurn } from "../ops/audit";
@@ -112,6 +112,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       },
       llm: { baseUrl: "https://factory.test/api/llm", tokenFor: (turn) => llmTurnToken(LLM_KEY, turn), openCallWaitMs: 0 },
       connections: connectionStore(pg.db, LLM_KEY),
+      repoSecrets: (repo) => unsealRepoSecrets(pg.db, LLM_KEY, repo),
       driver: { bundle, root: `${api.root}/factory`, credsRoot: `${api.root}/factory/creds` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "scratch" },
@@ -359,6 +360,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   });
 
   describe("a repo with a recipe", () => {
+    const SECRETS = { token: `tok-${randomUUID()}`, unlisted: `unl-${randomUUID()}`, echoed: `ech-${randomUUID()}`, leaked: `lkd-${randomUUID()}` };
     const RECIPES = {
       ok: { setup: ["sleep 0.3", "pwd >> setup-ran"], checks: {} },
       fails: {
@@ -368,6 +370,14 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       },
       slow: { setup: ["sleep 30"], checks: {} },
       hosts: { setup: ["true"], checks: {}, hosts: ["npm.pkg.github.com"], runtimes: { bun: "1.4.4" } },
+      secret: {
+        setup: [`test "$API_TOKEN" = '${SECRETS.token}'`, 'test -z "${UNLISTED:-}"', "pwd >> setup-ran"],
+        checks: {},
+        env: [{ name: "API_TOKEN", purpose: "the test API", required: true }],
+      },
+      missing: { setup: ["pwd >> setup-ran"], checks: {}, env: [{ name: "NEEDED_TOKEN", purpose: "", required: true }, { name: "API_TOKEN", purpose: "", required: false }] },
+      echoes: { setup: ['echo "the token is $API_TOKEN"; exit 1'], checks: {}, env: [{ name: "API_TOKEN", purpose: "", required: true }] },
+      leaks: { setup: ['echo "$LEAKED" > .env.local', "pwd >> setup-ran"], checks: {} },
     } satisfies Record<string, Recipe>;
     const repoOf = (name: keyof typeof RECIPES) => RepoFullName.parse(`acme/setup-${name}`);
     let pinnedRun: Promise<{ s: Scenario; result: TurnResult; shape: string[] }> | undefined;
@@ -378,7 +388,19 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         await seedRepo(pg.db, repo);
         await recordRecipeRead(pg.db, repo, "f".repeat(40), { kind: "ok", recipe }, new Date());
       }
+      const owner = actorOf("owner1");
+      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("secret"), name: "API_TOKEN", value: SECRETS.token }, owner);
+      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("secret"), name: "UNLISTED", value: SECRETS.unlisted }, owner);
+      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("missing"), name: "API_TOKEN", value: SECRETS.token }, owner);
+      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("echoes"), name: "API_TOKEN", value: SECRETS.echoed }, owner);
+      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("leaks"), name: "LEAKED", value: SECRETS.leaked }, owner);
     });
+
+    const setupDirOf = async (s: Scenario) => {
+      const key = (await loadTurnProgress(pg.db, s.claimed.turn)).job.key;
+      return { dir: `${api.root}/factory/setup`, key };
+    };
+    const eventsHolding = async (value: string) => (await pg.db.execute(sql`select type from events where payload::text like ${`%${value}%`}`)).rows;
 
     const inRepo = (name: keyof typeof RECIPES, over: Partial<TurnDeps> = {}) => scenario(over, { claim: { repo: repoOf(name) } });
     const workspaceOf = async (s: Scenario) => `${api.root}/workspace/${(await loadTurnProgress(pg.db, s.claimed.turn)).job.key}`;
@@ -489,6 +511,91 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       },
       TIMEOUT,
     );
+
+    describe("with secrets", () => {
+      test(
+        "setup commands get the recipe's secrets and no other; the env file is gone and the agent's environment holds none",
+        async () => {
+          const s = await inRepo("secret");
+          const agentEnv = `${s.marker}.env`;
+          s.deps.sandboxEnv = { ...s.deps.sandboxEnv, FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `env > '${agentEnv}'; echo $$ >> '${s.marker}'; exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]) };
+          expect((await runTurn(s.deps, s.claimed.turn, run("trn-secret"))).outcome).toBe("done");
+          expect((await attemptFacts(s)).find((e) => e.type === "workspace.set_up")?.payload).toEqual({ ok: true });
+          expect(await setupRuns(s), "the token matched and UNLISTED was not set").toHaveLength(1);
+          const { dir, key } = await setupDirOf(s);
+          expect(existsSync(`${dir}/${key}.env`), "the env file was removed").toBe(false);
+          expect(existsSync(`${dir}/${key}.scan`), "the scan file was removed").toBe(false);
+          const env = readFileSync(agentEnv, "utf8");
+          expect(env).not.toContain(SECRETS.token);
+          expect(env).not.toContain(SECRETS.unlisted);
+          expect(await eventsHolding(SECRETS.token)).toEqual([]);
+        },
+        TIMEOUT,
+      );
+
+      test.each([
+        ["after-setup-launch", 1],
+        ["after-setup", 1],
+      ] as const)(
+        "a run that dies at %s, hit %d, runs setup once with the secrets and leaves no env file",
+        async (point, k) => {
+          const crash = throwOnNthHit(point, k);
+          const s = await inRepo("secret", { crash: crash.hook });
+          const { result, runs } = await untilReturns(s.deps, s.claimed.turn);
+          expect(runs).toBe(2);
+          expect(result.outcome).toBe("done");
+          expect(await setupRuns(s)).toHaveLength(1);
+          const { dir, key } = await setupDirOf(s);
+          expect(readdirSync(dir).filter((file) => file.startsWith(`${key}.`) && !/\.(sh|log|code|lock)$/.test(file)), "only the script, log, code and lock stay").toEqual([]);
+        },
+        TIMEOUT,
+      );
+
+      test(
+        "a required secret that is not saved fails setup before anything runs, naming it",
+        async () => {
+          const s = await inRepo("missing");
+          const execsBefore = api.execs.length;
+          expect((await runTurn(s.deps, s.claimed.turn, run("trn-missing"))).outcome).toBe("failed_setup");
+          const setUp = (await attemptFacts(s)).find((e) => e.type === "workspace.set_up")?.payload;
+          expect(setUp).toEqual({ ok: false, exit_code: null, step: "required secrets are not saved: NEEDED_TOKEN", excerpt: "Save NEEDED_TOKEN under Secrets on /repos, then retry the job. Setup did not run." });
+          const { key } = await setupDirOf(s);
+          expect(api.execs.slice(execsBefore).filter((command) => command.includes(`/setup/${key}`)), "no setup exec").toEqual([]);
+          expect(await setupRuns(s)).toEqual([]);
+          expect(spawns(s)).toBe(0);
+        },
+        TIMEOUT,
+      );
+
+      test(
+        "a value setup prints is [redacted] in the excerpt and absent from every event",
+        async () => {
+          const s = await inRepo("echoes");
+          expect((await runTurn(s.deps, s.claimed.turn, run("trn-echoes"))).outcome).toBe("failed_setup");
+          const setUp = (await attemptFacts(s)).find((e) => e.type === "workspace.set_up")?.payload as { excerpt: string };
+          expect(setUp.excerpt).toContain("the token is [redacted]");
+          expect(setUp.excerpt).not.toContain(SECRETS.echoed);
+          expect(await eventsHolding(SECRETS.echoed)).toEqual([]);
+        },
+        TIMEOUT,
+      );
+
+      test(
+        "a setup that writes a secret into the checkout fails, naming the secret and the file but not the value; with no env list it gets every saved secret",
+        async () => {
+          const s = await inRepo("leaks");
+          expect((await runTurn(s.deps, s.claimed.turn, run("trn-leaks"))).outcome).toBe("failed_setup");
+          const setUp = (await attemptFacts(s)).find((e) => e.type === "workspace.set_up")?.payload as { exit_code: number | null; step: string; excerpt: string };
+          expect(setUp).toMatchObject({ exit_code: null, step: "setup left LEAKED on disk" });
+          expect(setUp.excerpt).toEndWith("/.env.local");
+          expect(setUp.excerpt).toStartWith("LEAKED: ");
+          expect(readFileSync(`${await workspaceOf(s)}/.env.local`, "utf8").trim(), "setup did get the secret").toBe(SECRETS.leaked);
+          expect(await eventsHolding(SECRETS.leaked)).toEqual([]);
+          expect(spawns(s), "no agent started").toBe(0);
+        },
+        TIMEOUT,
+      );
+    });
   });
 
   test(

@@ -1,11 +1,11 @@
 "use server";
 
-import { RepoFullName, syncRepoKey } from "@factory/core";
-import { addRepo, isRegisteredRepo, setRepoEnabled } from "@factory/db";
+import { actorOf, RepoFullName, SecretName, SecretValue, syncRepoKey } from "@factory/core";
+import { addRepo, deleteRepoSecret, isRegisteredRepo, loadRepoRecipe, saveRepoSecret, setRepoEnabled } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireOwner } from "../../../owner";
-import { db, tasks } from "../../../services";
+import { db, sealingKey, tasks } from "../../../services";
 import { reachableRepos, sameRepo } from "./reach";
 import { REPOS_PATH, resultPath } from "./result";
 
@@ -49,6 +49,34 @@ export async function refreshRecipe(form: FormData): Promise<void> {
   const { repo, requestId } = parsed.data;
   if (!(await isRegisteredRepo(db().db, repo))) redirect(resultPath("not_registered", repo));
   redirect(resultPath((await startRecipeRead(repo, requestId)) ? "recipe_reading" : "recipe_not_started", repo));
+}
+
+/**
+ * Seals the value before anything else sees it, and answers with a redirect that names the secret but never holds its
+ * value. A recipe that lists env names takes only those, since setup passes on no other.
+ */
+export async function saveSecret(form: FormData): Promise<void> {
+  const owner = await requireOwner();
+  const repo = RepoFullName.safeParse(form.get("repo"));
+  if (!repo.success) redirect(REPOS_PATH);
+  const name = SecretName.safeParse(form.get("name"));
+  if (!name.success) redirect(resultPath("secret_bad_name", repo.data));
+  const value = SecretValue.safeParse(form.get("value"));
+  if (!value.success) redirect(resultPath("secret_bad_value", repo.data, name.data));
+  if (!(await isRegisteredRepo(db().db, repo.data))) redirect(resultPath("not_registered", repo.data));
+  const listed = (await loadRepoRecipe(db().db, repo.data))?.recipe?.recipe.env ?? [];
+  if (listed.length > 0 && !listed.some((env) => env.name === name.data)) redirect(resultPath("secret_not_in_recipe", repo.data, name.data));
+  await saveRepoSecret(db().db, sealingKey(), { repo: repo.data, name: name.data, value: value.data }, actorOf(owner.id));
+  redirect(resultPath("secret_saved", repo.data, name.data));
+}
+
+export async function deleteSecret(form: FormData): Promise<void> {
+  await requireOwner();
+  const repo = RepoFullName.safeParse(form.get("repo"));
+  const name = SecretName.safeParse(form.get("name"));
+  if (!repo.success || !name.success) redirect(REPOS_PATH);
+  const deleted = await deleteRepoSecret(db().db, repo.data, name.data);
+  redirect(resultPath(deleted ? "secret_deleted" : "secret_not_found", repo.data, name.data));
 }
 
 export async function setRepositoryEnabled(form: FormData): Promise<void> {

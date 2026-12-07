@@ -174,7 +174,7 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
     commands: r.command_facts ? commandsOf(r.command_facts.map(commandFactOf)) : NO_COMMANDS,
     sandboxLive: r.sandbox_live,
     prPushing: r.pr_pushing,
-    setupFailure: r.setup_step !== null && r.setup_exit_code !== null ? { step: r.setup_step, exitCode: r.setup_exit_code } : null,
+    setupFailure: r.setup_step === null ? null : { step: r.setup_step, exitCode: r.setup_exit_code },
   }));
 }
 

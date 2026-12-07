@@ -122,7 +122,7 @@ try {
 
   await page.goto("/inbox");
   const items = page.getByRole("region", { name: "Inbox items" });
-  await items.getByText("The repository's setup failed: a setup command failed (exit 20).").waitFor({ timeout: 30_000 });
+  await items.getByRole("listitem").filter({ hasText: repos.fails }).getByText("The repository's setup failed: a setup command failed (exit 20).").waitFor({ timeout: 30_000 });
   await capture("05-inbox-failed-setup", "main");
   note({ step: "the Inbox names the failed setup" });
 

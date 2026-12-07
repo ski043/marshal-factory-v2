@@ -68,6 +68,22 @@ export const repoRecipes = pgTable("repo_recipes", {
   readAt: timestamp("read_at", { withTimezone: true }).notNull(),
 });
 
+/** Primary data: the owner's secrets for a repo's setup, each value sealed with its repo and name as associated data. */
+export const repoSecrets = pgTable(
+  "repo_secrets",
+  {
+    repo: text("repo")
+      .$type<RepoFullName>()
+      .notNull()
+      .references(() => repos.fullName),
+    name: text("name").notNull(),
+    sealed: text("sealed").notNull(),
+    updatedBy: text("updated_by").$type<ActorId>().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.repo, t.name] })],
+);
+
 /** Projection of the job streams; rebuilt from events by `bun run db:rebuild`. */
 export const jobs = pgTable("jobs", {
   id: text("id").primaryKey(),

@@ -107,6 +107,14 @@ describe("apps/web write boundary", () => {
   test("allows the read and dispatch paths", async () => {
     expect(await coreErrors('import { claimJob, readJobFeed, reviveTurn } from "@factory/db";\nexport const x = [claimJob, readJobFeed, reviveTurn];', "apps/web/src/jobs/probe.ts")).toEqual([]);
   });
+
+  test("/repos may save, delete and list repo secrets but never unseal them, by name or through a namespace", async () => {
+    const page = "apps/web/src/app/(dashboard)/repos/probe.tsx";
+    expect(await coreErrors('import { deleteRepoSecret, listRepoSecrets, saveRepoSecret } from "@factory/db";\nexport const x = [deleteRepoSecret, listRepoSecrets, saveRepoSecret];', page)).toEqual([]);
+    expect(await coreErrors('import { unsealRepoSecrets } from "@factory/db";\nexport const x = unsealRepoSecrets;', page)).toEqual(["no-restricted-imports"]);
+    expect(await coreErrors('import * as db from "@factory/db";\nexport const x = db.unsealRepoSecrets;', page)).toContain("no-restricted-imports");
+    expect(await coreErrors('import { unsealRepoSecrets } from "@factory/db";\nexport const x = unsealRepoSecrets;', "apps/workflows/src/turn/probe.ts")).toEqual([]);
+  });
 });
 
 describe("server actions check the owner first", () => {

@@ -18,7 +18,7 @@ From Render's Sandboxes and Workflows docs (public beta, checked 2026-11-23):
 | Runtime and filesystem snapshots | Warm image per repo = a filesystem snapshot, restored per job |
 | Egress allowlist (≤ 100 hosts, HTTPS only when set) | Every host a harness or recipe needs must be listed |
 | Workflow tasks: up to 24 h per attempt, automatic retries, **no pause or signal primitive**. A `SIGKILL`ed attempt is retried about 4 s later; a cancelled run is not; a deploy leaves a running attempt on its old code to the end (measured, step 5) | One Workflow run per agent turn. "Waiting for a human" is the absence of a run, not a run that blocks. `reviveTurn` starts the next run generation for a turn whose run is gone |
-| Env vars in a sandbox are readable by any code in it | Only the repo's own check secrets go in. Model keys, GitHub write access and the DB never do. The agent reaches the model through the factory's proxy with a per-turn token (§8) |
+| Env vars in a sandbox are readable by any code in it | The repo's own secrets never go in the sandbox's env: they reach only its setup commands, through a root-only file (§5.7). Model keys, GitHub write access and the DB never go in. The agent reaches the model through the factory's proxy with a per-turn token (§8) |
 
 ## 2. Components
 
@@ -81,6 +81,7 @@ The main tables only. Column-level detail lives in `packages/db/src/schema.ts`. 
 | `repos` | Repos the factory works in. Primary data, not a projection, so `db:rebuild` keeps it, and `jobs.repo` references `full_name` | `full_name`, `enabled`, `autonomy` (`off`, `trial` or `auto`, default `auto`), `created_at`. The owner adds a repo on `/repos` from the repos the GitHub App's installations reach (`installationRepos`), and enables or disables it there. Adding one re-checks GitHub's live list on the server. A delivery that takes a repo from the App (`installation_repositories.removed`, `installation.deleted` or `installation.suspend`) disables its row. The New job form offers the enabled repos, and a job takes its merge autonomy from its repo's row |
 | `recipes` | Each recipe a registered repo's main has held. Primary data, never changed once written | `hash` (sha256 of `canonicalRecipe`, the `RecipeHash` brand), `recipe` (jsonb), `created_at`. A later job pins a recipe by its hash, so a row stays after main moves on |
 | `repo_recipes` | The latest read of each registered repo's `.factory/setup.json` on main. Primary data | `repo` (references `repos`), `recipe_hash` (references `recipes`, null when the repo has no recipe), `main_sha` (the commit read), `error` (why the file is not a recipe, or null), `read_at` (when main was resolved). An invalid file sets `error` and keeps the last good `recipe_hash`; no file clears both. A read that resolved main before the recorded one changes nothing (§5.7) |
+| `repo_secrets` | The owner's secrets for a repo's setup. Primary data | `repo` (references `repos`), `name` (an env name), `sealed` (the value, sealed with `repo-secret:<repo>:<name>` as associated data), `updated_by`, `updated_at`; primary key `(repo, name)`. Web saves, deletes and lists names and times; only workflows unseal (§8) |
 | `base_snapshots` | One row per base snapshot build | `id` (`base_<uuid>`, also the builder sandbox's name), `provision_hash`, `status` (`building`, `ready`, `failed`, or `gone` once Render no longer has the snapshot), `sandbox_id`, `sandbox_group_id`, `snapshot_id`, `error`, `started_at`, `finished_at`, `retired_at`. The current base snapshot is the newest `ready` row for the shipped script's hash in the sandbox group job sandboxes run in, because Render restores a snapshot only inside its own group |
 | `connections` | One credential per provider | `provider` (`codex`, `cursor` or `grok`; pk), `method` (`api_key` or `subscription`), `secret` (sealed), `hint`, `updated_at`, `updated_by` |
 | `connection_logins` | One row per subscription login run by `connectLogin` | `id`, `provider`, `state` (`starting`, `waiting`, `approved`, `failed`, `expired`, `cancelled`), `url`, `user_code`, `expires_at`, `error`, `sandbox_id` |
@@ -191,6 +192,17 @@ These start it, each under a key from `syncRepoKey` (`syncRepo:<repo>:<cause>:<i
 
 **Setup in the job sandbox.** A job's attempt pins its repo's recipe when it reserves its sandbox: `sandbox.reserved` carries the `recipe_hash` from `repo_recipes`, or null. The pin decides the sandbox's egress, because Render sets a network policy only at create, and the setup that runs in it. A later push to main changes the next attempt, not this one. After `prepare_workspace`, the attempt's first turn runs `buildScript(recipe, checkout, { checks: false, user })` once: system packages and pinned runtimes as root, after Debian's apt sources are moved to HTTPS, and each setup command as the agent user through `runuser`, so what it installs in the checkout is the agent's. It runs detached under `flock` with a 20-minute limit, and its script, log and exit code stay in the root-only `/opt/factory/setup`. A nonzero exit records `workspace.set_up` with the step from `BUILD_EXIT` and the scrubbed end of the log, and the turn ends `failed_setup`, which fails the job without a retry. The job page shows the step and the log excerpt, and the Inbox shows the step. A repo with no recipe pins none and runs no setup step ([turn contract](turn-contract.md) §4.2).
 
+**Secrets in setup.** The owner saves a repo's secrets under Secrets on `/repos`. The section lists the recipe's `env` names with their purpose, whether each is required, and whether it is set and when. It never shows a value. When the recipe lists no `env` names, the owner can name a secret freely (letters, digits and underscores). A value is one line of at most 16 384 characters, typed into a password field and sealed before it is stored. The redirect after Save names the secret, never the value. Setup gets the secrets the pinned recipe's `env` lists, or every saved one when it lists none (`setupSecretNames` in `packages/core/src/recipe.ts`):
+
+1. When a required name has no saved secret (`missingEnv`), the step records `workspace.set_up` with `exit_code` null and the step `required secrets are not saved: <names>`, before anything runs in the sandbox.
+2. The workflow unseals the secrets (`unsealRepoSecrets`) and uploads them as `factory_secret_<NAME>='<value>'` lines to `<factory root>/setup/<key>.env`, in the root-only setup directory.
+3. The script reads that file into unexported shell variables and deletes it before its first step. The prefixed names mean a secret called `PATH` or `IFS` cannot change root's shell. Root's own steps (apt and runtime installs) never see the values. Each setup command gets the named secrets, and only those, through an explicit `env NAME=…` list in its `runuser` wrapper.
+4. Every runner removes the file on exit, and the run that reads the exit code removes it again, so a retried launch leaves no copy. The sandbox's create-time env stays `{}`.
+5. After setup exits 0, a root scan looks for each value of 8 or more characters in the checkout, the agent's home, `/tmp`, `/var/tmp`, `/dev/shm`, and the environment of every process of the agent user that setup left running. A local factory has no agent user, so the agent can read whatever the factory can, and the scan reads only the checkout. A hit records `exit_code` null and the step `setup left <NAME> on disk` (or `in a running process`). The excerpt lists the names and paths, never a value. The turn ends `failed_setup`, before the agent starts.
+6. When setup exits nonzero, every value of 8 or more characters is replaced by `[redacted]` in the excerpt (`setupExcerpt`), and a log tail cut mid-line drops its first line.
+
+No value reaches an event, a log line, a snapshot or the browser. Shorter values are not redacted or scanned, because too many innocent strings would match. The scan matches values as written, so it catches an accident, not a setup command that encodes the value first.
+
 
 ## 6. The sandbox driver
 
@@ -271,6 +283,7 @@ browser ← SSE /api/jobs/<id>/stream ← web: one LISTEN connection per instanc
 | Anthropic API key | `ANTHROPIC_API_KEY` on the web service only | **No.** The agent gets the proxy's URL and a per-turn token in `input.json`, and the web service adds the key upstream (below) |
 | Other provider API keys | `connections`, encrypted | Today, as an env var or credential file for the duration of the job. They move behind the same kind of proxy when their harness lands |
 | Subscription logins | `connections`, encrypted credential files | Yes, written to `/factory/creds` and pointed to by the harness's config dir env var |
+| Repo secrets | `repo_secrets`, encrypted, saved by the owner on `/repos`. Web never unseals them: lint refuses `unsealRepoSecrets` in `apps/web` | **Only to setup commands.** The setup step hands them over in a root-only file the script reads and deletes, then fails setup if a value is left where the agent could read it (§5.7). Never in the sandbox's env, an event, or a snapshot |
 
 **Subscription logins** come in two kinds ([spike 01](archive/spikes/01-desk-research.md#r4-subscription-logins-without-stdin)):
 
@@ -335,6 +348,7 @@ Agent text is checked before it reaches GitHub. The PR title must be one line, s
   - a per-turn token for the factory's model proxy, useful only while that turn runs
   - a read-only fetch token
   - the job manifest
+  - the repo's saved secrets, to its setup commands only, before the agent starts (§5.7)
 - **What leaves the sandbox:**
   - events (via `exec` stdout)
   - the bounded change tree `openPr` collects with `driver changes`

@@ -17,6 +17,7 @@ export { admitLlmCall, closeLlmAccess, type LlmAdmission, type LlmCallEnd, type 
 export { type LogEvent, readJob, readStream, streamHead } from "./read";
 export { addRepo, disableRepos, isEnabledRepo, isRegisteredRepo, listRepos, type RepoRow, seedRepo, setRepoEnabled } from "./repos";
 export { listRepoRecipes, loadPinnedRecipe, loadRepoRecipe, recipeHashOf, recordRecipeRead, type RepoRecipe, unreadRecipeRepos } from "./recipes";
+export { deleteRepoSecret, listRepoSecrets, type RepoSecret, type RepoSecretInfo, resealRepoSecrets, saveRepoSecret, unsealRepoSecrets } from "./repo-secrets";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
 export { type AttemptAt, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";

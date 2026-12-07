@@ -1,12 +1,13 @@
-import type { TaskName, TaskStarter } from "@factory/core";
-import { createDatabase, type Database, listRepos, schema } from "@factory/db";
+import { RepoFullName, type TaskName, type TaskStarter } from "@factory/core";
+import { createDatabase, type Database, listRepos, listRepoSecrets, recordRecipeRead, schema, sealingKeysFrom, unsealRepoSecrets } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type GitHubApp, gitHubApp } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, type TestDatabase } from "@factory/testing";
-import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { redirect } from "next/navigation";
 import * as services from "../../../services";
 
+const KEYS = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "w".repeat(32) });
 let signedIn: { id: string } | null = null;
 let database: Database | undefined;
 let github: FakeGitHub;
@@ -33,10 +34,12 @@ mock.module("../../../services", () => ({
     return database;
   },
   tasks: async () => starter,
+  sealingKey: () => KEYS,
 }));
 mock.module("../../../github/app", () => ({ storedApp: async () => app }));
 
-const { addRepository, refreshRecipe, setRepositoryEnabled } = await import("./actions");
+const { addRepository, deleteSecret, refreshRecipe, saveSecret, setRepositoryEnabled } = await import("./actions");
+const { noticeOf } = await import("./result");
 
 const REQUEST = "5f0c7f8e-2b1d-4c3a-9e8f-1a2b3c4d5e6f";
 
@@ -73,6 +76,8 @@ describeDb("the Repositories page's actions", () => {
     app = gitHubApp({ appId: github.appId, privateKey: github.privateKey }, { fetch: github.fetch });
     starts = [];
     startRefusal = null;
+    await database!.db.delete(schema.repoSecrets);
+    await database!.db.delete(schema.repoRecipes);
     await database!.db.delete(schema.repos);
   });
   afterAll(async () => {
@@ -154,5 +159,58 @@ describeDb("the Repositories page's actions", () => {
   test("Disable on an unregistered repo registers nothing", async () => {
     expect(await redirectOf(setRepositoryEnabled(form({ repo: "acme/web", enabled: "false" })))).toBe("/repos?result=not_registered&repo=acme%2Fweb");
     expect(await registered()).toEqual([]);
+  });
+
+  describe("secrets", () => {
+    const VALUE = "sk-live-7d2e9b41c0a84f";
+    const saved = async () => (await listRepoSecrets(database!.db)).map((s) => [s.repo, s.name]);
+    const added = () => redirectOf(addRepository(form({ repo: "acme/web" })));
+
+    test("Save seals the value, answers with a URL and notice that name the secret but never hold its value, and logs nothing", async () => {
+      await added();
+      const logged: unknown[] = [];
+      const spies = (["log", "info", "warn", "error"] as const).map((level) => spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push(args)));
+      try {
+        const to = await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: VALUE })));
+        expect(to).toBe("/repos?result=secret_saved&repo=acme%2Fweb&name=API_TOKEN");
+        expect(noticeOf("secret_saved", "acme/web", "API_TOKEN")).toBe("API_TOKEN saved for acme/web. Jobs that start from now on get it; its value is not shown again.");
+      } finally {
+        for (const spy of spies) spy.mockRestore();
+      }
+      expect(JSON.stringify(logged)).not.toContain(VALUE);
+      expect(await saved()).toEqual([["acme/web", "API_TOKEN"]]);
+      expect(JSON.stringify(await database!.db.select().from(schema.repoSecrets))).not.toContain(VALUE);
+      expect(await unsealRepoSecrets(database!.db, KEYS, RepoFullName.parse("acme/web"))).toEqual([{ name: "API_TOKEN", value: VALUE }]);
+    });
+
+    test("a signed-out caller saves and deletes nothing", async () => {
+      await added();
+      await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: VALUE })));
+      signedIn = null;
+      expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "OTHER", value: VALUE })))).toBe("/sign-in");
+      expect(await redirectOf(deleteSecret(form({ repo: "acme/web", name: "API_TOKEN" })))).toBe("/sign-in");
+      expect(await saved()).toEqual([["acme/web", "API_TOKEN"]]);
+    });
+
+    test("Save refuses a bad name, a bad value, an unregistered repo, and a name the recipe does not list, without echoing the value", async () => {
+      expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: VALUE })))).toBe("/repos?result=not_registered&repo=acme%2Fweb");
+      await added();
+      expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "1BAD", value: VALUE })))).toBe("/repos?result=secret_bad_name&repo=acme%2Fweb");
+      const multiline = await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: `${VALUE}\nsecond` })));
+      expect(multiline).toBe("/repos?result=secret_bad_value&repo=acme%2Fweb&name=API_TOKEN");
+      expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: "" })))).toBe("/repos?result=secret_bad_value&repo=acme%2Fweb&name=API_TOKEN");
+      await recordRecipeRead(database!.db, RepoFullName.parse("acme/web"), "f".repeat(40), { kind: "ok", recipe: { setup: ["true"], checks: {}, env: [{ name: "API_TOKEN", purpose: "", required: true }] } }, new Date());
+      expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "OTHER", value: VALUE })))).toBe("/repos?result=secret_not_in_recipe&repo=acme%2Fweb&name=OTHER");
+      expect(await saved()).toEqual([]);
+      expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: VALUE })))).toBe("/repos?result=secret_saved&repo=acme%2Fweb&name=API_TOKEN");
+    });
+
+    test("Delete removes the named secret and says when there was none", async () => {
+      await added();
+      await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: VALUE })));
+      expect(await redirectOf(deleteSecret(form({ repo: "acme/web", name: "API_TOKEN" })))).toBe("/repos?result=secret_deleted&repo=acme%2Fweb&name=API_TOKEN");
+      expect(await redirectOf(deleteSecret(form({ repo: "acme/web", name: "API_TOKEN" })))).toBe("/repos?result=secret_not_found&repo=acme%2Fweb&name=API_TOKEN");
+      expect(await saved()).toEqual([]);
+    });
   });
 });

@@ -1,5 +1,5 @@
 import type { ConnectionMethod, ProviderId, ProvisionHash, RepoFullName, SandboxGroupId, TaskStarter, TurnId, TurnOutcome } from "@factory/core";
-import type { ConnectionSecret, Db } from "@factory/db";
+import type { ConnectionSecret, Db, RepoSecret } from "@factory/db";
 import type { DriverHostOptions } from "@factory/driver/host";
 import type { NetworkPolicy, SandboxClient } from "@factory/sandbox";
 import type { CrashHook } from "./crash";
@@ -58,6 +58,8 @@ export interface TurnDeps {
   sandboxEnv: Record<string, string>;
   llm: LlmAccess;
   connections: ConnectionStore;
+  /** The repo's saved secrets, unsealed. Only the setup step reads them. */
+  repoSecrets: (repo: RepoFullName) => Promise<RepoSecret[]>;
   driver: DriverHostOptions;
   workspace: { rootInSandbox: string; user: string | null };
   source: WorkspaceSource;

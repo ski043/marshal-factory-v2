@@ -33,7 +33,7 @@ const isFailureCause = (cause: string | null): cause is FailureCause => (FAILURE
 function failedDetail(card: BoardCard): string {
   if (card.attention?.kind === "failed") {
     const { setup } = card.attention;
-    if (setup) return `The repository's setup failed: ${setup.step} (exit ${setup.exitCode}). The job page has the end of its log.`;
+    if (setup) return `The repository's setup failed: ${setup.step}${setup.exitCode === null ? "" : ` (exit ${setup.exitCode})`}. The job page has the details.`;
     const text = outcomeText(card.attention.outcome, card.repo);
     return `${text.charAt(0).toUpperCase()}${text.slice(1)}.`;
   }

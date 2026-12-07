@@ -47,7 +47,7 @@ import { attemptStream, turnStream } from "./streams";
 import { turnHead } from "./turn-log";
 import { wakeJob } from "./wakes";
 
-export type SetupResult = { ok: true } | { ok: false; exitCode: number; step: string; excerpt: string };
+export type SetupResult = { ok: true } | { ok: false; exitCode: number | null; step: string; excerpt: string };
 
 export type TurnFact =
   | { kind: "sandbox_reserved"; name: string; recipeHash: RecipeHash | null }

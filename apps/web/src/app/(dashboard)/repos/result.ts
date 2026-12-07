@@ -1,4 +1,4 @@
-import { RepoFullName } from "@factory/core";
+import { RepoFullName, SecretName } from "@factory/core";
 
 export const REPOS_PATH = "/repos";
 
@@ -12,13 +12,22 @@ const RESULTS = {
   not_reachable: (repo: string) => `The GitHub App cannot reach ${repo}, so nothing changed. Install the App on it first.`,
   no_app: (repo: string) => `No GitHub App is stored, so ${repo} was not changed.`,
   unreachable: (repo: string) => `GitHub did not answer, so ${repo} was not changed. Try again in a minute.`,
-} as const satisfies Record<string, (repo: string) => string>;
+  secret_saved: (repo: string, name: string) => `${name} saved for ${repo}. Jobs that start from now on get it; its value is not shown again.`,
+  secret_deleted: (repo: string, name: string) => `${name} deleted from ${repo}.`,
+  secret_not_found: (repo: string, name: string) => `${repo} has no secret ${name}, so nothing changed.`,
+  secret_not_in_recipe: (repo: string, name: string) => `${repo}'s recipe does not list ${name}, so setup would never get it. Nothing was saved.`,
+  secret_bad_name: (repo: string) => `A secret's name takes letters, digits and underscores, and does not start with a digit. Nothing was saved for ${repo}.`,
+  secret_bad_value: (repo: string) => `A secret's value must be one line of at most 16 384 characters. Nothing was saved for ${repo}.`,
+} as const satisfies Record<string, (repo: string, name: string) => string>;
 export type RepoResult = keyof typeof RESULTS;
 
-export const resultPath = (result: RepoResult, repo: RepoFullName) => `${REPOS_PATH}?result=${result}&repo=${encodeURIComponent(repo)}`;
+/** Names a secret by its name only: its value never reaches a URL. */
+export const resultPath = (result: RepoResult, repo: RepoFullName, secret?: string) =>
+  `${REPOS_PATH}?result=${result}&repo=${encodeURIComponent(repo)}${secret ? `&name=${encodeURIComponent(secret)}` : ""}`;
 
-export function noticeOf(result: unknown, repo: unknown): string | null {
+export function noticeOf(result: unknown, repo: unknown, secret?: unknown): string | null {
   const name = RepoFullName.safeParse(repo);
   if (typeof result !== "string" || !Object.hasOwn(RESULTS, result) || !name.success) return null;
-  return RESULTS[result as RepoResult](name.data);
+  const secretName = SecretName.safeParse(secret);
+  return RESULTS[result as RepoResult](name.data, secretName.success ? secretName.data : "the secret");
 }
