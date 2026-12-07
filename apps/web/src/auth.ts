@@ -3,7 +3,7 @@ import { type Db, schema } from "@factory/db";
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./services";
 
 const REQUIRED = ["BETTER_AUTH_SECRET", "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET"] as const;
@@ -51,19 +51,19 @@ export async function authorizeOwner(database: Db, owner: OwnerSettings, account
     if (decision.kind !== "bind") return decision;
     if (await compareAndSetBinding(database, binding, decision.binding)) {
       if (binding) console.warn(JSON.stringify({ level: "warn", msg: "owner rebound", from: binding, to: decision.binding }));
-      await purgeOtherSessions(database, decision.binding.githubId);
+      if (binding && binding.githubId !== decision.binding.githubId) await purgeSessionsOf(database, binding.githubId);
       return { kind: "allow", role: decision.role };
     }
     if (attempt === BIND_ATTEMPTS) throw new Error("The owner binding kept changing while signing in.");
   }
 }
 
-async function purgeOtherSessions(database: Db, githubId: string): Promise<void> {
-  const owners = database
+async function purgeSessionsOf(database: Db, githubId: string): Promise<void> {
+  const holders = database
     .select({ userId: schema.accounts.userId })
     .from(schema.accounts)
     .where(and(eq(schema.accounts.providerId, "github"), eq(schema.accounts.accountId, githubId)));
-  await database.delete(schema.sessions).where(notInArray(schema.sessions.userId, owners));
+  await database.delete(schema.sessions).where(inArray(schema.sessions.userId, holders));
 }
 
 async function compareAndSetBinding(database: Db, current: OwnerBinding | null, next: OwnerBinding): Promise<boolean> {

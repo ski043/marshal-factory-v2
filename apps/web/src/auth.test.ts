@@ -2,6 +2,7 @@ import { migrate } from "@factory/db/migrate";
 import { createDatabase, type Database, schema } from "@factory/db";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { type Auth, authConfig, type AuthConfig, authorizeOwner, createAuth, deniedPath } from "./auth";
 import { HUBOT, OCTOCAT, signIn } from "./test-sign-in";
 
@@ -13,6 +14,14 @@ const CONFIG: AuthConfig = {
   ownerLogin: "Octocat",
   ownerId: undefined,
 };
+
+const STRAY = "stray";
+
+async function insertStray(pg: Database): Promise<void> {
+  const now = new Date();
+  await pg.db.insert(schema.users).values({ id: STRAY, name: "Stray", email: "stray@example.com", emailVerified: true, githubLogin: "stray", createdAt: now, updatedAt: now });
+  await pg.db.insert(schema.sessions).values({ id: "stray-session", token: "stray-token", userId: STRAY, expiresAt: new Date(now.getTime() + 3_600_000), createdAt: now, updatedAt: now });
+}
 
 const CUSTOM_URL = "https://factory.example";
 const RENDER_URL = "https://factory-web.onrender.com";
@@ -169,15 +178,17 @@ describeDb("GitHub sign-in through Better Auth's callback", () => {
     expect(await counts()).toEqual({ users: 1, sessions: 1 });
   });
 
-  test("the id pin hands the factory to another account and purges every session of the former owner", async () => {
+  test("the id pin hands the factory to another account and purges every session of the former owner, and only theirs", async () => {
     const former = createAuth(CONFIG, pg.db);
     const { cookie: formerCookie } = await signIn(former, OCTOCAT);
     await signIn(former, OCTOCAT);
+    await insertStray(pg);
     const handedOver = createAuth({ ...CONFIG, ownerLogin: "hubot", ownerId: String(HUBOT.id) }, pg.db);
     const { callback, cookie } = await signIn(handedOver, HUBOT);
     expect(callback.headers.get("location")).toBe("/");
     expect(await binding()).toEqual([{ githubId: "480938", githubLogin: "hubot" }]);
-    expect(await counts()).toEqual({ users: 2, sessions: 1 });
+    expect(await counts()).toEqual({ users: 3, sessions: 2 });
+    expect(await pg.db.select({ id: schema.sessions.id }).from(schema.sessions).where(eq(schema.sessions.userId, STRAY))).toEqual([{ id: "stray-session" }]);
     expect((await handedOver.api.getSession({ headers: new Headers({ cookie }) }))?.user.githubLogin).toBe("hubot");
     expect(await handedOver.api.getSession({ headers: new Headers({ cookie: formerCookie }) })).toBeNull();
   });
@@ -270,15 +281,13 @@ describeDb("the per-request owner check", () => {
     expect(await sessionCount()).toBe(0);
   });
 
-  test("a rebind on the owner's next request purges the sessions of every other user", async () => {
+  test("a first bind on the owner's next request leaves every other user's sessions alone", async () => {
     const auth = createAuth(CONFIG, pg.db);
     const { cookie } = await signIn(auth, OCTOCAT);
-    const [owner] = await pg.db.select({ userId: schema.sessions.userId }).from(schema.sessions);
-    await pg.db.insert(schema.users).values({ id: "stray", name: "Stray", email: "stray@example.com", emailVerified: true, githubLogin: "stray", createdAt: new Date(), updatedAt: new Date() });
-    await pg.db.insert(schema.sessions).values({ id: "stray-session", token: "stray-token", userId: "stray", expiresAt: new Date(Date.now() + 3_600_000), createdAt: new Date(), updatedAt: new Date() });
+    await insertStray(pg);
     await pg.db.delete(schema.ownerBinding);
     expect(await check(auth, cookie)).toMatchObject({ kind: "owner" });
-    expect(await pg.db.select({ userId: schema.sessions.userId }).from(schema.sessions)).toEqual([owner!]);
+    expect(await sessionCount()).toBe(2);
   });
 
   test("binds the owner from a session that predates the binding", async () => {
