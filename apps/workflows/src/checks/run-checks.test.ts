@@ -26,6 +26,7 @@ const RECIPES = {
     env: [{ name: "API_TOKEN", purpose: "the test API", required: true }],
   },
   broken: { setup: ['echo "npm ERR! the registry said no"; exit 1'], checks: { test: "echo never ran > .test-ran" } },
+  dirty: { setup: ["echo ran >> .setup-ran"], checks: { test: "echo edited >> README.md" } },
 } satisfies Record<string, Recipe>;
 
 const run = (runId: string, last = false): TaskAttempt => ({ runId, last });
@@ -116,6 +117,18 @@ describeDb("runChecks against Postgres, a local sandbox and a git server", () =>
         return false;
       }
     });
+
+  test(
+    "a check that edits the tree without moving HEAD is recorded as not clean",
+    async () => {
+      const ref = await pinned("dirty");
+      const { deps: d } = deps();
+      await runChecks(d, ref, run("trn-d1"));
+      const [result] = await finished(ref);
+      expect(result).toMatchObject({ sha: ref.sha, clean: false });
+    },
+    TIMEOUT,
+  );
 
   test(
     "records a passing and a failing check at the head, with the setup the pinned recipe names, and terminates its sandbox",

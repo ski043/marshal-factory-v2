@@ -680,8 +680,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     }
     case "checks.finished": {
       const { sha, checks, error } = event.payload;
-      // A newer head's run that is still going keeps the panel; the older result stays in the timeline.
-      if (!(view.checks?.running && view.checks.sha !== sha)) view.checks = { sha, at, running: false, checks, error };
+      // The panel follows the newest head whose checks started; an older head's late result stays in the timeline only.
+      if (!view.checks || view.checks.sha === sha) view.checks = { sha, at, running: false, checks, error };
       return add({ key, at, kind: "checks", sha, checks, error });
     }
     case "sandbox.reserved":

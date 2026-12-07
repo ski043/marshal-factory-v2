@@ -4,6 +4,7 @@ import {
   agentUsage,
   answerRecorded,
   checksFinished,
+  checksStarted,
   attemptOf,
   attemptRetryRefused,
   attemptRetryRequested,
@@ -40,7 +41,7 @@ import {
   turnStarted,
   workspacePrepared,
 } from "@factory/events";
-import { and, asc, eq, gt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, lt, sql } from "drizzle-orm";
 import type { Db, Tx } from "./pool";
 import { type QuestionRow, questionRow } from "./question";
 import { EVENT_COLUMNS, type LogEvent } from "./read";
@@ -148,7 +149,16 @@ const jobsProjection: Projection = {
       }
       case checksFinished.type: {
         const { job, attempt } = attemptKey(event);
-        await tx.update(jobs).set({ evidence: summarize(checksFinished.payload.parse(event.payload), event.createdAt) }).where(ofCurrentAttempt(job, attempt));
+        const finished = checksFinished.payload.parse(event.payload);
+        // A late result for a head whose checks were superseded stays in the log but does not replace the newer head's.
+        const [latest] = await tx
+          .select({ sha: sql<string>`${events.payload}->>'sha'` })
+          .from(events)
+          .where(and(eq(events.stream, event.stream), eq(events.type, checksStarted.type), lt(events.streamVersion, event.streamVersion)))
+          .orderBy(desc(events.streamVersion))
+          .limit(1);
+        if (latest && latest.sha !== finished.sha) return;
+        await tx.update(jobs).set({ evidence: summarize(finished, event.createdAt) }).where(ofCurrentAttempt(job, attempt));
         return;
       }
       case controlRequested.type: {
