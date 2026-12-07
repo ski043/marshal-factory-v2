@@ -79,31 +79,18 @@ describe("parseDelivery", () => {
     expect(delivered("push", { ref: "refs/heads/factory/FAC-7", after: head, repository })).toMatchObject({ delivery: { targets: null } });
   });
 
-  test("a push to main lists every path its commits touched, once", () => {
-    const commits = [
-      { added: ["src/new.ts"], modified: [".factory/setup.json"], removed: [] },
-      { added: [], modified: ["src/new.ts"], removed: ["old.ts"] },
-    ];
-    expect(delivered("push", { ref: "refs/heads/main", after: head, repository, commits })).toMatchObject({
-      delivery: { mainPush: { after: head, touched: [".factory/setup.json", "old.ts", "src/new.ts"] } },
-    });
+  test("a push to main names the sha it moved main to, whatever its commits list", () => {
+    const commits = [{ added: [], modified: ["README.md"], removed: [] }];
+    expect(delivered("push", { ref: "refs/heads/main", after: head, repository, commits })).toMatchObject({ delivery: { mainPush: head } });
+    expect(delivered("push", { ref: "refs/heads/main", after: head, repository, forced: true, commits: [] })).toMatchObject({ delivery: { mainPush: head } });
     expect(delivered("push", { ref: "refs/heads/factory/FAC-7", after: head, repository, commits })).toMatchObject({ delivery: { mainPush: null } });
     expect(delivered("status", { sha: head, repository })).toMatchObject({ delivery: { mainPush: null } });
   });
 
   test("only a push to main reads the recipe, whatever branch the repo calls its default", () => {
     const develop = { ...repository, default_branch: "develop" };
-    expect(delivered("push", { ref: "refs/heads/develop", after: head, repository: develop, commits: [] })).toMatchObject({ delivery: { mainPush: null } });
-    expect(delivered("push", { ref: "refs/heads/main", after: head, repository: develop })).toMatchObject({ delivery: { mainPush: { after: head, touched: null } } });
-  });
-
-  test.each([
-    ["no commit list", {}],
-    ["an empty commit list, as when main moves back", { commits: [] }],
-    ["a force push", { forced: true, commits: [{ added: [], modified: ["README.md"], removed: [] }] }],
-    ["GitHub's 2048-commit cap", { commits: Array.from({ length: 2048 }, () => ({ added: [], modified: ["README.md"], removed: [] })) }],
-  ])("a push to main with %s touched unknown files", (_name, push) => {
-    expect(delivered("push", { ref: "refs/heads/main", after: head, repository, ...push })).toMatchObject({ delivery: { mainPush: { after: head, touched: null } } });
+    expect(delivered("push", { ref: "refs/heads/develop", after: head, repository: develop })).toMatchObject({ delivery: { mainPush: null } });
+    expect(delivered("push", { ref: "refs/heads/main", after: head, repository: develop })).toMatchObject({ delivery: { mainPush: head } });
   });
 
   const issue = { number: 42, title: "Fix the login bug", body: "It 500s.", labels: [{ name: "factory" }] };

@@ -69,14 +69,14 @@ try {
     ref: "refs/heads/main",
     after: fixed,
     repository: { full_name: repo, default_branch: "main" },
-    commits: [{ added: [], modified: [RECIPE_PATH], removed: [] }],
+    commits: [{ added: [], modified: ["README.md"], removed: [] }],
   });
   const answer = await fetch(webhookRequest(served.webhookSecret, "push", push, { delivery: randomUUID(), url: `${dashboard.base}/api/github/webhook` }));
   check(answer.status === 202, `the push webhook answered ${answer.status}`);
   await reloadUntil(page, row, `Recipe ${fixedShort}.`);
   check((await pointer()) === `${fixedHash}|${fixed}|-`, `repo_recipes after the push reads ${await pointer()}`);
   await capture("05-push-read", "main");
-  note({ step: "a push touching the recipe reads it again", pointer: await pointer() });
+  note({ step: "a push to main reads the recipe again, though its file list leaves the recipe out", pointer: await pointer() });
 
   await Bun.write(
     join(dashboard.evidence, "db-recipes.txt"),
