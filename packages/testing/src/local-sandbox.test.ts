@@ -45,6 +45,18 @@ test("an instance sees a sandbox another live instance created after it started"
   late.dispose();
 });
 
+test("concurrent creates from separate processes all survive in a shared root", async () => {
+  const root = mkdtempSync(`${tmpdir()}/local-sandbox-shared-`);
+  roots.push(root);
+  const module = new URL("./local-sandbox.ts", import.meta.url).pathname;
+  const script = `import { LocalSandboxApi } from ${JSON.stringify(module)}; const api = new LocalSandboxApi({}, { root: ${JSON.stringify(root)} }); for (let i = 0; i < 5; i++) await api.create({}); api.dispose();`;
+  const runs = Array.from({ length: 8 }, () => Bun.spawn(["bun", "-e", script], { env: { ...process.env }, stderr: "inherit" }));
+  expect(await Promise.all(runs.map((run) => run.exited))).toEqual(Array(8).fill(0));
+  const api = new LocalSandboxApi({}, { root });
+  expect(await api.list()).toHaveLength(40);
+  api.dispose();
+});
+
 test("an instance without a root removes its temporary directory on dispose", () => {
   const api = new LocalSandboxApi();
   expect(existsSync(api.root)).toBe(true);
@@ -63,3 +75,20 @@ test("a command past its wall time ends with 124 through timeout, the shim on ma
     api.dispose();
   }
 });
+
+test("a command that ignores TERM past its wall time is killed after the grace, and timeout still ends 124", async () => {
+  const api = new LocalSandboxApi();
+  try {
+    const { id } = await api.create({});
+    const marker = `${api.root}/survived`;
+    const started = Date.now();
+    let code = -1;
+    for await (const event of await api.exec(id, `timeout -k 1 1 perl -e '$SIG{TERM} = "IGNORE"; sleep 4; open(my $f, ">", "${marker}")'`)) if (event.type === "exit") code = event.exit_code;
+    expect(code).toBe(124);
+    expect(Date.now() - started).toBeLessThan(3_500);
+    await Bun.sleep(3_000);
+    expect(await Bun.file(marker).exists()).toBe(false);
+  } finally {
+    api.dispose();
+  }
+}, 10_000);

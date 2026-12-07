@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 
 type ExecEvent = { type: "output"; stream: "stdout" | "stderr"; data: string } | { type: "exit"; exit_code: number };
@@ -23,7 +23,7 @@ if ($pid == 0) { exec(@command) or die "timeout: $command[0]: $!"; }
 my $timedOut = 0;
 local $SIG{ALRM} = sub { $timedOut = 1; kill("TERM", $pid); alarm($grace) if $grace; $SIG{ALRM} = sub { kill("KILL", $pid) }; };
 alarm($wall);
-waitpid($pid, 0);
+1 while waitpid($pid, 0) != $pid;
 exit($timedOut ? 124 : ($? & 127 ? 128 + ($? & 127) : $? >> 8));
 `;
 
@@ -40,11 +40,12 @@ function toolsPath(root: string): string {
   return `${root}/.bin:${process.env.PATH ?? ""}`;
 }
 
-type Registry = Record<string, { env: Record<string, string>; name: string | null }>;
+type Entry = { env: Record<string, string>; name: string | null };
 
 /**
- * Like Render, an aborted exec leaves its command running. With `root`, the sandboxes live in that directory and in its
- * registry file, so a later process (the next Workflow task run) finds the same sandboxes and leaves them in place.
+ * Like Render, an aborted exec leaves its command running. With `root`, each sandbox is a file under `<root>/sandboxes`,
+ * so a later process (the next Workflow task run) finds the same sandboxes and leaves them in place. One file per sandbox
+ * means a process only ever writes or removes its own entry, so concurrent creates and terminates cannot drop each other.
  */
 export class LocalSandboxApi {
   readonly root: string;
@@ -55,7 +56,7 @@ export class LocalSandboxApi {
   private readonly env = new Map<string, Record<string, string>>();
   private readonly names = new Map<string, string | null>();
   private readonly children = new Set<ChildProcess>();
-  private readonly registry: string | null;
+  private readonly entries: string | null;
   private failExec = 0;
 
   constructor(
@@ -65,27 +66,28 @@ export class LocalSandboxApi {
     this.root = root ?? mkdtempSync(`${tmpdir()}/local-sandbox-`);
     mkdirSync(this.root, { recursive: true });
     this.tools = { PATH: toolsPath(this.root) };
-    this.registry = root ? `${root}/sandboxes.json` : null;
+    this.entries = root ? `${root}/sandboxes` : null;
+    if (this.entries) mkdirSync(this.entries, { recursive: true });
   }
 
   /** Another process may have created or terminated a sandbox since this one last looked. */
   private load(): void {
-    if (!this.registry) return;
+    if (!this.entries) return;
     this.env.clear();
     this.names.clear();
-    if (!existsSync(this.registry)) return;
-    for (const [id, entry] of Object.entries(JSON.parse(readFileSync(this.registry, "utf8")) as Registry)) {
+    for (const file of readdirSync(this.entries).filter((name) => name.endsWith(".json"))) {
+      const entry = JSON.parse(readFileSync(`${this.entries}/${file}`, "utf8")) as Entry;
+      const id = file.slice(0, -".json".length);
       this.env.set(id, entry.env);
       this.names.set(id, entry.name);
     }
   }
 
-  private persist(): void {
-    if (!this.registry) return;
-    const entries: Registry = Object.fromEntries([...this.env].map(([id, env]) => [id, { env, name: this.names.get(id) ?? null }]));
-    const draft = `${this.registry}.${process.pid}`;
-    writeFileSync(draft, JSON.stringify(entries));
-    renameSync(draft, this.registry);
+  private save(id: string, entry: Entry): void {
+    if (!this.entries) return;
+    const draft = `${this.entries}/.${id}.${process.pid}`;
+    writeFileSync(draft, JSON.stringify(entry));
+    renameSync(draft, `${this.entries}/${id}.json`);
   }
 
   /** Fails like a dropped connection, before running anything. */
@@ -94,12 +96,11 @@ export class LocalSandboxApi {
   }
 
   async create(input: { name?: string; env?: Record<string, string> }) {
-    this.load();
     const id = `sbx-${randomBytes(10).toString("hex")}`;
     this.env.set(id, input.env ?? {});
     this.names.set(id, input.name ?? null);
     this.created.push(id);
-    this.persist();
+    this.save(id, { env: input.env ?? {}, name: input.name ?? null });
     return this.view(id);
   }
 
@@ -149,10 +150,9 @@ export class LocalSandboxApi {
   }
 
   async terminate(sandboxId: string) {
-    this.load();
     this.env.delete(sandboxId);
     this.names.delete(sandboxId);
-    this.persist();
+    if (this.entries) rmSync(`${this.entries}/${sandboxId}.json`, { force: true });
   }
 
   async listGroups() {
@@ -171,7 +171,7 @@ export class LocalSandboxApi {
   /** Kills this process's execs. A shared `root` outlives the process; only a temporary one is removed. */
   dispose(): void {
     for (const child of this.children) child.kill("SIGKILL");
-    if (!this.registry) rmSync(this.root, { recursive: true, force: true });
+    if (!this.entries) rmSync(this.root, { recursive: true, force: true });
   }
 
   private view(id: string) {
