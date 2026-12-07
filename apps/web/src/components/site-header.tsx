@@ -1,5 +1,5 @@
 import { can, type Role } from "@factory/core";
-import { ActivityIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, PlugIcon } from "lucide-react";
+import { ActivityIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, PlugIcon, UsersIcon } from "lucide-react";
 import Link from "next/link";
 import { signOut } from "@/app/actions";
 import { InboxLink } from "@/components/inbox/inbox-link";
@@ -39,6 +39,12 @@ export function SiteHeader({ login, role }: { login: string; role: Role }) {
                 <span className={label}>GitHub App</span>
               </Link>
             </>
+          )}
+          {can(role, "manage_members") && (
+            <Link href="/members" aria-label="Members" className={navLink}>
+              <UsersIcon aria-hidden className="sm:hidden" />
+              <span className={label}>Members</span>
+            </Link>
           )}
           <ThemeToggle />
           <form action={signOut}>

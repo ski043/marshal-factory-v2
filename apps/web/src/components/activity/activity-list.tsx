@@ -1,5 +1,6 @@
 "use client";
 
+import type { ActivitySubject } from "@factory/db";
 import type { Activity, ActivityAction } from "@factory/events";
 import {
   CircleStopIcon,
@@ -41,23 +42,28 @@ const ACTION: Record<ActivityAction, { verb: string; icon: LucideIcon }> = {
   ran_command: { verb: "ran a command in", icon: TerminalIcon },
   invited: { verb: "invited", icon: UserPlusIcon },
   revoked_invite: { verb: "revoked the invite of", icon: UserXIcon },
-  joined: { verb: "joined the team as", icon: UserCheckIcon },
+  joined: { verb: "joined the team", icon: UserCheckIcon },
   removed: { verb: "removed", icon: UserMinusIcon },
 };
 
-export type ActivityEntry = Activity & { job?: string; title?: string | null };
+/** A job page's own activity has no subject: every row is about that job. */
+export type ActivityEntry = Activity & { subject?: ActivitySubject };
+
+function Subject({ entry }: { entry: ActivityEntry }) {
+  const { subject } = entry;
+  if (subject === undefined) return "this job";
+  if (subject.kind === "member") return entry.action === "joined" ? null : <span className="font-medium text-foreground">{subject.login}</span>;
+  return (
+    <Link href={jobPath(subject.job)} className="font-medium text-foreground underline-offset-4 hover:underline">
+      {subject.title ?? subject.job}
+    </Link>
+  );
+}
 
 function Row({ entry }: { entry: ActivityEntry }) {
   const { verb, icon: Icon } = ACTION[entry.action];
-  const subject =
-    entry.job === undefined ? (
-      "this job"
-    ) : (
-      <Link href={jobPath(entry.job)} className="font-medium text-foreground underline-offset-4 hover:underline">
-        {entry.title ?? entry.job}
-      </Link>
-    );
-  const detail = entry.action === "filed" && entry.job !== undefined ? "" : entry.detail;
+  const subject = <Subject entry={entry} />;
+  const detail = entry.action === "filed" && entry.subject !== undefined ? "" : entry.detail;
   return (
     <li className="flex gap-3 py-2.5" data-key={entry.key}>
       <span aria-hidden className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">

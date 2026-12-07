@@ -12,6 +12,9 @@ const MAX_TRIES = 3;
 
 export const hashInviteToken = (token: string): string => createHash("sha256").update(token).digest("hex");
 
+/** 32 random bytes in base64url. */
+export const INVITE_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+
 export const invitePath = (token: string): string => `/sign-in/invite/${token}`;
 
 type MemberRecord = typeof members.$inferSelect;
