@@ -8,11 +8,9 @@ export function baseSnapshotPhase(state: BaseBuildState | null): BaseSnapshotPha
   return state.kind;
 }
 
-export type WebhookSetup = "no_secret" | "secret_stored" | "delivering";
-
 export interface SetupFacts {
   gitHubApp: boolean;
-  webhook: WebhookSetup;
+  webhookSecret: boolean;
   providerConnected: boolean;
   serverKey: boolean;
   baseSnapshot: BaseSnapshotPhase;
@@ -35,12 +33,6 @@ type Progress = { state: SetupStepState; detail?: string };
 
 const doneWhen = (done: boolean, todo: string): Progress => (done ? { state: "done" } : { state: "todo", detail: todo });
 
-const WEBHOOK: Record<WebhookSetup, Progress> = {
-  no_secret: { state: "todo", detail: "Install the App on the repositories the factory may work on, then click Configure webhook." },
-  secret_stored: { state: "todo", detail: "The webhook secret is stored. Tick Active under Webhook in the App's settings on GitHub. The step is done when the first signed delivery arrives." },
-  delivering: { state: "done" },
-};
-
 const BASE_SNAPSHOT: Record<BaseSnapshotPhase, Progress> = {
   not_started: { state: "todo", detail: "Reconcile starts the first build within a minute of the deploy." },
   building: { state: "todo", detail: "Building. Jobs start once it is ready." },
@@ -57,7 +49,8 @@ const STEPS: readonly { id: SetupStepId; title: string; href?: string; progress:
     id: "install_app",
     title: "Install the App and configure the webhook",
     href: "/setup/github-app",
-    progress: (facts) => (facts.gitHubApp ? WEBHOOK[facts.webhook] : { state: "todo", detail: "Create the GitHub App first." }),
+    progress: (facts) =>
+      facts.gitHubApp ? doneWhen(facts.webhookSecret, "Install the App on the repositories the factory may work on, then click Configure webhook.") : { state: "todo", detail: "Create the GitHub App first." },
   },
   {
     id: "provider",

@@ -1,8 +1,7 @@
 import { BaseSnapshotBuildId, ProvisionHash, type SetupStepId, type SetupStepState } from "@factory/core";
-import { createDatabase, recordDelivery, saveGitHubApp, schema, sealingKeysFrom, setWebhookSecret } from "@factory/db";
-import { parseDelivery } from "@factory/github";
+import { createDatabase, saveGitHubApp, schema, sealingKeysFrom, setWebhookSecret } from "@factory/db";
 import { sql } from "drizzle-orm";
-import { createHmac, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { openDashboard } from "../scripts/drive";
@@ -33,14 +32,6 @@ async function statesOnSetup(): Promise<Record<SetupStepId, SetupStepState>> {
 function expectStates(step: string, actual: Record<string, string>, expected: Record<SetupStepId, SetupStepState>) {
   note({ step, states: actual });
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${step}: expected ${JSON.stringify(expected)}, page shows ${JSON.stringify(actual)}`);
-}
-
-function signedPush() {
-  const body = JSON.stringify({ ref: "refs/heads/main", after: "f".repeat(40), repository: { full_name: env.FACTORY_DEMO_REPO, default_branch: "main" } });
-  const signature = `sha256=${createHmac("sha256", WEBHOOK_SECRET).update(body).digest("hex")}`;
-  const parsed = parseDelivery(new Headers({ "x-github-event": "push", "x-github-delivery": randomUUID(), "x-hub-signature-256": signature }), new TextEncoder().encode(body), WEBHOOK_SECRET);
-  if (parsed.kind !== "ok") throw new Error(`the seeded delivery was refused with ${parsed.status}`);
-  return parsed.delivery;
 }
 
 const FRESH = { sign_in: "done", passkey: "coming", github_app: "todo", install_app: "todo", provider: "done", base_snapshot: "todo", repo: "done", first_job: "todo" } as const;
@@ -95,13 +86,7 @@ try {
     { clientSecret: "verify", webhookSecret: null, privateKey: "verify" },
   );
   await setWebhookSecret(database.db, keys, WEBHOOK_SECRET);
-  expectStates("app created, secret stored", await statesOnSetup(), { ...FRESH, github_app: "done", base_snapshot: "done", first_job: "done" });
-  const webhookDetail = await page.locator('[data-step="install_app"]').innerText();
-  if (!webhookDetail.includes("Tick Active")) throw new Error(`install step reads ${webhookDetail}`);
-  await capture("05-setup-secret-stored");
-
-  await recordDelivery(database.db, signedPush(), new Date());
-  expectStates("first delivery", await statesOnSetup(), { ...FRESH, github_app: "done", install_app: "done", base_snapshot: "done", first_job: "done" });
+  expectStates("app created, secret stored", await statesOnSetup(), { ...FRESH, github_app: "done", install_app: "done", base_snapshot: "done", first_job: "done" });
   const summary = await page.locator("[data-setup-remaining]").getAttribute("data-setup-remaining");
   if (summary !== "0") throw new Error(`setup reports ${summary} steps left`);
   await capture("06-setup-complete");

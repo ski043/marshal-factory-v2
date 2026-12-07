@@ -1,11 +1,9 @@
 import { actorOf, BaseSnapshotBuildId, ProvisionHash, RepoFullName, SandboxGroupId, SnapshotId } from "@factory/core";
-import { parseDelivery } from "@factory/github";
-import { describeDb, freshDatabase, NO_LIMIT, signWebhook, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, NO_LIMIT, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { saveConnection } from "./connections";
-import { recordDelivery } from "./deliveries";
 import { saveGitHubApp, setWebhookSecret } from "./github-app";
 import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
@@ -18,14 +16,6 @@ import { loadSetupFacts } from "./setup";
 const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
 const SECRET = "setup-test";
 const REPO = RepoFullName.parse("acme/web");
-
-function delivery() {
-  const body = JSON.stringify({ ref: "refs/heads/main", after: "f".repeat(40), repository: { full_name: REPO, default_branch: "main" } });
-  const headers = new Headers({ "x-github-event": "push", "x-github-delivery": randomUUID(), "x-hub-signature-256": signWebhook(SECRET, body) });
-  const parsed = parseDelivery(headers, new TextEncoder().encode(body), SECRET);
-  if (parsed.kind !== "ok") throw new Error(`refused ${parsed.status}`);
-  return parsed.delivery;
-}
 
 describeDb("the setup facts on Postgres", () => {
   let database: TestDatabase;
@@ -43,7 +33,7 @@ describeDb("the setup facts on Postgres", () => {
   test("each fact turns true from the row the step's own page writes", async () => {
     expect(await loadSetupFacts(pg.db, keys, false)).toEqual({
       gitHubApp: false,
-      webhook: "no_secret",
+      webhookSecret: false,
       providerConnected: false,
       serverKey: false,
       baseSnapshot: "not_started",
@@ -52,12 +42,10 @@ describeDb("the setup facts on Postgres", () => {
     });
 
     await saveGitHubApp(pg.db, keys, { appId: 1, slug: "marshal-factory", htmlUrl: "https://github.com/apps/marshal-factory", ownerLogin: "octocat", clientId: "Iv1.1" }, { clientSecret: "c", webhookSecret: null, privateKey: "k" });
-    expect(await loadSetupFacts(pg.db, keys, true)).toMatchObject({ gitHubApp: true, webhook: "no_secret", serverKey: true });
+    expect(await loadSetupFacts(pg.db, keys, true)).toMatchObject({ gitHubApp: true, webhookSecret: false, serverKey: true });
 
     await setWebhookSecret(pg.db, keys, SECRET);
-    expect((await loadSetupFacts(pg.db, keys, false)).webhook).toBe("secret_stored");
-    await recordDelivery(pg.db, delivery(), new Date());
-    expect((await loadSetupFacts(pg.db, keys, false)).webhook).toBe("delivering");
+    expect((await loadSetupFacts(pg.db, keys, false)).webhookSecret).toBe(true);
 
     await saveConnection(pg.db, keys, "codex", { method: "api_key", apiKey: "sk-test-4f2a" }, actorOf("owner-1"));
     await pg.db.insert(baseSnapshots).values({

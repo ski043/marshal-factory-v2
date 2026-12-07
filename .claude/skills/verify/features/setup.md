@@ -15,7 +15,7 @@ How each step decides done:
 | `sign_in` | Always, because the page is owner-only. |
 | `passkey` | Never. It shows `Coming` until passkeys land. |
 | `github_app` | A `github_app` row exists. |
-| `install_app` | The App's sealed secrets hold a webhook secret and a `delivery.recorded` event exists. The detail tells a secret without a delivery apart from no secret. |
+| `install_app` | The App's sealed secrets hold a webhook secret, which Configure webhook stores once GitHub accepted it. |
 | `provider` | A `connections` row exists, or `ANTHROPIC_API_KEY` is set on the web service. |
 | `base_snapshot` | `newestBaseSnapshotOverview` is ready. The detail names the phase otherwise: not started, building, failed or exhausted. |
 | `repo` | An enabled `repos` row exists. |
@@ -40,10 +40,9 @@ The check reads every step's `data-state` at each stage and compares the whole m
 1. Fresh: the home line reads 4 steps left. `provider` and `repo` are done already, because `up.sh` sets `ANTHROPIC_API_KEY` and `FACTORY_DEMO_REPO`.
 2. A seeded failed base snapshot row: `base_snapshot` stays `todo` with `The last build failed`.
 3. A job filed through the home form: `first_job` is done, and `base_snapshot` turns done once the local workflows server seeds its ready row.
-4. A seeded GitHub App and webhook secret: `github_app` is done, and `install_app` stays `todo` with `Tick Active`.
-5. A seeded signed delivery: every step but the passkey is done, `data-setup-remaining` is 0, and the home line is gone.
+4. A seeded GitHub App and webhook secret: every step but the passkey is done, `data-setup-remaining` is 0, and the home line is gone.
 
 ## Gotchas
 
-- The GitHub App, the webhook secret, the delivery and the failed base snapshot are seeded rows, because the local factory has no GitHub and no `buildBaseSnapshot` task. Report those states as proven from seeded rows. The App's installation itself is not stored anywhere, so the page infers it from the first signed delivery.
+- The GitHub App, the webhook secret and the failed base snapshot are seeded rows, because the local factory has no GitHub and no `buildBaseSnapshot` task. Report those states as proven from seeded rows. The App's installation itself is not stored anywhere, so the page counts the stored webhook secret as the step's proof.
 - The `provider` step without `ANTHROPIC_API_KEY` is covered by `packages/core/src/setup.test.ts` only, because `up.sh` always sets the key.

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { baseSnapshotPhase, type SetupFacts, setupChecklist, setupRemaining } from "./setup";
 
-const FRESH: SetupFacts = { gitHubApp: false, webhook: "no_secret", providerConnected: false, serverKey: false, baseSnapshot: "not_started", enabledRepo: false, anyJob: false };
-const FINISHED: SetupFacts = { gitHubApp: true, webhook: "delivering", providerConnected: true, serverKey: true, baseSnapshot: "ready", enabledRepo: true, anyJob: true };
+const FRESH: SetupFacts = { gitHubApp: false, webhookSecret: false, providerConnected: false, serverKey: false, baseSnapshot: "not_started", enabledRepo: false, anyJob: false };
+const FINISHED: SetupFacts = { gitHubApp: true, webhookSecret: true, providerConnected: true, serverKey: true, baseSnapshot: "ready", enabledRepo: true, anyJob: true };
 
 const stateOf = (facts: SetupFacts) => Object.fromEntries(setupChecklist(facts).map((step) => [step.id, step.state]));
 
@@ -39,12 +39,11 @@ describe("setupChecklist", () => {
     expect(setupRemaining(setupChecklist(FINISHED))).toBe(0);
   });
 
-  test("the webhook step is done only once a signed delivery arrived from the stored App", () => {
+  test("the webhook step is done once the stored App has a webhook secret", () => {
     const step = (facts: SetupFacts) => setupChecklist(facts).find((s) => s.id === "install_app");
-    expect(step({ ...FRESH, webhook: "delivering" })).toMatchObject({ state: "todo", detail: "Create the GitHub App first." });
+    expect(step({ ...FRESH, webhookSecret: true })).toMatchObject({ state: "todo", detail: "Create the GitHub App first." });
     expect(step({ ...FRESH, gitHubApp: true })).toMatchObject({ state: "todo", detail: expect.stringContaining("Configure webhook") });
-    expect(step({ ...FRESH, gitHubApp: true, webhook: "secret_stored" })).toMatchObject({ state: "todo", detail: expect.stringContaining("Tick Active") });
-    expect(step({ ...FRESH, gitHubApp: true, webhook: "delivering" })).toEqual({ id: "install_app", title: "Install the App and configure the webhook", href: "/setup/github-app", state: "done" });
+    expect(step({ ...FRESH, gitHubApp: true, webhookSecret: true })).toEqual({ id: "install_app", title: "Install the App and configure the webhook", href: "/setup/github-app", state: "done" });
   });
 
   test.each([
