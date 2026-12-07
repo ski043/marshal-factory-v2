@@ -56,7 +56,15 @@ ANTHROPIC_API_KEY=verify-unused
 FACTORY_LLM_URL=http://127.0.0.1:$WEB_PORT/api/llm
 FACTORY_LOCAL_AGENT_DELAY_MS=${FACTORY_LOCAL_AGENT_DELAY_MS:-400}
 EOF
-# Every other runtime variable is set empty, so a .env file that next or bun would load cannot fill it in.
+# Tuning knobs at the defaults .env.example documents. FACTORY_TURN_SPEND_CAP_USD reads an empty value as 0 and fails.
+cat >>"$RUN_DIR/env" <<EOF
+FACTORY_TURN_SPEND_CAP_USD=30
+FACTORY_JOB_SPEND_CAP_USD=60
+FACTORY_MAX_RUNNING_JOBS=3
+FACTORY_AUTONOMY=auto
+FACTORY_WORKFLOW_NAME=factory-workflows
+EOF
+# Every other runtime variable is set empty, which each reader treats as unset, so a .env file that next would load cannot fill it in.
 for name in RENDER RENDER_EXTERNAL_URL $(sed -n 's/^\([A-Z_]*\)=.*/\1/p' "$REPO_ROOT/.env.example"); do
   grep -q "^$name=" "$RUN_DIR/env" || echo "$name=" >>"$RUN_DIR/env"
 done
