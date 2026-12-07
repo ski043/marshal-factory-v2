@@ -34,7 +34,6 @@ describeDb("smokeInbox", () => {
       {
         db: pg.db,
         runId: "trn-fixture",
-        autonomy: "auto",
         tasks: { start: outside("start"), status: outside("status"), cancel: outside("cancel") },
         maxRunning: NO_LIMIT,
         spendCapUsd: 60,

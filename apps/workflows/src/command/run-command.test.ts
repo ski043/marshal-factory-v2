@@ -94,7 +94,6 @@ describeDb("runCommand against Postgres", () => {
   const jobDeps = (tasks: TaskStarter, stopCommand: CommandStop = async () => {}): JobDeps => ({
     db: pg.db,
     runId: "trn-reactor",
-    autonomy: "auto",
     tasks,
     maxRunning: NO_LIMIT,
     spendCapUsd: 60,

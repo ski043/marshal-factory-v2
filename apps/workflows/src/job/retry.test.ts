@@ -55,7 +55,6 @@ describeDb("Retry job through the reactor", () => {
     const deps: JobDeps = {
       db: pg.db,
       runId: "trn-advance-1",
-      autonomy: "trial",
       tasks: { start: async (_task, _args, key) => (starts.push(key), { runId: `trn-${starts.length}` }), status: async (runId) => (unrecorded && runId === "trn-pr-1" ? "failed" : "running"), cancel: async () => "canceled" },
       maxRunning: NO_LIMIT,
       spendCapUsd: 60,

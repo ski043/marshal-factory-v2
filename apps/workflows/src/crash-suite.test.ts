@@ -106,7 +106,6 @@ describeDb("the Phase 3 crash suite", () => {
     const deps: JobDeps = {
       db: pg.db,
       runId: "trn-advance-1",
-      autonomy: "auto",
       tasks: render.tasks,
       stopCommand: render.stop,
       maxRunning: NO_LIMIT,
