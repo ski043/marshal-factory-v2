@@ -5,12 +5,12 @@ import { cancelLogin, deleteConnection, endLogin, openLogin, saveConnection } fr
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { redirect } from "next/navigation";
-import { requireOwner } from "../../../owner";
+import { requireCan } from "../../../principal";
 import { db, sealingKey, tasks } from "../../../services";
 import { CONNECT_PATH, type KeyFormState } from "./result";
 
 export async function saveApiKey(_previous: KeyFormState, form: FormData): Promise<KeyFormState> {
-  const owner = await requireOwner();
+  const owner = await requireCan("change_settings");
   const provider = form.get("provider");
   if (!isProviderId(provider)) return { error: "Unknown provider." };
   const key = checkApiKey(provider, String(form.get("apiKey") ?? ""));
@@ -20,7 +20,7 @@ export async function saveApiKey(_previous: KeyFormState, form: FormData): Promi
 }
 
 export async function disconnect(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const provider = form.get("provider");
   if (!isProviderId(provider)) redirect(CONNECT_PATH);
   const deleted = await deleteConnection(db().db, provider);
@@ -28,7 +28,7 @@ export async function disconnect(form: FormData): Promise<void> {
 }
 
 export async function startLogin(form: FormData): Promise<void> {
-  const owner = await requireOwner();
+  const owner = await requireCan("change_settings");
   const provider = form.get("provider");
   if (!isProviderId(provider)) redirect(CONNECT_PATH);
   const { login, created } = await openLogin(db().db, provider, randomUUID(), new Date());
@@ -43,7 +43,7 @@ export async function startLogin(form: FormData): Promise<void> {
 }
 
 export async function cancelSignIn(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const login = z.uuid().safeParse(form.get("login"));
   if (login.success) await cancelLogin(db().db, login.data);
   redirect(CONNECT_PATH);

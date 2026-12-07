@@ -1,5 +1,5 @@
 import type { ActorId } from "./actors";
-import type { EndedCommand } from "./commands";
+import type { EndedCommand, OpenCommand } from "./commands";
 import type { Effect, MergeTrigger } from "./effects";
 import type { JobProgress, JobStep, ReactorFact } from "./job-steps";
 import { handBackText } from "./prompts";
@@ -97,7 +97,7 @@ export function originOf(step: JobStep): Origin {
   }
 }
 
-export function handBackSteer(stage: Stage, note: string | null, unpushed: readonly EndedCommand[]): { steer: string | null } | { refused: "no_control" } {
+export function handBackSteer(stage: Stage, note: string | null, commands: readonly (EndedCommand | OpenCommand)[]): { steer: string | null } | { refused: "no_control" } {
   if (stage === "waiting") return note?.trim() ? { refused: "no_control" } : { steer: null };
-  return { steer: handBackText(note, unpushed) };
+  return { steer: handBackText(note, commands) };
 }

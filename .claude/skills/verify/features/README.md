@@ -33,7 +33,8 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Board](./board.md) covers the stage columns, the job cards and the board's live updates.
 - [Job controls](./job-controls.md) covers Stop, Interrupt, Steer, Take over, Hand back, Retry and the Command, Diff and Files tabs.
 - [Inbox and activity](./inbox-and-activity.md) covers the Inbox items and the activity log of what people did.
-- [Sign-in and the owner gate](./auth.md) covers signed-out redirects, 401s on streams, the owner binding and refused accounts.
+- [Sign-in and the owner gate](./auth.md) covers signed-out redirects, 401s on streams, the owner binding, refused accounts and passkeys.
+- [Members and invites](./members.md) covers inviting by GitHub login, joining through the link, what a member may do, revoking, removing and the seat rows in the activity log.
 - [Connections](./connections.md) covers the Connect page for harness credentials.
 - [Repositories](./repositories.md) covers adding, disabling and enabling repositories, and the webhook that disables a repository the GitHub App lost.
 - [Base snapshot](./base-snapshot.md) covers the dashboard card for the base sandbox snapshot and its `Build again` button.

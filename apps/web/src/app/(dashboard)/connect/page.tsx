@@ -2,14 +2,14 @@ import { HARNESS_IDS, HARNESSES, isLiveLogin, isProviderId } from "@factory/core
 import { latestLogins, listConnections } from "@factory/db";
 import { ProviderCard, ServerKeyCard } from "@/components/connect/harness-card";
 import { LoginPoller } from "@/components/connect/login-panel";
-import { requireOwner } from "../../../owner";
+import { requireCan } from "../../../principal";
 import { db } from "../../../services";
 import { noticeOf } from "./result";
 
 export const dynamic = "force-dynamic";
 
 export default async function ConnectPage({ searchParams }: { searchParams: Promise<{ result?: string | string[]; provider?: string | string[] }> }) {
-  await requireOwner();
+  await requireCan("change_settings");
   const { result, provider } = await searchParams;
   const notice = noticeOf(result, provider);
   const [connectionRows, loginRows] = await Promise.all([listConnections(db().db), latestLogins(db().db)]);

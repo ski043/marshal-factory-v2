@@ -60,7 +60,7 @@ Read-only. Run it first whenever anything looks wrong. It checks that the contai
 
 ## Drive
 
-Sign-in is already done. `up.sh` signs in as the GitHub user `octocat` (`FACTORY_OWNER_GITHUB_LOGIN`) through Better Auth with GitHub's responses faked in-process (`apps/web/src/test-sign-in.ts`). The session is a real row in the run's database, and `.verify/current/owner.json` holds the cookie as Playwright storage state. `sign-in.ts <file> hubot`, run with `.verify/current/env` loaded, tries a second GitHub user and exits 1 with `not_invited`. After `Sign out`, run `sign-in.ts .verify/current/owner.json` the same way to sign the owner back in.
+Sign-in is already done. `up.sh` signs in as the GitHub user `octocat` (`FACTORY_OWNER_GITHUB_LOGIN`) through Better Auth with GitHub's responses faked in-process (`apps/web/src/test-sign-in.ts`). The session is a real row in the run's database, and `.verify/current/owner.json` holds the cookie as Playwright storage state. `sign-in.ts <file> hubot`, run with `.verify/current/env` loaded, tries a second GitHub user and exits 1 with `not_invited`; `sign-in.ts <file> hubot <token>` signs hubot in through an invite link, and `openDashboard(check, { as: "hubot" })` then drives as hubot. After `Sign out`, run `sign-in.ts .verify/current/owner.json` the same way to sign the owner back in.
 
 Ready-made checks. Each exits 0 only when every assertion held, and prints its evidence folder.
 
@@ -70,6 +70,8 @@ bun .claude/skills/verify/checks/auth-gate.ts  # signed out: pages redirect to /
 bun .claude/skills/verify/checks/takeover.ts   # question → take over → command → hand back → answer resumes the session → interrupt → stop → activity
 bun .claude/skills/verify/checks/repositories.ts  # fake GitHub → add → disable → enable → removal webhook disables → enable refused
 bun .claude/skills/verify/checks/setup.ts      # fresh run only: each setup step turns done from its row or the owner's first job; home line goes away
+bun .claude/skills/verify/checks/members.ts    # owner invites hubot → hubot joins through the link → member rights and 404s → remove hands back and refuses → revoke → activity
+bun .claude/skills/verify/checks/passkey.ts    # virtual authenticator → add passkey on /account → sign out → passkey sign-in as octocat → remove → passkey refused
 ```
 
 A check waits on visible rows, so its run time follows `FACTORY_LOCAL_AGENT_DELAY_MS`. At the default 400 ms a turn takes about 30 s.

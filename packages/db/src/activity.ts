@@ -5,17 +5,20 @@ import { feedEventOf } from "./feed";
 import type { Queryable } from "./pool";
 import type { LogEvent } from "./read";
 import { HUMAN_TYPE_LIST } from "./schema";
+import { parseStream } from "./streams";
 
-export type JobActivity = Activity & { job: JobId; title: string | null };
+export type ActivitySubject = { kind: "job"; job: JobId; title: string | null } | { kind: "member"; login: string };
+
+export type ActivityEntry = Activity & { subject: ActivitySubject };
 
 export interface ActivityPage {
-  entries: JobActivity[];
+  entries: ActivityEntry[];
   actors: string[];
   next: number | null;
 }
 
 /** ACTIVITY's row for control.requested returns null for the factory's stop of a closed PR, so the page never counts one. */
-const HUMAN = sql`e.type in (${HUMAN_TYPE_LIST}) and e.job is not null and not (e.type = 'control.requested' and e.payload->>'reason' = 'pr_closed')`;
+const HUMAN = sql`e.type in (${HUMAN_TYPE_LIST}) and (e.job is not null or e.stream like 'member:%') and not (e.type = 'control.requested' and e.payload->>'reason' = 'pr_closed')`;
 
 export const activityQuery = ({ before, limit }: { before?: number | undefined; limit: number }): SQL => sql`
   select e.seq, e.tx::text as tx, e.stream, e.stream_version as "streamVersion", e.job, e.type, e.version, e.source,
@@ -40,9 +43,10 @@ export async function listActivity(db: Queryable, page: { before?: number | unde
     return event.type === "feed.unreadable" ? [] : [{ key: raw.seq, at: new Date(raw.createdAt).toISOString(), source: raw.source, event }];
   });
   const rowOf = new Map(shown.map((raw) => [raw.seq, raw]));
-  const entries = activityOf(facts).map((a) => {
-    const { job, title } = rowOf.get(a.key)!;
-    return { ...a, job: job as JobId, title };
+  const entries = activityOf(facts).map((a): ActivityEntry => {
+    const { job, title, stream } = rowOf.get(a.key)!;
+    const key = parseStream(stream);
+    return { ...a, subject: key.kind === "member" ? { kind: "member", login: key.login } : { kind: "job", job: job as JobId, title } };
   });
   const last = rows.length > page.limit ? shown.at(-1) : undefined;
   return { entries, actors: [...new Set(entries.map((e) => e.actor))], next: last ? Number(last.seq) : null };

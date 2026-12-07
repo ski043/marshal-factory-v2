@@ -16,7 +16,7 @@ export default async function DashboardLayout({ children }: { children: ReactNod
   return (
     <div className="min-h-dvh">
       <BoardProvider initial={cards} readAt={readAt.getTime()}>
-        <SiteHeader login={me.login} />
+        <SiteHeader login={me.login} role={me.role} />
         <MeProvider me={{ actor: me.actor, role: me.role }}>
           <ActorNamesProvider names={{ ...drivers, [me.actor]: me.login }}>{children}</ActorNamesProvider>
         </MeProvider>

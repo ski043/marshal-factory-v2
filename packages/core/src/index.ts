@@ -23,6 +23,7 @@ export * from "./recipe";
 export * from "./retry";
 export * from "./sanitize";
 export * from "./screenshots";
+export * from "./seats";
 export * from "./sign-in";
 export * from "./stages";
 export * from "./sweep";

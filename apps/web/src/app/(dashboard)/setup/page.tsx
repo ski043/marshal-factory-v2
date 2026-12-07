@@ -1,7 +1,7 @@
 import { type SetupStepState, setupRemaining } from "@factory/core";
 import Link from "next/link";
 import { Badge } from "@/components/ui/badge";
-import { requireOwner } from "../../../owner";
+import { requireCan } from "../../../principal";
 import { setupSteps } from "../../../setup-steps";
 
 export const dynamic = "force-dynamic";
@@ -13,7 +13,7 @@ const BADGE: Record<SetupStepState, { label: string; variant: "default" | "outli
 };
 
 export default async function SetupPage() {
-  await requireOwner();
+  await requireCan("change_settings");
   const steps = await setupSteps();
   const remaining = setupRemaining(steps);
   return (

@@ -11,8 +11,8 @@ let database: Database | undefined;
 let github: FakeGitHub;
 let app: GitHubApp | null = null;
 
-mock.module("../../../owner", () => ({
-  requireOwner: async () => signedIn ?? redirect("/sign-in"),
+mock.module("../../../principal", () => ({
+  requireCan: async () => signedIn ?? redirect("/sign-in"),
 }));
 mock.module("../../../services", () => ({
   ...services,

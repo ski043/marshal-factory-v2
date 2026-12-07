@@ -3,7 +3,7 @@
 import { RepoFullName } from "@factory/core";
 import { addRepo, setRepoEnabled } from "@factory/db";
 import { redirect } from "next/navigation";
-import { requireOwner } from "../../../owner";
+import { requireCan } from "../../../principal";
 import { db } from "../../../services";
 import { reachableRepos, sameRepo } from "./reach";
 import { REPOS_PATH, resultPath } from "./result";
@@ -18,7 +18,7 @@ async function reached(repo: RepoFullName): Promise<RepoFullName> {
 }
 
 export async function addRepository(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const repo = RepoFullName.safeParse(form.get("repo"));
   if (!repo.success) redirect(REPOS_PATH);
   const name = await reached(repo.data);
@@ -27,7 +27,7 @@ export async function addRepository(form: FormData): Promise<void> {
 }
 
 export async function setRepositoryEnabled(form: FormData): Promise<void> {
-  await requireOwner();
+  await requireCan("change_settings");
   const repo = RepoFullName.safeParse(form.get("repo"));
   const enabled = form.get("enabled");
   if (!repo.success || (enabled !== "true" && enabled !== "false")) redirect(REPOS_PATH);
