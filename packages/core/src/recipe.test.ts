@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { globToRegExp } from "./globs";
-import { buildScript, buildStepOf, canonicalRecipe, logExcerpt, missingEnv, missingSecretsStep, parseCheckResults, parseRecipe, recipeEgress, SETUP_EXCERPT_MAX, redactSecrets, SecretValue, secretsFile, setupExcerpt, setupSecretNames, UNMERGED_RECIPE_PATH, mainPushTouches, warmKeyTouched } from "./recipe";
+import { buildScript, buildStepOf, canonicalRecipe, logExcerpt, missingEnv, missingSecretsStep, parseCheckResults, parseRecipe, recipeEgress, SETUP_EXCERPT_MAX, redactSecrets, SecretValue, secretsFile, setupExcerpt, setupSecretNames, UNMERGED_RECIPE_PATH } from "./recipe";
 
 const valid = { system: ["libvips-dev"], runtimes: { node: "22", bun: "1.4.4" }, setup: ["bun install --frozen-lockfile"], checks: { test: "bun test", lint: "bun run lint" } };
 const parsed = parseRecipe(JSON.stringify(valid));
@@ -83,31 +83,6 @@ describe("recipeEgress", () => {
       "pypi.org",
       "release-assets.githubusercontent.com",
     ]);
-  });
-});
-
-describe("warm key", () => {
-  test("the default warm key covers lockfiles in any directory, and the recipe itself always counts", () => {
-    expect(warmKeyTouched(recipe, ["src/a.ts"])).toBe(false);
-    expect(warmKeyTouched(recipe, ["apps/web/bun.lock"])).toBe(true);
-    expect(warmKeyTouched(recipe, [".factory/setup.json"])).toBe(true);
-  });
-
-  test("a recipe's own warmKey replaces the defaults", () => {
-    expect(warmKeyTouched({ ...recipe, warmKey: ["deps/**"] }, ["bun.lock"])).toBe(false);
-    expect(warmKeyTouched({ ...recipe, warmKey: ["deps/**"] }, ["deps/x.txt"])).toBe(true);
-  });
-
-  test("without a recipe the defaults apply", () => {
-    expect(warmKeyTouched(undefined, ["go.sum"])).toBe(true);
-  });
-
-  test("a push to main is read again when it touches the recipe or a warm key file, or GitHub did not list its files", () => {
-    expect(mainPushTouches(recipe, ["src/a.ts", "README.md"])).toBe(false);
-    expect(mainPushTouches(recipe, ["src/a.ts", "bun.lock"])).toBe(true);
-    expect(mainPushTouches(recipe, [".factory/setup.json"])).toBe(true);
-    expect(mainPushTouches(undefined, [".factory/setup.json"])).toBe(true);
-    expect(mainPushTouches(recipe, null)).toBe(true);
   });
 });
 

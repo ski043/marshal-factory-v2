@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { matchesAny } from "./globs";
 import { LLM_TOKEN_PATTERN } from "./llm";
 
 export const RECIPE_PATH = ".factory/setup.json";
@@ -104,16 +103,6 @@ export function recipeRead(text: string | null): RecipeRead {
 }
 
 export const warmKeyOf = (recipe: Recipe) => [...(recipe.warmKey ?? DEFAULT_WARM_KEY), RECIPE_PATH];
-
-/** Whether a push touching these files makes the warm image stale. */
-export const warmKeyTouched = (recipe: Recipe | undefined, files: readonly string[]) =>
-  files.some((file) => file === RECIPE_PATH || matchesAny(file, recipe ? warmKeyOf(recipe) : DEFAULT_WARM_KEY));
-
-/**
- * Whether a push to main may have changed the recipe or its warm snapshot's files, so main is read again; null is a push
- * whose file list GitHub did not send whole.
- */
-export const mainPushTouches = (recipe: Recipe | undefined, touched: readonly string[] | null) => touched === null || warmKeyTouched(recipe, touched);
 
 const canonical = (value: unknown): unknown =>
   Array.isArray(value)
