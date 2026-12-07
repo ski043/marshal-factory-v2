@@ -30,7 +30,7 @@ import { z } from "zod";
 
 export { ChangeSetRefused };
 export type { ChangeLimits, ControlMessage, ReapResult, StartResult };
-export { CHANGE_LIMITS, FACTORY_ROOT, secretValuesOf, TurnInput, turnPaths } from "./protocol";
+export { authSecretValues, CHANGE_LIMITS, CREDS_ROOT, FACTORY_ROOT, LOGIN_FILE_ABSENT, LoginText, readLoginFileCommand, secretValuesOf, type TurnAuth, TurnInput, turnPaths } from "./protocol";
 export type HostStart = StartResult | { kind: "gone" };
 export { DRIVER_PROTOCOL, FOLLOW_SEGMENT_MS } from "./protocol";
 export type TurnInputFields = Omit<TurnInput, "protocol">;
@@ -79,6 +79,8 @@ export interface FollowOptions {
 export interface DriverHost {
   install(): Promise<void>;
   putInput(turn: TurnId, input: TurnInputFields): Promise<{ sha256: string }>;
+  /** The input the turn was handed, or null once the sandbox no longer has it. */
+  input(turn: TurnId): Promise<TurnInput | null>;
   /** Idempotent: one driver per turn, ever. Only the driver's own answer is a result; a failed exec throws. */
   start(turn: TurnId): Promise<HostStart>;
   /** Calls `onLine` for each complete line after seq `after`, in order. */
@@ -113,6 +115,7 @@ export const isGone = hasEnded;
 export interface DriverHostOptions {
   bundle?: DriverBundle;
   root?: string;
+  credsRoot?: string;
   /** Records raw ACP frames to the turn's acp.jsonl, for fixtures. */
   record?: boolean;
 }
@@ -165,6 +168,12 @@ export function driverHost(sandboxes: SandboxClient, sandboxId: SandboxId, opts:
       const draft = await upload(t.input, bytes);
       await sh(`chmod 0644 ${q(draft)} && mv -f ${q(draft)} ${q(t.input)}`);
       return { sha256: createHash("sha256").update(bytes).digest("hex") };
+    },
+
+    async input(turn) {
+      const path = turnPaths(root, turn).input;
+      if ((await sandboxes.exec(sandboxId, `test -f ${q(path)}`)).exitCode !== 0) return null;
+      return TurnInput.parse(JSON.parse(new TextDecoder().decode(await sandboxes.readFile(sandboxId, path))));
     },
 
     async start(turn) {

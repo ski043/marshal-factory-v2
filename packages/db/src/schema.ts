@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, BaseSnapshotBuildId, ConnectionMethod, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RetryRow, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import type { ActorId, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RetryRow, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
@@ -64,6 +64,8 @@ export const jobs = pgTable("jobs", {
   driver: text("driver"),
   driverSince: timestamp("driver_since", { withTimezone: true }),
   driverActiveAt: timestamp("driver_active_at", { withTimezone: true }),
+  harness: text("harness").$type<HarnessId>().notNull().default("claude"),
+  model: text("model"),
 });
 
 export const merges = pgTable(

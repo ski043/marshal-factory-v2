@@ -15,10 +15,16 @@ const at = (event: FeedEvent["event"], stream: FeedEvent["stream"] = "turn"): Fe
   return { cursor: `100-${seq}`, at: new Date(1_700_000_000_000 + seq).toISOString(), stream, turn: stream === "job" ? null : TURN, streamVersion: seq, source: "web", event };
 };
 const claimed = () => [
-  at({ type: "job.claimed", payload: { key: "d-abc", title: "Create hello.txt", repo: RepoFullName.parse("acme/web") } }, "job"),
+  at({ type: "job.claimed", payload: { key: "d-abc", title: "Create hello.txt", repo: RepoFullName.parse("acme/web"), harness: "claude", model: null } }, "job"),
   at({ type: "turn.requested", payload: { turn_id: TURN, n: 1, kind: "start", prompt: "Create hello.txt\nwith a greeting", model: null } }, "attempt"),
 ];
 const part = (id: string, n: number, text: string) => at({ type: "agent.message", payload: { message_id: id, part: n, role: "assistant", text } });
+
+test("job.claimed gives the view the job's harness and model, and a view before it reads Claude on its default", () => {
+  expect(EMPTY_VIEW.harness).toEqual({ harness: "claude", model: null });
+  const codex = at({ type: "job.claimed", payload: { key: "d-abc", title: "Create hello.txt", repo: RepoFullName.parse("acme/web"), harness: "codex", model: "gpt-6.2-sol" } }, "job");
+  expect(foldFeed(EMPTY_VIEW, [codex]).harness).toEqual({ harness: "codex", model: "gpt-6.2-sol" });
+});
 
 describe("questions", () => {
   const move = (from: "triage" | "implementing" | "waiting", to: "implementing" | "waiting" | "queued", cause: "report" | "pr_result" | "resume", moveId = `${cause}:x`) =>
@@ -172,6 +178,21 @@ describe("foldTimeline", () => {
     const split = foldFeed(foldFeed(EMPTY_VIEW, events.slice(0, 3)), events.slice(2));
     expect(split).toEqual(foldFeed(EMPTY_VIEW, events));
     expect(jobCost(split)).toBe(0.1);
+  });
+
+  test("a live turn of a resumed session costs its share of the session's report, and a new session starts from 0", () => {
+    const second = TurnId.parse("turn_b");
+    const third = TurnId.parse("turn_c");
+    const of = (turn: TurnId, event: FeedEvent["event"]) => ({ ...at(event), turn });
+    const ready = (turn: TurnId, sessionId: string) => of(turn, { type: "session.ready", payload: { harness: "codex", harness_version: "1", session_id: sessionId, resumed: true, mode: "full-access" } });
+    const usage = (turn: TurnId, usd: number) => of(turn, { type: "agent.usage", payload: { session_cost_usd: usd, context_used: 1, context_size: 2 } });
+    const requested = (turn: TurnId, n: number) => at({ type: "turn.requested", payload: { turn_id: turn, n, kind: "steer", prompt: "go on", model: null } }, "attempt");
+    const ended = (turn: TurnId, usd: number) => at({ type: "turn.ended", payload: { turn_id: turn, outcome: "done", last_seq: 3, cost_usd: usd } }, "attempt");
+    const first = foldFeed(EMPTY_VIEW, [...claimed(), ready(TURN, "sess-a"), usage(TURN, 0.2), usage(TURN, 0.5), ended(TURN, 0.5)]);
+    const resumed = foldFeed(first, [requested(second, 2), ready(second, "sess-a"), usage(second, 0.8)]);
+    expect(jobCost(resumed)).toBeCloseTo(0.8, 10);
+    const fresh = foldFeed(resumed, [ended(second, 0.3), requested(third, 3), ready(third, "sess-b"), usage(third, 0.25)]);
+    expect(jobCost(fresh)).toBeCloseTo(1.05, 10);
   });
 
   test("a message stops growing at its cap and says so", () => {

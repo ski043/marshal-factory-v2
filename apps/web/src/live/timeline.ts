@@ -12,12 +12,14 @@ import {
   type ControlKind,
   controlOf,
   type DecisionRow,
+  DEFAULT_JOB_HARNESS,
   type EffectResult,
   type FailureCause,
   factoryQuestionId,
   isFailureCause,
   isAfter,
   JOB_START,
+  type JobHarness,
   type JobCursor,
   OUTCOMES,
   parseCursor,
@@ -120,6 +122,7 @@ export interface TurnSummary {
   outcome: TurnOutcome | null;
   costUsd: number | null;
   pr: TurnPr | null;
+  session: { id: string; reportedBeforeUsd: number; reportedUsd: number | null } | null;
 }
 
 export type CommandChunk = { seq: number; stream: "out" | "err"; text: string };
@@ -153,6 +156,7 @@ export type GivenAnswer = Omit<Answer, "questionId">;
 /** The job-wide fields and the current attempt's. attempt.started resets every field of the current attempt (contract §0). */
 export interface JobView {
   title: string | null;
+  harness: JobHarness;
   repo: string | null;
   prompt: string | null;
   stage: Stage;
@@ -198,7 +202,7 @@ const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watc
 
 const attemptReset = (): Partial<JobView> => ({ driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
 
-export const EMPTY_VIEW: JobView = { title: null, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, harness: DEFAULT_JOB_HARNESS, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const retryAnswered = (view: JobView, requestId: string): boolean => view.retryRefused?.requestId === requestId;
 
@@ -280,6 +284,9 @@ const sum = (costs: readonly (number | null)[]): number | null => {
   const known = costs.filter((c): c is number => c !== null);
   return known.length === 0 ? null : Math.round(known.reduce((a, b) => a + b, 0) * 1e6) / 1e6;
 };
+
+const sessionReportBefore = (turns: readonly TurnSummary[], turn: TurnSummary, sessionId: string): number =>
+  turns.findLast((t) => t.n < turn.n && t.session?.id === sessionId && t.session.reportedUsd !== null)?.session?.reportedUsd ?? 0;
 
 /** The current attempt's cost. */
 export const jobCost = (view: JobView): number | null => sum(view.turns.map((t) => t.costUsd));
@@ -391,6 +398,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
   switch (event.type) {
     case "job.claimed":
       view.title = event.payload.title;
+      view.harness = { harness: event.payload.harness, model: event.payload.model };
       view.repo = event.payload.repo;
       return add({ key, at, kind: "queued", title: event.payload.title, repo: event.payload.repo });
     case "job.stage_changed":
@@ -412,7 +420,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       if (control) setControl(control, advance("applied", "turn"));
       view.prompt ??= event.payload.prompt;
       view.commandFacts.push({ kind: "turn_requested", turn: event.payload.turn_id });
-      view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, pr: null });
+      view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, pr: null, session: null });
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: event.payload.n, mark: { phase: "requested", prompt: event.payload.prompt } });
     }
     case "turn.dispatched":
@@ -564,7 +572,9 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "pr", turn, request: event.payload });
     case "agent.usage": {
       const t = summary(turn);
-      if (t && t.outcome === null) t.costUsd = event.payload.session_cost_usd;
+      if (!t) return;
+      if (t.session) t.session.reportedUsd = event.payload.session_cost_usd;
+      if (t.outcome === null) t.costUsd = Math.max(0, event.payload.session_cost_usd - (t.session?.reportedBeforeUsd ?? 0));
       return;
     }
     case "control.received":
@@ -585,6 +595,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return notice("warn", `A stored ${event.payload.type} event (${event.payload.stream}#${feed.streamVersion}) could not be read: ${event.payload.reason}`);
     case "session.ready": {
       const { session_id, resumed } = event.payload;
+      const t = summary(turn);
+      if (t) t.session = { id: session_id, reportedBeforeUsd: sessionReportBefore(view.turns, t, session_id), reportedUsd: null };
       const later = turn !== null && nOf(turn) > 1;
       return notice("info", resumed ? `Resumed session ${session_id}.` : later ? `New session ${session_id} (the old one could not be loaded).` : `New session ${session_id}.`);
     }

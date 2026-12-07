@@ -105,7 +105,7 @@ async function run(paths: TurnPaths): Promise<void> {
     input: { ...input, cwd: workspaceOf(input) },
     log: LogWriter.open(paths.log, new Secrets(process.env, secretValuesOf(input))),
     profile,
-    credsRoot: CREDS_ROOT,
+    credsRoot: process.env.FACTORY_CREDS_ROOT ?? CREDS_ROOT,
     reportMcp: `${dirname(driverPath)}/report-mcp.mjs`,
     user: agentUser(profile),
     record: process.env.FACTORY_ACP_RECORD === "1",

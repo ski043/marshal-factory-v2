@@ -3,7 +3,7 @@
 import { GitPullRequestIcon } from "lucide-react";
 import { StageBadge } from "@/components/stage-badge";
 import { cn } from "@/lib/utils";
-import { FAILURE_TEXT, formatUsd, outcomeText } from "../../live/format";
+import { costText, FAILURE_TEXT, outcomeText } from "../../live/format";
 import { type AttemptRow, attemptsOf, type JobView } from "../../live/timeline";
 import { useNow } from "../../live/use-now";
 
@@ -41,7 +41,7 @@ export function Attempts({ view }: { view: JobView }) {
                 </a>
               ) : null}
               <span className="ms-auto flex items-center gap-3 text-muted-foreground tabular-nums">
-                <span>{row.costUsd === null ? "No cost" : formatUsd(row.costUsd)}</span>
+                <span>{costText(row.costUsd, view.harness.harness, "No cost")}</span>
                 <Sandbox until={row.keepSandboxUntil} now={now} />
               </span>
             </li>

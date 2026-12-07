@@ -89,6 +89,7 @@ import { events, jobs, jobWakes, turns as turnRows } from "./schema";
 import { moveStage } from "./stage";
 import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
 import { attemptStream, jobStream, turnStream } from "./streams";
+import { turnSpendUsd } from "./spend";
 import { wakeJob } from "./wakes";
 
 const PR_VIEW = { none: "none", in_flight: "dispatched", failed: "failed", opened: "opened" } as const satisfies Record<PrState, TurnView["pr"]>;
@@ -313,9 +314,9 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { spendC
         ...steering.get(t.id),
       }));
       const all = [...controls.values()];
-      const cost = sql`coalesce(${turnRows.costUsd}, ${turnRows.sessionCostUsd})`;
+      const spend = turnSpendUsd("turns");
       const [spent] = await tx
-        .select({ usd: sql<string | null>`sum(${cost}) filter (where ${turnRows.attempt} = ${attempt})`, jobUsd: sql<string | null>`sum(${cost})` })
+        .select({ usd: sql<string | null>`sum(${spend}) filter (where ${turnRows.attempt} = ${attempt})`, jobUsd: sql<string | null>`sum(${spend})` })
         .from(turnRows)
         .where(eq(turnRows.job, job));
       const live = views.find((t) => t.id === liveId) ?? null;

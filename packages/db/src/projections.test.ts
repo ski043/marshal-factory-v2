@@ -3,7 +3,7 @@ import { answerRecorded, attemptStarted, attentionDismissed, commandRequested, c
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { asc, eq, getTableColumns } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, sql } from "drizzle-orm";
 import { loadJobProgress } from "./job-progress";
 import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
@@ -13,7 +13,7 @@ import { readStream } from "./read";
 import { moveStage as moveJobStage } from "./stage";
 import { lensSlotOf } from "./attempts";
 import { retryFailedJob } from "./retry-fixture";
-import { attempts, jobs } from "./schema";
+import { attempts, events, jobs } from "./schema";
 import { append, insertEvents, type NewEvent, VersionConflict } from "./store";
 import { appendTurnLines } from "./turn-log";
 import { attemptStream, jobStream } from "./streams";
@@ -78,6 +78,8 @@ describeDb("jobs projection", () => {
       driver: null,
       driverSince: null,
       driverActiveAt: null,
+      harness: "claude",
+      model: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);
@@ -337,6 +339,23 @@ describeDb("jobs projection", () => {
     await take(failed.job, actorOf("alice"));
     await pg.db.transaction((tx) => moveJobStage(tx, failed.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", failed.job, 1) }));
     expect(await row(failed.job)).toMatchObject(cleared);
+  });
+
+  test("job.claimed with harness and model writes jobs.harness and jobs.model, and an old job.claimed without them reads claude and null", async () => {
+    const codex = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner", harness: "codex", model: "gpt-6.2-sol" }, NO_LIMIT));
+    expect(await row(codex.job)).toMatchObject({ harness: "codex", model: "gpt-6.2-sol" });
+
+    const old = newJob();
+    await pg.db.transaction((tx) => claim(tx, old, "FAC-OLD"));
+    await pg.db.execute(sql`update events set payload = payload - 'harness' - 'model' where stream = ${jobStream(old)} and type = 'job.claimed'`);
+    const [stored] = await pg.db.select({ payload: events.payload }).from(events).where(and(eq(events.stream, jobStream(old)), eq(events.type, "job.claimed")));
+    expect(stored!.payload, "the claim is stored as one written before P4-5").toEqual({ key: "FAC-OLD", title: "Sort the list", repo: "acme/web" });
+
+    await pg.db.update(jobs).set({ harness: "grok", model: "grok-4.6" }).where(eq(jobs.id, old));
+    expect((await checkRebuild(pg.db)).tables.find((t) => t.table === "jobs")!.differing[old]?.sort(), "db:rebuild --check").toEqual(["harness", "model"]);
+    await rebuild(pg.db);
+    expect(await row(old)).toMatchObject({ harness: "claude", model: null });
+    expect(await row(codex.job), "db:rebuild keeps a new claim's harness").toMatchObject({ harness: "codex", model: "gpt-6.2-sol" });
   });
 
   test("db:rebuild equals the live projection with an attempt 2 in the log", async () => {

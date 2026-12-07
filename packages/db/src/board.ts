@@ -1,8 +1,9 @@
-import { ActorId, type BoardRow, boardCard, causeOf, type CommandFact, commandsOf, INBOX_FAILED_MAX_AGE_MS, inboxItemOf, NO_COMMANDS, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type JobId, type Readable, type RepoFullName, type Stage, TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
+import { ActorId, type BoardRow, boardCard, causeOf, type CommandFact, commandsOf, INBOX_FAILED_MAX_AGE_MS, inboxItemOf, NO_COMMANDS, type ItemKey, type RetryRow, type WatchRow, type ChecksAtHead, type DecisionRow, type HarnessId, type JobId, type Readable, type RepoFullName, type Stage, TurnId, type TurnKind, type TurnOutcome, type TurnState } from "@factory/core";
 import { commandEnded, commandRequested, commandStarted, prDispatched, sandboxReleased, prFailed, prOpened, StoredPrFailure, turnRequested } from "@factory/events";
 import { type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 import { type QuestionRow, questionOf } from "./question";
+import { turnSpendUsd } from "./spend";
 
 export const BOARD_LIMIT = 200;
 
@@ -15,6 +16,7 @@ interface Raw extends Record<string, unknown> {
   stage_at: Date | string;
   stage_event_id: string | null;
   attempt: number;
+  harness: HarnessId;
   pr_number: number | null;
   pr_url: string | null;
   cost_usd: number | string | null;
@@ -103,7 +105,7 @@ export async function loadBoardRow(db: Queryable, job: JobId): Promise<BoardRow 
 
 async function readRows(db: Queryable, where: SQL, limit: number | null): Promise<BoardRow[]> {
   const result = await db.execute<Raw>(sql`
-    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry, j.dismissed_item, j.driver, j.driver_since, j.driver_active_at, cmd.facts as command_facts,
+    select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.harness, j.pr_number, j.pr_url, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry, j.dismissed_item, j.driver, j.driver_since, j.driver_active_at, cmd.facts as command_facts,
       (select count(*)::int from turns where job = j.id and attempt = j.attempt) as turns,
       cost.usd as cost_usd, t.id as turn_id, t.kind as turn_kind, t.state as turn_state, t.outcome as turn_outcome,
       coalesce(t.started_at, t.requested_at) as turn_since, case when pr.type = ${prFailed.type} then pr.reason end as pr_failure,
@@ -120,7 +122,7 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
     left join attempts a on a.job = j.id and a.n = j.attempt
     left join merges m on m.job = j.id and m.attempt = j.attempt and m.via = 'factory' 
     left join lateral (select id, kind, state, outcome, started_at, requested_at from turns where job = j.id and attempt = j.attempt order by n desc limit 1) t on true
-    left join lateral (select sum(coalesce(cost_usd, session_cost_usd)) as usd from turns where job = j.id) cost on true
+    left join lateral (select sum(${turnSpendUsd("spent")}) as usd from turns spent where spent.job = j.id) cost on true
     left join lateral (
       select e.type, e.payload->>'reason' as reason from events e
       where e.stream = 'attempt:' || j.id || '#' || j.attempt and e.type in (${prDispatched.type}, ${prFailed.type}, ${prOpened.type}) and e.payload->>'turn_id' = t.id
@@ -145,6 +147,7 @@ async function readRows(db: Queryable, where: SQL, limit: number | null): Promis
     stageCause: r.stage_event_id === null ? null : causeOf(r.stage_event_id),
     stageEventId: r.stage_event_id,
     attempt: r.attempt,
+    harness: r.harness,
     costUsd: r.cost_usd === null ? null : Number(r.cost_usd),
     pr: r.pr_number !== null && r.pr_url !== null ? { number: r.pr_number, url: r.pr_url } : null,
     turn: r.turn_id && r.turn_kind && r.turn_state && r.turn_since ? { id: r.turn_id, kind: r.turn_kind, state: r.turn_state, outcome: r.turn_outcome, since: new Date(r.turn_since) } : null,

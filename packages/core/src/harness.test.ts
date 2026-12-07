@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { apiKeyHint, checkApiKey, HARNESS_IDS, HARNESSES, PROVIDER_IDS } from "./harness";
+import { apiKeyHint, checkApiKey, HARNESS_IDS, HARNESSES, harnessLine, offersModel, PROVIDER_IDS } from "./harness";
 import { llmModelOf } from "./llm";
 
 describe("the harness registry", () => {
@@ -44,5 +44,20 @@ describe("checkApiKey", () => {
 
   test("the hint holds the last four characters and nothing more of the key", () => {
     expect(apiKeyHint("xai-abcdefgh4f2a")).toBe("key ending 4f2a");
+  });
+});
+
+describe("a job's harness and model", () => {
+  test("a job offers only its harness's listed models, and null is always the default", () => {
+    expect(offersModel("codex", "gpt-6.2-sol")).toBe(true);
+    expect(offersModel("codex", "grok-4.6")).toBe(false);
+    expect(offersModel("cursor", null)).toBe(true);
+    expect(offersModel("cursor", "anything")).toBe(false);
+  });
+
+  test("the job page names the harness and the model's label, or Default", () => {
+    expect(harnessLine({ harness: "codex", model: "gpt-6.2-sol" })).toBe("Codex · GPT-6.2 Sol");
+    expect(harnessLine({ harness: "grok", model: null })).toBe("Grok Build · Default");
+    expect(harnessLine({ harness: "claude", model: "claude-next" }), "a model the list does not know shows its id").toBe("Claude Code · claude-next");
   });
 });

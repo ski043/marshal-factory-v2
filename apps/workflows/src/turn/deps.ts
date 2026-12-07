@@ -1,5 +1,5 @@
-import type { ProvisionHash, RepoFullName, SandboxGroupId, TaskStarter, TurnId, TurnOutcome } from "@factory/core";
-import type { Db } from "@factory/db";
+import type { ConnectionMethod, ProviderId, ProvisionHash, RepoFullName, SandboxGroupId, TaskStarter, TurnId, TurnOutcome } from "@factory/core";
+import type { ConnectionSecret, Db } from "@factory/db";
 import type { DriverHostOptions } from "@factory/driver/host";
 import type { NetworkPolicy, SandboxClient } from "@factory/sandbox";
 import type { CrashHook } from "./crash";
@@ -38,6 +38,12 @@ export interface LlmAccess {
   openCallWaitMs: number;
 }
 
+export interface ConnectionStore {
+  method(provider: ProviderId): Promise<ConnectionMethod | null>;
+  open(provider: ProviderId): Promise<{ secret: ConnectionSecret; updatedAt: Date } | null>;
+  writeBack(provider: ProviderId, authFile: string, readAt: Date): Promise<"written" | "stale">;
+}
+
 export interface TurnDeps {
   db: Db;
   sandboxes: SandboxClient;
@@ -48,6 +54,7 @@ export interface TurnDeps {
   networkPolicy: NetworkPolicy;
   sandboxEnv: Record<string, string>;
   llm: LlmAccess;
+  connections: ConnectionStore;
   driver: DriverHostOptions;
   workspace: { rootInSandbox: string; user: string | null };
   source: WorkspaceSource;

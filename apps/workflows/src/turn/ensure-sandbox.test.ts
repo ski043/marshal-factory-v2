@@ -26,7 +26,7 @@ afterAll(() => {
 });
 
 const progress = (key: string): TurnProgress => ({
-  job: { id: JobId.parse(`dashboard:${key}`), key, repo: RepoFullName.parse("ski043/marshal-factory-demo") },
+  job: { id: JobId.parse(`dashboard:${key}`), key, repo: RepoFullName.parse("ski043/marshal-factory-demo"), harness: "claude", model: null },
   attempt: AttemptNumber.parse(1),
   attemptVersion: 0,
   sandbox: { state: "attached", name: key, sandboxId },
@@ -41,7 +41,6 @@ const progress = (key: string): TurnProgress => ({
     life: { phase: "pending" },
     ingestedSeq: 0,
     finished: null,
-    sessionCostUsd: null,
     prRequestSeq: null,
     prSettled: false,
     lastReport: null,

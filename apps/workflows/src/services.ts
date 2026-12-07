@@ -1,7 +1,19 @@
-import { factoryAutonomy, JOB_LIMITS, jobSpendCapUsd, keptSandboxMs, LLM_TOKEN_PATTERN, maxRunningJobs, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
-import { createDatabase, type Database, type Db, gitHubAppCredentials, llmTurnToken, type SealingKeys, sealingKeysFrom } from "@factory/db";
+import { factoryAutonomy, HARNESSES, isProviderId, JOB_LIMITS, jobSpendCapUsd, keptSandboxMs, LLM_TOKEN_PATTERN, maxRunningJobs, type ProviderId, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
+import {
+  connectionMethod,
+  createDatabase,
+  type Database,
+  type Db,
+  gitHubAppCredentials,
+  harnessOfTurn,
+  llmTurnToken,
+  type SealingKeys,
+  sealingKeysFrom,
+  unsealConnection,
+  writeBackLogin,
+} from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { driverHost } from "@factory/driver/host";
+import { authSecretValues, driverHost } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, workflowSlug } from "@factory/sandbox";
@@ -17,7 +29,8 @@ import type { SpikeLensDeps } from "./ops/spike-lens";
 import { type CrashHook, noCrash } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 import { Refused } from "./failure";
-import { type CloneCredential, type RepoAccess, TURN_TIMINGS, type TurnDeps, type WorkspaceSource } from "./turn/deps";
+import { authOf } from "./turn/connection";
+import { type CloneCredential, type ConnectionStore, type RepoAccess, TURN_TIMINGS, type TurnDeps, type WorkspaceSource } from "./turn/deps";
 
 type Env = Record<string, string | undefined>;
 
@@ -25,11 +38,26 @@ export const jobEgress = (llmBaseUrl: string): NetworkPolicy => ({ type: "allow-
 
 export const llmBaseUrl = (publicUrl: string) => new URL("/api/llm", publicUrl).toString();
 
-/** What openPr refuses to push for a turn: its own model token, and anything shaped like one from an earlier turn of the attempt. */
-export const prSecrets = (keys: SealingKeys, turn: TurnId): Secret[] => [
+export type ProviderSecrets = { provider: ProviderId; values: readonly string[] };
+
+export const prSecrets = (keys: SealingKeys, turn: TurnId, credential: ProviderSecrets | null = null): Secret[] => [
   { name: "ANTHROPIC_AUTH_TOKEN", value: llmTurnToken(keys, turn) },
   { name: "a turn's model token", pattern: LLM_TOKEN_PATTERN },
+  ...(credential ? [...new Set(credential.values)].map((value) => ({ name: `the ${HARNESSES[credential.provider].label} credential`, value })) : []),
 ];
+
+export async function jobPrSecrets(db: Db, keys: SealingKeys, turn: TurnId, handed: readonly string[]): Promise<Secret[]> {
+  const harness = await harnessOfTurn(db, turn);
+  if (!isProviderId(harness)) return prSecrets(keys, turn);
+  const opened = await unsealConnection(db, keys, harness);
+  return prSecrets(keys, turn, { provider: harness, values: [...handed, ...(opened ? authSecretValues(authOf(opened.secret)) : [])] });
+}
+
+export const connectionStore = (db: Db, keys: SealingKeys): ConnectionStore => ({
+  method: (provider) => connectionMethod(db, provider),
+  open: (provider) => unsealConnection(db, keys, provider),
+  writeBack: (provider, authFile, readAt) => writeBackLogin(db, keys, provider, authFile, readAt),
+});
 
 const LLM_SETTLE_MS = 15_000;
 
@@ -98,6 +126,7 @@ async function turnDepsOf(db: Db, sandboxes: SandboxClient, tasks: TaskStarter, 
     networkPolicy: jobEgress(baseUrl),
     sandboxEnv: {},
     llm: { baseUrl, tokenFor: (turn) => llmTurnToken(sealingKeys, turn), openCallWaitMs: LLM_SETTLE_MS },
+    connections: connectionStore(db, sealingKeys),
     driver: {},
     workspace: { rootInSandbox: "/workspace", user: "runner" },
     source: workspace === "clone" ? cloneSource(db, env) : { mode: "scratch" },
@@ -132,10 +161,10 @@ export async function withPrDeps<T>(run: (deps: PrDeps) => Promise<T>, env: Env 
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
       sandboxes: new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID))),
       driver: {},
-      async pullRequests(turn) {
+      async pullRequests(turn, handed) {
         const keys = sealingKeysFrom(env);
         const credentials = await gitHubAppCredentials(database.db, keys);
-        return credentials ? pullRequests(gitHubApp(credentials), fetch, { secrets: prSecrets(keys, turn) }) : null;
+        return credentials ? pullRequests(gitHubApp(credentials), fetch, { secrets: await jobPrSecrets(database.db, keys, turn, handed) }) : null;
       },
       prReader: () => readerOf(database.db, env),
       crash: () => {},

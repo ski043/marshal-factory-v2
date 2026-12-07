@@ -1,6 +1,8 @@
-import type { FailureCause, TurnOutcome, TurnState } from "@factory/core";
+import type { FailureCause, HarnessId, TurnOutcome, TurnState } from "@factory/core";
 
 export const formatUsd = (usd: number) => (usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`);
+
+export const costText = (usd: number | null, harness: HarnessId, empty = "No cost yet") => (usd !== null ? formatUsd(usd) : harness === "claude" ? empty : "Cost unknown");
 
 export const OUTCOME_TEXT: Record<TurnOutcome, string> = {
   done: "done",
@@ -13,6 +15,7 @@ export const OUTCOME_TEXT: Record<TurnOutcome, string> = {
   stopped_deadline: "stopped at the deadline",
   failed_no_github_app: "no GitHub App is set up",
   failed_github_not_installed: "GitHub App not installed",
+  failed_not_connected: "the harness is not connected; connect it on the Connect page",
   interrupted: "interrupted",
 };
 

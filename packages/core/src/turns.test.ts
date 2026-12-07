@@ -59,7 +59,7 @@ describe("turn outcomes", () => {
     expect(outcome).toBe("interrupted");
     expect(OUTCOMES.interrupted).toEqual({ state: "cancelled", failsJobWith: null });
     const ended: TurnProgress = {
-      job: { id: JobId.parse("dashboard:j1"), key: "D1", repo: RepoFullName.parse("acme/web") },
+      job: { id: JobId.parse("dashboard:j1"), key: "D1", repo: RepoFullName.parse("acme/web"), harness: "claude", model: null },
       attempt: AttemptNumber.parse(1),
       attemptVersion: 3,
       sandbox: { state: "attached", name: "fx-a", sandboxId: SandboxId.parse("sbx-abc") },
@@ -74,7 +74,6 @@ describe("turn outcomes", () => {
         life: { phase: "ended", outcome },
         ingestedSeq: 9,
         finished: { stop: "stopped", stoppedBy: interrupt },
-        sessionCostUsd: null,
         prRequestSeq: 8,
         prSettled: false,
         lastReport: "verifying",

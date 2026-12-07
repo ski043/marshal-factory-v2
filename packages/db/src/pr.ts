@@ -22,6 +22,7 @@ export interface PrHandoff {
   base: { branch: string; sha: string };
   head: { branch: string };
   sandboxId: SandboxId;
+  attemptTurns: TurnId[];
   mode: "scratch" | "clone";
   text: { title: string; body: string };
   bases: string[];
@@ -143,6 +144,7 @@ export async function loadPrHandoff(db: Db, input: { job: JobId; attempt: Attemp
     base: { branch: BASE_BRANCH, sha: latestBase() },
     head: { branch: attemptBranch(job.key, input.attempt) },
     sandboxId,
+    attemptTurns: requestedTurns(facts).map((t) => t.turn_id),
     mode,
     text: {
       title: clip(oneLine(request?.title ?? "") || oneLine(job.title), PR_TITLE_MAX),

@@ -1,4 +1,4 @@
-import { RepoFullName, type TaskStarter } from "@factory/core";
+import { HARNESS_IDS, RepoFullName, type TaskStarter } from "@factory/core";
 import { claimJob, type Db, dispatchTurn, kickJob, kickWaitingJobs } from "@factory/db";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -10,6 +10,7 @@ export const DEMO_REPO = "ski043/marshal-factory-demo";
 export const SmokeInput = z.strictObject({
   prompt: z.string().min(1),
   model: z.string().min(1).nullish(),
+  harness: z.enum(HARNESS_IDS).optional(),
   repo: RepoFullName.optional(),
   crashAt: z
     .string()
@@ -22,7 +23,7 @@ export const SmokeInput = z.strictObject({
 });
 
 export async function smokeTurn(db: Db, tasks: TaskStarter, input: z.infer<typeof SmokeInput>, maxRunning: number) {
-  const draft = { source: "dashboard", externalId: randomUUID(), task: input.prompt, repo: input.repo ?? RepoFullName.parse(DEMO_REPO), claimedBy: (await opsPrincipal(db)).actor, model: input.model ?? null } as const;
+  const draft = { source: "dashboard", externalId: randomUUID(), task: input.prompt, repo: input.repo ?? RepoFullName.parse(DEMO_REPO), claimedBy: (await opsPrincipal(db)).actor, harness: input.harness ?? "claude", model: input.model ?? null } as const;
   const claimed = await claimJob(db, draft, maxRunning);
   if (!claimed.turn) {
     const kicked = await kickJob(tasks, claimed.job, { cause: "claim", id: claimed.job });

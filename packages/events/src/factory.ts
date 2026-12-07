@@ -1,8 +1,8 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
+import { HARNESS_IDS, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
-import { ID_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
+import { ID_MAX, MODEL_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
 
 const name = z.string().min(1).max(100);
 const id = z.string().min(1).max(ID_MAX);
@@ -14,7 +14,14 @@ export const jobClaimed = defineEvent(
   "job",
   "job.claimed",
   1,
-  z.strictObject({ key: z.string().min(1).max(64), title: z.string().min(1).max(500), repo: RepoFullName, task: z.string().min(1).max(TEXT_MAX).optional() }),
+  z.strictObject({
+    key: z.string().min(1).max(64),
+    title: z.string().min(1).max(500),
+    repo: RepoFullName,
+    task: z.string().min(1).max(TEXT_MAX).optional(),
+    harness: z.enum(HARNESS_IDS).default("claude"),
+    model: z.string().min(1).max(MODEL_MAX).nullable().default(null),
+  }),
 );
 
 /** A stage move decideStage applied. `move_id` is the move's own id, which decideStage dedupes on. */
