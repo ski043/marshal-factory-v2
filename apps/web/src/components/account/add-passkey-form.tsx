@@ -7,10 +7,11 @@ import { Field, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { authClient } from "@/lib/auth-client";
+import { errorCodeOf } from "@/lib/auth-error";
 
 /** Better Auth adds a passkey only on a session younger than its freshAge, so an old session is told how to get a fresh one. */
 export function addPasskeyError(error: { code?: string | undefined; message?: string | undefined }): string {
-  if (error.code === "SESSION_NOT_FRESH") return "Your sign-in is more than a day old. Sign out and sign in again to add a passkey.";
+  if (errorCodeOf(error) === "SESSION_NOT_FRESH") return "Your sign-in is more than a day old. Sign out and sign in again to add a passkey.";
   return error.message ?? "The passkey was not added.";
 }
 

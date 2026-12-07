@@ -4,7 +4,7 @@ import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { actorOf } from "@factory/core";
 import { eq } from "drizzle-orm";
-import { type Auth, type AuthConfig, createAuth, HTTP_AUTH_ROUTES, PASSKEY_SIGN_IN_LIMIT } from "./auth";
+import { type Auth, type AuthConfig, createAuth, HTTP_AUTH_ROUTES, PASSKEY_SIGN_IN_RATE } from "./auth";
 import { softwareAuthenticator } from "./test-authenticator";
 import { HUBOT, OCTOCAT, signIn } from "./test-sign-in";
 
@@ -159,7 +159,7 @@ describeDb("passkeys", () => {
     const init: RequestInit = route.startsWith("verify") ? { method: "POST", headers, body: "{}" } : { headers };
     const call = () => auth.handler(new Request(`${BASE}/api/auth/passkey/${route}`, init));
     const statuses: number[] = [];
-    for (let n = 0; n <= PASSKEY_SIGN_IN_LIMIT.max; n++) statuses.push((await call()).status);
+    for (let n = 0; n <= PASSKEY_SIGN_IN_RATE.max; n++) statuses.push((await call()).status);
     expect(statuses.slice(0, -1).includes(429)).toBe(false);
     expect(statuses.at(-1)).toBe(429);
     const elsewhere = await auth.handler(new Request(`${BASE}/api/auth/passkey/generate-authenticate-options`, { headers: { "x-forwarded-for": "10.251.0.1" } }));

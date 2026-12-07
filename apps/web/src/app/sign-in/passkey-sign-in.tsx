@@ -3,11 +3,14 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { authClient } from "@/lib/auth-client";
+import { errorCodeOf } from "@/lib/auth-error";
 
-const MESSAGES: Record<string, string> = {
-  AUTH_CANCELLED: "Passkey sign-in was cancelled.",
-  PASSKEY_NOT_FOUND: "This factory does not know that passkey. Sign in with GitHub, then add it on your account page.",
-};
+const KNOWN_FAILURES = new Map([
+  ["AUTH_CANCELLED", "Passkey sign-in was cancelled."],
+  ["PASSKEY_NOT_FOUND", "This factory does not know that passkey. Sign in with GitHub, then add it on your account page."],
+]);
+
+const knownFailure = (code: string | null): string | undefined => (code === null ? undefined : KNOWN_FAILURES.get(code));
 
 export function PasskeySignIn() {
   const router = useRouter();
@@ -20,10 +23,10 @@ export function PasskeySignIn() {
     const { error } = await authClient.signIn.passkey();
     if (!error) return router.replace("/");
     setPending(false);
-    const code = "code" in error && typeof error.code === "string" ? error.code : null;
+    const code = errorCodeOf(error);
     // A 403 is the session gate's refusal, whose code is a sign-in refusal reason the error page explains.
     if (error.status === 403 && code) return router.push(`/sign-in/error?error=${encodeURIComponent(code)}`);
-    setError((code && MESSAGES[code]) || `Passkey sign-in failed: ${error.message ?? error.statusText}`);
+    setError(knownFailure(code) ?? `Passkey sign-in failed: ${error.message ?? error.statusText}`);
   }
 
   return (

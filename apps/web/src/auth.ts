@@ -103,8 +103,8 @@ export const HTTP_AUTH_ROUTES: readonly string[] = [
   "/api/auth/passkey/verify-authentication",
 ];
 
-export const PASSKEY_SIGN_IN_LIMIT = { window: 60, max: 10 } as const;
-const PASSKEY_SIGN_IN_LIMITS = { "/passkey/generate-authenticate-options": PASSKEY_SIGN_IN_LIMIT, "/passkey/verify-authentication": PASSKEY_SIGN_IN_LIMIT };
+export const PASSKEY_SIGN_IN_RATE = { window: 60, max: 10 } as const;
+const PASSKEY_SIGN_IN_RULES = { "/passkey/generate-authenticate-options": PASSKEY_SIGN_IN_RATE, "/passkey/verify-authentication": PASSKEY_SIGN_IN_RATE };
 
 const INVITE_STATE_KEY = "invite";
 
@@ -126,6 +126,8 @@ const WITHOUT_TOKENS = { accessToken: null, refreshToken: null, idToken: null, a
 const discardOAuthTokens = async <A extends object>(account: A) => ({ data: { ...account, ...WITHOUT_TOKENS } });
 
 export function createAuth(config: AuthConfig, database: Db) {
+  const { hostname, origin } = new URL(config.baseURL);
+
   async function decide(user: { id: string; githubLogin: string }): Promise<UserAdmission> {
     const [github] = await database
       .select({ id: schema.accounts.accountId })
@@ -153,8 +155,8 @@ export function createAuth(config: AuthConfig, database: Db) {
     onAPIError: { errorURL: "/sign-in/error" },
     // Admission reads one GitHub account per user, so a sign-in never attaches a second account to a user by a shared email.
     account: { accountLinking: { disableImplicitLinking: true } },
-    // One web instance, so memory storage counts every request. The passkey sign-in routes are the only ones a stranger can call repeatedly.
-    rateLimit: { enabled: true, storage: "memory", customRules: PASSKEY_SIGN_IN_LIMITS },
+    // The passkey sign-in routes are the only ones a stranger can call repeatedly.
+    rateLimit: { enabled: true, storage: "memory", customRules: PASSKEY_SIGN_IN_RULES },
     user: {
       additionalFields: { githubLogin: { type: "string", required: true } },
       // Gates creating, linking and signing in a user, so a refusal leaves no user and no session behind.
@@ -191,9 +193,9 @@ export function createAuth(config: AuthConfig, database: Db) {
     },
     plugins: [
       passkey({
-        rpID: new URL(config.baseURL).hostname,
+        rpID: hostname,
         rpName: "Software Factory",
-        origin: new URL(config.baseURL).origin,
+        origin,
         // A passkey replaces GitHub's sign-in, so it must prove the person (PIN or biometric), not only a touch.
         authenticatorSelection: { userVerification: "required", residentKey: "required" },
       }),
