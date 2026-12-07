@@ -42,7 +42,7 @@ describeDb("smokeInbox", () => {
         deliverControl: outside("deliverControl"),
         stopCommand: outside("stopCommand"),
         followTurn: outside("followTurn"),
-        publicUrl: null,
+        publicUrl: async () => null,
         prReader: outside("prReader"),
         crash: noJobCrash,
         clock: () => new Date(),

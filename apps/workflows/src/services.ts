@@ -189,6 +189,8 @@ export interface JobWiring extends SandboxWiring {
   /** advanceJob follows a stopped turn itself (its runTurn run was cancelled), so it carries what runTurn's loop needs. */
   turnDeps: () => Promise<TurnDeps>;
   prReader: () => Promise<PrReader | null>;
+  /** Absent in local dev, where only `FACTORY_PUBLIC_URL` names the dashboard. */
+  publicUrl?: () => Promise<string | null>;
 }
 
 export function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCrashHook, env: Env): JobDeps {
@@ -207,7 +209,7 @@ export function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCrashHook,
       await runTurn(await wiring.turnDeps(), turn, { runId: `advanceJob:${turn}`, last: false });
     },
     prReader: wiring.prReader,
-    publicUrl: env.FACTORY_PUBLIC_URL ?? null,
+    publicUrl: wiring.publicUrl ?? (async () => env.FACTORY_PUBLIC_URL ?? null),
     crash,
     clock: () => new Date(),
     sleep: (ms) => sleep(ms),
@@ -235,12 +237,14 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
   const tasks = renderTasks(apiKey, await workflowSlug(apiKey, env));
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   try {
+    let publicUrl: Promise<string | null> | undefined;
     const wiring: JobWiring = {
       db: database.db,
       tasks,
       sandboxes,
       turnDeps: async () => turnDepsOf(database.db, sandboxes, tasks, await webServiceUrl(apiKey, env), { crash: noCrash }, env),
       prReader: () => readerOf(database.db, env, REACTOR_READ_RETRY),
+      publicUrl: () => (publicUrl ??= webServiceUrl(apiKey, env).catch(() => null)),
     };
     return await run(jobDepsOf(wiring, runId, crash, env));
   } finally {

@@ -106,7 +106,7 @@ describeDb("the Phase 3 crash suite", () => {
     sandboxes: { terminate: async () => {} },
     deliverControl: async () => {},
     followTurn: async () => {},
-    publicUrl: null,
+    publicUrl: async () => null,
     prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch),
     crash: noJobCrash,
     clock: () => new Date(),

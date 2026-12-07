@@ -208,7 +208,8 @@ async function sourceNote(ctx: EffectContext, e: EffectOf<"source_note">): Promi
   const ref = sourceRefOf(p.job.id);
   if (!ref) return { kind: "refused", reasons: [`${p.job.id} came from no source thread.`] };
   const since = new Date((p.effects.get(e.id)?.startedAt ?? deps.clock()).getTime() - NOTE_SEARCH_SLACK_MS);
-  const jobUrl = deps.publicUrl ? new URL(jobPath(p.job.id), deps.publicUrl).toString() : null;
+  const origin = await deps.publicUrl();
+  const jobUrl = origin ? new URL(jobPath(p.job.id), origin).toString() : null;
   const { commentId, action } = await githubLink(reader, deps.db).post(ref, e.id, noteBody(e.note, jobUrl), since);
   await deps.crash("after-source-note");
   return { kind: "commented", commentId, action };

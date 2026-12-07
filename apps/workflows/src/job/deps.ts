@@ -20,7 +20,8 @@ export interface JobDeps {
   followTurn: (turn: TurnId) => Promise<void>;
   prReader: () => Promise<PrReader | null>;
   /** The dashboard's origin, so a note on a job's source thread links to its page. */
-  publicUrl: string | null;
+  /** The dashboard origin for links in source notes, resolved on first use; null when it cannot be found. */
+  publicUrl: () => Promise<string | null>;
   crash: JobCrashHook;
   clock: () => Date;
   sleep: (ms: number) => Promise<void>;
