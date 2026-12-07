@@ -1,0 +1,135 @@
+---
+name: verify
+description: Start a disposable local Software Factory (Postgres in Docker, the local Render Workflows server with a fake sandbox and a recorded agent, and the Next.js dashboard), sign in as the owner, drive the dashboard in Playwright, and prove behavior from the page and the event log. Use after changing the dashboard, a server action, live feeds, auth, the turn pipeline, or projections, and before calling such a change done.
+---
+
+# Verify Software Factory
+
+This skill proves a change in the running app, the way the owner uses it. Unit tests are not enough for a change that touches the dashboard, a stream, auth, or the turn pipeline.
+
+Run the cheap proof first, from the repo root:
+
+```sh
+bun run typecheck && bun run lint && bun test
+```
+
+Then drive the app. Every path below is relative to the repo root.
+
+## What runs locally
+
+`up.sh` starts three things.
+
+- Postgres 17 in a throwaway Docker container named `factory-verify-<run-id>`.
+- `render workflows dev` running `apps/workflows/src/dev/local.ts`. It runs the real `runTurn` against `LocalSandboxApi` (a temp directory, not a Render sandbox) and `FAKE_ACP_AGENT`, which replays `packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`. No model is called and nothing costs money.
+- `next start` for `apps/web`, built from the current tree.
+
+The local service registers only the tasks that `render workflows tasks list --local` prints, and `doctor.sh` prints them too. Today that is `runTurn`, `reviveTurn` and `openPr` (a no-op). The dashboard starts a task that is not registered, such as `advanceJob`, and the workflow log shows `Task Not found: local/<task>`. That means:
+
+- A turn streams, ends, and leaves the job at the stage the agent last reported (`verifying` with the default fixture).
+- Stop, Interrupt, Steer, Take over, Hand back, the Command box, retries, PRs and merges record the person's intent, but nothing acts on it. Stop shows "Stopping" forever.
+- The Diff and Files tabs read a Render sandbox through the Lens and cannot reach a local sandbox.
+
+Verify those paths only on Render (see Production checks), or after `local.ts` registers the task.
+
+## Launch
+
+```sh
+.claude/skills/verify/scripts/up.sh
+```
+
+It refuses to start while another run in this checkout is alive, because runs share `apps/web/.next`. Use a separate git worktree for a parallel run. It picks free ports, builds the driver bundle and the dashboard (about 20 s), applies migrations, and signs in. It is ready when it prints `verify: up`. On failure it names the log to read under `.verify/current/logs/`.
+
+Options, as environment variables:
+
+- `VERIFY_SKIP_WEB_BUILD=1` reuses the last `next build`. Use it only when nothing under `apps/web` or a package it imports changed.
+- `FACTORY_LOCAL_AGENT_DELAY_MS` sets the replay delay per recorded frame (default 400). Raise it to keep a turn running long enough to act mid-turn.
+- `FACTORY_LOCAL_FIXTURE` replays another recorded session from `packages/testing/fixtures/acp/`.
+
+The run's settings live in `.verify/current/env`: `VERIFY_BASE_URL`, `DATABASE_URL`, the ports and the git commit it was built from.
+
+## Doctor
+
+```sh
+.claude/skills/verify/scripts/doctor.sh
+```
+
+Read-only. Run it first whenever anything looks wrong. It checks that the container, both processes and the ports belong to this run, that `/api/health` reports the database ok, that the owner is bound to `octocat`, and it lists the registered tasks. A `WARN` line means the build is older than the working tree. Restart with `down.sh` and `up.sh` before you trust a result.
+
+## Drive
+
+Sign-in is already done. `up.sh` signs in as the GitHub user `octocat` (`FACTORY_OWNER_GITHUB_LOGIN`) through Better Auth with GitHub's responses faked in-process (`apps/web/src/test-sign-in.ts`). The session is a real row in the run's database, and `.verify/current/owner.json` holds the cookie as Playwright storage state. `sign-in.ts <file> hubot`, run with `.verify/current/env` loaded, tries a second GitHub user and exits 1 with `not_invited`. After `Sign out`, run `sign-in.ts .verify/current/owner.json` the same way to sign the owner back in.
+
+Ready-made checks. Each exits 0 only when every assertion held, and prints its evidence folder.
+
+```sh
+bun .claude/skills/verify/checks/new-job.ts    # form → job page → live timeline → reload → turn ends → board; no repeated stream versions
+bun .claude/skills/verify/checks/auth-gate.ts  # signed out: pages redirect to /sign-in, streams and Lens answer 401, /api/health is public
+```
+
+Snapshot any page:
+
+```sh
+bun .claude/skills/verify/scripts/drive.ts /inbox inbox
+```
+
+For a new check, write a script under `.verify/current/` and import the helper by absolute path:
+
+```ts
+import { openDashboard } from "<repo>/.claude/skills/verify/scripts/drive";
+const { page, capture, note, close } = await openDashboard("my-check");  // { as: "anonymous" } for signed out
+await page.goto("/");                                                   // relative to VERIFY_BASE_URL
+await page.getByRole("textbox", { name: "Task" }).fill("…");
+await capture("after-fill", "main");                                    // .png and .aria.txt
+note({ step: "filled" });                                               // proof.jsonl
+await close();                                                          // writes trace.zip
+```
+
+Find elements by role and accessible name, as the feature files list them. Run `drive.ts` on the page to see the current ARIA tree before you guess a name. Job ids contain a colon, so build job URLs with `encodeURIComponent`.
+
+Read the database through `db.sh`, which uses read-only transactions:
+
+```sh
+.claude/skills/verify/scripts/db.sh jobs
+.claude/skills/verify/scripts/db.sh job <job-id>        # the projection row and every event in commit order
+.claude/skills/verify/scripts/db.sh cursors <job-id>    # must print nothing
+.claude/skills/verify/scripts/db.sh rebuild-check       # projections equal a replay of the log
+.claude/skills/verify/scripts/db.sh sql "select …"
+```
+
+Start a local task directly with `render workflows start <task> --local --port "$VERIFY_WORKFLOWS_PORT" --input='[…]' --confirm`. Read task runs in `.verify/current/logs/workflows.log`.
+
+## Evidence
+
+Every check invocation writes to its own folder, `.verify/runs/<run-id>/evidence/<check>/<HHMMSS>/`: screenshots, ARIA snapshots, `proof.jsonl`, `browser.log` (console, page errors, failed requests, HTTP 4xx and 5xx) and a Playwright `trace.zip` (`bunx playwright show-trace <file>`). Server logs are in `.verify/runs/<run-id>/logs/`. Report the evidence folder with the result.
+
+A proof meets these standards:
+
+- It takes the owner's path, through the page. It does not call `submitIntent`, insert rows, or start tasks the page would not start.
+- It captures the action and the state after it, not only the final screen.
+- It checks the event log as well as the page. A timeline row that has no stored event, a repeated stream version, or a `rebuild-check` difference fails the proof, even when the page looks right.
+- An empty `browser.log` is part of the proof. Read it.
+- A check that cannot run its path because the local service lacks the task reports that path as not verified. It never claims the path through a different one.
+
+## Cleanup
+
+```sh
+.claude/skills/verify/scripts/down.sh
+```
+
+It stops the two process groups that `up.sh` started (by their stored ids, never by name), removes the run's Postgres container, deletes the session file, and keeps `.verify/runs/<run-id>/` with its evidence and logs. Run it after every run, failed ones too. `.verify/` is gitignored. Delete old runs by hand.
+
+## Production checks
+
+Run these only when the user asks. They use the deployed Render services, real sandboxes, the real demo repo `ski043/marshal-factory-demo` and model spend. Never point `up.sh` or `db.sh` at a production `DATABASE_URL`.
+
+- Workflow ops tasks in `apps/workflows/src/index.ts`. Each has a zod input schema next to its function in `apps/workflows/src/ops/`. Start one with `render workflows start <workflow-slug>/<task> --input='[{…}]' --confirm -o json`. Find the slug with `render workflows list -o json`.
+  - `smokeTurn` claims a dashboard job and dispatches its first turn. Its `crashAt` option kills the run at a named crash point (`apps/workflows/src/turn/crash.ts`). `auditTurn` compares that turn's sandbox log with its stored stream.
+  - `jobState` reads a job's projection and offers. `smokeAnswer`, `smokeControl`, `smokeFollowUp`, `smokeRetry`, `smokeInbox`, `smokeTakeover` and `smokeCommand` act on a job as an operator.
+- `apps/web/scripts/*-check.ts` (`activity`, `command`, `inbox`, `lens`, `retry`, `takeover`) run with `bun` against the production database. They need the variables that `apps/web/src/services.ts` reads, and print JSON lines.
+- The signed-in dashboard on Render is the owner's own check. Do not automate a GitHub sign-in.
+
+The step-by-step live checks recorded so far are in `docs/turn-contract.md` and `docs/archive/`.
+
+## Feature map
+
+`features/README.md` lists each user-facing feature with its entry points, the recipe, the observable end state, and what is verifiable locally. Read the matching file before you drive a feature. When a feature changes, update its file in the same change.

@@ -17,6 +17,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "exclude": ["apps/web"],
-  "include": ["packages/*/src/**/*.ts", "packages/*/scripts/**/*.ts", "packages/*/*.ts", "apps/*/src/**/*.ts", "tests/**/*.ts"]
+  "exclude": ["apps/web", ".claude/skills/verify/scripts/sign-in.ts"],
+  "include": ["packages/*/src/**/*.ts", "packages/*/scripts/**/*.ts", "packages/*/*.ts", "apps/*/src/**/*.ts", "tests/**/*.ts", ".claude/skills/*/scripts/**/*.ts", ".claude/skills/*/checks/**/*.ts"]
 }

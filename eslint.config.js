@@ -86,7 +86,7 @@ const RAW_HTML = "apps/web renders text, never HTML: sandbox output and other un
 const ONE_GATE = "Pages and server actions learn who is signed in from requireOwner() in apps/web/src/owner.ts, which re-checks the owner on every request.";
 
 export default defineConfig([
-  globalIgnores(["**/node_modules/**", "**/dist/**", "packages/db/drizzle/**", "**/.next/**", "**/next-env.d.ts"]),
+  globalIgnores(["**/node_modules/**", "**/dist/**", "packages/db/drizzle/**", "**/.next/**", "**/next-env.d.ts", ".verify/**"]),
   ...tseslint.configs.recommended,
   {
     rules: {
