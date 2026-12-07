@@ -269,9 +269,9 @@ export const SETUP_EXCERPT_MAX = 4_000;
 /** NUL and lone surrogates, which Postgres jsonb refuses. */
 const UNSTORABLE = /\u0000|\p{Cs}/gu;
 
-/** The log's tail, storable in an event: a cut that leaves the low half of a pair at the start drops it. */
+/** The log's tail, storable in an event. The unstorable characters go before the scrub, so one placed inside a secret cannot split it past the redaction. */
 export function setupExcerpt(log: string, recipe: Recipe): string {
-  const tail = logExcerpt(log, (recipe.env ?? []).map((e) => e.name)).replace(UNSTORABLE, "").slice(-SETUP_EXCERPT_MAX);
+  const tail = logExcerpt(log.replace(UNSTORABLE, ""), (recipe.env ?? []).map((e) => e.name)).slice(-SETUP_EXCERPT_MAX);
   return /^[\udc00-\udfff]/.test(tail) ? tail.slice(1) : tail;
 }
 

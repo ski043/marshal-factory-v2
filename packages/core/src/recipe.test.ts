@@ -187,3 +187,10 @@ test("a setup excerpt is storable in jsonb: no NUL, no lone surrogate, even wher
   expect(excerpt.length).toBeLessThanOrEqual(SETUP_EXCERPT_MAX);
   expect(setupExcerpt("a\u0000b\udc00c", recipe)).toBe("abc");
 });
+
+test("a NUL inside a token cannot split it past the setup excerpt's redaction", () => {
+  const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+  const excerpt = setupExcerpt(`using ${token.slice(0, 8)}\u0000${token.slice(8)}\nAPI_TOKEN=sec\u0000ret-value`, { setup: ["true"], checks: {}, env: [{ name: "API_TOKEN", purpose: "", required: true }] });
+  expect(excerpt).not.toContain(token);
+  expect(excerpt).not.toContain("secret-value");
+});
