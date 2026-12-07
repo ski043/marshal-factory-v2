@@ -22,7 +22,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { LocalTime } from "@/components/local-time";
-import { jobPath } from "../../jobs/paths";
+import { jobPath } from "@factory/core";
 import { Who } from "./actor-names";
 
 const ACTION: Record<ActivityAction, { verb: string; icon: LucideIcon }> = {
