@@ -1,11 +1,11 @@
 import { z } from "zod";
 
 const USER = /^user:([A-Za-z0-9_-]{1,64})$/;
-const GITHUB = /^github:(\d{1,20})\/([A-Za-z0-9-]{1,39})$/;
+const GITHUB = /^github:(\d{1,20})\/([A-Za-z0-9_-]{1,64})$/;
 
 export const ActorId = z
   .string()
-  .regex(/^(user:[A-Za-z0-9_-]{1,64}|github:\d{1,20}\/[A-Za-z0-9-]{1,39}|factory)$/, "expected user:<id>, github:<id>/<login> or factory")
+  .regex(/^(user:[A-Za-z0-9_-]{1,64}|github:\d{1,20}\/[A-Za-z0-9_-]{1,64}|factory)$/, "expected user:<id>, github:<id>/<login> or factory")
   .brand<"ActorId">();
 export type ActorId = z.infer<typeof ActorId>;
 

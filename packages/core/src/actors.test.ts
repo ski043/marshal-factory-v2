@@ -22,11 +22,12 @@ describe("actors", () => {
   });
 
   test("a GitHub user with no factory account is github:<numeric id>/<login>, and parses back to both", () => {
-    const longest = githubActor(Number("9".repeat(15)), "a".repeat(39));
+    const longest = githubActor(Number("9".repeat(15)), "a".repeat(64));
     expect(longest.length).toBeLessThanOrEqual(100);
     expect(parseActor(githubActor(583231, "octo-cat"))).toEqual({ kind: "github", id: 583231, login: "octo-cat" });
     expect(() => githubActor(1, "has space")).toThrow();
-    expect(() => githubActor(1, "a".repeat(40))).toThrow();
+    expect(parseActor(githubActor(583231, "jan_acme")), "an enterprise managed user's login carries an underscore").toEqual({ kind: "github", id: 583231, login: "jan_acme" });
+    expect(() => githubActor(1, "a".repeat(65))).toThrow();
     expect(ActorId.safeParse("github:octocat").success, "the numeric id is required").toBe(false);
     expect(parseActor("github:octocat"), "a legacy login never reads as a GitHub actor").toEqual({ kind: "legacy", login: "github:octocat" });
   });
