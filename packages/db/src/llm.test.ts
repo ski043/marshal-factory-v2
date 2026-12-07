@@ -8,6 +8,7 @@ import { admitLlmCall, closeLlmAccess, type LlmCallRequest, llmTurnToken, settle
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { rebuild } from "./projections";
+import { seedRepo } from "./repos";
 import { llmCalls, llmClosedTurns } from "./schema";
 import { sealingKeysFrom } from "./sealed";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
@@ -51,6 +52,7 @@ describeDb("the LLM call ledger on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

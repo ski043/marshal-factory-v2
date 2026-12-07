@@ -10,6 +10,7 @@ import { recordIntent } from "./intents";
 import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
+import { seedRepo } from "./repos";
 import { accounts, ownerBinding, users } from "./schema";
 import { OWNERS } from "./store";
 
@@ -29,6 +30,7 @@ describeDb("activity on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
     await pg.db.insert(users).values({ id: "owner1", name: "Octo Cat", email: "octocat@example.test", githubLogin: "octocat" });
     await pg.db.insert(accounts).values({ id: "acc1", userId: "owner1", providerId: "github", accountId: "583231" });
     await pg.db.insert(ownerBinding).values({ githubId: "583231", githubLogin: "octocat" });

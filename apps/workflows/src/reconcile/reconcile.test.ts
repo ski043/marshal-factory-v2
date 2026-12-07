@@ -12,6 +12,7 @@ import {
   recordTurnFact,
   sandboxNameOf,
   schema,
+  seedRepo,
   type TurnFact,
 } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
@@ -35,6 +36,7 @@ describeDb("reconcile against Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

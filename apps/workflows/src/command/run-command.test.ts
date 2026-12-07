@@ -1,5 +1,5 @@
 import { actorOf, AttemptNumber, COMMAND_LIMITS, CommandId, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter } from "@factory/core";
-import { attemptStream, type Claimed, claimJob, commandIdOf, commandStream, createDatabase, type Database, insertEvents, loadTurnProgress, moveStage, readStream, recordIntent, recordTurnFact, type TurnFact } from "@factory/db";
+import { attemptStream, type Claimed, claimJob, commandIdOf, commandStream, createDatabase, type Database, insertEvents, loadTurnProgress, moveStage, readStream, recordIntent, recordTurnFact, seedRepo, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { commandRequested } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -74,6 +74,7 @@ describeDb("runCommand against Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
+    await seedRepo(pg.db, RepoFullName.parse("acme/web"));
   });
   afterAll(async () => {
     await pg?.end();

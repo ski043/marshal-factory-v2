@@ -1,5 +1,5 @@
 import { formatCursor, isAfter, JOB_START, jobId, parseCursor, RepoFullName } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, createDatabase, type Database, type FeedEvent, readJobFeed, schema } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, createDatabase, type Database, type FeedEvent, readJobFeed, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -75,6 +75,7 @@ describeDb("the job stream on Postgres, LISTEN and Better Auth", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     db = createDatabase(database.url, 6);
+    await seedRepo(db.db, RepoFullName.parse("acme/web"));
     hub = createHub(database.url);
     ({ cookie } = await signIn(auth(), OCTOCAT));
   });

@@ -1,5 +1,5 @@
 import { DEFAULT_MAX_RUNNING, maxRunningJobs, type Principal, principalOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
-import { claimJob, createDatabase, type Database, schema } from "@factory/db";
+import { claimJob, createDatabase, type Database, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { TASK_MAX } from "@factory/events";
 import { describeDb, freshDatabase, started, type TestDatabase } from "@factory/testing";
@@ -33,6 +33,7 @@ describeDb("starting a job from the New job form", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
+    await seedRepo(pg.db, RepoFullName.parse("ski043/marshal-factory-demo"));
   });
   afterAll(async () => {
     await pg?.end();
@@ -135,6 +136,7 @@ describeDb("a lost kick to the oldest waiting job", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, RepoFullName.parse("ski043/marshal-factory-demo"));
   });
   afterAll(async () => {
     await pg?.end();

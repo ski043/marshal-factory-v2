@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RetryRow, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RepoFullName, RetryRow, SandboxGroupId, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
@@ -32,13 +32,27 @@ export const events = pgTable(
   ],
 );
 
+/** Primary data, not a projection: db:rebuild leaves it alone, so replayed jobs still find their repo. */
+export const repos = pgTable(
+  "repos",
+  {
+    fullName: text("full_name").$type<RepoFullName>().primaryKey(),
+    enabled: boolean("enabled").notNull().default(true),
+    autonomy: text("autonomy").$type<Autonomy>().notNull().default("auto"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("repos_autonomy", sql`${t.autonomy} in ('off', 'trial', 'auto')`)],
+);
+
 /** Projection of the job streams; rebuilt from events by `bun run db:rebuild`. */
 export const jobs = pgTable("jobs", {
   id: text("id").primaryKey(),
   source: text("source").$type<Source>().notNull(),
   key: text("key").notNull(),
   title: text("title").notNull(),
-  repo: text("repo").notNull(),
+  repo: text("repo")
+    .notNull()
+    .references(() => repos.fullName),
   stage: text("stage").$type<Stage>().notNull(),
   stageAt: timestamp("stage_at", { withTimezone: true }).notNull(),
   stageEventId: text("stage_event_id"),

@@ -1,5 +1,5 @@
 import { actorOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, saveConnection, schema, sealingKeysFrom } from "@factory/db";
+import { createDatabase, type Database, saveConnection, schema, sealingKeysFrom, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
@@ -49,6 +49,7 @@ describeDb("the New job form's createJob action", () => {
   beforeAll(async () => {
     pg = await freshDatabase({ setup: migrate });
     database = createDatabase(pg.url, 2);
+    await seedRepo(database.db, RepoFullName.parse("ski043/marshal-factory-demo"));
   });
   beforeEach(async () => {
     await database!.db.delete(schema.connections);
