@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from "node:crypto";
-import { type ActorId, actorOf, decideSeatChange, type GitHubAccount, INVITE_TTL_MS, JobId, normalizeLogin, type Seat, type SeatRefusal, type SeatState } from "@factory/core";
+import { type ActorId, actorOf, decideSeatChange, type GitHubAccount, INVITE_TTL_MS, JobId, normalizeLogin, type Seat, type SeatDecisions, type SeatState } from "@factory/core";
 import { memberInvited, memberJoined, memberRemoved } from "@factory/events";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Db, Queryable, Tx } from "./pool";
 import { accounts, events, jobs, members, sessions } from "./schema";
+import { handBackFrom } from "./intents";
 import { insertEvents, isDeadlock, VersionConflict } from "./store";
 import { memberStream } from "./streams";
 
@@ -37,6 +38,12 @@ async function seatOfLogin(db: Queryable, login: string): Promise<Seat | null> {
   const [row] = await db.select().from(members).where(eq(members.login, login));
   return row ? seatOf(row) : null;
 }
+
+/**
+ * Every write to a seat locks its members row before it appends, so a write and the projection update of a concurrent one
+ * never wait on each other in opposite orders.
+ */
+const lockSeat = async (tx: Tx, login: string) => (await tx.select().from(members).where(eq(members.login, login)).for("update"))[0];
 
 /** The seat a GitHub account signs in on: the active seat holding its id, else the seat named by its login. */
 export async function seatFor(db: Queryable, account: GitHubAccount): Promise<Seat | null> {
@@ -88,7 +95,7 @@ const keyed = async (tx: Tx, key: string) => (await tx.select({ key: events.idem
 export type InviteResult =
   | { kind: "invited"; login: string; token: string; expiresAt: Date }
   | { kind: "repeated" }
-  | { kind: "refused"; reason: "bad_login" | Extract<SeatRefusal, "is_owner" | "already_member"> };
+  | { kind: "refused"; reason: "bad_login" | Extract<SeatDecisions["invite"], { kind: "refuse" }>["reason"] };
 
 /** Invites a login, or gives an open or removed seat a new link. Only the token's hash is stored, so the token in the result is its one showing. */
 export async function inviteMember(db: Db, input: { login: string; by: ActorId; requestId: string; ownerLogin: string | undefined; now: Date }): Promise<InviteResult> {
@@ -98,14 +105,14 @@ export async function inviteMember(db: Db, input: { login: string; by: ActorId; 
   return withRetries(() =>
     db.transaction(async (tx): Promise<InviteResult> => {
       if (await keyed(tx, key)) return { kind: "repeated" };
-      const decision = decideSeatChange(await seatOfLogin(tx, login), { kind: "invite", login, ownerLogin: input.ownerLogin }, input.now);
-      if (decision.kind === "refuse") return { kind: "refused", reason: decision.reason === "is_owner" ? "is_owner" : "already_member" };
-      if (decision.kind !== "invite") throw new Error(`an invite of ${login} decided ${decision.kind}`);
+      const row = await lockSeat(tx, login);
+      const decision = decideSeatChange(row ? seatOf(row) : null, { kind: "invite", login, ownerLogin: input.ownerLogin }, input.now);
+      if (decision.kind === "refuse") return { kind: "refused", reason: decision.reason };
       const token = randomBytes(32).toString("base64url");
       const expiresAt = new Date(input.now.getTime() + INVITE_TTL_MS);
       const payload = { login, token_hash: hashInviteToken(token), expires_at: expiresAt.toISOString(), by: input.by, request_id: input.requestId };
-      await insertEvents(tx, memberStream(login), [{ type: memberInvited, source: SOURCE, payload, idempotencyKey: key }], { expectedVersion: decision.atVersion });
-      return { kind: "invited", login, token, expiresAt };
+      const [appended] = await insertEvents(tx, memberStream(login), [{ type: memberInvited, source: SOURCE, payload, idempotencyKey: key }], { expectedVersion: decision.atVersion });
+      return appended?.inserted ? { kind: "invited", login, token, expiresAt } : { kind: "repeated" };
     }),
   );
 }
@@ -121,7 +128,10 @@ export async function joinMember(db: Db, join: JoinRequest): Promise<"joined" | 
   const payload = { login: join.login, github_id: join.githubId, github_login: join.githubLogin };
   const key = `member.joined:${join.login}@${join.atVersion}:${join.githubId}`;
   try {
-    await db.transaction((tx) => insertEvents(tx, memberStream(join.login), [{ type: memberJoined, source: SOURCE, payload, idempotencyKey: key }], { expectedVersion: join.atVersion }));
+    await db.transaction(async (tx) => {
+      await lockSeat(tx, join.login);
+      await insertEvents(tx, memberStream(join.login), [{ type: memberJoined, source: SOURCE, payload, idempotencyKey: key }], { expectedVersion: join.atVersion });
+    });
     return "joined";
   } catch (error) {
     if (error instanceof VersionConflict) return "stale";
@@ -129,29 +139,30 @@ export async function joinMember(db: Db, join: JoinRequest): Promise<"joined" | 
   }
 }
 
-export type RemoveResult = { kind: "removed"; login: string; was: "invited" | "member" | "removed"; drives: JobId[] } | { kind: "refused"; reason: "bad_login" | "not_invited" };
+export type RemoveResult = { kind: "removed"; login: string; was: "invited" | "member" | "removed"; handedBack: JobId[] } | { kind: "refused"; reason: "bad_login" | "not_invited" };
 
 /**
- * Revokes an invite or removes a member, and ends that member's sessions in the same transaction. `drives` lists the jobs
- * the removed member still holds, so the caller can hand them back; a repeat of the same request lists them again.
+ * Revokes an invite or removes a member. In the same transaction it ends that member's sessions and hands back, as `by`,
+ * every job the member drives, so no removed member is left holding a job. A repeat writes the removal once and hands back
+ * whatever the member still drives. `handedBack` names the jobs this call handed back, so the caller can kick them.
  */
-export async function removeMember(db: Db, input: { login: string; by: ActorId; requestId: string }): Promise<RemoveResult> {
+export async function removeMember(db: Db, input: { login: string; by: ActorId; requestId: string; now: Date }): Promise<RemoveResult> {
   const login = normalizeLogin(input.login);
   if (login === null) return { kind: "refused", reason: "bad_login" };
   const key = `member.removed:${login}:${input.requestId}`;
   return withRetries(() =>
     db.transaction(async (tx): Promise<RemoveResult> => {
-      const [row] = await tx.select().from(members).where(eq(members.login, login));
-      const decision = (await keyed(tx, key)) ? ({ kind: "unchanged" } as const) : decideSeatChange(row ? seatOf(row) : null, { kind: "remove" }, new Date());
-      if (decision.kind === "refuse") return { kind: "refused", reason: "not_invited" };
+      const row = await lockSeat(tx, login);
+      const decision = (await keyed(tx, key)) ? ({ kind: "unchanged" } as const) : decideSeatChange(row ? seatOf(row) : null, { kind: "remove" }, input.now);
+      if (decision.kind === "refuse") return { kind: "refused", reason: decision.reason };
       if (decision.kind === "remove") {
         const payload = { login, by: input.by, request_id: input.requestId, was: decision.was };
         await insertEvents(tx, memberStream(login), [{ type: memberRemoved, source: SOURCE, payload, idempotencyKey: key }], { expectedVersion: decision.atVersion });
       }
       const githubId = row?.githubId ?? null;
       if (githubId !== null) await endSessionsOf(tx, githubId);
-      const drives = githubId === null ? [] : await jobsDrivenBy(tx, githubId);
-      return { kind: "removed", login, was: decision.kind === "remove" ? decision.was : "removed", drives };
+      const handedBack = githubId === null ? [] : await handBackJobsOf(tx, githubId, input.by, input.requestId);
+      return { kind: "removed", login, was: decision.kind === "remove" ? decision.was : "removed", handedBack };
     }),
   );
 }
@@ -166,9 +177,11 @@ export async function endSessionsOf(db: Queryable, githubId: string): Promise<vo
   await db.delete(sessions).where(inArray(sessions.userId, usersOfGitHubId(db, githubId)));
 }
 
-async function jobsDrivenBy(db: Queryable, githubId: string): Promise<JobId[]> {
-  const actors = (await usersOfGitHubId(db, githubId)).map((holder) => actorOf(holder.userId));
-  if (actors.length === 0) return [];
-  const rows = await db.select({ id: jobs.id }).from(jobs).where(inArray(jobs.driver, actors));
-  return rows.map((row) => JobId.parse(row.id));
+async function handBackJobsOf(tx: Tx, githubId: string, by: ActorId, requestId: string): Promise<JobId[]> {
+  const drivers = (await usersOfGitHubId(tx, githubId)).map((holder) => actorOf(holder.userId));
+  if (drivers.length === 0) return [];
+  const driven = await tx.select({ id: jobs.id }).from(jobs).where(inArray(jobs.driver, drivers)).orderBy(jobs.id);
+  const handed: JobId[] = [];
+  for (const { id } of driven) if (await handBackFrom(tx, by, JobId.parse(id), drivers, requestId)) handed.push(JobId.parse(id));
+  return handed;
 }

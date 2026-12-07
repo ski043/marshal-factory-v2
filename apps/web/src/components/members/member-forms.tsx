@@ -130,7 +130,6 @@ function Remove({ login, state }: { login: string; state: keyof typeof REMOVE_CO
         </AlertDialogContent>
       </AlertDialog>
       {result.kind === "error" ? <p className="text-xs text-destructive">{result.message}</p> : null}
-      {result.kind === "removed" && result.failed > 0 ? <p className="text-xs text-destructive">{result.failed} of their jobs could not be handed back. Force a hand back on each job.</p> : null}
     </>
   );
 }

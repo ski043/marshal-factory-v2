@@ -94,7 +94,7 @@ describeDb("activity on Postgres", () => {
     const invited = await inviteMember(pg.db, { login: "Hubot", by: OWNER, requestId: randomUUID(), ownerLogin: "octocat", now: new Date() });
     expect(invited.kind).toBe("invited");
     expect(await joinMember(pg.db, { login: "hubot", githubId: "480938", githubLogin: "Hubot", atVersion: 1 })).toBe("joined");
-    expect(await removeMember(pg.db, { login: "hubot", by: OWNER, requestId: randomUUID() })).toMatchObject({ kind: "removed", was: "member" });
+    expect(await removeMember(pg.db, { login: "hubot", by: OWNER, requestId: randomUUID(), now: new Date() })).toMatchObject({ kind: "removed", was: "member" });
     const page = await listActivity(pg.db, { limit: 3 });
     expect(page.entries.map((e) => [subjectOf(e), e.action, e.actor])).toEqual([
       ["member hubot", "removed", OWNER],

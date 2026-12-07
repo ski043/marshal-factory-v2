@@ -9,6 +9,7 @@ import * as services from "../../../services";
 
 const OWNER: Principal = { id: "owner1", actor: actorOf("owner1"), login: "octocat", role: "owner" };
 const asked: Action[] = [];
+const kicked: { name: string; args: unknown[] }[] = [];
 let database: Database | undefined;
 
 mock.module("../../../principal", () => ({
@@ -24,7 +25,12 @@ mock.module("../../../services", () => ({
     if (!database) throw new Error("the action reached the database");
     return database;
   },
-  tasks: async () => ({ start: async () => ({ runId: "trn-1" }) }),
+  tasks: async () => ({
+    start: async (name: string, args: unknown[]) => {
+      kicked.push({ name, args });
+      return { runId: "trn-1" };
+    },
+  }),
 }));
 
 process.env.FACTORY_OWNER_GITHUB_LOGIN = "octocat";
@@ -81,11 +87,13 @@ describeDb("the Members screen's actions", () => {
     expect(await recordIntent(db, { actor: actorOf("mona1"), role: "member" }, job, { kind: "take_over", displaces: null, requestId: randomUUID() })).toMatchObject({ ok: true });
 
     asked.length = 0;
-    expect(await remove({ kind: "idle" }, formOf({ login: "mona", requestId: randomUUID() }))).toEqual({ kind: "removed", handedBack: 1, failed: 0 });
+    kicked.length = 0;
+    expect(await remove({ kind: "idle" }, formOf({ login: "mona", requestId: randomUUID() }))).toEqual({ kind: "removed" });
     expect(asked).toEqual(["manage_members"]);
     expect((await db.select({ driver: schema.jobs.driver }).from(schema.jobs).where(eq(schema.jobs.id, job)))[0]).toEqual({ driver: null });
     const changes = (await readStream(db, jobStream(job))).filter((e) => e.type === "driver.changed").map((e) => e.payload);
     expect(changes.at(-1)).toMatchObject({ how: "force", driver: null, previous: actorOf("mona1"), by: OWNER.actor });
+    expect(kicked, "the handed-back job is kicked").toEqual([{ name: "advanceJob", args: [{ job }] }]);
   });
 
   test("remove refuses a login with no seat", async () => {
