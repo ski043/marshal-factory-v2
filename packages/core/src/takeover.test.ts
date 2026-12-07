@@ -2,8 +2,8 @@ import { describe, expect, test } from "bun:test";
 import { ActorId } from "./actors";
 import { CommandId, type CommandFact, commandsOf, type EndedCommand } from "./commands";
 import { controlIdOf } from "./controls";
-import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectView, mergeEffectId, revertEffectId, revertMergeEffectId } from "./effects";
-import { AttemptNumber, SandboxId, TurnId } from "./ids";
+import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectView, mergeEffectId, noteEffectId, revertEffectId, revertMergeEffectId } from "./effects";
+import { AttemptNumber, JobId, SandboxId, TurnId } from "./ids";
 import * as steps from "./job-steps";
 import { DECIDERS, type JobProgress, type JobStep, JOB_LIMITS, nextJobStep, type ReactorFact } from "./job-steps";
 import { type PrObservation } from "./pr-view";
@@ -47,6 +47,7 @@ describe("whom a step is for", () => {
         origin: "factory",
       },
       close_pr: { effect: { op: "close_pr", id: closeEffectId(job, 7, "r1"), number: 7, headSha: HEAD, reason: "superseded", byAttempt: AttemptNumber.parse(2) }, origin: "human" },
+      source_note: { effect: { op: "source_note", id: noteEffectId(JobId.parse("github:acme/web#7"), { kind: "claimed" }), note: { kind: "claimed" } }, origin: "world" },
     };
     const record = RetryRecord.parse({ of: 1, request_id: "11111111-1111-4111-8111-111111111111", by: "user:u1", note: null, failure: { cause: "stop", outcome: null, at: stageAt.toISOString() }, pr: null, spendUsd: 0, keepSandboxUntil: stageAt.toISOString() });
     const FACTS: { readonly [K in ReactorFact["kind"]]: { fact: Extract<ReactorFact, { kind: K }>; origin: Origin } } = {
@@ -114,6 +115,7 @@ describe("whom a step is for", () => {
       "decideCommand",
       "decidePr",
       "decideEffects",
+      "decideSourceNotes",
       "decideWatchStep",
     ]);
     expect(DECIDERS.filter((d) => d.held).map((d) => [d.name, d.held])).toEqual([
@@ -155,7 +157,7 @@ describe("a held job", () => {
     expect(nextJobStep(held(atPr(red)), read(red), now), "held: the decision at the red head is recorded").toMatchObject({ kind: "record", fact: { kind: "merge_decided", headSha: HEAD } });
 
     const comment: Effect = { op: "pr_comment", id: commentEffectId(job, 7, "decided-5"), number: 7, event: "decided", cause: "f" };
-    const retrying: [EffectId, EffectView] = [comment.id, { effect: comment, state: { state: "retry", attempt: 1, nextAt: stageAt, error: "GitHub answered 502" } }];
+    const retrying: [EffectId, EffectView] = [comment.id, { effect: comment, startedAt: stageAt, state: { state: "retry", attempt: 1, nextAt: stageAt, error: "GitHub answered 502" } }];
     const approved = atPr(green, { approvals: [{ requestId: "r1", headSha: HEAD, by: ALICE }], effects: new Map([retrying]) });
     expect(steps.decideEffects(approved, read(green), now), "not held: the open comment comes first").toMatchObject({ kind: "perform_effect", effect: { op: "pr_comment" } });
     expect(steps.decideHumanEffects(approved, read(green), now), "held: the driver's merge").toMatchObject({ kind: "perform_effect", effect: { op: "merge_pr", via: "owner" } });
@@ -168,7 +170,7 @@ describe("a held job", () => {
   test("held, an automatic merge in retry at an older head does not block the driver's approved merge at the current head; not held, the old merge runs first", () => {
     const older = "c".repeat(40);
     const auto: Effect = { op: "merge_pr", id: mergeEffectId(job, older, "auto"), number: 7, headSha: older, method: "squash", via: "auto", approval: null };
-    const retrying: [EffectId, EffectView] = [auto.id, { effect: auto, state: { state: "retry", attempt: 1, nextAt: stageAt, error: "GitHub answered 502" } }];
+    const retrying: [EffectId, EffectView] = [auto.id, { effect: auto, startedAt: stageAt, state: { state: "retry", attempt: 1, nextAt: stageAt, error: "GitHub answered 502" } }];
     const approved = atPr(green, { approvals: [{ requestId: "r1", headSha: HEAD, by: ALICE }], effects: new Map([retrying]) });
     expect(decided(held(approved), read(green), now), "held: the driver's merge at the current head").toMatchObject({ kind: "perform_effect", effect: { op: "merge_pr", via: "owner", headSha: HEAD, approval: "r1" } });
     expect(decided(approved, read(green), now), "not held: the open automatic merge at the older head, which answers head_moved").toMatchObject({ kind: "perform_effect", effect: { op: "merge_pr", via: "auto", headSha: older } });
@@ -177,7 +179,7 @@ describe("a held job", () => {
   test("a PR merged by hand settles as human_merge while held, though an automatic merge at an older head is open in retry; not held, the old merge runs first", () => {
     const older = "c".repeat(40);
     const auto: Effect = { op: "merge_pr", id: mergeEffectId(job, older, "auto"), number: 7, headSha: older, method: "squash", via: "auto", approval: null };
-    const retrying: [EffectId, EffectView] = [auto.id, { effect: auto, state: { state: "retry", attempt: 1, nextAt: stageAt, error: "GitHub answered 502" } }];
+    const retrying: [EffectId, EffectView] = [auto.id, { effect: auto, startedAt: stageAt, state: { state: "retry", attempt: 1, nextAt: stageAt, error: "GitHub answered 502" } }];
     const merged = observation({ state: "merged", mergedSha: "b".repeat(40), mergedBy: "jan" });
     const p = atPr(merged, { effects: new Map([retrying]) });
     expect(nextJobStep(held(p), read(merged), now), "held").toMatchObject({ kind: "record", fact: { kind: "human_merge" } });

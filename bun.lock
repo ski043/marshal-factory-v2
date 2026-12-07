@@ -30,6 +30,7 @@
         "@factory/events": "workspace:*",
         "@factory/github": "workspace:*",
         "@factory/sandbox": "workspace:*",
+        "@factory/sources": "workspace:*",
         "@tailwindcss/postcss": "4.3.5",
         "better-auth": "1.7.27",
         "class-variance-authority": "0.7.1",
@@ -67,6 +68,7 @@
         "@factory/driver": "workspace:*",
         "@factory/events": "workspace:*",
         "@factory/sandbox": "workspace:*",
+        "@factory/sources": "workspace:*",
         "@renderinc/sdk": "1.10.0",
         "drizzle-orm": "0.45.4",
         "zod": "4.6.7",
@@ -137,6 +139,20 @@
       },
       "devDependencies": {
         "@factory/db": "workspace:*",
+        "@factory/testing": "workspace:*",
+      },
+    },
+    "packages/sources": {
+      "name": "@factory/sources",
+      "dependencies": {
+        "@factory/core": "workspace:*",
+        "@factory/db": "workspace:*",
+        "@factory/events": "workspace:*",
+        "@factory/github": "workspace:*",
+        "drizzle-orm": "0.45.4",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
         "@factory/testing": "workspace:*",
       },
     },
@@ -330,6 +346,8 @@
     "@factory/reconcile": ["@factory/reconcile@workspace:apps/reconcile"],
 
     "@factory/sandbox": ["@factory/sandbox@workspace:packages/sandbox"],
+
+    "@factory/sources": ["@factory/sources@workspace:packages/sources"],
 
     "@factory/testing": ["@factory/testing@workspace:packages/testing"],
 

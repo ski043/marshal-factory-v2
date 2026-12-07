@@ -1,7 +1,7 @@
-import { HARNESS_IDS, HARNESSES, isProviderId, offersModel, type Principal, RepoFullName, type TaskStarter } from "@factory/core";
-import { type Claimed, claimJob, connectionMethod, type Db, isEnabledRepo, kickJob, kickWaitingJobs, reviveTurn } from "@factory/db";
+import { HARNESS_IDS, HARNESSES, isProviderId, offersModel, type Principal, RepoFullName } from "@factory/core";
+import { connectionMethod, type Db } from "@factory/db";
 import { TASK_MAX } from "@factory/events";
-import { createHash } from "node:crypto";
+import { intake, type IntakeDeps, type IntakeResult, uuidOf } from "@factory/sources";
 import { z } from "zod";
 
 export const NewJobForm = z
@@ -23,35 +23,6 @@ export async function notConnected(db: Db, form: NewJobForm): Promise<string | n
   return `${HARNESSES[form.harness].label} is not connected. Connect it on the Connect page first.`;
 }
 
-export async function repoUnavailable(db: Db, form: NewJobForm): Promise<string | null> {
-  return (await isEnabledRepo(db, form.repo)) ? null : `${form.repo} is not a registered, enabled repository. Pick one from the list.`;
-}
-
-export interface StartJobDeps {
-  db: Db;
-  tasks: () => Promise<TaskStarter>;
-  maxRunning: number;
-  log?: (msg: string, fields: Record<string, unknown>) => void;
-}
-
-function externalIdOf(submissionId: string, task: string): string {
-  const hex = createHash("sha256").update(`${submissionId}\n${task}`).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
-}
-
-export async function startJob(deps: StartJobDeps, me: Principal, form: NewJobForm): Promise<Claimed> {
-  const externalId = externalIdOf(form.submissionId, form.task);
-  const claimed = await claimJob(deps.db, { source: "dashboard", externalId, task: form.task, repo: form.repo, claimedBy: me.actor, harness: form.harness, model: form.model }, deps.maxRunning);
-  try {
-    const tasks = await deps.tasks();
-    if (claimed.turn) await reviveTurn(deps.db, tasks, claimed.turn);
-    else {
-      await kickJob(tasks, claimed.job, { cause: "claim", id: claimed.job });
-      await kickWaitingJobs(deps.db, tasks, deps.maxRunning, claimed.job);
-    }
-  } catch (error) {
-    const msg = claimed.turn ? "the first run did not start; the reconcile cron dispatches it" : "the reactor was not kicked; the job's wake row stays due";
-    (deps.log ?? console.error)(msg, { job: claimed.job, error: String(error) });
-  }
-  return claimed;
+export function startJob(deps: IntakeDeps, me: Principal, form: NewJobForm): Promise<IntakeResult> {
+  return intake(deps, { source: "dashboard", externalId: uuidOf(form.submissionId, form.task), task: form.task, repo: form.repo, by: me.actor, harness: form.harness, model: form.model });
 }

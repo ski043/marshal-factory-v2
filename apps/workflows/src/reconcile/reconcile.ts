@@ -1,4 +1,4 @@
-import { baseBuildKey, snapshotBuildState, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
+import { baseBuildKey, POLL_EVERY_MINUTES, pollSourcesKey, snapshotBuildState, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
 import { abandonStaleBaseSnapshotBuilds, abandonStaleWarmSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners, undeletedWarmSnapshots, unreadRecipeRepos, warmTargets } from "@factory/db";
 import { BUILD_LEASE, SANDBOX_STATUSES, type SandboxClient, terminateBuilder } from "@factory/sandbox";
 import { z } from "zod";
@@ -7,7 +7,7 @@ import { deleteWarmSnapshots, ensureWarmBuild, type WarmStart } from "../warm/bu
 export const ReconcileInput = z.strictObject({ at: z.iso.datetime({ offset: true }) });
 export type ReconcileInput = z.infer<typeof ReconcileInput>;
 
-/** 38 kicks, 5 recipe reads and 2 warm builds leave 5 of Hobby's 50 root-run starts a minute for web kicks and hints. */
+/** 38 kicks, 5 recipe reads, 2 warm builds and the sources poll leave 4 of Hobby's 50 root-run starts a minute for web kicks and hints. */
 export const RECONCILE = { kicksPerTick: 38, recipeReadsPerTick: 5, warmBuildsPerTick: 2, warmDeletesPerTick: 10, sweepEveryMinutes: 10, pruneEveryMinutes: 60 } as const;
 
 const LIVE_SANDBOX = SANDBOX_STATUSES.filter((status) => status !== "terminated");
@@ -31,6 +31,7 @@ export interface ReconcileTick {
   warm: Step<{ abandoned: number; deleted: number; repos: number; started: number }>;
   sweep: Scheduled<{ listed: number; swept: Partial<Record<SweepReason, number>> }>;
   prune: Scheduled<{ deleted: number }>;
+  poll: Scheduled<{ runId: string }>;
 }
 
 async function isolated<T>(run: () => Promise<T>): Promise<Step<T>> {
@@ -122,6 +123,7 @@ export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Pro
     warm: await isolated(() => settleWarmSnapshots(deps, at)),
     sweep: every(at, RECONCILE.sweepEveryMinutes) ? await isolated(() => sweepOrphans(deps)) : "not_this_minute",
     prune: every(at, RECONCILE.pruneEveryMinutes) ? await isolated(async () => ({ deleted: await pruneTaskAttempts(deps.db) })) : "not_this_minute",
+    poll: every(at, POLL_EVERY_MINUTES) ? await isolated(() => deps.tasks.start("pollSources", [{ at: input.at }], pollSourcesKey(at))) : "not_this_minute",
   };
   deps.log("reconcile tick", { at: input.at, ...tick });
   return tick;

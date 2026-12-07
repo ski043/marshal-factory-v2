@@ -4,10 +4,10 @@ import { ActorId, ANSWER_TEXT_MAX, type Answer, AttemptNumber, COMMAND_LIMITS, C
 import { controlIntent, type IntentRefusal, resolveActors, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { jobPath } from "./paths";
+import { jobPath } from "@factory/core";
 import { commandMessage, dismissMessage, driverMessage, NO_TEXT, retryJobMessage } from "./refusals";
 import { retryPr as retry } from "./retry-pr";
-import { NewJobForm, notConnected, repoUnavailable, startJob } from "./start-job";
+import { NewJobForm, notConnected, startJob } from "./start-job";
 import { requirePrincipal } from "../principal";
 import { db, tasks } from "../services";
 
@@ -19,10 +19,11 @@ export async function createJob(_previous: ActionState, form: FormData): Promise
   const me = await requirePrincipal();
   const draft = NewJobForm.safeParse({ submissionId: form.get("submissionId"), repo: form.get("repo") ?? undefined, task: form.get("task"), harness: form.get("harness") ?? undefined, model: form.get("model") });
   if (!draft.success) return { error: draft.error.issues[0]?.message ?? "The form is incomplete." };
-  const refused = (await repoUnavailable(db().db, draft.data)) ?? (await notConnected(db().db, draft.data));
+  const refused = await notConnected(db().db, draft.data);
   if (refused) return { error: refused };
-  const claimed = await startJob({ db: db().db, tasks, maxRunning: maxRunningJobs(process.env), log }, me, draft.data);
-  redirect(jobPath(claimed.job));
+  const started = await startJob({ db: db().db, tasks, maxRunning: maxRunningJobs(process.env), log }, me, draft.data);
+  if (started.kind === "refused") return { error: `${draft.data.repo} is not a registered, enabled repository. Pick one from the list.` };
+  redirect(jobPath(started.claimed.job));
 }
 
 export async function retryPr(_previous: ActionState, form: FormData): Promise<ActionState> {

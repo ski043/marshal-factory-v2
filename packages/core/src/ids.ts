@@ -13,6 +13,9 @@ export type JobId = z.infer<typeof JobId>;
 
 export const jobId = (source: Source, externalId: string): JobId => JobId.parse(`${source}:${externalId}`);
 
+/** The job's page on the dashboard, relative to its origin. */
+export const jobPath = (job: string) => `/jobs/${encodeURIComponent(job)}`;
+
 export const sourceOf = (id: JobId): Source => Source.parse(id.slice(0, id.indexOf(":")));
 
 export const RepoFullName = z

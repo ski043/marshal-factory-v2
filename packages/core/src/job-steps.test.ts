@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import * as steps from "./job-steps";
 import { ActorId } from "./actors";
 import { type ControlId, controlIdOf } from "./controls";
-import { AttemptNumber, TurnId } from "./ids";
+import { AttemptNumber, JobId, TurnId } from "./ids";
 import { type CheckState, type ChecksAtHead, type PrObservation } from "./pr-view";
 import { COMMAND_POLL_MS, CommandId, type OpenCommand } from "./commands";
 import { originOf } from "./takeover";
@@ -12,7 +12,7 @@ import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
 import { type BranchPr, type ControlState, decideEffects, decideRetry, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
 import { RetryRecord } from "./retry";
 import { RETIRED_CAUSES, STAGE_TRANSITIONS, type StoredCause } from "./stages";
-import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId } from "./effects";
+import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId, noteEffectId } from "./effects";
 import { FOREIGN_HEAD } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
 import { after, decided, fresh, HEAD, mergeView, observation, type Over, progress, prView, read, recorded, sandboxId, stageAt, turn, turnId } from "./progress-fixture";
@@ -354,6 +354,15 @@ describe("nextJobStep", () => {
         expect(ladder({ ...onPr, attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled, new Date(now.getTime() + JOB_LIMITS.stoppedTurnAbandonMs))).toMatchObject({ kind: "abandon_turn", outcome: "interrupted" });
         expect(ladder({ ...onPr, attempt: { turns: [interrupted] }, intents: { stop: delivered } }), "the interrupted turn moved nothing, so the one move is closed").toEqual(record({ kind: "job_settled", cause: "closed" }));
       });
+
+      test("a stop from the source thread is a person's stop: the turn ends cancelled and the job settles stop, not closed", () => {
+        const fromIssue = control("stop", { reason: "source" });
+        const onPr = { job: { stage: "pr", stageCause: "pr_result" } } as const;
+        expect(ladder({ ...onPr, attempt: { turns: [pendingTurn] }, intents: { stop: fromIssue } }, cancelled)).toEqual({ kind: "end_pending_turn", turn: turnId, outcome: "cancelled" });
+        const delivered = { ...fromIssue, delivered: { turn: turnId, at: now } };
+        expect(ladder({ ...onPr, attempt: { turns: [running] }, intents: { stop: delivered } }, cancelled, new Date(now.getTime() + JOB_LIMITS.stoppedTurnAbandonMs))).toMatchObject({ kind: "abandon_turn", outcome: "cancelled" });
+        expect(ladder({ ...onPr, attempt: { turns: [turn({ state: "done", pr: "opened" })] }, intents: { stop: delivered } })).toEqual(record({ kind: "job_settled", cause: "stop" }));
+      });
     });
   });
 });
@@ -583,7 +592,7 @@ describe("merge effects", () => {
   const job = "dashboard:j1";
   const ownerMerge = (requestId: string): Effect => ({ op: "merge_pr", id: mergeEffectId(job, HEAD, { approval: requestId }), number: 7, headSha: HEAD, method: "squash", via: "owner", approval: requestId });
   const autoMerge: Effect = { op: "merge_pr", id: mergeEffectId(job, HEAD, "auto"), number: 7, headSha: HEAD, method: "squash", via: "auto", approval: null };
-  const done = (effect: Effect, result: EffectResult) => [effect.id, { effect, state: { state: "done", attempt: 1, result } }] as const;
+  const done = (effect: Effect, result: EffectResult) => [effect.id, { effect, startedAt: stageAt, state: { state: "done", attempt: 1, result } }] as const;
   const approval = (requestId: string) => ({ requestId, headSha: HEAD, by: "jan" });
   const opOf = (step: JobStep | null) => (step?.kind === "perform_effect" ? step.effect.op : null);
 
@@ -592,7 +601,7 @@ describe("merge effects", () => {
     const p = atPr({ approvals: [approval("r1"), approval("r2")], effects: new Map([blocked]) });
     expect(decideEffects(p, read(green), now)).toMatchObject({ kind: "perform_effect", attempt: 1, fresh: true, effect: { id: `merge:${job}:${HEAD}:r2`, via: "owner", approval: "r2", headSha: HEAD } });
     expect(decideEffects({ ...p, merge: mergeView({ via: "human", sha: "b".repeat(40) }) }, read(green), now), "an attempt with merge.recorded starts no merge").toBeNull();
-    const inFlight: [EffectId, EffectView] = [ownerMerge("r2").id, { effect: ownerMerge("r2"), state: { state: "in_flight", attempt: 1, runId: "other-run", leaseUntil: after(JOB_LIMITS.freshHeadMs + 120_000) } }];
+    const inFlight: [EffectId, EffectView] = [ownerMerge("r2").id, { effect: ownerMerge("r2"), startedAt: stageAt, state: { state: "in_flight", attempt: 1, runId: "other-run", leaseUntil: after(JOB_LIMITS.freshHeadMs + 120_000) } }];
     const open = atPr({ approvals: [approval("r1"), approval("r2"), approval("r3")], effects: new Map([blocked, inFlight]) });
     expect(decideEffects(open, read(green), now), "one merge effect at a time: r3 waits for r2's lease").toEqual({ kind: "wait", until: inFlight[1].state.state === "in_flight" ? inFlight[1].state.leaseUntil : null, on: "effect" });
     expect(opOf(decideEffects({ ...open, merge: mergeView({ via: "factory", sha: "b".repeat(40) }) }, read(green), now)), "a merged attempt skips even an open merge effect, and posts its comment").toBe("pr_comment");
@@ -618,11 +627,11 @@ describe("merge effects", () => {
 
   test("a stop ends an open merge effect without a new attempt, and only this run's own replay of an attempt still performs", () => {
     const stop = { id: controlIdOf("stop", stageAt, "control-stop:dashboard:j1"), kind: "stop" as const, text: null, reason: "owner" as const, requestedAt: stageAt, delivered: null, settled: null };
-    const retrying: [EffectId, EffectView] = [ownerMerge("r1").id, { effect: ownerMerge("r1"), state: { state: "retry", attempt: 1, nextAt: after(JOB_LIMITS.freshHeadMs + 120_000), error: "GitHub answered 502" } }];
+    const retrying: [EffectId, EffectView] = [ownerMerge("r1").id, { effect: ownerMerge("r1"), startedAt: stageAt, state: { state: "retry", attempt: 1, nextAt: after(JOB_LIMITS.freshHeadMs + 120_000), error: "GitHub answered 502" } }];
     const failed = { job: { stage: "failed" as const, stageCause: "stop" as const }, intents: { stop }, effects: new Map([retrying]) };
     expect(decideEffects(atPr(failed), read(green), now), "a retry not yet due is ended at once").toEqual({ kind: "cancel_effect", effect: ownerMerge("r1"), attempt: 1, reason: STOPPED_MERGE });
     expect(decideEffects(atPr(failed), read(green), after(JOB_LIMITS.freshHeadMs + 180_000)), "never effect.started attempt 2 after the stop").toMatchObject({ kind: "cancel_effect" });
-    const leased = (runId: string, leaseUntil: Date): [EffectId, EffectView] => [ownerMerge("r1").id, { effect: ownerMerge("r1"), state: { state: "in_flight", attempt: 1, runId, leaseUntil } }];
+    const leased = (runId: string, leaseUntil: Date): [EffectId, EffectView] => [ownerMerge("r1").id, { effect: ownerMerge("r1"), startedAt: stageAt, state: { state: "in_flight", attempt: 1, runId, leaseUntil } }];
     expect(decideEffects(atPr({ intents: { stop }, effects: new Map([leased(fresh.runId, after(JOB_LIMITS.freshHeadMs + 120_000))]) }), read(green), now), "this run's replay after a crash").toMatchObject({ kind: "perform_effect", attempt: 1, fresh: false });
     expect(decideEffects(atPr({ intents: { stop }, effects: new Map([leased("other-run", after(0))]) }), read(green), now), "another run's expired lease").toMatchObject({ kind: "cancel_effect", attempt: 1 });
     expect(decideEffects(atPr(failed), fresh, now), "with no current read it neither cancels nor merges").toBeNull();
@@ -663,7 +672,7 @@ describe("the watch after a factory merge", () => {
     progress({ job: { stage: "merged", stageCause: "merged" }, attempt: { released: true }, pr: prView(recorded(observation())), merge: mergeView({ sha: MERGE, ...over }), ...rest });
   const commented = (p: JobProgress): JobProgress => {
     const wanted = wantedComment(p);
-    return wanted ? { ...p, effects: new Map([...p.effects, [wanted.id, { effect: wanted, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) } : p;
+    return wanted ? { ...p, effects: new Map([...p.effects, [wanted.id, { effect: wanted, startedAt: stageAt, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) } : p;
   };
   const namesOf = (checks: ChecksAtHead): Record<string, CheckState> => Object.fromEntries(checks.kind === "failure" ? checks.failed.map((f) => [f.name, "failure"]) : checks.kind === "none" ? [] : checks.names.map((name) => [name, checks.kind]));
   const main = (checks: ChecksAtHead, at: Date): MainObservation => ({ sha: MERGE, checks: { kind: "read" as const, value: checks }, names: namesOf(checks), listedInFull: true, at });
@@ -696,11 +705,11 @@ describe("the watch after a factory merge", () => {
     const step = nextJobStep(p, red, now);
     expect(step).toMatchObject({ kind: "perform_effect", effect: { op: "revert_pr", id: "revert:dashboard:j1#1", number: 1, redSha: MERGE, comparedSha: "c".repeat(40), failed: ["main-only"] } });
     if (step.kind !== "perform_effect") throw new Error("no revert");
-    const opened = { ...p, effects: new Map([...p.effects, [step.effect.id, { effect: step.effect, state: { state: "done" as const, attempt: 1, result: { kind: "revert_opened" as const, number: 9, headSha: "9".repeat(40), found: false } } }]]) };
+    const opened = { ...p, effects: new Map([...p.effects, [step.effect.id, { effect: step.effect, startedAt: stageAt, state: { state: "done" as const, attempt: 1, result: { kind: "revert_opened" as const, number: 9, headSha: "9".repeat(40), found: false } } }]]) };
     expect(nextJobStep(opened, fresh, now), "the run follows the revert whatever main reads now").toMatchObject({ kind: "perform_effect", effect: { op: "merge_revert", id: "revert-merge:dashboard:j1#1", revertNumber: 9, revertHead: "9".repeat(40), comparedSha: "c".repeat(40), method: "squash" } });
     expect(nextJobStep(opened, { ...fresh, githubGets: GITHUB_READS.perRun - EFFECT_GETS.merge_revert + 1 }, now)).toMatchObject({ kind: "wait", on: "watch" });
 
-    const failed = merged({ ended: [{ state: "revert_failed", retry: false, compared: null, detail: "FORBIDDEN", revertNumber: null }] }, { effects: new Map([[step.effect.id, { effect: step.effect, state: { state: "done", attempt: 1, result: { kind: "refused", reasons: ["FORBIDDEN"] } } }]]) });
+    const failed = merged({ ended: [{ state: "revert_failed", retry: false, compared: null, detail: "FORBIDDEN", revertNumber: null }] }, { effects: new Map([[step.effect.id, { effect: step.effect, startedAt: stageAt, state: { state: "done", attempt: 1, result: { kind: "refused", reasons: ["FORBIDDEN"] } } }]]) });
     expect(nextJobStep(commented(failed), fresh, now), "no automatic retry").toEqual({ kind: "wait", until: null, on: "settled" });
     const retried = commented({ ...failed, merge: failed.merge && { ...failed.merge, retry: { requestId: "r1", by: "jan" } } });
     expect(nextJobStep(retried, fresh, now)).toMatchObject({ kind: "perform_effect", effect: { op: "revert_pr", id: "revert:dashboard:j1#1:retry", failed: ["main-only"] } });
@@ -735,7 +744,7 @@ describe("decideRetry", () => {
   const noPr: Over = { pr: null, attempt: { turns: [turn({ state: "cancelled", outcome: "cancelled", pr: "none" })] } };
   const closeId = closeEffectId("dashboard:j1", 7, requestId);
   const closeEffect: Effect = { op: "close_pr", id: closeId, number: 7, headSha: HEAD, reason: "superseded", byAttempt: AttemptNumber.parse(2) };
-  const withClose = (state: EffectView["state"]): Over => ({ effects: new Map([[closeId, { effect: closeEffect, state }]]) });
+  const withClose = (state: EffectView["state"]): Over => ({ effects: new Map([[closeId, { effect: closeEffect, startedAt: stageAt, state }]]) });
   const done = (result: EffectResult) => withClose({ state: "done", attempt: 1, result });
   const record = (pr: { closedBy: "factory" | "human" } | null) => RetryRecord.parse({
     of: 1,
@@ -853,12 +862,12 @@ describe("decideRetry", () => {
 
     test("an open PR the factory pushed is closed first, and attempt 2's record names it", () => {
       expect(nextJobStep(unrecorded("dispatched"), found(), now)).toEqual({ kind: "perform_effect", effect: closeNine, attempt: 1, fresh: true, gate: null });
-      const closed = unrecorded("dispatched", { effects: new Map([[closeNine.id, { effect: closeNine, state: { state: "done", attempt: 1, result: { kind: "closed", commentId: 3 } } }]]) });
+      const closed = unrecorded("dispatched", { effects: new Map([[closeNine.id, { effect: closeNine, startedAt: stageAt, state: { state: "done", attempt: 1, result: { kind: "closed", commentId: 3 } } }]]) });
       expect(nextJobStep(closed, { ...fresh, ...dead }, now)).toEqual(opened({ number: 9, url: "https://github.com/ski043/marshal-factory-demo/pull/9", closedBy: "factory" }));
     });
 
     test("a close that found the unrecorded PR merged ends the request, since no decideSettle can read it", () => {
-      const merged = unrecorded("dispatched", { effects: new Map([[closeNine.id, { effect: closeNine, state: { state: "done", attempt: 1, result: { kind: "already_merged" } } }]]) });
+      const merged = unrecorded("dispatched", { effects: new Map([[closeNine.id, { effect: closeNine, startedAt: stageAt, state: { state: "done", attempt: 1, result: { kind: "already_merged" } } }]]) });
       expect(nextJobStep(merged, { ...fresh, ...dead }, now)).toEqual({ kind: "record", fact: { kind: "retry_refused", requestId, reason: "close_refused", detail: "#9 was merged on GitHub before the factory could close it. Press Retry again to start a new attempt anyway." } });
     });
 
@@ -868,7 +877,7 @@ describe("decideRetry", () => {
 
     test("an unreadable branch waits its retry time, and a close whose run died asks the branch again", () => {
       expect(nextJobStep(unrecorded("failed"), { ...fresh, prUnreadable: { reason: "502", retryMs: 60_000 } }, now)).toMatchObject({ kind: "wait", on: "pr" });
-      const dying = unrecorded("failed", { effects: new Map([[closeNine.id, { effect: closeNine, state: { state: "in_flight", attempt: 1, runId: "trn-dead", leaseUntil: after(60_000) } }]]) });
+      const dying = unrecorded("failed", { effects: new Map([[closeNine.id, { effect: closeNine, startedAt: stageAt, state: { state: "in_flight", attempt: 1, runId: "trn-dead", leaseUntil: after(60_000) } }]]) });
       expect(nextJobStep(dying, fresh, now)).toEqual({ kind: "find_pr", branch: "factory/d-j1" });
       expect(nextJobStep(dying, found(), now)).toEqual({ kind: "perform_effect", effect: closeNine, attempt: 2, fresh: true, gate: null });
       expect(nextJobStep(dying, { ...fresh, branchPr: { found: null } }, now), "the dead run's PATCH landed").toMatchObject({ kind: "record", fact: { kind: "attempt_opened", record: { pr: { number: 9, closedBy: "human" } } } });
@@ -1059,5 +1068,77 @@ describe("the recipe's checks in nextJobStep", () => {
     const held = atPr({ driver: { by: ActorId.parse("user:alice"), since: stageAt, lastActiveAt: stageAt } });
     expect(nextJobStep(held, read(green), after(1_000))).toEqual({ kind: "start_checks", sha: HEAD });
     expect(originOf({ kind: "start_checks", sha: HEAD })).toBe("world");
+  });
+});
+
+describe("decideSourceNotes", () => {
+  const issueJob = JobId.parse("github:acme/web#42");
+  const sourced = (over: Over = {}) => progress({ ...over, job: { id: issueJob, ...over.job } });
+  const question: Question = { id: agentQuestionId(turnId, 2), source: "agent", text: "Which name?", options: ["max_items", "limit"], turn: turnId, askedAt: stageAt };
+  const noteOf = (step: JobStep | null) => (step?.kind === "perform_effect" && step.effect.op === "source_note" ? step.effect.note : null);
+  const posted = (p: JobProgress, step: JobStep | null): JobProgress => {
+    if (step?.kind !== "perform_effect") throw new Error("expected a note");
+    return { ...p, effects: new Map([...p.effects, [step.effect.id, { effect: step.effect, startedAt: stageAt, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }]]) };
+  };
+  const now = after(60_000);
+
+  test("a dashboard job has no thread to note", () => {
+    expect(steps.decideSourceNotes(progress(), fresh, now)).toBeNull();
+  });
+
+  test("a sourced job notes its claim once, then each question it waits on", () => {
+    const claimed = sourced();
+    const first = steps.decideSourceNotes(claimed, fresh, now);
+    expect(first).toMatchObject({ kind: "perform_effect", attempt: 1, fresh: true, effect: { op: "source_note", id: `note:${issueJob}:claimed`, note: { kind: "claimed" } } });
+    const afterClaim = posted(claimed, first);
+    expect(steps.decideSourceNotes(afterClaim, fresh, now)).toBeNull();
+    const asked = { ...afterClaim, job: { ...afterClaim.job, stage: "waiting" as const }, question };
+    const step = steps.decideSourceNotes(asked, fresh, now);
+    expect(noteOf(step)).toEqual({ kind: "question", questionId: question.id, text: "Which name?", options: ["max_items", "limit"] });
+    const second = { ...posted(asked, step), question: { ...question, id: agentQuestionId(turnId, 5) } };
+    expect(noteOf(steps.decideSourceNotes(second, fresh, now)), "a new question gets its own note").toMatchObject({ kind: "question", questionId: agentQuestionId(turnId, 5) });
+    expect(noteOf(steps.decideSourceNotes({ ...claimed, attempt: { ...claimed.attempt, n: AttemptNumber.parse(2) } }, fresh, now)), "a retried attempt does not note the claim again").toBeNull();
+  });
+
+  test("a failure is noted with why, but a stop is not", () => {
+    const claimed = posted(sourced(), steps.decideSourceNotes(sourced(), fresh, now));
+    const p = { ...claimed, job: { ...claimed.job, stage: "failed" as const, stageCause: "turn_failed" as const, stageEventId: `turn_failed:${turnId}` }, attempt: { ...claimed.attempt, turns: [turn({ state: "failed", outcome: "failed_agent" })] } };
+    expect(noteOf(steps.decideSourceNotes(p, fresh, now))).toEqual({ kind: "failed", stageEventId: `turn_failed:${turnId}`, text: "a turn failed: the agent failed" });
+    const stopped = { ...p, job: { ...p.job, stageCause: "stop" as const, stageEventId: `stop:${issueJob}#1` } };
+    expect(steps.decideSourceNotes(stopped, fresh, now)).toBeNull();
+  });
+
+  test("a note held by another run waits for its lease, and one that gave up never blocks the job", () => {
+    const step = steps.decideSourceNotes(sourced(), fresh, now);
+    if (step?.kind !== "perform_effect") throw new Error("expected a note");
+    const leased = sourced({ effects: new Map([[step.effect.id, { effect: step.effect, startedAt: stageAt, state: { state: "in_flight", attempt: 1, runId: "other-run", leaseUntil: after(300_000) } }]]) });
+    expect(steps.decideSourceNotes(leased, fresh, now)).toEqual({ kind: "wait", until: after(300_000), on: "effect" });
+    const gaveUp = sourced({ effects: new Map([[step.effect.id, { effect: step.effect, startedAt: stageAt, state: { state: "gave_up", attempt: 6, error: "GitHub answered 502" } }]]) });
+    expect(steps.decideSourceNotes(gaveUp, fresh, now)).toBeNull();
+  });
+
+  test("a note still retrying does not hold up a retry of the job", () => {
+    const step = steps.decideSourceNotes(sourced(), fresh, now);
+    if (step?.kind !== "perform_effect") throw new Error("expected a note");
+    const retrying = new Map([[step.effect.id, { effect: step.effect, startedAt: stageAt, state: { state: "retry" as const, attempt: 2, nextAt: after(600_000), error: "GitHub answered 502" } }]]);
+    const failed = sourced({
+      job: { stage: "failed", stageCause: "turn_failed" },
+      attempt: { turns: [turn({ state: "failed", pr: "none" })] },
+      retry: { requestId: "11111111-1111-4111-8111-111111111111", from: AttemptNumber.parse(1), note: null, by: "user:owner", at: stageAt },
+      effects: retrying,
+    });
+    expect(decideRetry(failed, fresh, now)).toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
+  });
+
+  test("a note on a job a person drives is still performed", () => {
+    const held = sourced({ driver: { by: ActorId.parse("user:alice"), since: stageAt, lastActiveAt: stageAt } });
+    expect(noteOf(nextJobStep({ ...held, attempt: { ...held.attempt, turns: [turn({ state: "done" })] } }, fresh, now))).toEqual({ kind: "claimed" });
+  });
+
+  test("a note id past the EffectId limit is hashed", () => {
+    const long = JobId.parse(`github:${"o".repeat(39)}/${"r".repeat(100)}#123456789012345`);
+    const id = noteEffectId(long, { kind: "question", questionId: agentQuestionId(TurnId.parse(`t${"x".repeat(150)}`), 3), text: "", options: [] });
+    expect(id.length).toBeLessThanOrEqual(200);
+    expect(id).toMatch(/^note:[0-9a-f]{16}$/);
   });
 });
