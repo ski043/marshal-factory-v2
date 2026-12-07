@@ -112,6 +112,21 @@ test("the deadline reaches the command's children, as coreutils timeout signals 
   }
 }, 10_000);
 
+test("a TERM sent to timeout reaches the command's group, so stopping the caller stops the command", async () => {
+  const api = new LocalSandboxApi();
+  try {
+    const { id } = await api.create({});
+    const marker = `${api.root}/child-survived`;
+    let out = "";
+    for await (const event of await api.exec(id, `timeout 30 bash -c 'sleep 3 && touch ${marker} & wait' & sleep 0.5; kill -TERM $!; wait $!; echo "exit=$?"`)) if (event.type === "output") out += event.data;
+    expect(out).toContain("exit=143");
+    await Bun.sleep(3_000);
+    expect(await Bun.file(marker).exists()).toBe(false);
+  } finally {
+    api.dispose();
+  }
+}, 10_000);
+
 test("a command that ignores TERM past its wall time is killed after the grace, and timeout ends 137 as coreutils does", async () => {
   const api = new LocalSandboxApi();
   try {

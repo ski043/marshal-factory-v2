@@ -18,7 +18,7 @@ flock($fh, LOCK_EX) or die "flock: $!";
 /**
  * coreutils `timeout -k <grace> <seconds> <command…>`, which the base image has and macOS lacks. Like coreutils, it runs
  * the command in its own process group and signals the group, so the command's children get the deadline too. Exits 124,
- * or 137 when the grace KILL was needed.
+ * or 137 when the grace KILL was needed. A TERM, INT, HUP or QUIT sent to the shim goes on to the group, as coreutils does.
  */
 const TIMEOUT_SHIM = `#!/usr/bin/env perl
 my ($grace, $wall, @command) = ($ARGV[0] eq "-k") ? @ARGV[1 .. $#ARGV] : (0, @ARGV);
@@ -26,6 +26,7 @@ my $pid = fork() // die "timeout: $!";
 if ($pid == 0) { setpgrp(0, 0); exec(@command) or die "timeout: $command[0]: $!"; }
 my ($timedOut, $killed) = (0, 0);
 local $SIG{ALRM} = sub { $timedOut = 1; kill("TERM", -$pid); alarm($grace) if $grace; $SIG{ALRM} = sub { $killed = 1; kill("KILL", -$pid) }; };
+$SIG{$_} = sub { kill($_[0], -$pid) } for qw(TERM INT HUP QUIT);
 alarm($wall);
 1 while waitpid($pid, 0) != $pid;
 exit($killed ? 137 : $timedOut ? 124 : ($? & 127 ? 128 + ($? & 127) : $? >> 8));
