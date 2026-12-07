@@ -1,5 +1,5 @@
-import { HARNESS_IDS, HARNESSES, isProviderId, offersModel, type Principal, type RepoFullName, type TaskStarter } from "@factory/core";
-import { type Claimed, claimJob, connectionMethod, type Db, kickJob, kickWaitingJobs, reviveTurn } from "@factory/db";
+import { HARNESS_IDS, HARNESSES, isProviderId, offersModel, type Principal, RepoFullName, type TaskStarter } from "@factory/core";
+import { type Claimed, claimJob, connectionMethod, type Db, isEnabledRepo, kickJob, kickWaitingJobs, reviveTurn } from "@factory/db";
 import { TASK_MAX } from "@factory/events";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -7,6 +7,7 @@ import { z } from "zod";
 export const NewJobForm = z
   .object({
     submissionId: z.uuid(),
+    repo: z.string("Pick a repository.").pipe(RepoFullName),
     task: z.string().trim().min(1, "Describe the task first.").max(TASK_MAX, `Keep the task to ${TASK_MAX.toLocaleString("en-US")} characters or fewer.`),
     harness: z.enum(HARNESS_IDS, "Pick a harness.").default("claude"),
     model: z
@@ -22,10 +23,13 @@ export async function notConnected(db: Db, form: NewJobForm): Promise<string | n
   return `${HARNESSES[form.harness].label} is not connected. Connect it on the Connect page first.`;
 }
 
+export async function repoUnavailable(db: Db, form: NewJobForm): Promise<string | null> {
+  return (await isEnabledRepo(db, form.repo)) ? null : `${form.repo} is not a registered, enabled repository. Pick one from the list.`;
+}
+
 export interface StartJobDeps {
   db: Db;
   tasks: () => Promise<TaskStarter>;
-  repo: RepoFullName;
   maxRunning: number;
   log?: (msg: string, fields: Record<string, unknown>) => void;
 }
@@ -37,7 +41,7 @@ function externalIdOf(submissionId: string, task: string): string {
 
 export async function startJob(deps: StartJobDeps, me: Principal, form: NewJobForm): Promise<Claimed> {
   const externalId = externalIdOf(form.submissionId, form.task);
-  const claimed = await claimJob(deps.db, { source: "dashboard", externalId, task: form.task, repo: deps.repo, claimedBy: me.actor, harness: form.harness, model: form.model }, deps.maxRunning);
+  const claimed = await claimJob(deps.db, { source: "dashboard", externalId, task: form.task, repo: form.repo, claimedBy: me.actor, harness: form.harness, model: form.model }, deps.maxRunning);
   try {
     const tasks = await deps.tasks();
     if (claimed.turn) await reviveTurn(deps.db, tasks, claimed.turn);
