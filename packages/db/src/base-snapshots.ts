@@ -179,7 +179,7 @@ export function baseSnapshotStore(database: Database) {
     abandonStale: (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId, staleMs: number) => abandonStaleBaseSnapshotBuild(db, provisionHash, sandboxGroupId, staleMs),
     recordSandbox: (lease: BuildLease, sandbox: { id: SandboxId; groupId: SandboxGroupId }) => recordBuilderSandbox(db, lease, sandbox),
     markReady: (lease: BuildLease, snapshotId: SnapshotId) => markBaseSnapshotReady(db, lease, snapshotId),
-    markFailed: (lease: BuildLease, error: string) => markBaseSnapshotFailed(db, lease, error),
+    settleFailed: (lease: BuildLease, error: unknown) => markBaseSnapshotFailed(db, lease, error instanceof Error ? error.message : String(error)),
     retire: (id: BaseSnapshotBuildId) => retireBaseSnapshot(db, id),
   };
 }

@@ -14,7 +14,7 @@ export interface SnapshotSandboxDeps {
 /** The repo and pinned recipe whose warm snapshot a sandbox may start from; null starts from the base. */
 export type WarmFor = { repo: RepoFullName; recipeHash: RecipeHash } | null;
 
-const READY_SNAPSHOTS_TRIED = 3;
+const BASE_SNAPSHOTS_TRIED = 3;
 
 /** A ready row a sandbox can start from, and how to retire it once Render no longer has its snapshot. */
 interface Candidate {
@@ -31,20 +31,34 @@ export type FromSnapshot = { kind: "created"; sandbox: SandboxInfo; from: Candid
  * still run setup, so a warm image only makes it faster and never decides what the job sees.
  */
 export async function readySnapshot(deps: SnapshotSandboxDeps, warm: WarmFor): Promise<Candidate | null> {
-  const { db, provisionHash, groupId } = deps;
-  const warmRow = warm ? await readyWarmSnapshot(db, { ...warm, provisionHash, groupId }) : null;
-  if (warmRow) return { kind: "warm", id: warmRow.id, snapshotId: warmRow.snapshotId, retire: () => retireWarmSnapshot(db, warmRow.id) };
-  const base = await readyBaseSnapshot(db, provisionHash, groupId);
-  return base ? { kind: "base", id: base.id, snapshotId: base.snapshotId, retire: () => retireBaseSnapshot(db, base.id) } : null;
+  return (warm ? await readyWarm(deps, warm) : null) ?? (await readyBase(deps));
 }
 
-/** A snapshot Render no longer has retires its row and the next candidate is tried: a gone warm snapshot falls through to the base. */
+async function readyWarm({ db, provisionHash, groupId }: SnapshotSandboxDeps, warm: NonNullable<WarmFor>): Promise<Candidate | null> {
+  const row = await readyWarmSnapshot(db, { ...warm, provisionHash, groupId });
+  return row ? { kind: "warm", id: row.id, snapshotId: row.snapshotId, retire: () => retireWarmSnapshot(db, row.id) } : null;
+}
+
+async function readyBase({ db, provisionHash, groupId }: SnapshotSandboxDeps): Promise<Candidate | null> {
+  const row = await readyBaseSnapshot(db, provisionHash, groupId);
+  return row ? { kind: "base", id: row.id, snapshotId: row.snapshotId, retire: () => retireBaseSnapshot(db, row.id) } : null;
+}
+
+/**
+ * Tries the warm snapshot once, then the base up to three times. A snapshot Render no longer has retires its row, so a gone
+ * warm snapshot falls through to the base without spending the base's tries.
+ */
 export async function createFromReadySnapshot(deps: SnapshotSandboxDeps, spec: Omit<CreateSandbox, "groupId" | "source">, warm: WarmFor = null): Promise<FromSnapshot> {
-  for (let tried = 0; tried < READY_SNAPSHOTS_TRIED; tried++) {
-    const candidate = await readySnapshot(deps, warm);
+  const warmCandidate = warm ? await readyWarm(deps, warm) : null;
+  if (warmCandidate) {
+    const made = await createFrom(deps, warmCandidate, spec);
+    if (made.kind === "created") return { ...made, from: "warm", snapshotId: warmCandidate.snapshotId };
+  }
+  for (let tried = 0; tried < BASE_SNAPSHOTS_TRIED; tried++) {
+    const candidate = await readyBase(deps);
     if (!candidate) break;
     const made = await createFrom(deps, candidate, spec);
-    if (made.kind === "created") return { ...made, from: candidate.kind, snapshotId: candidate.snapshotId };
+    if (made.kind === "created") return { ...made, from: "base", snapshotId: candidate.snapshotId };
   }
   return { kind: "no_snapshot" };
 }

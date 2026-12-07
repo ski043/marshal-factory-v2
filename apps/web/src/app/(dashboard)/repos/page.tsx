@@ -1,5 +1,5 @@
 import { missingEnv, type Recipe, RECIPE_PATH, type RepoFullName, SECRET_MIN_LENGTH } from "@factory/core";
-import { listRepoRecipes, listRepos, listRepoSecrets, type RepoRecipe, type RepoRow, type RepoSecretInfo, type WarmSnapshotOverview, warmSnapshotOverviews } from "@factory/db";
+import { listRepoRecipes, listRepos, listRepoSecrets, newestBaseSnapshotOverview, type RepoRecipe, type RepoRow, type RepoSecretInfo, type WarmSnapshotOverview, warmSnapshotOverviews } from "@factory/db";
 import type { ReachableRepo } from "@factory/github";
 import { PlugIcon } from "lucide-react";
 import Link from "next/link";
@@ -24,7 +24,8 @@ export default async function RepositoriesPage({ searchParams }: { searchParams:
   await requireCan("change_settings");
   const { result, repo, name } = await searchParams;
   const notice = noticeOf(result, repo, name);
-  const [registered, recipes, secrets, warm, reach] = await Promise.all([listRepos(db().db), listRepoRecipes(db().db), listRepoSecrets(db().db), warmSnapshotOverviews(db().db), reachableRepos()]);
+  const warmOnCurrentBase = async () => warmSnapshotOverviews(db().db, (await newestBaseSnapshotOverview(db().db))?.newest ?? null);
+  const [registered, recipes, secrets, warm, reach] = await Promise.all([listRepos(db().db), listRepoRecipes(db().db), listRepoSecrets(db().db), warmOnCurrentBase(), reachableRepos()]);
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-8">
       <header className="flex flex-col gap-1">
@@ -231,36 +232,47 @@ function RecipeState({ read }: { read: RepoRecipe | null }) {
 const ON_BASE = "Jobs start from the base snapshot.";
 
 /**
- * The repo's newest warm snapshot build and, when that is not the one jobs use, the ready one they do. Jobs run setup
- * either way, so a warm snapshot only makes setup faster.
+ * The repo's newest warm snapshot build and, when that is not the one jobs use, the ready one they do. A ready snapshot
+ * built on an older base is shown as stale, since jobs never start from it. Jobs run setup either way, so a warm snapshot
+ * only makes setup faster.
  */
 function WarmState({ repo, hasRecipe, overview }: { repo: RepoFullName; hasRecipe: boolean; overview: WarmSnapshotOverview | null }) {
   const newest = overview?.newest ?? null;
   const ready = overview?.ready ?? null;
+  const stale = overview?.stale ?? null;
   const readyLine = ready ? (
     <>
       Ready: key <span className="font-mono">{shortHash(ready.warmKey)}</span>, built <LocalTime iso={ready.finishedAt.toISOString()} /> at main <span className="font-mono">{ready.mainSha.slice(0, 7)}</span>.
     </>
   ) : null;
-  let state: "none" | "building" | "ready" | "failed" = "none";
+  const staleLine = stale ? (
+    <>
+      Key <span className="font-mono">{shortHash(stale.warmKey)}</span> was built on an older base, so jobs start from the base snapshot until a rebuild finishes.
+    </>
+  ) : null;
+  const inUse = readyLine ?? staleLine ?? ON_BASE;
+  let state: "none" | "building" | "ready" | "stale" | "failed" = "none";
   let line: ReactNode = hasRecipe ? `No warm snapshot yet. ${ON_BASE}` : `No recipe, so no warm snapshot. ${ON_BASE}`;
   if (newest?.status === "building") {
     state = "building";
     line = (
       <>
-        Building since <LocalTime iso={newest.startedAt.toISOString()} /> at main <span className="font-mono">{newest.mainSha.slice(0, 7)}</span>. {readyLine ?? ON_BASE}
+        Building since <LocalTime iso={newest.startedAt.toISOString()} /> at main <span className="font-mono">{newest.mainSha.slice(0, 7)}</span>. {inUse}
       </>
     );
   } else if (newest?.status === "failed") {
     state = "failed";
     line = (
       <>
-        Last build failed <LocalTime iso={newest.finishedAt.toISOString()} />. {readyLine ?? ON_BASE}
+        Last build failed <LocalTime iso={newest.finishedAt.toISOString()} />. {inUse}
       </>
     );
   } else if (ready) {
     state = "ready";
     line = readyLine;
+  } else if (stale) {
+    state = "stale";
+    line = staleLine;
   }
   return (
     <section aria-label={`Warm snapshot of ${repo}`} data-warm-snapshot={state} className="flex flex-col gap-1">

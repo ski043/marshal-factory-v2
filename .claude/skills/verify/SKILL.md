@@ -74,7 +74,7 @@ bun .claude/skills/verify/checks/recipe.ts        # fake GitHub with a recipe �
 bun .claude/skills/verify/checks/recipe-setup.ts  # recipe repos → job runs setup before turn 1 (marker in the sandbox) → failing setup fails the job with step and log → Inbox → rebuild-check
 bun .claude/skills/verify/checks/recipe-checks.ts # recipe with checks + secret → turn ends → runChecks at the scratch head → Recipe checks panel, timeline row and board line, the printed value [redacted] → chk sandbox gone → rebuild-check
 bun .claude/skills/verify/checks/secrets.ts       # save a secret on /repos (Set, never the value) → setup gets it → printed value is [redacted] → missing required secret fails setup → no table holds the value
-bun .claude/skills/verify/checks/warm-snapshot.ts # recipe read records warm_files → none → seeded ready, building, failed rows → Rebuild starts buildWarmSnapshot, which refuses locally
+bun .claude/skills/verify/checks/warm-snapshot.ts # recipe read records warm_files → none → seeded ready, building, failed, stale-base rows → Rebuild starts buildWarmSnapshot, which refuses locally
 bun .claude/skills/verify/checks/setup.ts      # fresh run only: each setup step turns done from its row or the owner's first job; home line goes away
 bun .claude/skills/verify/checks/members.ts    # owner invites hubot → hubot joins through the link → member rights and 404s → remove hands back and refuses → revoke → activity
 bun .claude/skills/verify/checks/passkey.ts    # virtual authenticator → add passkey on /account → sign out → passkey sign-in as octocat → remove → passkey refused

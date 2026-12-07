@@ -1,5 +1,5 @@
 import type { SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
-import type { NetworkPolicy, SandboxClient, SandboxSource } from "./client";
+import type { CreateSandbox, NetworkPolicy, SandboxClient, SandboxInfo } from "./client";
 
 /** A build's row is leased to one run: the run heartbeats it, and any write through a lease it lost fails. */
 export interface BuildLease<Id extends string = string> {
@@ -20,7 +20,8 @@ export interface LeasedBuildStore<Id extends string, Ready> {
   heartbeat(lease: BuildLease<Id>): Promise<"held" | "lost">;
   recordSandbox(lease: BuildLease<Id>, sandbox: { id: SandboxId; groupId: SandboxGroupId }): Promise<void>;
   markReady(lease: BuildLease<Id>, snapshotId: SnapshotId): Promise<Ready>;
-  markFailed(lease: BuildLease<Id>, error: string): Promise<void>;
+  /** Settles a build that threw: marks its row failed, or releases the row when the error means there was nothing to build from. */
+  settleFailed(lease: BuildLease<Id>, error: unknown): Promise<void>;
 }
 
 /** A builder sandbox is named after its row, so an abandoned build's sandbox is found and terminated by the row's id. */
@@ -56,8 +57,11 @@ function keepLease<Id extends string>(store: Pick<LeasedBuildStore<Id, unknown>,
   return { signal: lost.signal, stop };
 }
 
+/** What a builder sandbox is created with; the recipe's `create` adds the group and what it starts from. */
+export type BuilderSpec = Omit<CreateSandbox, "groupId" | "source">;
+
 export interface SnapshotRecipe<T> {
-  source: SandboxSource;
+  create(spec: BuilderSpec): Promise<SandboxInfo>;
   egress: NetworkPolicy;
   /** Render's name for the snapshot. */
   snapshotName: string;
@@ -77,7 +81,7 @@ export interface LeasedBuildDeps<Id extends string, Ready> {
 
 /**
  * Builds one snapshot under a held lease: a builder sandbox named after the row, the recipe's preparation, a snapshot that
- * never expires, and the row marked ready, or failed with the error. The builder is terminated on every path.
+ * never expires, and the row marked ready, or settled by the store with the error. The builder is terminated on every path.
  */
 export async function buildUnderLease<Id extends string, Ready, T>(deps: LeasedBuildDeps<Id, Ready>, lease: BuildLease<Id>, recipe: SnapshotRecipe<T>): Promise<{ snapshot: Ready; sandboxId: SandboxId; prepared: T }> {
   const { sandboxes, store, groupId, log } = deps;
@@ -86,7 +90,7 @@ export async function buildUnderLease<Id extends string, Ready, T>(deps: LeasedB
   log("snapshot build started", { buildId, label: recipe.heartbeatLabel, sandboxGroupId: groupId });
   let sandboxId: SandboxId | undefined;
   try {
-    const sandbox = await sandboxes.create({ name: buildId, groupId, source: recipe.source, networkPolicy: recipe.egress, timeoutSeconds: BUILDER_TIMEOUT_SECONDS });
+    const sandbox = await recipe.create({ name: buildId, networkPolicy: recipe.egress, timeoutSeconds: BUILDER_TIMEOUT_SECONDS });
     sandboxId = sandbox.id;
     await store.recordSandbox(lease, sandbox);
     await sandboxes.waitUntilRunning(sandbox.id);
@@ -98,7 +102,7 @@ export async function buildUnderLease<Id extends string, Ready, T>(deps: LeasedB
     log("snapshot ready", { buildId, snapshotId: captured.id, sizeBytes: captured.sizeBytes });
     return { snapshot, sandboxId: sandbox.id, prepared };
   } catch (error) {
-    await store.markFailed(lease, message(error)).catch((storeError: unknown) => log("could not mark the build failed", { buildId, error: message(storeError) }));
+    await store.settleFailed(lease, error).catch((storeError: unknown) => log("could not settle the failed build", { buildId, error: message(storeError) }));
     throw error;
   } finally {
     held.stop();

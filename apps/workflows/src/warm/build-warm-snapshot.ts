@@ -10,6 +10,7 @@ import {
   readyBaseSnapshot,
   readyWarmSnapshotForKey,
   recordWarmBuilderSandbox,
+  releaseWarmSnapshotBuild,
   retireOtherWarmSnapshots,
   retireWarmSnapshot,
   type UndeletedWarmSnapshot,
@@ -21,10 +22,11 @@ import {
   loadWarmTarget,
 } from "@factory/db";
 import { FACTORY_ROOT } from "@factory/driver/host";
-import { BUILD_LEASE, BUILDER_EGRESS, buildUnderLease, type SandboxClient, terminateBuilder, usableReady } from "@factory/sandbox";
+import { BUILD_LEASE, BUILDER_EGRESS, buildUnderLease, message, type SandboxClient, terminateBuilder, usableReady } from "@factory/sandbox";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { Refused } from "../failure";
+import { createFromReadySnapshot } from "../snapshot-sandbox";
 import { withHosts } from "../turn/connection";
 import type { TurnDeps } from "../turn/deps";
 import { type CheckoutDeps, checkoutCommit } from "../turn/ensure-sandbox";
@@ -55,6 +57,16 @@ const TOKEN_FOUND_EXIT = 3;
 
 const q = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
 
+/**
+ * No ready base snapshot Render still has. Reconcile builds the base first, so a build that hits this releases its row
+ * instead of failing it, and does not count toward the key's failures.
+ */
+class NoReadyBase extends Refused {
+  constructor() {
+    super("no ready base snapshot to build the warm snapshot from; reconcile builds one");
+  }
+}
+
 const planOf = (deps: Pick<WarmBuildDeps, "provisionHash" | "groupId">, target: WarmTarget): WarmBuildPlan => ({
   repo: target.repo,
   warmKey: warmKeyFor({ provisionHash: deps.provisionHash, groupId: deps.groupId, recipeHash: target.recipeHash, warmFiles: target.warmFiles }),
@@ -73,8 +85,7 @@ const planOf = (deps: Pick<WarmBuildDeps, "provisionHash" | "groupId">, target: 
 export async function buildWarmSnapshot(deps: WarmBuildDeps, { repo, rebuild }: BuildWarmSnapshotInput): Promise<WarmBuildResult> {
   const { db, sandboxes, groupId, log } = deps;
   const timings = deps.lease ?? BUILD_LEASE;
-  const base = await readyBaseSnapshot(db, deps.provisionHash, groupId);
-  if (!base) throw new Refused("no ready base snapshot to build the warm snapshot from; reconcile builds one");
+  if (!(await readyBaseSnapshot(db, deps.provisionHash, groupId))) throw new NoReadyBase();
   if (deps.source.mode !== "clone") throw new Refused("a warm snapshot clones main from GitHub, which a scratch workspace has no access to");
   for (;;) {
     const target = await loadWarmTarget(db, repo);
@@ -88,7 +99,7 @@ export async function buildWarmSnapshot(deps: WarmBuildDeps, { repo, rebuild }: 
     if (claim.kind === "settled") continue;
     if (claim.kind === "claimed") {
       if (claim.adopted) await terminateBuilder(sandboxes, claim.lease.id, log);
-      return buildClaimed(deps, claim.lease, target, plan, base.snapshotId, timings.heartbeatMs);
+      return buildClaimed(deps, claim.lease, target, plan, timings.heartbeatMs);
     }
     if (claim.build.warmKey === plan.warmKey) return { outcome: "busy", buildId: claim.build.id, warmKey: plan.warmKey };
     const abandoned = await abandonStaleWarmSnapshotBuild(db, repo, groupId, timings.staleMs);
@@ -102,7 +113,7 @@ export async function buildWarmSnapshot(deps: WarmBuildDeps, { repo, rebuild }: 
   }
 }
 
-async function buildClaimed(deps: WarmBuildDeps, lease: WarmBuildLease, target: WarmTarget, plan: WarmBuildPlan, from: SnapshotId, heartbeatMs: number): Promise<WarmBuildResult> {
+async function buildClaimed(deps: WarmBuildDeps, lease: WarmBuildLease, target: WarmTarget, plan: WarmBuildPlan, heartbeatMs: number): Promise<WarmBuildResult> {
   const { db, sandboxes, groupId, log } = deps;
   const required = requiredEnv(target.recipe);
   if (required.length > 0) {
@@ -114,10 +125,14 @@ async function buildClaimed(deps: WarmBuildDeps, lease: WarmBuildLease, target: 
     heartbeat: (l: WarmBuildLease) => heartbeatWarmSnapshotBuild(db, l),
     recordSandbox: (l: WarmBuildLease, sandbox: { id: SandboxId }) => recordWarmBuilderSandbox(db, l, sandbox),
     markReady: (l: WarmBuildLease, snapshotId: SnapshotId) => markWarmSnapshotReady(db, l, snapshotId),
-    markFailed: (l: WarmBuildLease, error: string) => markWarmSnapshotFailed(db, l, error),
+    settleFailed: (l: WarmBuildLease, error: unknown) => (error instanceof NoReadyBase ? releaseWarmSnapshotBuild(db, l) : markWarmSnapshotFailed(db, l, message(error))),
   };
   const built = await buildUnderLease({ sandboxes, store, groupId, log, heartbeatMs }, lease, {
-    source: { kind: "snapshot", snapshotId: from },
+    async create(spec) {
+      const made = await createFromReadySnapshot(deps, spec);
+      if (made.kind === "no_snapshot") throw new NoReadyBase();
+      return made.sandbox;
+    },
     egress: withHosts(BUILDER_EGRESS, recipeEgress(target.recipe)),
     snapshotName: `factory-warm-${plan.warmKey.slice(0, 12)}`,
     heartbeatLabel: `warm_snapshot.heartbeat repo=${target.repo} key=${plan.warmKey}`,

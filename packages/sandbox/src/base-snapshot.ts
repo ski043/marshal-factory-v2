@@ -104,7 +104,7 @@ export async function buildBaseSnapshot(deps: BuildBaseSnapshotDeps): Promise<Ba
     if (claim.kind === "claimed") {
       if (claim.adopted) await terminateBuilder(sandboxes, claim.lease.id, log);
       const built = await buildUnderLease({ sandboxes, store, groupId, log, heartbeatMs: timings.heartbeatMs }, claim.lease, {
-        source: { kind: "base-image" },
+        create: (spec) => sandboxes.create({ ...spec, groupId, source: { kind: "base-image" } }),
         egress: BUILDER_EGRESS,
         snapshotName: `factory-base-${hash.slice(0, 12)}`,
         heartbeatLabel: `base_snapshot.heartbeat hash=${hash}`,

@@ -15,7 +15,7 @@ import {
 import { and, desc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 import { createHash, randomUUID } from "node:crypto";
-import { LeaseLost } from "./base-snapshots";
+import { type BaseSnapshotBuild, LeaseLost } from "./base-snapshots";
 import type { Queryable } from "./pool";
 import { recipes, repoRecipes, repos, warmSnapshots } from "./schema";
 
@@ -177,21 +177,32 @@ export async function warmSnapshotStatuses(db: Queryable, scope: WarmBuildScope)
   return rows.map((row) => row.status);
 }
 
+/** The base the dashboard takes jobs to start from, as the base snapshot card does: the newest base snapshot build's. */
+export type CurrentBase = Pick<BaseSnapshotBuild, "provisionHash" | "sandboxGroupId">;
+
 /** What /repos shows for a repo: its newest build, and the ready snapshot jobs start from when that is another row. */
 export interface WarmSnapshotOverview {
   repo: RepoFullName;
   newest: WarmSnapshotBuild;
+  /** The newest ready snapshot on the current base, which jobs start from. */
   ready: ReadyWarmSnapshot | null;
+  /** With none ready on the current base, the newest ready one built on another base, which jobs never start from. */
+  stale: ReadyWarmSnapshot | null;
 }
 
-export async function warmSnapshotOverviews(db: Queryable): Promise<WarmSnapshotOverview[]> {
+export async function warmSnapshotOverviews(db: Queryable, base: CurrentBase | null): Promise<WarmSnapshotOverview[]> {
+  const onBase = (row: Row) => row.provisionHash === base?.provisionHash && row.sandboxGroupId === base.sandboxGroupId;
+  const onBaseFirst = base?.sandboxGroupId ? [desc(sql`${warmSnapshots.provisionHash} = ${base.provisionHash} and ${warmSnapshots.sandboxGroupId} = ${base.sandboxGroupId}`)] : [];
   const newest = await db.selectDistinctOn([warmSnapshots.repo]).from(warmSnapshots).orderBy(warmSnapshots.repo, ...newestFirst);
   const ready = await db
     .selectDistinctOn([warmSnapshots.repo])
     .from(warmSnapshots)
     .where(eq(warmSnapshots.status, "ready"))
-    .orderBy(warmSnapshots.repo, desc(warmSnapshots.finishedAt));
-  return newest.map((row) => ({ repo: row.repo, newest: toBuild(row), ready: asReady(ready.find((r) => r.repo === row.repo)) }));
+    .orderBy(warmSnapshots.repo, ...onBaseFirst, desc(warmSnapshots.finishedAt));
+  return newest.map((row) => {
+    const shown = ready.find((r) => r.repo === row.repo);
+    return { repo: row.repo, newest: toBuild(row), ready: shown && onBase(shown) ? asReady(shown) : null, stale: shown && !onBase(shown) ? asReady(shown) : null };
+  });
 }
 
 export interface WarmBuildLease {
@@ -279,6 +290,12 @@ export async function markWarmSnapshotReady(db: Queryable, lease: WarmBuildLease
   const build = await writeLeased(db, lease, { status: "ready", snapshotId, finishedAt: sql`now()` });
   if (build.status !== "ready") throw new Error(`warm snapshot build ${lease.id} is ${build.status}`);
   return build;
+}
+
+/** Deletes a building row whose build never had a base to start from, so it does not count as a failure of the key. */
+export async function releaseWarmSnapshotBuild(db: Queryable, lease: WarmBuildLease): Promise<void> {
+  const rows = await db.delete(warmSnapshots).where(leased(lease)).returning({ id: warmSnapshots.id });
+  if (rows.length === 0) throw new LeaseLost(lease.id);
 }
 
 export async function markWarmSnapshotFailed(db: Queryable, lease: WarmBuildLease, error: string): Promise<void> {

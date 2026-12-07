@@ -1,19 +1,22 @@
-import { type Recipe, RepoFullName, SandboxGroupId, SnapshotId, type TaskStarter } from "@factory/core";
+import { type Recipe, RepoFullName, SandboxGroupId, SnapshotId, snapshotBuildState, type TaskStarter } from "@factory/core";
 import {
+  baseSnapshotStatuses,
   claimWarmSnapshotBuild,
   createDatabase,
   type Database,
   getWarmSnapshotBuild,
   loadWarmTarget,
+  newestBaseSnapshotOverview,
   recordRecipeRead,
   recordWarmBuilderSandbox,
   schema,
   seedRepo,
   undeletedWarmSnapshots,
   warmKeyFor,
+  warmSnapshotOverviews,
 } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox";
+import { baseProvision, provision, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { describeDb, FAKE_DEFAULT_GROUP, FakeSandboxApi, freshDatabase, GitHttpRepo, LocalSandboxApi, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
@@ -290,6 +293,75 @@ describeDb("warm snapshot builds against Postgres and a fake Render", () => {
     api.deleteSnapshot(built.snapshotId);
     expect(await createFromReadySnapshot(deps(), spec, warm)).toMatchObject({ kind: "created", from: "base", snapshotId: baseSnapshot });
     expect(await getWarmSnapshotBuild(pg.db, built.buildId as never), "the gone snapshot's row is retired").toMatchObject({ status: "gone" });
+  });
+
+  async function seedGoneBase() {
+    await pg.db.update(schema.baseSnapshots).set({ status: "gone", retiredAt: sql`now()` }).where(eq(schema.baseSnapshots.status, "ready"));
+    const builder = await api.create({ name: "base-builder" });
+    const gone = (await api.snapshots.create({ sandboxId: builder.id })).id;
+    await seedReadyBaseSnapshot(pg, provisionHash, group, gone);
+    api.deleteSnapshot(gone);
+  }
+
+  test("a base snapshot Render no longer has retires the base row, leaves no warm row, and never exhausts the warm key", async () => {
+    const repo = await repoWith(recipe);
+    const target = await loadWarmTarget(pg.db, repo);
+    if (!target) throw new Error("no target");
+    const tasks: TaskStarter = { start: async () => ({ runId: "trn-1" }), status: async () => "running", cancel: async () => "canceled" };
+    const start = { db: pg.db, tasks, baseTarget: async () => ({ provisionHash, groupId: group }) };
+
+    for (let i = 0; i < 3; i++) {
+      await seedGoneBase();
+      await expect(buildWarmSnapshot(deps(), { repo, rebuild: false })).rejects.toThrow("no ready base snapshot");
+      expect(await warmRows(repo), "the build released its row instead of failing it").toEqual([]);
+      expect(snapshotBuildState(await baseSnapshotStatuses(pg.db, provisionHash, group)), "reconcile starts a new base build").toEqual({ kind: "missing", failures: 0 });
+      expect(await ensureWarmBuild(start, target, new Date()), "no warm build starts without a base").toBe("no_base");
+    }
+
+    const builder = await api.create({ name: "base-builder" });
+    await seedReadyBaseSnapshot(pg, provisionHash, group, (await api.snapshots.create({ sandboxId: builder.id })).id);
+    expect(await ensureWarmBuild(start, target, new Date()), "three gone bases are not three failures").toBe("started");
+    expect(await buildWarmSnapshot(deps(), { repo, rebuild: false })).toMatchObject({ outcome: "built" });
+  });
+
+  test("gone warm snapshots of the pinned recipe never use up the base's tries", async () => {
+    const repo = await repoWith(recipe);
+    const target = await loadWarmTarget(pg.db, repo);
+    if (!target) throw new Error("no target");
+    const warmKey = warmKeyFor({ provisionHash, groupId: group, recipeHash: target.recipeHash, warmFiles: target.warmFiles });
+    await pg.db.insert(schema.warmSnapshots).values(
+      [1, 2, 3].map((i) => ({
+        id: `warm_gone-${randomUUID()}` as never,
+        repo,
+        warmKey,
+        recipeHash: target.recipeHash,
+        provisionHash,
+        mainSha: target.mainSha,
+        sandboxGroupId: group,
+        status: "ready" as const,
+        snapshotId: SnapshotId.parse(`snp-gone${i}`),
+        finishedAt: new Date(Date.now() - i * 1_000),
+      })),
+    );
+
+    const made = await createFromReadySnapshot(deps(), { name: "fx-job", networkPolicy: { type: "allow-all" } }, { repo, recipeHash: target.recipeHash });
+
+    expect(made).toMatchObject({ kind: "created", from: "base", snapshotId: baseSnapshot });
+  });
+
+  test("/repos shows a ready warm snapshot built on an older base as stale, not as the one jobs use", async () => {
+    const repo = await repoWith(recipe);
+    const built = await buildWarmSnapshot(deps(), { repo, rebuild: false });
+    if (built.outcome !== "built") throw new Error("expected a build");
+    const overviewOf = async () => (await warmSnapshotOverviews(pg.db, (await newestBaseSnapshotOverview(pg.db))?.newest ?? null)).find((o) => o.repo === repo);
+
+    expect(await overviewOf()).toMatchObject({ ready: { id: built.buildId }, stale: null });
+
+    const builder = await api.create({ name: "base-builder" });
+    await seedReadyBaseSnapshot(pg, provision("echo newer base").hash, group, (await api.snapshots.create({ sandboxId: builder.id })).id);
+
+    expect(await overviewOf(), "jobs on the new base never start from it").toMatchObject({ ready: null, stale: { id: built.buildId } });
+    expect((await warmSnapshotOverviews(pg.db, null)).find((o) => o.repo === repo), "with no base row nothing is ready").toMatchObject({ ready: null, stale: { id: built.buildId } });
   });
 
   test("ensureWarmBuild starts one build for a key with none, none while it builds or is ready, and none after three failures", async () => {
