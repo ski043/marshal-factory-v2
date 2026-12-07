@@ -8,7 +8,7 @@ The owner invites a teammate by GitHub login on `/members` and copies a link tha
 - `members-landing` shows the invited login on `/sign-in/invite/<token>`, and says when a link is not valid or has expired. Local.
 - `members-join` binds the seat to the GitHub id on the first sign-in through the link. Local, through `sign-in.ts <file> hubot <token>`, because the browser cannot follow the redirect to github.com.
 - `members-member-rights` lets a member file a job, answer in the Inbox and take over, and gives 404 on the owner pages. Local.
-- `members-remove` ends the member's sessions, hands back their jobs as the owner (`driver.changed` with `how: "force"`), and refuses their next sign-in with `not_invited`. Local.
+- `members-remove` ends the member's sessions and hands back their jobs as the owner (`driver.changed` with `how: "force"`) in the removal's own transaction, and refuses their next sign-in with `not_invited`. Local.
 - `members-revoke` and `members-new-link` stop an open link (`invite_invalid`) and replace it. Local.
 - `members-activity` lists Invited, Joined, Revoked invite and Removed rows under the login, with no job link. Local.
 
@@ -31,6 +31,7 @@ Preconditions:
 
 ## Gotchas
 
-- The token is never stored, so a reload of `/members` no longer shows the link. Use `New link` for another one; it replaces the old token.
+- The token is never stored, not even in the OAuth state (`verifications` holds its sha256), so a reload of `/members` no longer shows the link. Use `New link` for another one; it replaces the old token.
 - A removed member's sessions are deleted with the removal, so their next request lands on `/sign-in` (signed out), not on `/sign-in/error`. The refusal shows on their next sign-in.
 - `FACTORY_OWNER_GITHUB_LOGIN` (`octocat` locally) cannot be invited. Its row on `/members` comes from the setting, not from a seat.
+- The hand back commits with the removal, so the job's `driver` is null as soon as the row says `removed`. `db.sh sql "select id, driver from jobs"` shows it; there is no second step to wait for.

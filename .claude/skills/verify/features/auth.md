@@ -2,7 +2,7 @@
 
 The owner named at deploy (`FACTORY_OWNER_GITHUB_LOGIN`) and the members the owner invited can use the dashboard. A signed-out visitor is sent to `/sign-in` from every page, and every API and live stream answers 401. The first owner sign-in binds the owner to that GitHub account id. An invited login joins through its invite link ([members](./members.md)), and every other account is refused.
 
-One admission check decides this. `admit()` in `apps/web/src/auth.ts` runs in the proxy, the live streams and the lens route. Pages and server actions call `requirePrincipal()`, or `requireCan(action)` for owner-only surfaces, from `apps/web/src/principal.ts`. A Better Auth `session.create.before` hook runs the same rule through `admitUser()`, so no session is ever created for a person who is not admitted.
+One admission check decides this. `admit()` in `apps/web/src/auth.ts` runs in the proxy, the live streams and the lens route. Pages and server actions call `requirePrincipal()`, or `requireCan(action)` for owner-only surfaces, from `apps/web/src/principal.ts`. They share one admission per request (React `cache()`), so a layout and its page run it once. A Better Auth `session.create.before` hook runs the same rule through `admitUser()`, so no session is ever created for a person who is not admitted.
 
 ## Sub-features
 
@@ -11,6 +11,7 @@ One admission check decides this. `admit()` in `apps/web/src/auth.ts` runs in th
 - `auth-public` leaves `/api/health` and `/api/github/webhook` public. Local.
 - `auth-bind` binds the owner on first sign-in. Local (`up.sh` does it, and `doctor.sh` checks the binding).
 - `auth-refuse` refuses a GitHub account that is neither the owner nor a member and leaves no session behind. Local.
+- `auth-no-linking` refuses a GitHub account whose verified email matches an existing user with `account_not_linked`, instead of attaching it to that user. Covered by `apps/web/src/auth.test.ts`; the local sign-in script cannot set a GitHub email.
 - `auth-refuse-invite` explains `invite_invalid` and `invite_expired` on `/sign-in/error`. Local ([members](./members.md)).
 - `auth-signout` ends the session with `Sign out`. Local.
 - `auth-owner-nav` shows `Connect` and `GitHub App` in the header only to a role that may `change_settings`, and `Members` only to a role that may `manage_members`. The owner sees all three, a member none. Local.
