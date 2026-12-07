@@ -196,7 +196,7 @@ export const accounts = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [unique("accounts_provider_account").on(t.providerId, t.accountId), index("accounts_user").on(t.userId)],
+  (t) => [unique("accounts_provider_account").on(t.providerId, t.accountId), uniqueIndex("accounts_user_provider").on(t.userId, t.providerId)],
 );
 
 export const verifications = pgTable(

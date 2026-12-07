@@ -1,6 +1,6 @@
 import { actorOf } from "@factory/core";
 import { migrate } from "@factory/db/migrate";
-import { createDatabase, type Database, inviteMember, removeMember, schema, seatFor } from "@factory/db";
+import { createDatabase, type Database, hashInviteToken, inviteMember, removeMember, schema, seatFor } from "@factory/db";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -378,9 +378,15 @@ describeDb("signing in through an invite link", () => {
     await database?.drop();
   });
 
-  test("the token rides the OAuth state into validateUserInfo, joins the seat, and the session is a member's", async () => {
+  test("the token's hash rides the OAuth state into validateUserInfo, joins the seat, and the session is a member's", async () => {
     const auth = createAuth(CONFIG, pg.db);
-    const { callback, cookie } = await signIn(auth, HUBOT, BASE, await invite("hubot"));
+    const token = await invite("hubot");
+    const stored: string[] = [];
+    const { callback, cookie } = await signIn(auth, HUBOT, BASE, token, async () => {
+      stored.push(...(await pg.db.select({ value: schema.verifications.value }).from(schema.verifications)).map((row) => row.value));
+    });
+    expect(stored.some((value) => value.includes(hashInviteToken(token))), "the OAuth state holds the token's hash").toBe(true);
+    expect(stored.filter((value) => value.includes(token)), "no verifications row holds the token").toEqual([]);
     expect(callback.headers.get("location")).toBe("/");
     expect(await seatFor(pg.db, { id: String(HUBOT.id), login: HUBOT.login })).toMatchObject({ state: "active", githubId: String(HUBOT.id) });
     const [user] = await users();
@@ -413,19 +419,30 @@ describeDb("signing in through an invite link", () => {
 
   test("a revoked link is refused", async () => {
     const token = await invite("hubot");
-    await removeMember(pg.db, { login: "hubot", by: OWNER, requestId: crypto.randomUUID() });
+    await removeMember(pg.db, { login: "hubot", by: OWNER, requestId: crypto.randomUUID(), now: new Date() });
     expect(errorOf((await signIn(createAuth(CONFIG, pg.db), HUBOT, BASE, token)).callback)).toBe("invite_invalid");
   });
 
   test("a removed member's sessions end, their next request is refused, and a fresh sign-in is refused", async () => {
     const auth = createAuth(CONFIG, pg.db);
     const { cookie } = await signIn(auth, HUBOT, BASE, await invite("hubot"));
-    await removeMember(pg.db, { login: "hubot", by: OWNER, requestId: crypto.randomUUID() });
+    await removeMember(pg.db, { login: "hubot", by: OWNER, requestId: crypto.randomUUID(), now: new Date() });
     expect(await pg.db.select().from(schema.sessions)).toEqual([]);
     expect(await auth.admit(new Headers({ cookie }))).toEqual({ kind: "signed_out" });
     expect(errorOf((await signIn(auth, HUBOT, BASE)).callback)).toBe("not_invited");
     const [user] = await users();
     expect(await auth.admitUser(user!.id), "the session gate refuses a session made any other way").toEqual({ kind: "refused", refusal: { reason: "not_invited", githubLogin: "hubot" } });
+  });
+
+  test("a GitHub account whose verified email is the owner's is not linked to the owner's user", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    expect((await signIn(auth, OCTOCAT, BASE)).callback.headers.get("location")).toBe("/");
+    const lookalike = { ...HUBOT, email: OCTOCAT.email };
+    const { callback } = await signIn(auth, lookalike, BASE, await invite("hubot"));
+    expect(errorOf(callback)).toBe("account_not_linked");
+    const linked = await pg.db.select({ userId: schema.accounts.userId, accountId: schema.accounts.accountId }).from(schema.accounts);
+    expect(linked.map((row) => row.accountId)).toEqual([String(OCTOCAT.id)]);
+    expect(await users()).toEqual([expect.objectContaining({ githubLogin: "octocat" })]);
   });
 
   test("the owner login cannot be invited, so the owner always signs in as owner", async () => {

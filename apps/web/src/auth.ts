@@ -99,12 +99,18 @@ export const HTTP_AUTH_ROUTES: readonly string[] = ["/api/auth/callback/github"]
 
 const INVITE_STATE_KEY = "invite";
 
-/** The `additionalData` that carries an invite token through the OAuth state. Only the server starts a GitHub sign-in, so only the server sets it. */
-export const inviteData = (token: string): Record<string, string> => ({ [INVITE_STATE_KEY]: token });
+const SHA256_HEX = /^[0-9a-f]{64}$/;
+
+/**
+ * The `additionalData` that carries an invite through the OAuth state. Better Auth stores that state in `verifications`, so
+ * it carries the token's hash and the token itself is never written. Only the server starts a GitHub sign-in, so only the
+ * server sets it.
+ */
+export const inviteData = (token: string): Record<string, string> => ({ [INVITE_STATE_KEY]: hashInviteToken(token) });
 
 async function presentedInviteHash(): Promise<string | null> {
   const invite: unknown = (await getOAuthState())?.[INVITE_STATE_KEY];
-  return typeof invite === "string" && invite !== "" ? hashInviteToken(invite) : null;
+  return typeof invite === "string" && SHA256_HEX.test(invite) ? invite : null;
 }
 
 const WITHOUT_TOKENS = { accessToken: null, refreshToken: null, idToken: null, accessTokenExpiresAt: null, refreshTokenExpiresAt: null };
@@ -136,6 +142,8 @@ export function createAuth(config: AuthConfig, database: Db) {
     database: drizzleAdapter(database, { provider: "pg", schema: schema.authTables }),
     telemetry: { enabled: false },
     onAPIError: { errorURL: "/sign-in/error" },
+    // Admission reads one GitHub account per user, so a sign-in never attaches a second account to a user by a shared email.
+    account: { accountLinking: { disableImplicitLinking: true } },
     user: {
       additionalFields: { githubLogin: { type: "string", required: true } },
       // Gates creating, linking and signing in a user, so a refusal leaves no user and no session behind.

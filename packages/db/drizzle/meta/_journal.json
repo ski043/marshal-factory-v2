@@ -232,6 +232,13 @@
       "when": 1796659375604,
       "tag": "0032_left_quasar",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796661795202,
+      "tag": "0033_mighty_madripoor",
+      "breakpoints": true
     }
   ]
 }
