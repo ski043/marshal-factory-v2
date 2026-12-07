@@ -1,5 +1,5 @@
-import { type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
-import { abandonStaleBaseSnapshotBuilds, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners, unreadRecipeRepos } from "@factory/db";
+import { baseBuildKey, baseBuildState, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
+import { abandonStaleBaseSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners, unreadRecipeRepos } from "@factory/db";
 import { BUILD_LEASE, SANDBOX_STATUSES, type SandboxClient, terminateBuilder } from "@factory/sandbox";
 import { z } from "zod";
 
@@ -15,6 +15,7 @@ export interface ReconcileDeps {
   db: Db;
   tasks: TaskStarter;
   sandboxes: Pick<SandboxClient, "listAll" | "listFirstPage" | "terminate">;
+  baseTarget: () => Promise<{ provisionHash: ProvisionHash; groupId: SandboxGroupId }>;
   clock: () => Date;
   log: (msg: string, fields?: Record<string, unknown>) => void;
 }
@@ -24,7 +25,7 @@ type Scheduled<T> = Step<T> | "not_this_minute";
 
 export interface ReconcileTick {
   kicks: Step<{ due: number; kicked: number; lagMs: number | null }>;
-  builds: Step<{ abandoned: number }>;
+  builds: Step<{ abandoned: number; base: "ready" | "building" | "started" | "exhausted" }>;
   recipes: Step<{ unread: number; started: number }>;
   sweep: Scheduled<{ listed: number; swept: Partial<Record<SweepReason, number>> }>;
   prune: Scheduled<{ deleted: number }>;
@@ -48,10 +49,15 @@ async function kickDueJobs(deps: ReconcileDeps) {
   return { due: due.length, kicked, lagMs: due[0] ? now.getTime() - due[0].wakeAt.getTime() : null };
 }
 
-async function abandonStuckBuilds(deps: ReconcileDeps) {
+async function settleBaseBuilds(deps: ReconcileDeps, at: Date) {
   const abandoned = await abandonStaleBaseSnapshotBuilds(deps.db, BUILD_LEASE.staleMs);
   for (const id of abandoned) await terminateBuilder(deps.sandboxes, id, deps.log);
-  return { abandoned: abandoned.length };
+  const { provisionHash, groupId } = await deps.baseTarget();
+  const statuses = await baseSnapshotStatuses(deps.db, provisionHash, groupId);
+  const state = baseBuildState(statuses);
+  if (state.kind !== "missing") return { abandoned: abandoned.length, base: state.kind };
+  await deps.tasks.start("buildBaseSnapshot", [], baseBuildKey(provisionHash, groupId, statuses.length, at));
+  return { abandoned: abandoned.length, base: "started" as const };
 }
 
 async function readUnreadRecipes(deps: ReconcileDeps) {
@@ -85,7 +91,7 @@ export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Pro
   const at = new Date(input.at);
   const tick: ReconcileTick = {
     kicks: await isolated(() => kickDueJobs(deps)),
-    builds: await isolated(() => abandonStuckBuilds(deps)),
+    builds: await isolated(() => settleBaseBuilds(deps, at)),
     recipes: await isolated(() => readUnreadRecipes(deps)),
     sweep: every(at, RECONCILE.sweepEveryMinutes) ? await isolated(() => sweepOrphans(deps)) : "not_this_minute",
     prune: every(at, RECONCILE.pruneEveryMinutes) ? await isolated(async () => ({ deleted: await pruneTaskAttempts(deps.db) })) : "not_this_minute",

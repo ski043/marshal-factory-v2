@@ -656,7 +656,7 @@ The other facts come *before* their side effects. For example, the sandbox name 
 **Job sandbox spec.**
 
 - `source`: the newest ready `base_snapshots` row for `baseProvision().hash`. If there is none, the turn ends `failed_start` with the notice "no base snapshot; run buildBaseSnapshot".
-- `networkPolicy` is an allow-list: the model proxy's host (from `FACTORY_PUBLIC_URL`), `registry.npmjs.org`, `github.com`, `codeload.github.com`.
+- `networkPolicy` is an allow-list: the model proxy's host (the web service's public URL, architecture §10), `registry.npmjs.org`, `github.com`, `codeload.github.com`.
 - `env`: none. The job sandbox gets no env, and `SandboxClient.create` leaves an empty `env` out of the request. No model key enters the sandbox (architecture §8).
 - `idleTimeoutSeconds` 900; `timeoutSeconds` 30 days (`JOB_SANDBOX_TIMEOUT_SECONDS`), the most Render allows by default (`invalid_timeout_seconds` above the workspace maximum, 2592000). Later turns of the same attempt reuse the sandbox after waits at `waiting` or `pr` of any length, and a sandbox that expires takes its workspace and any unlanded `factory/` commits with it. Without an explicit value, a sandbox created from the base snapshot inherits the builder sandbox's timeout. A turn whose outcome ends the job (`OUTCOMES[o].failsJobWith`) terminates its sandbox when runTurn returns, unless the run keeps it (`keepSandbox`, which `smokeTurn` sets so `auditTurn` can read it). A turn with a PR result keeps its sandbox for the attempt's later turns until the timeout.
 - `sandboxNameOf(job, attempt)` is `fx-` plus 24 base32 characters of `sha256(job#attempt)`.
