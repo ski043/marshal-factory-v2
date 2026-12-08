@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { parseInboxActionId, type SlackPress } from "./actions";
 
 export const SLACK_MAX_SKEW_SECONDS = 300;
 export const SLACK_REQUEST_MAX_BYTES = 1024 * 1024;
@@ -41,8 +42,10 @@ export type SlackRequest =
   | (Interaction & { kind: "command"; text: string })
   | (Interaction & { kind: "shortcut"; message: { channel: string; ts: string; text: string }; permalink: string })
   | (Interaction & { kind: "file"; externalId: string; task: string; repo: string | null })
+  | (Interaction & { kind: "act"; rowId: string; press: SlackPress })
   | { kind: "ignore"; why: "other_command" | "other_interaction" | "malformed" };
 
+const ROW_ID = /^[0-9a-f]{16}$/;
 const FILING_ID = /^(?:cmd\/\d+\.\d+\.[0-9a-f]+|[CDG][A-Z0-9]{2,20}\/\d{10}\.\d{6}\/\d+\.\d+\.[0-9a-f]+)$/;
 export const commandExternalId = (triggerId: string) => `cmd/${triggerId}`;
 export const shortcutExternalId = (channel: string, ts: string, triggerId: string) => `${channel}/${ts}/${triggerId}`;
@@ -75,7 +78,7 @@ const BlockActions = z.object({
   user: z.object({ id: Id }),
   trigger_id: TriggerId,
   response_url: ResponseUrl,
-  actions: z.array(z.object({ action_id: z.string(), value: z.string().optional() })).min(1),
+  actions: z.array(z.object({ action_id: z.string(), block_id: z.string().optional(), value: z.string().nullish() })).min(1),
   state: z.object({ values: z.record(z.string(), z.record(z.string(), StateValue)) }).optional(),
 });
 
@@ -125,6 +128,14 @@ function blockActionOf(payload: unknown): SlackRequest {
   if (!parsed.success) return { kind: "ignore", why: "malformed" };
   const a = parsed.data;
   const [action] = a.actions;
+  const who = { team: a.team.id, user: a.user.id };
+  const inbox = action && parseInboxActionId(action.action_id);
+  if (action && inbox) {
+    const rowId = action.block_id?.split(":")[0] ?? "";
+    if (!ROW_ID.test(rowId)) return { kind: "ignore", why: "malformed" };
+    const typed = inbox.option === null ? (action.value ?? "") : null;
+    return { kind: "act", who, triggerId: a.trigger_id, responseUrl: a.response_url, rowId, press: { action: inbox.action, option: inbox.option, text: typed } };
+  }
   if (action?.action_id !== SLACK_ACTIONS.file) return { kind: "ignore", why: "other_interaction" };
   if (!action.value || !FILING_ID.test(action.value)) return { kind: "ignore", why: "malformed" };
   const values = a.state?.values ?? {};

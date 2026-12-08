@@ -6,6 +6,7 @@ import {
   type Database,
   linkIdentity,
   ownerPrincipal,
+  pressSlackMessage,
   recordIntent,
   saveSourceConnection,
   schema,
@@ -228,6 +229,17 @@ describeDb("slackSync", () => {
     expect(await sync()).toMatchObject({ stopped: "token", failed: 0 });
     expect(await sourceConfig(pg.db, "slack")).toMatchObject({ state: "failed", detail: expect.stringContaining("revoked") });
     expect((await slackPlan(pg.db, clock)).ops).toEqual([]);
+  });
+
+  test("an edit after a press keeps the pending line and brings back no controls", async () => {
+    const { job, turn } = await ask("the pressed question");
+    await sync();
+    const [row] = await rows();
+    expect(await pressSlackMessage(pg.db, row!.id, "✅ Answered by @octocat", clock)).toBe(true);
+    await setQuestion(job, turn, "A reworded question", ["Up", "Down"]);
+    expect(await sync()).toMatchObject({ done: 1 });
+    expect(shownText(slack.posts[0]!)).toContain("Answered by @octocat");
+    expect(shownText(slack.posts[0]!)).not.toContain("inbox:");
   });
 
   test("a message someone deleted is posted again when it changes", async () => {

@@ -216,7 +216,8 @@ function slackRun(deps: SlackSyncDeps, api: SlackApi, destination: Exclude<Slack
   async function edit(row: SlackMessageRow & { ts: string }, notice: SlackNotice): Promise<boolean> {
     const now = await slackMessageById(deps.db, row.id);
     if (now?.state !== "open" || now.ts !== row.ts || now.fingerprint !== row.fingerprint) return false;
-    const ts = await deliver(row.channel, row.id, row.ts, notice, renderNotice(notice.item, facts));
+    const message = renderNotice(notice.item, facts, now.pending ? { kind: "pending", text: now.pending } : null);
+    const ts = await deliver(row.channel, row.id, row.ts, notice, message);
     await editSlackMessage(deps.db, row.id, ts, notice.fingerprint, deps.clock());
     return true;
   }

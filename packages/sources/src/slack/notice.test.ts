@@ -41,6 +41,24 @@ describe("renderNotice", () => {
     expect(renderNotice(item(), facts).blocks.at(-1)).toMatchObject({ type: "actions", block_id: slackRowId(KEY) });
   });
 
+  test("an open question offers its options and a free-text input, all tied to the row; a status removes every control", () => {
+    const message = renderNotice(item(), facts);
+    const text = JSON.stringify(message);
+    expect(text).toContain('"action_id":"inbox:answer:0"');
+    expect(text).toContain('"action_id":"inbox:answer:1"');
+    expect(message.blocks).toContainEqual(expect.objectContaining({ type: "input", block_id: `${slackRowId(KEY)}:answer`, dispatch_action: true }));
+    expect(JSON.stringify(renderNotice(item(), facts, { kind: "pending", text: "Answered" }))).not.toContain("inbox:");
+  });
+
+  test.each([
+    ["review", { stage: "pr", attention: { kind: "would_merge", headSha: "a".repeat(40) } }, ["inbox:approve_merge", "inbox:request_changes", "inbox:dismiss"]],
+    ["failed", { stage: "failed", attention: null }, ["inbox:retry_job", "inbox:dismiss"]],
+    ["revert_failed", { stage: "merged", attention: { kind: "revert_failed", reason: "conflict", retried: false } }, ["inbox:retry_revert", "inbox:dismiss"]],
+  ] as const)("a %s message offers the dashboard inbox's actions for it", (kind, over, ids) => {
+    const text = JSON.stringify(renderNotice({ ...item(card(over as Partial<BoardCard>)), kind }, facts));
+    for (const id of ids) expect(text).toContain(`"action_id":"${id}"`);
+  });
+
   test("a status replaces the reason", () => {
     const text = JSON.stringify(renderNotice(item(), facts, { kind: "resolved", text: "✅ Answered" }));
     expect(text).toContain('"text":"*✅ Answered*"');

@@ -69,6 +69,21 @@ describe("parsing", () => {
     expect(parseSlackInteraction(await slack.blockAction("U1", { action_id: SLACK_ACTIONS.file, value }).text())).toEqual({ kind: "ignore", why: "malformed" });
   });
 
+  test("a press on a notification carries the row from its block id, and the option or the typed text", async () => {
+    const button = parseSlackInteraction(await slack.blockAction("U1", { action_id: "inbox:answer:2", block_id: "0123456789abcdef", value: "2" }).text());
+    expect(button).toMatchObject({ kind: "act", rowId: "0123456789abcdef", press: { action: "answer", option: 2, text: null } });
+    const typed = parseSlackInteraction(await slack.blockAction("U1", { action_id: "inbox:request_changes", block_id: "0123456789abcdef:request_changes", value: "Rename it" }).text());
+    expect(typed).toMatchObject({ kind: "act", rowId: "0123456789abcdef", press: { action: "request_changes", option: null, text: "Rename it" } });
+  });
+
+  test.each([
+    ["inbox:answer:x", "0123456789abcdef"],
+    ["inbox:launch", "0123456789abcdef"],
+    ["inbox:dismiss", "not-a-row"],
+  ])("a press with action %p in block %p is not acted on", async (action_id, block_id) => {
+    expect(parseSlackInteraction(await slack.blockAction("U1", { action_id, block_id }).text()).kind).toBe("ignore");
+  });
+
   test("a link button's click and a payload that is not JSON are ignored", async () => {
     expect(parseSlackInteraction(await slack.blockAction("U1", { action_id: SLACK_ACTIONS.link }).text())).toEqual({ kind: "ignore", why: "other_interaction" });
     expect(parseSlackInteraction("payload=%7Bnot-json")).toEqual({ kind: "ignore", why: "malformed" });

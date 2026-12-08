@@ -67,6 +67,7 @@ export {
   editSlackMessage,
   failSlackMessage,
   openSlackMessage,
+  pressSlackMessage,
   reopenSlackMessage,
   resolveSlackMessage,
   retryStuckSlackMessages,
