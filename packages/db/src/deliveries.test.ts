@@ -5,7 +5,7 @@ import { describeDb, freshDatabase, signWebhook, type TestDatabase } from "@fact
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, inArray, sql } from "drizzle-orm";
-import { ATTEMPT_BRANCH, recentDeliveries, recordDelivery, recordSourceDelivery } from "./deliveries";
+import { ATTEMPT_BRANCH, type DeliverySource, recentDeliveries, recordDelivery, recordSourceDelivery } from "./deliveries";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
@@ -185,5 +185,12 @@ describeDb("recordDelivery on Postgres", () => {
     expect(await readStream(pg.db, deliveryStream("linear", DeliveryId.parse(id)))).toMatchObject([{ payload: issue }]);
     expect((await recentDeliveries(pg.db, "linear", 5)).filter((d) => d.id === id)).toMatchObject([{ event: "Issue", verdict: "file", jobs: 0 }]);
     expect((await recentDeliveries(pg.db, "github", 50)).some((d) => d.id === id), "GitHub's list shows only GitHub deliveries").toBe(false);
+  });
+
+  test("only a source that sends deliveries records one", () => {
+    const senders: DeliverySource[] = ["github", "linear", "slack"];
+    // @ts-expect-error the dashboard sends no deliveries
+    const dashboard: DeliverySource = "dashboard";
+    expect([...senders, dashboard]).toHaveLength(4);
   });
 });

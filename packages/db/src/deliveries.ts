@@ -1,4 +1,4 @@
-import { type JobId, type Source, WATCH } from "@factory/core";
+import { type ConnectedSource, type JobId, WATCH } from "@factory/core";
 import { DELIVERY_JOBS_MAX, deliveryRecorded } from "@factory/events";
 import type { Delivery, HintTargets } from "@factory/github";
 import type { z } from "zod";
@@ -63,8 +63,14 @@ export async function recordDelivery(
 
 export type DeliveryRecord = z.input<typeof deliveryRecorded.payload>;
 
-/** Records one delivery before anything acts on it. A delivery id the source already sent records nothing and reports a duplicate. */
-export async function recordSourceDelivery(db: Queryable, source: Source, id: string, record: DeliveryRecord): Promise<{ duplicate: boolean }> {
+export type DeliverySource = "github" | ConnectedSource;
+
+/**
+ * Dedupes a delivery by its id: the first record of an id reports `duplicate: false`, every later one `true`. That is all it
+ * guarantees. A crash after this returns and before the caller acts drops that delivery id for good, so every caller needs a
+ * recovery path that does not depend on a redelivery, such as the source's poll or the person acting again.
+ */
+export async function recordSourceDelivery(db: Queryable, source: DeliverySource, id: string, record: DeliveryRecord): Promise<{ duplicate: boolean }> {
   const delivery = DeliveryId.parse(id);
   const key = `delivery:${source}:${delivery}`;
   const [recorded] = await db.transaction((tx) => append(tx, deliveryStream(source, delivery), [{ type: deliveryRecorded, source, payload: record, idempotencyKey: key }]));
@@ -80,7 +86,7 @@ export interface RecentDelivery {
   at: Date;
 }
 
-export async function recentDeliveries(db: Queryable, source: Source, limit = 10): Promise<RecentDelivery[]> {
+export async function recentDeliveries(db: Queryable, source: DeliverySource, limit = 10): Promise<RecentDelivery[]> {
   const prefix = `delivery:${source}:`;
   const { rows } = await db.execute<{ stream: string; payload: unknown; created_at: string | Date }>(sql`
     select stream, payload, created_at from events where type = ${deliveryRecorded.type} and stream like ${`${prefix}%`} order by seq desc limit ${limit}`);
