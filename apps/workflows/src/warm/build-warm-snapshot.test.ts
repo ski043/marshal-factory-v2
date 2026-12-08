@@ -6,6 +6,7 @@ import {
   type Database,
   getWarmSnapshotBuild,
   loadWarmTarget,
+  markWarmSnapshotReady,
   newestBaseSnapshotOverview,
   recordRecipeRead,
   recordWarmBuilderSandbox,
@@ -17,7 +18,7 @@ import {
 } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { baseProvision, provision, type SandboxApi, SandboxClient } from "@factory/sandbox";
-import { describeDb, FAKE_DEFAULT_GROUP, FakeSandboxApi, freshDatabase, GitHttpRepo, LocalSandboxApi, type TestDatabase } from "@factory/testing";
+import { describeDb, FAKE_DEFAULT_GROUP, FakeSandboxApi, freshDatabase, GitHttpRepo, LocalSandboxApi, type TestDatabase, untilWaitingOnLock } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -236,6 +237,33 @@ describeDb("warm snapshot builds against Postgres and a fake Render", () => {
     const target = await loadWarmTarget(pg.db, repo);
     const made = await createFromReadySnapshot({ ...deps(), log: () => {} }, { name: "fx-job", networkPolicy: { type: "allow-all" } }, { repo, recipeHash: target?.recipeHash as never });
     expect(made).toMatchObject({ kind: "created", from: "base", snapshotId: baseSnapshot });
+  });
+
+  test("a claim made while the holder commits its build to ready settles on the ready build instead of starting a second", async () => {
+    const repo = await repoWith(recipe);
+    const target = await loadWarmTarget(pg.db, repo);
+    if (!target) throw new Error("no target");
+    const plan = { repo, warmKey: warmKeyFor({ provisionHash, groupId: group, recipeHash: target.recipeHash, warmFiles: target.warmFiles }), groupId: group, recipeHash: target.recipeHash, provisionHash, mainSha: target.mainSha };
+    const holder = await claimWarmSnapshotBuild(pg.db, plan, "trn-holder", { rebuild: false });
+    if (holder.kind !== "claimed") throw new Error("expected a claim");
+    let commit = () => {};
+    const committing = new Promise<void>((resolve) => (commit = resolve));
+    let markedReady = () => {};
+    const marked = new Promise<void>((resolve) => (markedReady = resolve));
+    const holderCommit = pg.db.transaction(async (tx) => {
+      await markWarmSnapshotReady(tx, holder.lease, baseSnapshot);
+      markedReady();
+      await committing;
+    });
+    await marked;
+
+    const claim = claimWarmSnapshotBuild(pg.db, plan, "trn-racer", { rebuild: false });
+    await untilWaitingOnLock(database.url);
+    commit();
+    await holderCommit;
+
+    expect(await claim).toEqual({ kind: "settled" });
+    expect((await warmRows(repo)).map((r) => r.status)).toEqual(["ready"]);
   });
 
   test("a retried run adopts its own lease and terminates the builder its dead attempt left; a stale lease of another run is abandoned", async () => {

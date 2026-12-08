@@ -231,13 +231,21 @@ const buildingFor = (repo: RepoFullName, groupId: SandboxGroupId) => and(eq(warm
 export async function claimWarmSnapshotBuild(db: Queryable, plan: WarmBuildPlan, owner: string, { rebuild }: { rebuild: boolean }): Promise<WarmBuildClaim> {
   const id = WarmSnapshotBuildId.parse(`warm_${randomUUID()}`);
   const { repo, warmKey, groupId } = plan;
-  const { rows } = await db.execute(sql`
-    insert into warm_snapshots (id, repo, warm_key, recipe_hash, provision_hash, main_sha, sandbox_group_id, lease_owner, heartbeat_at)
-    select ${id}, ${repo}, ${warmKey}, ${plan.recipeHash}, ${plan.provisionHash}, ${plan.mainSha}, ${groupId}, ${owner}, now()
-    where ${rebuild} or not exists (select 1 from warm_snapshots where repo = ${repo} and warm_key = ${warmKey} and sandbox_group_id = ${groupId} and status = 'ready')
-    on conflict (repo, sandbox_group_id) where status = 'building' do nothing
-    returning id`);
-  if (rows.length === 1) return { kind: "claimed", lease: { id, owner }, adopted: false };
+  const readyExists = sql`exists (select 1 from warm_snapshots where repo = ${repo} and warm_key = ${warmKey} and sandbox_group_id = ${groupId} and status = 'ready')`;
+  const inserted = await db.transaction(async (tx) => {
+    const { rows } = await tx.execute(sql`
+      insert into warm_snapshots (id, repo, warm_key, recipe_hash, provision_hash, main_sha, sandbox_group_id, lease_owner, heartbeat_at)
+      select ${id}, ${repo}, ${warmKey}, ${plan.recipeHash}, ${plan.provisionHash}, ${plan.mainSha}, ${groupId}, ${owner}, now()
+      where ${rebuild} or not ${readyExists}
+      on conflict (repo, sandbox_group_id) where status = 'building' do nothing
+      returning id`);
+    if (rows.length === 0) return false;
+    if (rebuild) return true;
+    // As for a base build: a key that turned ready while this insert waited is only visible to a new statement.
+    const { rows: raced } = await tx.execute(sql`delete from warm_snapshots where id = ${id} and ${readyExists} returning id`);
+    return raced.length === 0;
+  });
+  if (inserted) return { kind: "claimed", lease: { id, owner }, adopted: false };
   const [held] = await db.select().from(warmSnapshots).where(buildingFor(repo, groupId));
   const build = held ? toBuild(held) : null;
   if (build?.status !== "building") return { kind: "settled" };
