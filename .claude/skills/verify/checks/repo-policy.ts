@@ -15,7 +15,7 @@ const POLICY_FORM = `form[aria-label="Policy of ${repo}"]`;
 
 const rows = async (query: string) => (await $`${db} rows ${query}`.text()).trim();
 const policyRow = () => rows(`select autonomy || '|' || coalesce(max_running::text, '-') || '|' || coalesce(default_harness, '-') || '|' || coalesce(default_model, '-') || '|' || require_bugbot::text from repos where full_name = '${repo}'`);
-const policyFacts = async () => Number(await rows(`select count(*) from events where stream = 'repo:${repo}'`));
+const policyFacts = async () => Number(await rows(`select count(*) from events where stream = 'repo:${repo}' and type = 'repo.policy_changed'`));
 
 async function signIn(who: string, out: string, invite: string): Promise<{ ok: boolean; output: string }> {
   const env = join(RUN_DIR, "env");
@@ -76,7 +76,7 @@ try {
   await owner.capture("02-policy-saved", POLICY_FORM);
   expect((await policyRow()) === "trial|1|codex|gpt-6.2-sol|false", "the row holds the new policy", { row: await policyRow() });
   expect((await policyFacts()) === 1, "the save appended one repo.policy_changed");
-  const fact = await rows(`select payload->'changes' from events where stream = 'repo:${repo}' order by seq desc limit 1`);
+  const fact = await rows(`select payload->'changes' from events where stream = 'repo:${repo}' and type = 'repo.policy_changed' order by seq desc limit 1`);
   expect(
     Bun.deepEquals(JSON.parse(fact), { autonomy: { from: "auto", to: "trial" }, max_running: { from: null, to: 1 }, default_harness: { from: null, to: "codex" }, default_model: { from: null, to: "gpt-6.2-sol" } }),
     "repo.policy_changed names the changed fields as from and to",
@@ -94,7 +94,7 @@ try {
   expect(bugbot.outcome === "Saved.", "turning on Require Bugbot review says Saved.", { outcome: bugbot.outcome });
   await owner.capture("02b-bugbot-saved", POLICY_FORM);
   expect((await policyRow()) === "trial|1|codex|gpt-6.2-sol|true", "the row requires Bugbot", { row: await policyRow() });
-  const bugbotFact = await rows(`select payload->'changes' from events where stream = 'repo:${repo}' order by seq desc limit 1`);
+  const bugbotFact = await rows(`select payload->'changes' from events where stream = 'repo:${repo}' and type = 'repo.policy_changed' order by seq desc limit 1`);
   expect(Bun.deepEquals(JSON.parse(bugbotFact), { require_bugbot: { from: false, to: true } }), "repo.policy_changed names only require_bugbot", { fact: bugbotFact });
   expect(await form.getByRole("checkbox", { name: "Require Bugbot review" }).isChecked(), "after the save the toggle shows the saved requirement");
   const bugbotHelp = await form.getByText(/If Bugbot never reviews a pull request/).innerText();
