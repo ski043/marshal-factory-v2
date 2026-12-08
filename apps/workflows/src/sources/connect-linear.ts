@@ -1,11 +1,12 @@
 import { FACTORY_ACTOR } from "@factory/core";
-import { type Db, saveSourceConnection, type SealingKeys, setSourceState, sourceConfig, sourceInbound, sourceOutbound, updateSourceConfig } from "@factory/db";
+import { type Db, saveSourceConnection, type SealingKeys, setSourceState, type SourceConfig, sourceConfig, type SourceInbound, sourceInbound, type SourceOutbound, sourceOutbound, updateSourceConfig } from "@factory/db";
 import { LINEAR_FAILED_LABEL, LINEAR_FACTORY_LABEL, linearLabelId } from "@factory/sources";
-import { type Fetch, linearClient, LinearError, REPOSITORY_GROUP } from "@factory/sources/link";
+import { type Fetch, type LinearClient, linearClient, LinearError, REPOSITORY_GROUP } from "@factory/sources/link";
 import { sql } from "drizzle-orm";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import { Refused } from "../failure";
+import { readFailureOf } from "../job/read-failure";
 
 export const ConnectLinearInput = z.strictObject({ savedAt: z.iso.datetime({ offset: true }) });
 export type ConnectLinearInput = z.infer<typeof ConnectLinearInput>;
@@ -30,11 +31,32 @@ const LABELS = [
 
 export const linearWebhookUrl = (publicUrl: string) => new URL("/api/linear/webhook", publicUrl).toString();
 
-/**
- * Checks the owner's API key, points one webhook at this factory and makes the labels it reads. Every step finds what a
- * run before it made, so a retry converges. The webhook secret is stored before Linear gets it, in one transaction, so a
- * refused publish leaves the old secret on both sides.
- */
+type Saved = { config: SourceConfig["linear"]; inbound: SourceInbound["linear"]; outbound: SourceOutbound["linear"] };
+
+/** In one transaction, so Linear refusing the new secret rolls the stored one back. */
+async function storeThenPublishSecret(deps: ConnectLinearDeps, saved: Saved, secret: string, publish: () => Promise<string>): Promise<string> {
+  return deps.db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext('source_connections.linear.webhook'))`);
+    await saveSourceConnection(tx, deps.keys, "linear", { ...saved, inbound: { ...saved.inbound, webhookSecret: secret }, state: "connecting" }, FACTORY_ACTOR);
+    return publish();
+  });
+}
+
+async function ensureLabels(client: LinearClient, organizationId: string): Promise<void> {
+  const present = await client.workspaceLabels();
+  for (const label of LABELS) {
+    if (present.some((l) => l.parentId === null && l.name.toLowerCase() === label.name.toLowerCase())) continue;
+    try {
+      await client.createLabel({ id: linearLabelId(organizationId, label.name), ...label });
+    } catch (error) {
+      if (!(error instanceof LinearError && error.kind === "conflict")) throw error;
+    }
+  }
+}
+
+const failureDetail = (error: LinearError) =>
+  error.kind === "auth" ? `Linear refused the API key: ${error.message}` : error.kind === "outage" ? `Linear could not be reached: ${error.message}` : `Linear refused the setup: ${error.message}`;
+
 export async function connectLinear(deps: ConnectLinearDeps, _input: ConnectLinearInput): Promise<ConnectLinearResult> {
   const [info, inbound, outbound] = await Promise.all([sourceConfig(deps.db, "linear"), sourceInbound(deps.db, deps.keys, "linear"), sourceOutbound(deps.db, deps.keys, "linear")]);
   if (!info || !inbound || !outbound) throw new Refused("Linear is not saved; save it on /setup/linear");
@@ -43,32 +65,21 @@ export async function connectLinear(deps: ConnectLinearDeps, _input: ConnectLine
     const viewer = await client.viewer();
     const url = linearWebhookUrl(deps.publicUrl);
     const secret = randomBytes(32).toString("hex");
-    const webhookId = await deps.db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtext('source_connections.linear.webhook'))`);
-      await saveSourceConnection(tx, deps.keys, "linear", { config: info.config, inbound: { ...inbound, webhookSecret: secret }, outbound, state: "connecting" }, FACTORY_ACTOR);
+    const webhookId = await storeThenPublishSecret(deps, { config: info.config, inbound, outbound }, secret, async () => {
       const existing = (await client.webhooks()).find((hook) => hook.url === url);
       if (!existing) return (await client.createWebhook({ url, secret, label: WEBHOOK_LABEL })).id;
       await client.updateWebhook(existing.id, { secret, label: WEBHOOK_LABEL });
       return existing.id;
     });
-    const present = await client.workspaceLabels();
-    for (const label of LABELS) {
-      if (present.some((l) => l.parentId === null && l.name.toLowerCase() === label.name.toLowerCase())) continue;
-      try {
-        await client.createLabel({ id: linearLabelId(viewer.organization.id, label.name), ...label });
-      } catch (error) {
-        if (!(error instanceof LinearError && error.kind === "conflict")) throw error;
-      }
-    }
+    await ensureLabels(client, viewer.organization.id);
     await updateSourceConfig(deps.db, "linear", { organizationId: viewer.organization.id, organizationName: viewer.organization.name, urlKey: viewer.organization.urlKey, webhookId });
     await setSourceState(deps.db, "linear", "connected");
     return { kind: "connected", organization: viewer.organization.name, webhookId };
   } catch (error) {
     if (!(error instanceof LinearError)) throw error;
-    const detail = error.kind === "auth" ? `Linear refused the API key: ${error.message}` : error.kind === "outage" ? `Linear could not be reached: ${error.message}` : `Linear refused the setup: ${error.message}`;
+    const detail = failureDetail(error);
     await setSourceState(deps.db, "linear", "failed", detail);
-    // An outage may pass; Render retries the run. A refusal will not, so the run ends here and the page shows why.
-    if (error.kind === "outage") throw error;
+    if (readFailureOf(error) === "outage") throw error;
     return { kind: "failed", detail };
   }
 }

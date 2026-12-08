@@ -29,7 +29,6 @@ export interface SetupStep {
   state: SetupStepState;
   href?: string;
   detail?: string;
-  /** Never counts toward the steps left. */
   optional?: boolean;
 }
 

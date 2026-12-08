@@ -39,7 +39,6 @@ WORKFLOWS_PORT=$(free_port)
 GITHUB_PORT=$(free_port)
 # Likewise for scripts/fake-identity.ts, which plays Sign in with Slack and Linear OAuth for account linking.
 IDENTITY_PORT=$(free_port)
-# And for scripts/fake-linear.ts, which plays the Linear API for connectLinear on the local workflow server.
 LINEAR_PORT=$(free_port)
 
 PG=factory-verify-$RUN_ID

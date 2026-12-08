@@ -74,10 +74,6 @@ const DEFAULT_STATES: readonly [string, string][] = [
 
 const errorReply = (message: string, code?: string, status = 200): Reply => ({ status, body: { errors: [{ message, extensions: code ? { code } : {} }] } });
 
-/**
- * Linear's GraphQL API as the factory calls it, keyed by operation name, plus the webhook deliveries Linear would send.
- * Writes under an id that exists fail with Linear's `conflict on insert`, so replayed creates show up as they do for real.
- */
 export class FakeLinear {
   readonly organization = { id: randomUUID(), name: "Acme", urlKey: "acme" };
   readonly users = new Map<string, FakeLinearUser>();
@@ -87,7 +83,6 @@ export class FakeLinear {
   readonly comments = new Map<string, FakeLinearComment>();
   readonly webhooks = new Map<string, FakeLinearWebhook>();
   readonly calls: FakeLinearCall[] = [];
-  /** Answers queued for an operation, used before the fake's own answer. */
   readonly scripted = new Map<string, Reply[]>();
   readonly viewer: FakeLinearUser;
   readonly team: { id: string; key: string; states: FakeLinearState[] };
@@ -117,7 +112,6 @@ export class FakeLinear {
     return state;
   }
 
-  /** The workspace label of that name, made if missing; `group` puts it under a label group of that name. */
   labelNamed(name: string, group: string | null = null): FakeLinearLabel {
     const parentId = group ? this.labelNamed(group, null).id : null;
     if (group) this.labels.get(parentId!)!.isGroup = true;
@@ -198,7 +192,6 @@ export class FakeLinear {
     return this.issue(issueId).labelIds.map((id) => this.labels.get(id)!.name);
   }
 
-  /** The issue as a webhook payload shows it. */
   issueData(issueId: string): Record<string, unknown> {
     const issue = this.issue(issueId);
     const state = this.stateOf(issueId);
@@ -229,7 +222,6 @@ export class FakeLinear {
     return { action, type, organizationId: this.organization.id, webhookTimestamp: this.now().getTime(), actor, data, ...(updatedFrom ? { updatedFrom } : {}), createdAt: this.now().toISOString() };
   }
 
-  /** A signed delivery as Linear sends it. The secret defaults to the one the registered webhook holds. */
   sign(payload: Record<string, unknown>, delivery: string = randomUUID(), secret?: string): { headers: Headers; body: Uint8Array<ArrayBuffer> } {
     const key = secret ?? [...this.webhooks.values()][0]?.secret;
     if (!key) throw new Error("no webhook secret to sign with: register a webhook or pass one");

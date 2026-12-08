@@ -53,7 +53,6 @@ describeDb("ingest a Linear issue", () => {
     links: { linear: linearLink(linearClient(linear.apiKey, { fetch: linear.fetch }), pg.db, { defaultRepo, organizationId: linear.organization.id }) },
   });
 
-  /** What the webhook route hands ingest for this change. */
   function delivered(payload: Record<string, unknown>): SourceEvent {
     const { headers, body } = linear.sign(payload, crypto.randomUUID(), SECRET);
     const verdict = verifyLinearDelivery(headers, body, SECRET, new Date());

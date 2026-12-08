@@ -6,7 +6,6 @@ export const LINEAR_API = "https://api.linear.app/graphql";
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
-/** The verify harness serves a fake Linear on a loopback port. Off Render, with local workflows requested, and only at a loopback address, so a stray value on a deploy changes nothing. */
 export function linearEndpoint(env: Record<string, string | undefined>): string {
   const local = env.FACTORY_LOCAL_LINEAR_API_URL;
   return local && localWorkflowsRequested(env) && LOOPBACK.has(new URL(local).hostname) ? local : LINEAR_API;
@@ -44,7 +43,6 @@ export interface LinearClientOptions {
 export interface LinearLabel {
   id: string;
   name: string;
-  /** The group's name, for a label inside a group such as `Repository`. */
   group: string | null;
 }
 
@@ -68,7 +66,6 @@ export interface LinearComment {
   id: string;
   body: string;
   createdAt: string;
-  /** Null for a comment an app or an integration wrote. */
   author: LinearPerson | null;
 }
 
@@ -86,9 +83,7 @@ export interface WorkspaceLabel {
 }
 
 export interface Labeling {
-  /** The latest time the label was added, and who added it; null when the history does not show a person adding it. */
   labeled: { at: string; by: LinearPerson } | null;
-  /** The comments among `watch` that exist, with when each last changed. */
   comments: { id: string; updatedAt: string }[];
 }
 
@@ -137,9 +132,9 @@ function errorOf(status: number, errors: z.infer<typeof GraphQLReply>["errors"])
   return new LinearError(message, "refused");
 }
 
-/** A personal API key goes in `authorization` as it is, with no `Bearer`. Every write converges when replayed, so a reset after Linear applied it is safe to retry. */
+/** A personal API key goes in `authorization` as it is, with no `Bearer`. */
 export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep = (ms) => wait(ms), endpoint = LINEAR_API }: LinearClientOptions = {}) {
-  async function send(body: string): Promise<{ status: number; json: unknown }> {
+  async function send(body: string): Promise<unknown> {
     for (let attempt = 1; ; attempt++) {
       let failure: LinearError;
       try {
@@ -148,7 +143,7 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
         const reply = GraphQLReply.safeParse(json);
         if (!reply.success || json === null) failure = new LinearError(`Linear answered ${res.status} with a body that is not GraphQL`, "outage");
         else if (!res.ok || reply.data.errors?.length) failure = errorOf(res.status, reply.data.errors);
-        else return { status: res.status, json };
+        else return json;
       } catch (error) {
         failure = new LinearError(error instanceof Error ? error.message : String(error), "outage");
       }
@@ -158,7 +153,7 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
   }
 
   async function gql<T>(operation: string, query: string, variables: Record<string, unknown>, shape: z.ZodType<T>): Promise<T> {
-    const { json } = await send(JSON.stringify({ operationName: operation, query, variables }));
+    const json = await send(JSON.stringify({ operationName: operation, query, variables }));
     const data = shape.safeParse((json as { data?: unknown }).data);
     if (!data.success) throw new LinearError(`Linear's ${operation} answer has an unexpected shape`, "outage");
     return data.data;
@@ -208,7 +203,6 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
       );
     },
 
-    /** Workspace labels, the ones no team owns. */
     async workspaceLabels(): Promise<WorkspaceLabel[]> {
       const data = await gql(
         "WorkspaceLabels",
@@ -223,13 +217,11 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
       await gql("IssueLabelCreate", "mutation IssueLabelCreate($input: IssueLabelCreateInput!) { issueLabelCreate(input: $input) { success } }", { input }, Success("issueLabelCreate"));
     },
 
-    /** Null when the issue is deleted or out of the key's sight. */
     async issue(id: string): Promise<LinearIssue | null> {
       const data = await orNull(gql("Issue", `query Issue($id: String!) { issue(id: $id) { ${ISSUE_FIELDS} } }`, { id }, z.object({ issue: IssueNode })));
       return data ? issueOf(data.issue) : null;
     },
 
-    /** The issues that still exist, archived and trashed ones included. A deleted issue is absent. */
     async issues(ids: readonly string[]): Promise<Map<string, LinearIssue>> {
       if (ids.length === 0) return new Map();
       const data = await gql(
@@ -241,7 +233,6 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
       return new Map(data.issues.nodes.map((n) => [n.id, issueOf(n)]));
     },
 
-    /** Unstarted issues that carry `label`, a page at a time. */
     async readyIssues(label: string, after: string | null): Promise<{ issues: LinearIssue[]; next: string | null }> {
       const data = await gql(
         "ReadyIssues",
@@ -264,7 +255,6 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
       return (data?.issue.comments.nodes ?? []).map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, author: c.botActor ? null : c.user }));
     },
 
-    /** Who last added `labelId`, read from the issue's history, and which of the `watch` comments exist. */
     async labeling(issueId: string, labelId: string, watch: readonly string[]): Promise<Labeling> {
       const data = await gql(
         "Labeling",

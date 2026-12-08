@@ -14,12 +14,10 @@ function runEnv(): Record<string, string> {
 
 export interface ServedLinear {
   fake: FakeLinear;
-  /** Posts a signed delivery to the run's dashboard, as Linear would. */
   deliver: (payload: Record<string, unknown>, delivery?: string) => Promise<Response>;
   stop: () => Promise<void>;
 }
 
-/** Serves a FakeLinear where the run's local workflow server sends Linear GraphQL calls (FACTORY_LOCAL_LINEAR_API_URL). */
 export async function serveFakeLinear(apiKey: string): Promise<ServedLinear> {
   const env = runEnv();
   const base = env.FACTORY_LOCAL_LINEAR_API_URL;

@@ -113,7 +113,6 @@ task({ name: "syncRepo", plan: "starter" }, (_ctx, input: unknown) =>
   ),
 );
 
-/** Talks to FACTORY_LOCAL_LINEAR_API_URL, where the verify harness serves its fake Linear, and points the webhook at the local dashboard. */
 task({ name: "connectLinear", plan: "starter" }, (_ctx, input: unknown) =>
   withLocalDeps((deps) => connectLinear({ db: deps.db, keys: sealingKeysFrom(process.env), publicUrl: process.env.BETTER_AUTH_URL ?? "http://localhost:3000", endpoint: linearEndpoint(process.env) }, ConnectLinearInput.parse(input))),
 );

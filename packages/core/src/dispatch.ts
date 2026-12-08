@@ -82,7 +82,6 @@ export const openPrKey = (turn: TurnId, generation = 1): string => (generation =
 
 export const ingestKey = (source: ExternalSource, deliveryId: string): string => `ingest:${source}:${deliveryId}`;
 
-/** One check per save of the Linear connection: a double submit converges, a new save checks again. */
 export const connectLinearKey = (savedAt: Date): string => `connectLinear:${savedAt.toISOString()}`;
 
 /** A missed source webhook is caught within this many minutes. */

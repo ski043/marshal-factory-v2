@@ -20,7 +20,6 @@ export interface JobDeps {
   /** Runs the turn's own loop in this run, which follows the driver to its end: runTurn's run was cancelled. */
   followTurn: (turn: TurnId) => Promise<void>;
   prReader: () => Promise<PrReader | null>;
-  /** Null while Linear is not connected. */
   linear: () => Promise<LinearConnection | null>;
   /** The dashboard origin for links in source notes, resolved on first use; null when it cannot be found. */
   publicUrl: () => Promise<string | null>;

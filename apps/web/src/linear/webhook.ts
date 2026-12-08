@@ -5,7 +5,6 @@ import { readCapped, verdictOf } from "../github/webhook";
 
 export interface LinearInbound {
   webhookSecret: string | null;
-  /** Null until the connection check has read the workspace. */
   organizationId: string | null;
 }
 

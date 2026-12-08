@@ -25,7 +25,6 @@ export const LinearCommentData = z.object({
   botActor: z.unknown().nullish(),
 });
 
-/** Only the fields the factory reads. Linear sends more, and a field it adds later changes nothing here. */
 export const LinearPayload = z.object({
   action: z.string(),
   type: z.string(),
@@ -44,7 +43,6 @@ export interface LinearDelivery {
 
 export type LinearVerdict = { kind: "ok"; delivery: LinearDelivery } | { kind: "refused"; status: 400 | 401; why: "no_delivery_id" | "bad_signature" | "malformed" | "stale" };
 
-/** `Linear-Signature` is the hex HMAC-SHA256 of the raw body. The timestamp inside the signed body bounds a replay. */
 export function verifyLinearDelivery(headers: Headers, body: Uint8Array, secret: string, now: Date): LinearVerdict {
   const id = headers.get("linear-delivery");
   if (!id || id.length > 100) return { kind: "refused", status: 400, why: "no_delivery_id" };

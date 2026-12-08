@@ -10,7 +10,6 @@ export type LinearFormState = { kind: "idle" } | { kind: "checking" } | { kind: 
 
 const field = (form: FormData, name: string) => String(form.get(name) ?? "").trim();
 
-/** Saves what the owner pasted and starts the check that connects it. With no new API key it changes only the settings that need no check. */
 export async function saveLinear(_previous: LinearFormState, form: FormData): Promise<LinearFormState> {
   const owner = await requireCan("change_settings");
   const apiKey = field(form, "apiKey");
