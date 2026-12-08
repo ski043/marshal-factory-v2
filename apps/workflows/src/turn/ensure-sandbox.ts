@@ -1,4 +1,4 @@
-import type { RepoFullName, SandboxId, SnapshotId, TurnProgress } from "@factory/core";
+import { type RepoFullName, SANDBOX_IDLE_TAIL_MS, type SandboxId, type SnapshotId, type TurnProgress } from "@factory/core";
 import { loadTurnProgress, recordTurnFact } from "@factory/db";
 import type { NetworkPolicy, SandboxInfo, SandboxStatus } from "@factory/sandbox";
 import { FACTORY_ROOT } from "@factory/driver/host";
@@ -10,7 +10,7 @@ import type { CloneCredential, GitHubBlock, TurnDeps, WorkspaceSource } from "./
 const q = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
 
 export const ALIVE: SandboxStatus[] = ["creating", "running", "suspending", "suspended", "resuming"];
-const IDLE_TIMEOUT_SECONDS = 900;
+const IDLE_TIMEOUT_SECONDS = SANDBOX_IDLE_TAIL_MS / 1000;
 /** Render's default workspace maximum (30 days). A snapshot-born sandbox would otherwise inherit the builder's short timeout, and later turns of the attempt reuse it after long waits. */
 export const JOB_SANDBOX_TIMEOUT_SECONDS = 30 * 24 * 3600;
 
