@@ -48,7 +48,7 @@ describeDb("the board read", () => {
     expect(board.find((row) => row.id === b.job), "a turn with no cost yet sums to null").toMatchObject({ spend: { model: { usd: null, tokens: null, unpricedTokens: null, unmeteredTurns: 0 }, awake: [] }, stage: "queued", pr: null, turn: { kind: "start", state: "pending" } });
   });
 
-  test("listBoard shows an unpricedTokens turn's tokens, counts a silent one as not metered, and estimates the sandbox's awake time from its facts", async () => {
+  test("listBoard shows the tokens of a turn with no price, counts a silent one as not metered, and estimates the sandbox's awake time from its facts", async () => {
     const run = async (job: Awaited<ReturnType<typeof claim>>, lines: readonly ParsedLine[]) => {
       const facts: TurnFact[] = [
         { kind: "sandbox_attached", name: `fx-${job.turn.slice(-6)}`, sandboxId: SandboxId.parse("sbx-board1"), snapshotId: SnapshotId.parse("snp-board1") },
