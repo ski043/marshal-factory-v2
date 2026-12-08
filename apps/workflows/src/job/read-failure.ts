@@ -11,7 +11,7 @@ export function readFailureOf(error: unknown): "refused" | "outage" | null {
   if (error instanceof GitHubError) return error.status >= 500 || error.status === 429 || (error.status === 403 && /rate limit/i.test(error.message)) ? "outage" : "refused";
   if (error instanceof GraphQLRefused) return error.rateLimited ? "outage" : "refused";
   if (error instanceof UnexpectedBody) return "outage";
-  if (error instanceof LinearError) return error.kind === "outage" ? "outage" : "refused";
+  if (error instanceof LinearError) return error.kind === "not_found" ? "refused" : "outage";
   if (!(error instanceof Error)) return null;
   if (error.name === "TimeoutError" || error.name === "AbortError") return "outage";
   return typeof (error as { code?: unknown }).code === "string" ? "outage" : null;

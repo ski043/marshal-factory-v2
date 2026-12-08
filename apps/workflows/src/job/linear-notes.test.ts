@@ -1,17 +1,33 @@
-import { JOB_LIMITS, type JobId, linearActor, RepoFullName, reportMoveId, SandboxId, SnapshotId, type TurnId } from "@factory/core";
-import { appendTurnLines, claimJob, createDatabase, type Database, loadTurnProgress, moveStage, readStream, recordTurnFact, seedRepo, type TurnFact } from "@factory/db";
+import { actorOf, JOB_LIMITS, type JobId, linearActor, RepoFullName, reportMoveId, SandboxId, SnapshotId, type TurnId } from "@factory/core";
+import {
+  appendTurnLines,
+  claimJob,
+  createDatabase,
+  type Database,
+  loadTurnProgress,
+  moveStage,
+  readStream,
+  recordTurnFact,
+  saveSourceConnection,
+  sealingKeysFrom,
+  seedRepo,
+  sourceConfig,
+  type TurnFact,
+} from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ParsedLine } from "@factory/events";
 import { prReader } from "@factory/github";
 import { linearCommentId } from "@factory/sources";
-import { linearClient } from "@factory/sources/link";
 import { describeDb, FakeGitHub, FakeLinear, freshDatabase, NO_LIMIT, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { linearConnection, NO_LINKS, sourceLinks } from "../sources/links";
 import { advanceJob } from "./advance-job";
 import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
 
 const repo = RepoFullName.parse("acme/web");
+const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
 const sandboxId = SandboxId.parse("sbx-lnotes");
 
 class Crashed extends Error {}
@@ -23,6 +39,7 @@ describeDb("notes on a job's Linear issue", () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
     await seedRepo(pg.db, repo);
+    await connected("connected");
   });
   afterAll(async () => {
     await pg?.end();
@@ -33,6 +50,21 @@ describeDb("notes on a job's Linear issue", () => {
   github.seedRepo(repo, { "README.md": "hi\n" });
   const linear = new FakeLinear();
   const alice = linear.addUser("Alice Member");
+
+  async function connected(state: "connecting" | "connected" | "failed", apiKey = linear.apiKey) {
+    await saveSourceConnection(
+      pg.db,
+      keys,
+      "linear",
+      {
+        config: { organizationId: linear.organization.id, organizationName: "Acme", urlKey: "acme", webhookId: null, defaultRepo: repo, oauthClientId: null },
+        inbound: { webhookSecret: null, oauthClientSecret: null },
+        outbound: { apiKey },
+        state,
+      },
+      actorOf("owner1"),
+    );
+  }
 
   const deps = (): JobDeps => ({
     db: pg.db,
@@ -46,8 +78,8 @@ describeDb("notes on a job's Linear issue", () => {
     stopCommand: async () => {},
     followTurn: async () => {},
     publicUrl: async () => "https://factory.test",
-    linear: async () => ({ client: linearClient(linear.apiKey, { fetch: linear.fetch }), config: { defaultRepo: repo, organizationId: linear.organization.id } }),
     prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch),
+    links: sourceLinks(pg.db, { github: async () => null, linear: () => linearConnection(pg.db, keys, { fetch: linear.fetch }) }),
     crash: noJobCrash,
     clock: () => new Date(),
     sleep: async () => {},
@@ -86,6 +118,7 @@ describeDb("notes on a job's Linear issue", () => {
 
   const notesOn = (issue: string) => linear.commentsOn(issue).map((c) => c.body);
   const finished = async (job: string) => (await readStream(pg.db, `job:${job}`)).filter((e) => e.type === "effect.finished").map((e) => (e.payload as { result: unknown }).result);
+  const retried = async (job: string) => (await readStream(pg.db, `job:${job}`)).filter((e) => e.type === "effect.failed").map((e) => e.payload as { error: string; next_at: string | null });
 
   test("the claim note is commented once across two reactor runs, under the id its marker derives", async () => {
     const f = await filed();
@@ -125,10 +158,36 @@ describeDb("notes on a job's Linear issue", () => {
     expect(await finished(f.job)).toContainEqual({ kind: "commented", commentId: linearCommentId(`note:${f.job}:claimed`), action: "edited" });
   });
 
-  test("with Linear disconnected the note is refused and the job goes on", async () => {
+  test("with Linear not set up the note waits and is tried again later, instead of giving up", async () => {
     const f = await filed();
-    await run(f.job, { linear: async () => null });
+    await run(f.job, { links: NO_LINKS });
     expect(notesOn(f.issue)).toEqual([]);
-    expect(await finished(f.job)).toContainEqual({ kind: "refused", reasons: ["linear is not connected to the factory."] });
+    expect(await finished(f.job)).toEqual([]);
+    expect(await retried(f.job)).toEqual([expect.objectContaining({ error: "linear is not connected to the factory", next_at: expect.any(String) })]);
+  });
+
+  test("a note goes out whatever the last check said, with no GitHub App, so long as a key and its workspace are stored", async () => {
+    await connected("connecting");
+    const f = await filed();
+    await run(f.job, { prReader: async () => null });
+    expect(notesOn(f.issue)).toEqual([expect.stringContaining("is working on this issue")]);
+    await connected("connected");
+  });
+
+  test("a key Linear refuses retries the note and marks the connection failed with the reason", async () => {
+    await connected("connected", "lin_api_revoked");
+    const f = await filed();
+    await run(f.job);
+    expect(await finished(f.job)).toEqual([]);
+    expect(await retried(f.job)).toEqual([expect.objectContaining({ next_at: expect.any(String) })]);
+    expect(await sourceConfig(pg.db, "linear")).toMatchObject({ state: "failed", detail: expect.stringContaining("Linear refused the API key") });
+    await connected("connected");
+  });
+
+  test("a deleted issue settles the note as refused", async () => {
+    const f = await filed();
+    linear.issue(f.issue).deleted = true;
+    await run(f.job);
+    expect(await finished(f.job)).toEqual([{ kind: "refused", reasons: ["Entity not found: Issue"] }]);
   });
 });

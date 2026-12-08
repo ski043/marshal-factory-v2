@@ -12,6 +12,7 @@ import { advanceJob } from "./advance-job";
 import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
 import { moveStageNow } from "@factory/db/testing";
+import { sourceLinks } from "../sources/links";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
@@ -66,6 +67,7 @@ describeDb("advanceJob against Postgres", () => {
       followTurn: async () => {},
       publicUrl: async () => null,
       prReader,
+      links: sourceLinks(pg.db, { github: prReader, linear: async () => null }),
       crash: noJobCrash,
       clock: () => new Date(),
       sleep: async () => {},

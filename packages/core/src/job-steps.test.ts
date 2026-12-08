@@ -1189,6 +1189,13 @@ describe("decideSourceNotes", () => {
     expect(drain(retried).notes.map((n) => n.id), "a retry is a new attempt, so running is noted again").toEqual([`note:${linearJob}:stage:2:running`]);
   });
 
+  test("a run's spent GitHub reads hold back a GitHub issue's note, and not a Linear issue's, which reads nothing from GitHub", () => {
+    const spent = { ...fresh, githubGets: GITHUB_READS.perRun };
+    expect(steps.decideSourceNotes(sourced(), spent, now)).toMatchObject({ kind: "wait", on: "effect" });
+    const linearJob = JobId.parse("linear:2b9c6c3e-4f1a-4b8e-9d2c-7a1e5f3b8c10");
+    expect(steps.decideSourceNotes(progress({ job: { id: linearJob } }), spent, now)).toMatchObject({ kind: "perform_effect", effect: { op: "source_note" } });
+  });
+
   test("a note id past the EffectId limit is hashed", () => {
     const long = JobId.parse(`github:${"o".repeat(39)}/${"r".repeat(100)}#123456789012345`);
     const id = noteEffectId(long, { kind: "question", questionId: agentQuestionId(TurnId.parse(`t${"x".repeat(150)}`), 3), text: "", options: [] });

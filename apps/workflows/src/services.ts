@@ -203,6 +203,8 @@ export interface JobWiring extends SandboxWiring {
 
 export async function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCrashHook, env: Env): Promise<JobDeps> {
   const host = (sandboxId: Parameters<typeof driverHost>[1]) => driverHost(wiring.sandboxes, sandboxId, wiring.driver);
+  let reader: Promise<PrReader | null> | undefined;
+  const prReader = () => (reader ??= wiring.prReader());
   return {
     db: wiring.db,
     runId,
@@ -216,8 +218,8 @@ export async function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCras
     async followTurn(turn) {
       await runTurn(await wiring.turnDeps(), turn, { runId: `advanceJob:${turn}`, last: false });
     },
-    prReader: wiring.prReader,
-    linear: () => linearConnection(wiring.db, sealingKeysFrom(env), { endpoint: linearEndpoint(env) }),
+    prReader,
+    links: sourceLinks(wiring.db, { github: prReader, linear: () => linearConnection(wiring.db, sealingKeysFrom(env), { endpoint: linearEndpoint(env) }) }),
     publicUrl: wiring.publicUrl ?? (async () => env.FACTORY_PUBLIC_URL ?? null),
     crash,
     clock: () => new Date(),
@@ -357,11 +359,12 @@ export async function withIngestDeps<T>(run: (deps: IngestSourceDeps) => Promise
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
   try {
     const reader = await readerOf(database.db, env);
+    const links = sourceLinks(database.db, { github: async () => reader, linear: () => linearConnection(database.db, sealingKeysFrom(env), { endpoint: linearEndpoint(env) }) });
     return await run({
       db: database.db,
       tasks: async () => renderTasks(apiKey, await workflowSlug(apiKey, env)),
       settings: await loadSettings(database.db),
-      links: sourceLinks(database.db, reader, await linearConnection(database.db, sealingKeysFrom(env), { endpoint: linearEndpoint(env) })),
+      links: { github: await links.github(), linear: await links.linear() },
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "sources", msg, ...fields })),
     });
   } finally {

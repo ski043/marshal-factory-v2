@@ -12,6 +12,7 @@ import { JOB_CRASH_POINTS, noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
 import { EFFECTS } from "./effects";
 import { observePr } from "./observe";
+import { sourceLinks } from "../sources/links";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
@@ -67,6 +68,7 @@ describeDb("the merge, revert and comment effects", () => {
       followTurn: async () => {},
       publicUrl: async () => null,
       prReader: async () => reader(),
+      links: sourceLinks(pg.db, { github: async () => reader(), linear: async () => null }),
       crash: noJobCrash,
       clock: () => new Date(),
       sleep: async () => {},

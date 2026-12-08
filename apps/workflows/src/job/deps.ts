@@ -4,7 +4,7 @@ import type { ControlMessage } from "@factory/driver/host";
 import type { PrReader } from "@factory/github";
 import type { SandboxClient } from "@factory/sandbox";
 import type { CommandStop } from "../command/run-command";
-import type { LinearConnection } from "../sources/links";
+import type { SourceLinks } from "../sources/links";
 import type { JobCrashHook } from "./crash";
 
 export interface JobDeps {
@@ -20,7 +20,7 @@ export interface JobDeps {
   /** Runs the turn's own loop in this run, which follows the driver to its end: runTurn's run was cancelled. */
   followTurn: (turn: TurnId) => Promise<void>;
   prReader: () => Promise<PrReader | null>;
-  linear: () => Promise<LinearConnection | null>;
+  links: SourceLinks;
   /** The dashboard origin for links in source notes, resolved on first use; null when it cannot be found. */
   publicUrl: () => Promise<string | null>;
   crash: JobCrashHook;

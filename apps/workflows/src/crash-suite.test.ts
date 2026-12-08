@@ -12,6 +12,7 @@ import { type CommandDeps, type CommandExec, type CommandStop, RunCommandInput, 
 import { advanceJob } from "./job/advance-job";
 import { JOB_CRASH_POINTS, type JobCrashPoint, jobCrashAt, noJobCrash } from "./job/crash";
 import type { JobDeps } from "./job/deps";
+import { sourceLinks } from "./sources/links";
 
 const PHASE_2_JOB_POINTS = ["after-dispatch", "after-revive-pr", "after-release", "after-cancel-run", "after-control-upload", "after-github-merge", "after-revert-created"] as const satisfies readonly JobCrashPoint[];
 
@@ -108,6 +109,7 @@ describeDb("the Phase 3 crash suite", () => {
     followTurn: async () => {},
     publicUrl: async () => null,
     prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch),
+    links: sourceLinks(pg.db, { github: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch), linear: async () => null }),
     crash: noJobCrash,
     clock: () => new Date(),
     sleep: async () => {},

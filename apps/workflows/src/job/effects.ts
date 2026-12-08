@@ -9,6 +9,7 @@ import {
   type JobProgress,
   type JobStep,
   type PullHead,
+  type SourceRef,
   sourceRefOf,
   MERGE_REVERT_FILE_PAGES,
   MERGE_REVERT_POLL,
@@ -21,7 +22,8 @@ import { failEffect, finishEffect, startEffect } from "@factory/db";
 import { clip } from "@factory/events";
 import { GitHubError, GrantMissing, GraphQLRefused, jobCommentMarker, type PrReader, prTitle, revertMarker, supersededMarker } from "@factory/github";
 import { LinearError } from "@factory/sources/link";
-import { sourceLinks } from "../sources/links";
+import { type SourceLink } from "@factory/sources/link";
+import { linkOf } from "../sources/links";
 import type { JobDeps } from "./deps";
 import { readFailureOf } from "./read-failure";
 
@@ -184,12 +186,7 @@ async function closePr(ctx: EffectContext, e: EffectOf<"close_pr">): Promise<Eff
 /** A replay searches the thread from a minute before the effect first started, which no comment it wrote can predate. */
 const NOTE_SEARCH_SLACK_MS = 60_000;
 
-async function sourceNote(ctx: EffectContext, e: EffectOf<"source_note">): Promise<EffectResultOf<"source_note">> {
-  const { p, reader, deps } = ctx;
-  const ref = sourceRefOf(p.job.id);
-  if (!ref) return { kind: "refused", reasons: [`${p.job.id} came from no source thread.`] };
-  const link = sourceLinks(deps.db, reader, ref.source === "linear" ? await deps.linear() : null)[ref.source];
-  if (!link) return { kind: "refused", reasons: [`${ref.source} is not connected to the factory.`] };
+async function sourceNote(deps: JobDeps, p: JobProgress, e: EffectOf<"source_note">, ref: SourceRef, link: SourceLink): Promise<EffectResultOf<"source_note">> {
   const since = new Date((p.effects.get(e.id)?.startedAt ?? deps.clock()).getTime() - NOTE_SEARCH_SLACK_MS);
   const origin = await deps.publicUrl();
   const jobUrl = origin ? new URL(jobPath(p.job.id), origin).toString() : null;
@@ -198,9 +195,24 @@ async function sourceNote(ctx: EffectContext, e: EffectOf<"source_note">): Promi
   return posted ? { kind: "commented", ...posted } : { kind: "noted" };
 }
 
-export const EFFECTS: { readonly [Op in EffectOp]: Perform<Op> } = { merge_pr: mergePr, revert_pr: revertPr, merge_revert: mergeRevert, pr_comment: prComment, close_pr: closePr, source_note: sourceNote };
+type GitHubEffectOp = Exclude<EffectOp, "source_note">;
 
-const perform = <Op extends EffectOp>(ctx: EffectContext, effect: EffectOf<Op>): Promise<EffectResult> => (EFFECTS[effect.op] as Perform<Op>)(ctx, effect);
+export const EFFECTS: { readonly [Op in GitHubEffectOp]: Perform<Op> } = { merge_pr: mergePr, revert_pr: revertPr, merge_revert: mergeRevert, pr_comment: prComment, close_pr: closePr };
+
+const perform = (ctx: EffectContext, effect: EffectOf<GitHubEffectOp>): Promise<EffectResult> => (EFFECTS[effect.op] as Perform<GitHubEffectOp>)(ctx, effect);
+
+async function runnerOf(deps: JobDeps, p: JobProgress, step: Extract<JobStep, { kind: "perform_effect" }>, reads: RunMemory): Promise<{ run: () => Promise<EffectResult> } | { unavailable: string }> {
+  const { effect } = step;
+  if (effect.op === "source_note") {
+    const ref = sourceRefOf(p.job.id);
+    if (!ref) return { run: async () => ({ kind: "refused", reasons: [`${p.job.id} came from no source thread.`] }) };
+    const link = await linkOf(deps.links, ref.source);
+    return link ? { run: () => sourceNote(deps, p, effect, ref, link) } : { unavailable: `${ref.source} is not connected to the factory` };
+  }
+  const reader = await deps.prReader();
+  if (!reader) return { unavailable: "no GitHub App is set up" };
+  return { run: () => perform({ deps, p, reader, gate: step.gate, observed: reads.pr ?? reads.branchPr?.found ?? null }, effect) };
+}
 
 /** GitHub's text and the gate's reasons, cut to what effect.finished stores. */
 function storable(result: EffectResult): EffectResult {
@@ -232,29 +244,32 @@ export async function performEffect(deps: JobDeps, p: JobProgress, step: Extract
     log("reactor started an effect", { started });
     if (started !== "recorded") return reads;
   }
-  const reader = await deps.prReader();
-  if (!reader) {
-    await failEffect(deps.db, p, effect, attempt, "no GitHub App is set up", effectBackoff(attempt, deps.clock()));
+  const runner = await runnerOf(deps, p, step, reads);
+  if ("unavailable" in runner) {
+    await failEffect(deps.db, p, effect, attempt, runner.unavailable, effectBackoff(attempt, deps.clock()));
     return reads;
   }
   const started = deps.clock().getTime();
+  const githubGets = async () => (await deps.prReader())?.reads().gets ?? reads.githubGets;
   let result: EffectResult;
   try {
-    result = await perform({ deps, p, reader, gate: step.gate, observed: reads.pr ?? reads.branchPr?.found ?? null }, effect);
+    result = await runner.run();
   } catch (error) {
     const refused = refusalResult(effect, error);
     if (!refused) {
       if (readFailureOf(error) !== "outage") throw error;
       const nextAt = effectBackoff(attempt, deps.clock());
       const failed = await failEffect(deps.db, p, effect, attempt, error instanceof Error ? error.message : String(error), nextAt);
-      log("reactor effect failed", { failed, nextAt, githubGets: reader.reads().gets });
+      const gets = await githubGets();
+      log("reactor effect failed", { failed, nextAt, githubGets: gets });
       // The PUT may have landed: the read from before it no longer says whether the PR is open, so the next step reads again.
-      return { ...reads, githubGets: reader.reads().gets, pr: effect.op === "merge_pr" ? null : reads.pr };
+      return { ...reads, githubGets: gets, pr: effect.op === "merge_pr" ? null : reads.pr };
     }
     result = refused;
   }
   const finished = await finishEffect(deps.db, p, effect, attempt, storable(result));
-  log("reactor finished an effect", { result, finished, ms: deps.clock().getTime() - started, githubGets: reader.reads().gets });
+  const gets = await githubGets();
+  log("reactor finished an effect", { result, finished, ms: deps.clock().getTime() - started, githubGets: gets });
   const closed = effect.op === "close_pr";
-  return { ...reads, githubGets: reader.reads().gets, pr: result.kind === "head_moved" || closed ? null : reads.pr, branchPr: closed ? null : reads.branchPr };
+  return { ...reads, githubGets: gets, pr: result.kind === "head_moved" || closed ? null : reads.pr, branchPr: closed ? null : reads.branchPr };
 }
