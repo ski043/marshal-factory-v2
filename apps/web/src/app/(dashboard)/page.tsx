@@ -1,4 +1,4 @@
-import { can, setupRemaining, workspaceHarness } from "@factory/core";
+import { can, chooseHarness, repoHarness, setupRemaining, workspaceHarness } from "@factory/core";
 import { newestBaseSnapshotOverview, listConnections, listRepos, loadSettings } from "@factory/db";
 import { GitBranchIcon } from "lucide-react";
 import Link from "next/link";
@@ -22,7 +22,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ b
   const remaining = setupRemaining(steps);
   const mayChangeSettings = can(me.role, "change_settings");
   const connected = connections.map((row) => row.provider);
-  const enabled = repos.filter((repo) => repo.enabled).map((repo) => repo.fullName);
+  const enabled = repos.filter((repo) => repo.enabled).map((repo) => ({ fullName: repo.fullName, preset: chooseHarness([repoHarness(repo.policy), workspaceHarness(settings)]) }));
   return (
     <main className="flex flex-col gap-8 px-4 py-8">
       <div className="flex w-full max-w-3xl flex-col gap-4">

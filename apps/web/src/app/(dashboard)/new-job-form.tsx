@@ -16,8 +16,14 @@ const spent = new Set<string>();
 
 const usable = (harness: HarnessId, connected: readonly ProviderId[]) => !isProviderId(harness) || connected.includes(harness);
 
-export function NewJobForm({ submissionId: rendered, repos, connected, preset }: { submissionId: string; repos: readonly string[]; connected: readonly ProviderId[]; preset: JobHarness }) {
+export type RepoOption = { fullName: string; preset: JobHarness };
+
+/** `preset` is the workspace default, and each repo's own preset already falls back to it. */
+export function NewJobForm({ submissionId: rendered, repos, connected, preset: workspace }: { submissionId: string; repos: readonly RepoOption[]; connected: readonly ProviderId[]; preset: JobHarness }) {
   const [submissionId, setSubmissionId] = useState(() => (spent.has(rendered) ? crypto.randomUUID() : rendered));
+  const presetOf = (fullName: string) => repos.find((option) => option.fullName === fullName)?.preset ?? workspace;
+  const [repo, setRepo] = useState(repos.length === 1 ? (repos[0]?.fullName ?? "") : "");
+  const preset = presetOf(repo);
   const [harness, setHarness] = useState<HarnessId>(preset.harness);
   const [state, action, pending] = useActionState((previous: ActionState, form: FormData) => {
     spent.add(String(form.get("submissionId")));
@@ -60,15 +66,25 @@ export function NewJobForm({ submissionId: rendered, repos, connected, preset }:
             <div className="grid gap-4 sm:grid-cols-3">
               <Field>
                 <FieldLabel htmlFor="repo">Repository</FieldLabel>
-                <NativeSelect id="repo" name="repo" className="w-full font-mono" required defaultValue={repos.length === 1 ? repos[0] : ""}>
+                <NativeSelect
+                  id="repo"
+                  name="repo"
+                  className="w-full font-mono"
+                  required
+                  value={repo}
+                  onChange={(event) => {
+                    setRepo(event.target.value);
+                    setHarness(presetOf(event.target.value).harness);
+                  }}
+                >
                   {repos.length > 1 ? (
                     <NativeSelectOption value="" disabled>
                       Pick a repository
                     </NativeSelectOption>
                   ) : null}
-                  {repos.map((repo) => (
-                    <NativeSelectOption key={repo} value={repo}>
-                      {repo}
+                  {repos.map((option) => (
+                    <NativeSelectOption key={option.fullName} value={option.fullName}>
+                      {option.fullName}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
@@ -85,7 +101,7 @@ export function NewJobForm({ submissionId: rendered, repos, connected, preset }:
               </Field>
               <Field>
                 <FieldLabel htmlFor="model">Model</FieldLabel>
-                <NativeSelect key={harness} id="model" name="model" className="w-full" defaultValue={harness === preset.harness ? (preset.model ?? "") : ""}>
+                <NativeSelect key={`${repo}:${harness}`} id="model" name="model" className="w-full" defaultValue={harness === preset.harness ? (preset.model ?? "") : ""}>
                   <NativeSelectOption value="">Default</NativeSelectOption>
                   {HARNESSES[harness].models.map((model) => (
                     <NativeSelectOption key={model.id} value={model.id}>
