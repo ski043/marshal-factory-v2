@@ -61,6 +61,7 @@ Writes are event-sourced. `append` in `packages/db/src/store.ts` inserts events 
 - A test file sits next to its source as `name.test.ts` and uses `bun:test`.
 - Use the fakes in `packages/testing/src` instead of module mocks. `FakeSandboxApi` and `LocalSandboxApi` stand in for Render Sandbox. `FakeGitHub` stands in for the GitHub API and its webhooks. `GitHttpRepo` serves a real git remote. `FAKE_ACP_AGENT` is a scripted ACP agent. `stallProxy` reproduces a peer that goes silent.
 - Wrap a suite that needs Postgres in `describeDb`. It waits for the shared server outside the test's own 5 s hook budget, and it honors `SKIP_DB_TESTS`. Get a database with `freshDatabase`.
+- Move a stage in a test with `moveStageNow` from `@factory/db/testing`, not `moveStage` with `at: new Date()`. Claims and retries stamp `stage_at` with the database clock, and the Docker Postgres clock drifts from the host's, so a host-clock move can be skipped as stale.
 - The one place that uses `mock.module` is the server action tests, such as `apps/web/src/jobs/actions.test.ts`. They replace the owner gate and the services module because a server action has no deps argument.
 
 ## Pin dependencies exactly
