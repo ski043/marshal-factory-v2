@@ -338,6 +338,21 @@ export class FakeLinear {
         const user = this.users.get(String(v.id));
         return user ? ok({ user }) : errorReply("Entity not found: User");
       }
+      case "TeamStates": {
+        const team = this.teams.get(String(v.id));
+        return team ? ok({ team: { states: { nodes: team.states } } }) : errorReply("Entity not found: Team");
+      }
+      case "IssueUpdate": {
+        const issue = this.issues.get(String(v.id));
+        if (!issue || issue.deleted) return errorReply("Entity not found: Issue");
+        const input = v.input as { stateId?: string; addedLabelIds?: string[]; removedLabelIds?: string[] };
+        const at = this.now().toISOString();
+        if (input.stateId) issue.stateId = input.stateId;
+        const added = (input.addedLabelIds ?? []).filter((id) => !issue.labelIds.includes(id));
+        issue.labelIds = [...issue.labelIds.filter((id) => !input.removedLabelIds?.includes(id)), ...added];
+        issue.history.push({ createdAt: at, addedLabelIds: added, actorId: this.viewer.id });
+        return ok({ issueUpdate: { success: true } });
+      }
       case "CommentCreate": {
         const input = v.input as { id: string; issueId: string; body: string };
         if (this.comments.has(input.id)) return errorReply(TAKEN);
@@ -370,7 +385,7 @@ export class FakeLinear {
       description: issue.description,
       archivedAt: issue.archivedAt,
       trashed: null,
-      state: { type: this.stateOf(issue.id).type },
+      state: { id: issue.stateId, type: this.stateOf(issue.id).type },
       team: { id: issue.teamId },
       labels: {
         nodes: issue.labelIds.slice(0, 20).map((id) => {

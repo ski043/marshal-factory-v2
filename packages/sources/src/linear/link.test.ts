@@ -1,8 +1,8 @@
-import { actorOf, DEFAULT_SETTINGS, jobIdOf, linearActor, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
+import { actorOf, AttemptNumber, DEFAULT_SETTINGS, jobIdOf, linearActor, type NoteStage, RepoFullName, type RunStatus, type SourceNote, type TaskStarter } from "@factory/core";
 import { createDatabase, type Database, linkIdentity, readStream, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, FakeLinear, type FakeLinearUser, freshDatabase, type TestDatabase } from "@factory/testing";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { and, eq } from "drizzle-orm";
 import type { SourceEvent } from "../events";
 import { ingest, type IngestDeps } from "../ingest";
@@ -197,5 +197,78 @@ describeDb("ingest a Linear issue", () => {
     expect(await link.post(ref, "m1", "first")).toEqual({ commentId: linearCommentId("m1"), action: "created" });
     expect(await link.post(ref, "m1", "second")).toEqual({ commentId: linearCommentId("m1"), action: "edited" });
     expect(commentsOn(issue.id)).toEqual(["second"]);
+  });
+
+  describe("notes move the issue", () => {
+    const context = { jobUrl: "https://factory.test/jobs/1", since: null };
+    const noteOn = (issue: string, note: SourceNote, marker = `note:${issue}:${note.kind}`) => deps().links.linear!.note({ source: "linear", issue }, marker, note, context);
+    const updates = (issue: string) => linear.calls.filter((c) => c.operation === "IssueUpdate" && c.variables.id === issue);
+    const stage = (stage: NoteStage, attempt = 1, pr: { number: number; url: string } | null = null): SourceNote => ({ kind: "stage", attempt: AttemptNumber.parse(attempt), stage, pr });
+
+    test("the claim moves the issue to In Progress once, however often the note replays", async () => {
+      const issue = linear.seedIssue({ labels: ["factory"] });
+      await noteOn(issue.id, { kind: "claimed" });
+      await noteOn(issue.id, { kind: "claimed" });
+      expect(linear.stateOf(issue.id).name).toBe("In Progress");
+      expect(updates(issue.id)).toHaveLength(1);
+      expect(commentsOn(issue.id)).toEqual([expect.stringContaining("is working on this issue")]);
+    });
+
+    test("a failure moves the issue back to Todo and adds factory-failed, keeping the factory label", async () => {
+      linear.labelNamed("factory-failed");
+      const issue = linear.seedIssue({ labels: ["factory"], state: "In Progress" });
+      await noteOn(issue.id, { kind: "failed", stageEventId: "e1", text: "a turn failed: the agent failed" });
+      await noteOn(issue.id, { kind: "failed", stageEventId: "e1", text: "a turn failed: the agent failed" });
+      expect(linear.stateOf(issue.id).name).toBe("Todo");
+      expect(linear.labelNamesOf(issue.id).sort()).toEqual(["factory", "factory-failed"]);
+      expect(updates(issue.id)).toHaveLength(1);
+      expect(commentsOn(issue.id)).toEqual([expect.stringContaining("It moved the issue back to Todo and added the `factory-failed` label. The owner can retry the job from the dashboard at https://factory.test/jobs/1.")]);
+    });
+
+    test("a new attempt moves the issue to In Progress, removes factory-failed and says which attempt it is", async () => {
+      const issue = linear.seedIssue({ labels: ["factory", "factory-failed"] });
+      await noteOn(issue.id, stage("running", 2));
+      expect(linear.stateOf(issue.id).name).toBe("In Progress");
+      expect(linear.labelNamesOf(issue.id)).toEqual(["factory"]);
+      expect(commentsOn(issue.id)).toEqual([expect.stringContaining("working on this issue again (attempt 2)")]);
+      const first = linear.seedIssue({ labels: ["factory"] });
+      expect(await noteOn(first.id, stage("running")), "the claim note already said it for attempt 1").toBeNull();
+    });
+
+    test("a pull request moves the issue to In Review with a comment linking it; merged moves it to Done", async () => {
+      const issue = linear.seedIssue({ labels: ["factory"], state: "In Progress" });
+      await noteOn(issue.id, stage("pr", 1, { number: 7, url: "https://github.com/acme/web/pull/7" }));
+      expect(linear.stateOf(issue.id).name).toBe("In Review");
+      expect(commentsOn(issue.id)).toEqual([expect.stringContaining("opened a pull request for this issue: https://github.com/acme/web/pull/7")]);
+      await noteOn(issue.id, stage("merged"));
+      expect(linear.stateOf(issue.id).name).toBe("Done");
+    });
+
+    test("a team with no review state keeps the issue where it is when the PR opens", async () => {
+      const team = linear.addTeam("OPS", [["Todo", "unstarted"], ["Doing", "started"], ["Shipped", "completed"]]);
+      const issue = linear.seedIssue({ labels: ["factory"], teamId: team.id, state: "Doing" });
+      await noteOn(issue.id, stage("pr", 1, { number: 8, url: "https://github.com/acme/web/pull/8" }));
+      expect(linear.stateOf(issue.id).name).toBe("Doing");
+      await noteOn(issue.id, stage("merged"));
+      expect(linear.stateOf(issue.id).name).toBe("Shipped");
+    });
+
+    test("a canceled issue is not moved back by a failure", async () => {
+      const issue = linear.seedIssue({ labels: ["factory"], state: "Canceled" });
+      await noteOn(issue.id, { kind: "failed", stageEventId: "e2", text: "the job failed" });
+      expect(linear.stateOf(issue.id).name).toBe("Canceled");
+      expect(updates(issue.id)).toEqual([]);
+    });
+
+    test("a note whose state move failed after its comment converges on the replay: the comment is edited and the move applied", async () => {
+      const issue = linear.seedIssue({ labels: ["factory"] });
+      const down = { status: 503, body: {} };
+      linear.scripted.set("IssueUpdate", [down, down, down]);
+      await expect(noteOn(issue.id, { kind: "claimed" })).rejects.toMatchObject({ kind: "outage" });
+      expect(linear.stateOf(issue.id).name).toBe("Todo");
+      expect(await noteOn(issue.id, { kind: "claimed" })).toMatchObject({ action: "edited" });
+      expect(linear.stateOf(issue.id).name).toBe("In Progress");
+      expect(commentsOn(issue.id)).toHaveLength(1);
+    });
   });
 });

@@ -1,6 +1,7 @@
 import { setTimeout as wait } from "node:timers/promises";
 import { localWorkflowsRequested } from "@factory/core";
 import { z } from "zod";
+import type { LinearState } from "./states";
 
 export const LINEAR_API = "https://api.linear.app/graphql";
 
@@ -53,6 +54,7 @@ export interface LinearIssue {
   identifier: string;
   title: string;
   body: string;
+  stateId: string;
   stateType: string;
   teamId: string;
   archived: boolean;
@@ -102,20 +104,21 @@ const IssueNode = z.object({
   description: z.string().nullable(),
   archivedAt: z.string().nullable(),
   trashed: z.boolean().nullable().optional(),
-  state: z.object({ type: z.string() }),
+  state: z.object({ id: z.string(), type: z.string() }),
   team: z.object({ id: z.string() }),
   labels: z.object({
     nodes: z.array(z.object({ id: z.string(), name: z.string(), parent: z.object({ id: z.string(), name: z.string() }).nullable() })),
     pageInfo: z.object({ hasNextPage: z.boolean() }),
   }),
 });
-const ISSUE_FIELDS = "id identifier title description archivedAt trashed state { type } team { id } labels(first: 20) { nodes { id name parent { id name } } pageInfo { hasNextPage } }";
+const ISSUE_FIELDS = "id identifier title description archivedAt trashed state { id type } team { id } labels(first: 20) { nodes { id name parent { id name } } pageInfo { hasNextPage } }";
 
 const issueOf = (n: z.infer<typeof IssueNode>): LinearIssue => ({
   id: n.id,
   identifier: n.identifier,
   title: n.title,
   body: n.description ?? "",
+  stateId: n.state.id,
   stateType: n.state.type,
   teamId: n.team.id,
   archived: n.archivedAt !== null || n.trashed === true,
@@ -311,6 +314,20 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
     async user(id: string): Promise<LinearUser | null> {
       const data = await orNull(gql("User", "query User($id: String!) { user(id: $id) { id name active guest app } }", { id }, z.object({ user: Person.extend({ active: z.boolean(), guest: z.boolean(), app: z.boolean() }) })));
       return data?.user ?? null;
+    },
+
+    async teamStates(teamId: string): Promise<LinearState[]> {
+      const data = await gql(
+        "TeamStates",
+        "query TeamStates($id: String!) { team(id: $id) { states { nodes { id name type position } } } }",
+        { id: teamId },
+        z.object({ team: z.object({ states: z.object({ nodes: z.array(z.object({ id: z.string(), name: z.string(), type: z.string(), position: z.number() })) }) }) }),
+      );
+      return data.team.states.nodes;
+    },
+
+    async updateIssue(id: string, input: { stateId?: string; addedLabelIds?: string[]; removedLabelIds?: string[] }): Promise<void> {
+      await gql("IssueUpdate", "mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }", { id, input }, Success("issueUpdate"));
     },
 
     async createComment(input: { id: string; issueId: string; body: string }): Promise<void> {

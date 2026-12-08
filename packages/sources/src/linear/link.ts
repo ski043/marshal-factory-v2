@@ -1,14 +1,15 @@
-import { type Actor, jobIdOf, linearActor, type RefOf, type RepoFullName, type SourceNote } from "@factory/core";
+import { type Actor, jobIdOf, linearActor, type NoteStage, type RefOf, type RepoFullName, type SourceNote } from "@factory/core";
 import { listRepos, principalOfExternal, type Queryable } from "@factory/db";
 import { neutralize } from "@factory/github";
 import { type SourceEvent, taskOf, type UserOf } from "../events";
 import { INGEST_REFUSALS, type IngestRefusal, refusalMarker } from "../ingest";
 import { defineLink, type PollTargets, type Posted, type ScanOptions, type SourceLink, type SourceThread } from "../link";
 import { byKey, POLL, type PollBudget, type PollMeter, pollMeter, rotated } from "../poll";
-import { CLOSED_STATE_TYPES, factoryLabelOf, hasFactoryLabel, LINEAR_FACTORY_LABEL, LINEAR_FAILED_LABEL, linearUser } from "./adapter";
+import { CLOSED_STATE_TYPES, factoryLabelOf, failedLabelOf, hasFactoryLabel, LINEAR_FACTORY_LABEL, LINEAR_FAILED_LABEL, linearUser } from "./adapter";
 import type { Labeling, LinearClient, LinearComment, LinearIssue } from "./client";
 import { LinearError } from "./client";
 import { isFactoryCommentId, linearCommentId } from "./comment-id";
+import { pickState, type WantedState } from "./states";
 
 export const REPOSITORY_GROUP = "Repository";
 
@@ -40,9 +41,39 @@ function noteBody(note: SourceNote, jobUrl: string | null): string | null {
       return ["**Marshal Factory** has a question:", quoted(note.text), ...(options.length > 0 ? [options.join("\n")] : []), ask].join("\n\n");
     }
     case "failed":
-      return `**Marshal Factory** could not finish this issue because ${note.text}.${jobUrl ? ` The owner can retry it from the dashboard at ${jobUrl}.` : ""}`;
+      return [
+        `**Marshal Factory** could not finish this issue because ${note.text}.`,
+        `It moved the issue back to Todo and added the \`${LINEAR_FAILED_LABEL}\` label.${jobUrl ? ` The owner can retry the job from the dashboard at ${jobUrl}.` : " The owner can retry the job from the dashboard."}`,
+      ].join("\n\n");
     case "stage":
-      return null;
+      switch (note.stage) {
+        case "running":
+          return note.attempt > 1 ? `**Marshal Factory** is working on this issue again (attempt ${note.attempt}).${jobUrl ? ` Follow the job at ${jobUrl}.` : ""}` : null;
+        case "pr":
+          return note.pr ? `**Marshal Factory** opened a pull request for this issue: ${note.pr.url}. Review and merge it on GitHub.` : null;
+        case "merged":
+          return null;
+      }
+  }
+}
+
+type Move = { state: WantedState | null; failedLabel: "add" | "remove" | null };
+
+const STAGE_MOVES: Readonly<Record<NoteStage, Move>> = {
+  running: { state: "in_progress", failedLabel: "remove" },
+  pr: { state: "in_review", failedLabel: null },
+  merged: { state: "done", failedLabel: null },
+};
+
+function moveOf(note: SourceNote): Move | null {
+  switch (note.kind) {
+    case "claimed":
+      return { state: "in_progress", failedLabel: null };
+    case "question":
+    case "failed":
+      return { state: "todo", failedLabel: "add" };
+    case "stage":
+      return STAGE_MOVES[note.stage];
   }
 }
 
@@ -94,6 +125,18 @@ export function linearLink(client: LinearClient, db: Queryable, config: LinearLi
     }
   }
 
+  async function moveIssue(ref: LinearRef, move: Move): Promise<void> {
+    const issue = await client.issue(ref.issue);
+    if (!issue || (isClosed(issue) && move.state !== "done")) return;
+    const target = move.state ? pickState(await client.teamStates(issue.teamId), move.state) : null;
+    const stateId = target && target.id !== issue.stateId ? target.id : undefined;
+    const failed = failedLabelOf(issue.labels);
+    const removedLabelIds = move.failedLabel === "remove" && failed ? [failed.id] : undefined;
+    const add = move.failedLabel === "add" && !failed ? (await client.labelsNamed(LINEAR_FAILED_LABEL)).find((l) => !l.archived) : undefined;
+    const addedLabelIds = add ? [add.id] : undefined;
+    if (stateId || removedLabelIds || addedLabelIds) await client.updateIssue(ref.issue, { ...(stateId && { stateId }), ...(addedLabelIds && { addedLabelIds }), ...(removedLabelIds && { removedLabelIds }) });
+  }
+
   return defineLink("linear", {
     async verify(user, ref, act): Promise<Actor | null> {
       const person = act === "file" ? ((await labelerFromHistory(ref)) ?? user) : user;
@@ -113,7 +156,10 @@ export function linearLink(client: LinearClient, db: Queryable, config: LinearLi
     post: (ref, marker, body) => post(ref, marker, body),
     async note(ref, marker, note, { jobUrl }) {
       const body = noteBody(note, jobUrl);
-      return body === null ? null : post(ref, marker, body);
+      const posted = body === null ? null : await post(ref, marker, body);
+      const move = moveOf(note);
+      if (move) await moveIssue(ref, move);
+      return posted;
     },
     refusal: (reason) => REFUSALS[reason],
     scan: (targets, options) => scanIssues(client, targets, options, budget, readIssue),
