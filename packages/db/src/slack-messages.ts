@@ -94,7 +94,6 @@ export async function resolveSlackMessage(db: Queryable, id: string, resolution:
     .where(and(eq(t.id, id), ne(t.state, "resolved")));
 }
 
-/** Records a press from Slack on an open message, so a sync that edits it keeps the pending line instead of the controls. False once the message resolved. */
 export async function pressSlackMessage(db: Queryable, id: string, pending: string, now: Date): Promise<boolean> {
   const pressed = await db
     .update(t)

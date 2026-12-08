@@ -430,7 +430,6 @@ export const slackMessages = pgTable(
     state: text("state").$type<SlackMessageState>().notNull(),
     fingerprint: text("fingerprint").notNull(),
     resolution: text("resolution"),
-    /** Who pressed what, shown in place of the controls until the item resolves. */
     pending: text("pending"),
     firstClaimedAt: timestamp("first_claimed_at", { withTimezone: true }).notNull(),
     claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),

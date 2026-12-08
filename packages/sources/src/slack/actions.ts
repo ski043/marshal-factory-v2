@@ -12,7 +12,6 @@ const INPUT_MAX = 3000;
 const INBOX_ACTION_SET: ReadonlySet<string> = new Set(Object.values(INBOX_ACTIONS).flat());
 export const isInboxAction = (value: string): value is InboxAction => INBOX_ACTION_SET.has(value);
 
-/** One press is one intent. Slack already dedupes a redelivered press by its trigger id, so a second, deliberate press records again, as on the dashboard. */
 export const pressRequestId = (triggerId: string) => uuidOf("slack", "press", triggerId);
 
 export const inboxActionId = (action: InboxAction, option?: number) => `${PREFIX}${action}${option === undefined ? "" : `:${option}`}`;
