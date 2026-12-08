@@ -14,6 +14,13 @@ command -v docker >/dev/null || die "docker is not on PATH"
 command -v render >/dev/null || die "the render CLI is not on PATH (brew install render)"
 docker info >/dev/null 2>&1 || die "Docker is not running"
 
+# A run that never reached down.sh leaves its Postgres. Each container names its checkout, so this checkout's leftovers
+# (the current run has none, checked above) and those of deleted checkouts are removed here.
+docker ps -aq --filter "label=factory-verify.root=$REPO_ROOT" | xargs -r docker rm -f -v >/dev/null
+docker ps -a --filter label=factory-verify.root --format '{{.ID}} {{.Label "factory-verify.root"}}' | while read -r id root; do
+  [ -d "$root" ] || docker rm -f -v "$id" >/dev/null
+done
+
 RUN_ID=$(date +%Y%m%d-%H%M%S)
 RUN_DIR="$VERIFY_ROOT/runs/$RUN_ID"
 mkdir -p "$RUN_DIR/logs" "$RUN_DIR/evidence"
@@ -22,6 +29,7 @@ cd "$REPO_ROOT"
 started=0
 # A failed start stops what it started, so the next up.sh does not strand a container.
 trap '[ "$started" = 1 ] || "$REPO_ROOT/.claude/skills/verify/scripts/down.sh" >/dev/null 2>&1 || true' EXIT
+trap 'exit 130' INT HUP TERM
 
 free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } }); console.log(s.port); s.stop(true);'; }
 WEB_PORT=$(free_port)
@@ -31,7 +39,7 @@ WORKFLOWS_PORT=$(free_port)
 GITHUB_PORT=$(free_port)
 
 PG=factory-verify-$RUN_ID
-docker run -d --rm --name "$PG" --label factory-verify="$RUN_ID" -e POSTGRES_PASSWORD=verify -p 127.0.0.1::5432 postgres:17 >/dev/null
+docker run -d --rm --name "$PG" --label factory-verify="$RUN_ID" --label factory-verify.root="$REPO_ROOT" -e POSTGRES_PASSWORD=verify -p 127.0.0.1::5432 postgres:17 >/dev/null
 PG_PORT=$(docker port "$PG" 5432/tcp | head -1 | awk -F: '{print $NF}')
 
 cat >"$RUN_DIR/env" <<EOF

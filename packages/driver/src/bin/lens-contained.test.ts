@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { removeTestContainer, runTestContainer } from "@factory/testing";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -81,8 +82,7 @@ beforeAll(() => {
   chmodSync(dist, 0o755);
   const build = spawnSync("bun", [BUILD_SCRIPT, dist], { stdio: ["ignore", "ignore", "pipe"] });
   if (build.status !== 0) throw new Error(`building the inspector failed: ${build.stderr.toString()}`);
-  container = docker(["run", "-d", "--rm", "--init", "--label", "software-factory-test=1", "-v", `${dist}:${DIST}:ro`, IMAGE, "sleep", "infinity"]).trim();
-  spawn("sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${container}`], { detached: true, stdio: "ignore" }).unref();
+  container = runTestContainer(["--init", "-v", `${dist}:${DIST}:ro`, IMAGE, "sleep", "infinity"]);
   root(`apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends git >/dev/null`);
   root(`useradd --uid ${RUNNER_UID} --create-home --user-group runner && install -d -o runner -g runner /workspace /attack`);
   runner(
@@ -94,7 +94,7 @@ beforeAll(() => {
 }, 240_000);
 
 afterAll(() => {
-  if (container) spawnSync("docker", ["rm", "-f", container]);
+  if (container) removeTestContainer(container);
   if (dist) rmSync(dist, { recursive: true, force: true });
 });
 

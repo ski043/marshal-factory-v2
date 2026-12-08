@@ -1,8 +1,7 @@
 import { beforeAll, describe } from "bun:test";
-import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { promisify } from "node:util";
 import pg from "pg";
+import { publishedPort, runTestContainer } from "./containers";
 
 const IMAGE = "postgres:17";
 const READY_TIMEOUT_MS = 60_000;
@@ -39,25 +38,11 @@ export function postgresServer(): Promise<string> {
   return server;
 }
 
-const run = promisify(execFile);
-
-async function docker(...args: string[]): Promise<string> {
-  try {
-    return (await run("docker", args, { encoding: "utf8" })).stdout.trim();
-  } catch (error) {
-    const detail = error instanceof Error ? ((error as Error & { stderr?: string }).stderr?.trim() || error.message) : String(error);
-    throw new Error(`${UNAVAILABLE}\ndocker ${args.join(" ")}: ${detail}`);
-  }
-}
-
 async function startContainer(): Promise<string> {
   const password = randomUUID();
   // Docker picks a free host port, so parallel test processes never race for one.
-  const id = await docker("run", "-d", "--rm", "--label", "software-factory-test=1", "-e", `POSTGRES_PASSWORD=${password}`, "-p", "127.0.0.1::5432", IMAGE);
-  // bun test emits no exit event, so a detached reaper removes the container once this process is gone, even after a crash.
-  spawn("sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f -v ${id}`], { detached: true, stdio: "ignore" }).unref();
-  const port = (await docker("port", id, "5432/tcp")).split("\n")[0]?.split(":").at(-1);
-  const url = `postgres://postgres:${password}@127.0.0.1:${port}/postgres`;
+  const id = runTestContainer(["-e", `POSTGRES_PASSWORD=${password}`, "-p", "127.0.0.1::5432", IMAGE], UNAVAILABLE);
+  const url = `postgres://postgres:${password}@127.0.0.1:${publishedPort(id, "5432/tcp")}/postgres`;
   await untilReady(url);
   return url;
 }

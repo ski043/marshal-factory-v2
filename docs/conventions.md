@@ -20,6 +20,8 @@ Run these from the repo root before you push.
 - `redis:7.4-alpine`, started by `packages/testing/src/redis.ts`. It has no skip flag.
 - `node:24-bookworm-slim`, used by the driver's container tests such as `packages/driver/src/bin/contained.test.ts`. They have no skip flag.
 
+Every test container starts through `runTestContainer` in `packages/testing/src/containers.ts`. It labels the container `software-factory-test` with its owning process (pid and start time). A reaper removes the container once that process is gone, however it ended. The reaper is forked twice, because bun kills every process a test file spawned when one of its tests times out, and a supervisor's tree kill follows parent pids. As a backstop, each test process first sweeps labeled containers whose owner is gone. The sweep never touches a container without that label. Start a new test container through `runTestContainer`, not `docker run`.
+
 `bunfig.toml` preloads `tests/hermetic-git.ts` before every test file. Git exports `GIT_DIR`, `GIT_WORK_TREE` and similar variables to hooks and to `rebase --exec` children. If a test inherited them, its own git calls would write into this checkout. The preload deletes them. `Bun.spawn` still reads the environment from process start unless it gets `env`, so test code that spawns git passes `env: { ...process.env }`.
 
 ## Package boundaries are lint rules
