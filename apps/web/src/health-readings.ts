@@ -8,23 +8,27 @@ import { db } from "./services";
 const SOURCES_WITH_RECEIVER = ["github"] as const;
 const HOOK_WAIT_MS = 3_000;
 
-async function askHook(): Promise<HookReading> {
+async function askHook(signal: AbortSignal): Promise<HookReading> {
   try {
     const app = await storedApp();
     if (!app) return "no_app";
-    return (await readHookState(app, new URL(authConfig(process.env).baseURL).origin)).kind;
+    return (await readHookState(app, new URL(authConfig(process.env).baseURL).origin, signal)).kind;
   } catch {
     return "unknown";
   }
 }
 
 async function hookReading(): Promise<HookReading> {
+  const giveUp = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<HookReading>((resolve) => {
-    timer = setTimeout(() => resolve("unknown"), HOOK_WAIT_MS);
+    timer = setTimeout(() => {
+      giveUp.abort();
+      resolve("unknown");
+    }, HOOK_WAIT_MS);
   });
   try {
-    return await Promise.race([askHook(), late]);
+    return await Promise.race([askHook(giveUp.signal), late]);
   } finally {
     clearTimeout(timer);
   }
@@ -41,8 +45,8 @@ export async function healthReadings(now: Date, { askGitHub }: { askGitHub: bool
     listRepos(q),
     askGitHub ? hookReading() : ("not_asked" as const),
   ]);
-  const registered = new Set<string>(repos.map((repo) => repo.fullName));
-  const warm = (await warmSnapshotOverviews(q, base?.newest ?? null)).filter((overview) => registered.has(overview.repo));
+  const enabled = new Set<string>(repos.filter((repo) => repo.enabled).map((repo) => repo.fullName));
+  const warm = (await warmSnapshotOverviews(q, base?.newest ?? null)).filter((overview) => enabled.has(overview.repo));
   const delivered: SourceReading[] = deliveries.map(({ source, last, lastDay }) => ({ source, last: { at: last.at, event: last.event, verdict: last.verdict }, lastDay }));
   const quiet: SourceReading[] = SOURCES_WITH_RECEIVER.filter((source) => !delivered.some((d) => d.source === source)).map((source) => ({ source, last: null, lastDay: 0 }));
   const loginOf = new Map(logins.map((login) => [login.provider, loginStateAt(login, now)]));

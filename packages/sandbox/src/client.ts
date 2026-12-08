@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/sandbox/client.ts@21ce196
-import { SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
+import { type GroupLimit, SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
 import type { SandboxCreateInput, SandboxNetworkPolicy } from "@renderinc/sdk";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -50,9 +50,12 @@ export type SandboxInfo = z.output<typeof SandboxRecord>;
 const SandboxList = z.array(z.object({ sandbox: SandboxRecord, cursor: z.string() }));
 const LIST_PAGE = 100;
 
+const Limit = z.number().int().positive();
+const limitOf = (value: unknown): GroupLimit => (value === undefined || value === null ? "none" : (Limit.safeParse(value).data ?? "unreadable"));
+
 const SandboxGroupRecord = z
-  .object({ id: SandboxGroupId, isDefault: z.boolean(), concurrencyLimit: z.number().int().positive().nullish().catch(null) })
-  .transform((g) => ({ id: g.id, isDefault: g.isDefault, concurrencyLimit: g.concurrencyLimit ?? null }));
+  .object({ id: SandboxGroupId, isDefault: z.boolean(), concurrencyLimit: z.unknown().optional() })
+  .transform((g) => ({ id: g.id, isDefault: g.isDefault, concurrencyLimit: limitOf(g.concurrencyLimit) }));
 const GroupList = z.array(z.object({ sandboxGroup: SandboxGroupRecord }));
 export type SandboxGroup = z.output<typeof SandboxGroupRecord>;
 

@@ -58,9 +58,10 @@ try {
 
   const now = Date.now();
   const stale = new Date(now - 5 * 60_000);
-  const failedSweep = (since: Date) => ({ name: "sweep", state: "failed" as const, kind: "DrizzleQueryError", message: "Failed query: select name from sandboxes", failingSince: since.toISOString() });
+  const sweepFailure = (since: Date, lastAt: Date) => ({ kind: "DrizzleQueryError", message: "Failed query: select name from sandboxes", since: since.toISOString(), lastAt: lastAt.toISOString() });
+  const failedSweep = (since: Date, lastAt: Date) => ({ name: "sweep", state: "failed" as const, failure: sweepFailure(since, lastAt) });
   await recordHeartbeat(database.db, { name: "sweep", detail: { listed: 6, group: { state: "counted", inGroup: 4, limit: 4 }, swept: { orphan: 1 } } }, stale);
-  await recordHeartbeat(database.db, { name: "reconcile", detail: [{ name: "kicks", state: "ran" }, failedSweep(new Date(stale.getTime() - 10 * 60_000)), { name: "poll", state: "skipped" }] }, stale);
+  await recordHeartbeat(database.db, { name: "reconcile", detail: [{ name: "kicks", state: "ran" }, failedSweep(new Date(stale.getTime() - 10 * 60_000), stale), { name: "poll", state: "skipped" }] }, stale);
   await owner.page.reload();
   await owner.capture("02-owner-stale-and-full", "main");
   const github = section(owner, "Sources").locator('[data-source="github"]');
@@ -107,13 +108,25 @@ try {
 
   const later = new Date(Date.now());
   await recordHeartbeat(database.db, { name: "sweep", detail: { listed: 2, group: { state: "not_listed" }, swept: {} } }, later);
-  await recordHeartbeat(database.db, { name: "reconcile", detail: [{ name: "kicks", state: "ran" }, failedSweep(later), { name: "poll", state: "skipped" }] }, later);
+  await recordHeartbeat(database.db, { name: "reconcile", detail: [{ name: "kicks", state: "ran" }, failedSweep(later, later), { name: "poll", state: "skipped" }] }, later);
   await member.page.reload();
   await member.capture("05-member-failed-step", "main");
   const memberStep = await section(member, "Reconcile").locator('[data-step="sweep"]').innerText();
   expect(memberStep.includes("DrizzleQueryError") && !memberStep.includes("Failed query"), "a member sees the failed step's kind but not its message", { row: memberStep });
   expect((await level(member, "Reconcile")) === "warn", "a step's first failure warns", { reasons: await reasons(member, "Reconcile") });
   expect((await level(member, "Sandboxes")) === "warn" && (await reasons(member, "Sandboxes")).includes("not in the Render workspace"), "a missing group warns instead of reading as ok", { reasons: await reasons(member, "Sandboxes") });
+
+  const skippedAfter = new Date(later.getTime() + 60_000);
+  const firstFailure = new Date(later.getTime() - 10 * 60_000);
+  await recordHeartbeat(database.db, { name: "reconcile", detail: [{ name: "kicks", state: "ran" }, { name: "sweep", state: "skipped", failure: sweepFailure(firstFailure, later) }, { name: "poll", state: "skipped" }] }, skippedAfter);
+  await member.page.reload();
+  const skippedStep = await section(member, "Reconcile").locator('[data-step="sweep"]').innerText();
+  expect(skippedStep.includes("last run failed, DrizzleQueryError") && !skippedStep.includes("Failed query"), "a skipped minute still shows the step's last failure by kind", { row: skippedStep });
+  expect(
+    (await level(member, "Reconcile")) === "error" && (await reasons(member, "Reconcile")).includes("The sweep step has failed on every run for 10 minutes (DrizzleQueryError)."),
+    "a step that failed on its last two runs stays a problem in the minutes it skips",
+    { reasons: await reasons(member, "Reconcile") },
+  );
 
   const browserLog = [owner.evidence, member.evidence].map((dir) => join(dir, "browser.log")).map((file) => (existsSync(file) ? readFileSync(file, "utf8") : "")).join("");
   expect(!/pageerror|http 5\d\d/.test(browserLog), "no page error and no 5xx in either browser log", { browserLog: browserLog.slice(0, 2_000) });

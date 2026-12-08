@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HEALTH, type HealthReadings, healthOf, stepFailure, tickSteps, worstLevel } from "./health";
+import { HEALTH, type HealthReadings, healthOf, stepFailure, streakOf, type SweepGroup, tickSteps, worstLevel } from "./health";
 
 const NOW = new Date("2026-12-08T12:00:00Z");
 const ago = (ms: number) => new Date(NOW.getTime() - ms);
@@ -40,15 +40,35 @@ describe("healthOf", () => {
 
   test("a factory whose reconcile never ticked is an error, a step's first failure warns with its kind and no message, and a repeated failure is an error", () => {
     expect(healthOf({ ...HEALTHY, tick: null }, NOW).reconcile.level).toBe("error");
-    const tickAt = ago(0);
-    const failing = (since: Date) => ({ ...HEALTHY, tick: { at: tickAt, steps: [{ name: "sweep", state: "failed" as const, kind: "DrizzleQueryError", message: "Failed query: select secret", failingSince: since.toISOString() }] } });
-    expect(healthOf(failing(tickAt), NOW).reconcile).toEqual({ level: "warn", reasons: ["The sweep step failed (DrizzleQueryError)."] });
+    const lastAt = ago(0).toISOString();
+    const failing = (since: Date) => ({ ...HEALTHY, tick: { at: ago(0), steps: [{ name: "sweep", state: "failed" as const, failure: { kind: "DrizzleQueryError", message: "Failed query: select secret", since: since.toISOString(), lastAt } }] } });
+    expect(healthOf(failing(ago(0)), NOW).reconcile).toEqual({ level: "warn", reasons: ["The sweep step failed (DrizzleQueryError)."] });
     expect(healthOf(failing(ago(10 * 60_000)), NOW).reconcile).toEqual({ level: "error", reasons: ["The sweep step has failed on every run for 10 minutes (DrizzleQueryError)."] });
   });
 
+  test("a step that runs every 10 minutes keeps its failure through the minutes it skips", () => {
+    const at = (minute: number) => new Date(Date.UTC(2026, 11, 8, 12, minute));
+    const failed = { kind: "Error", error: "Render 500" };
+    const reconcileAt = (minute: number, steps: ReturnType<typeof tickSteps>) => healthOf({ ...HEALTHY, tick: { at: at(minute), steps }, sweep: { ...HEALTHY.sweep!, at: at(minute) } }, at(minute)).reconcile;
+    const first = tickSteps({ sweep: failed }, [], at(0));
+    const afterFirst = tickSteps({ sweep: "not_this_minute" }, first, at(5));
+    const second = tickSteps({ sweep: failed }, afterFirst, at(10));
+    const afterSecond = tickSteps({ sweep: "not_this_minute" }, second, at(15));
+    expect(reconcileAt(5, afterFirst)).toEqual({ level: "warn", reasons: ["The sweep step failed (Error)."] });
+    expect(reconcileAt(15, afterSecond)).toEqual({ level: "error", reasons: ["The sweep step has failed on every run for 10 minutes (Error)."] });
+    expect(reconcileAt(25, tickSteps({ sweep: "not_this_minute" }, tickSteps({ sweep: { listed: 0 } }, afterSecond, at(20)), at(25))).level, "a run that succeeds ends the streak").toBe("ok");
+  });
+
+  test("an unreadable group limit warns, no limit is ok, and a malformed group id is an error", () => {
+    const sandboxes = (group: SweepGroup) => healthOf({ ...HEALTHY, sweep: { at: ago(0), reading: { listed: 2, group, swept: {} } } }, NOW).sandboxes;
+    expect(sandboxes({ state: "counted", inGroup: 2, limit: "none" }).level).toBe("ok");
+    expect(sandboxes({ state: "counted", inGroup: 2, limit: "unreadable" })).toEqual({ level: "warn", reasons: ["Render reported a limit for the group that the factory cannot read, so the count is not judged against it."] });
+    expect(sandboxes({ state: "invalid_id" }).level).toBe("error");
+  });
+
   test("sandboxes warn from 80% of the group's limit and are an error at it; an unknown limit is ok", () => {
-    const at = (inGroup: number, limit: number | null) => levels({ ...HEALTHY, sweep: { at: ago(0), reading: { listed: inGroup + 5, group: { state: "counted", inGroup, limit }, swept: {} } } }).sandboxes;
-    expect([at(7, 10), at(8, 10), at(10, 10), at(12, 10), at(50, null)]).toEqual(["ok", "warn", "error", "error", "ok"]);
+    const at = (inGroup: number, limit: number | "none") => levels({ ...HEALTHY, sweep: { at: ago(0), reading: { listed: inGroup + 5, group: { state: "counted", inGroup, limit }, swept: {} } } }).sandboxes;
+    expect([at(7, 10), at(8, 10), at(10, 10), at(12, 10), at(50, "none")]).toEqual(["ok", "warn", "error", "error", "ok"]);
     expect(levels({ ...HEALTHY, sweep: null }).sandboxes).toBe("warn");
   });
 
@@ -93,17 +113,17 @@ describe("tickSteps", () => {
   test("reads each stored step as ran, skipped or failed, in the tick's order", () => {
     expect(tickSteps({ kicks: { due: 0, kicked: 0, lagMs: null }, sweep: { kind: "Error", error: "Render 500" }, poll: "not_this_minute" }, [], at(0))).toEqual([
       { name: "kicks", state: "ran" },
-      { name: "sweep", state: "failed", kind: "Error", message: "Render 500", failingSince: at(0).toISOString() },
+      { name: "sweep", state: "failed", failure: { kind: "Error", message: "Render 500", since: at(0).toISOString(), lastAt: at(0).toISOString() } },
       { name: "poll", state: "skipped" },
     ]);
   });
 
   test("keeps only the first line of a failure's message, at most 200 characters", () => {
     const [query] = tickSteps({ kicks: stepFailure(Object.assign(new Error("Failed query: select * from jobs\nparams: ghp_secret,42"), { name: "DrizzleQueryError" })) }, [], at(0));
-    expect(query).toMatchObject({ kind: "DrizzleQueryError", message: "Failed query: select * from jobs" });
+    expect(query).toMatchObject({ failure: { kind: "DrizzleQueryError", message: "Failed query: select * from jobs" } });
     const [long] = tickSteps({ kicks: stepFailure(new Error("x".repeat(500))) }, [], at(0));
-    expect(long?.state === "failed" ? long.message.length : 0).toBe(HEALTH.stepMessageChars);
-    expect(tickSteps({ kicks: stepFailure("a thrown string") }, [], at(0))[0]).toMatchObject({ kind: "Error", message: "a thrown string" });
+    expect(long?.state === "failed" ? long.failure.message.length : 0).toBe(HEALTH.stepMessageChars);
+    expect(tickSteps({ kicks: stepFailure("a thrown string") }, [], at(0))[0]).toMatchObject({ failure: { kind: "Error", message: "a thrown string" } });
   });
 
   test("a streak of failures keeps its first run's time across skipped minutes and ends when the step runs", () => {
@@ -113,7 +133,7 @@ describe("tickSteps", () => {
     const again = tickSteps({ sweep: failed }, skipped, at(10));
     const ran = tickSteps({ sweep: { listed: 0 } }, again, at(20));
     const fresh = tickSteps({ sweep: failed }, ran, at(30));
-    expect([skipped, again, fresh].map((steps) => steps[0]?.state === "ran" ? null : steps[0]?.failingSince)).toEqual([at(0).toISOString(), at(0).toISOString(), at(30).toISOString()]);
+    expect([skipped, again, fresh].map((steps) => streakOf(steps[0])?.since)).toEqual([at(0).toISOString(), at(0).toISOString(), at(30).toISOString()]);
     expect(ran).toEqual([{ name: "sweep", state: "ran" }]);
     expect(tickSteps({ sweep: failed }, first, at(0)), "a retried tick keeps its streak at its own minute").toEqual(first);
   });

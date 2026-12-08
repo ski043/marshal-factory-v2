@@ -61,9 +61,9 @@ test("defaultGroupId is the workspace's default group, and none being default is
   await expect(client.defaultGroupId()).rejects.toThrow("none of the workspace's 2 sandbox groups is the default");
 });
 
-test("a group whose concurrencyLimit is missing or malformed reads as no limit, and the default group still resolves", async () => {
+test("a missing concurrencyLimit reads as none, a malformed one as unreadable, and the default group still resolves", async () => {
   const { api, client } = setup();
-  const odd = [{ concurrencyLimit: 0 }, { concurrencyLimit: "many" }, {}];
+  const odd = [{ concurrencyLimit: 0 }, { concurrencyLimit: "many" }, { concurrencyLimit: 2.5 }, { concurrencyLimit: -3 }, { concurrencyLimit: null }, {}];
   const list = api.listGroups.bind(api);
   api.listGroups = async () => [
     ...(await list()),
@@ -71,7 +71,7 @@ test("a group whose concurrencyLimit is missing or malformed reads as no limit, 
   ] as Awaited<ReturnType<typeof list>>;
 
   expect(await client.defaultGroupId()).toBe(groupId);
-  expect((await client.groups()).map((group) => group.concurrencyLimit)).toEqual([10, null, null, null]);
+  expect((await client.groups()).map((group) => group.concurrencyLimit)).toEqual([10, "unreadable", "unreadable", "unreadable", "unreadable", "none", "none"]);
 });
 
 test("factoryGroupIn picks the configured group, or the default group, and null when neither is there", () => {

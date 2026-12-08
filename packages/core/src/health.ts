@@ -10,10 +10,14 @@ export const HEALTH = { tickStaleMs: 3 * 60_000, tickDeadMs: 15 * 60_000, sweepS
 export const HEARTBEAT_NAMES = ["reconcile", "sweep"] as const;
 export type HeartbeatName = (typeof HEARTBEAT_NAMES)[number];
 
+export const GroupLimit = z.union([z.number().int().positive(), z.literal("none"), z.literal("unreadable")]);
+export type GroupLimit = z.infer<typeof GroupLimit>;
+
 export const SweepGroup = z.discriminatedUnion("state", [
-  z.object({ state: z.literal("counted"), inGroup: z.number().int().nonnegative(), limit: z.number().int().positive().nullable() }),
+  z.object({ state: z.literal("counted"), inGroup: z.number().int().nonnegative(), limit: GroupLimit }),
   z.object({ state: z.literal("not_listed") }),
   z.object({ state: z.literal("list_failed") }),
+  z.object({ state: z.literal("invalid_id") }),
 ]);
 export type SweepGroup = z.infer<typeof SweepGroup>;
 
@@ -26,10 +30,13 @@ export type SweepReading = z.infer<typeof SweepReading>;
 
 const Instant = z.iso.datetime({ offset: true });
 
+export const FailureStreak = z.object({ kind: z.string(), message: z.string(), since: Instant, lastAt: Instant });
+export type FailureStreak = z.infer<typeof FailureStreak>;
+
 export const TickStep = z.discriminatedUnion("state", [
   z.object({ name: z.string(), state: z.literal("ran") }),
-  z.object({ name: z.string(), state: z.literal("skipped"), failingSince: Instant.optional() }),
-  z.object({ name: z.string(), state: z.literal("failed"), kind: z.string(), message: z.string(), failingSince: Instant }),
+  z.object({ name: z.string(), state: z.literal("skipped"), failure: FailureStreak.optional() }),
+  z.object({ name: z.string(), state: z.literal("failed"), failure: FailureStreak }),
 ]);
 export type TickStep = z.infer<typeof TickStep>;
 export const TickSteps = z.array(TickStep);
@@ -49,15 +56,16 @@ const shortMessage = (message: string): string => {
   return line.length > HEALTH.stepMessageChars ? `${line.slice(0, HEALTH.stepMessageChars - 1)}…` : line;
 };
 
-const failingSinceOf = (step: TickStep | undefined): string | undefined => (step?.state === "ran" ? undefined : step?.failingSince);
+export const streakOf = (step: TickStep | undefined): FailureStreak | undefined => (step?.state === "ran" ? undefined : step?.failure);
 
 export function tickSteps(tick: Record<string, unknown>, previous: readonly TickStep[], at: Date): TickStep[] {
   return Object.entries(tick).map(([name, result]): TickStep => {
-    const since = failingSinceOf(previous.find((step) => step.name === name));
-    if (result === "not_this_minute") return since ? { name, state: "skipped", failingSince: since } : { name, state: "skipped" };
+    const streak = streakOf(previous.find((step) => step.name === name));
+    if (result === "not_this_minute") return streak ? { name, state: "skipped", failure: streak } : { name, state: "skipped" };
     const failed = failure(result);
     if (!failed) return { name, state: "ran" };
-    return { name, state: "failed", kind: failed.kind, message: shortMessage(failed.error), failingSince: since ?? at.toISOString() };
+    const lastAt = at.toISOString();
+    return { name, state: "failed", failure: { kind: failed.kind, message: shortMessage(failed.error), since: streak?.since ?? lastAt, lastAt } };
   });
 }
 
@@ -143,12 +151,14 @@ function connections(r: HealthReadings): SectionHealth {
 const GROUP: Record<Exclude<SweepGroup["state"], "counted">, Finding> = {
   not_listed: warn("The factory's sandbox group is not in the Render workspace, so its limit is unknown. Check RENDER_SANDBOX_GROUP_ID."),
   list_failed: warn("Render's sandbox group list could not be read, so the group's count and limit are unknown."),
+  invalid_id: error("RENDER_SANDBOX_GROUP_ID is not a sandbox group id (sbg-…), so no sandbox can start. Fix it on the workflow service."),
 };
 
 function groupFinding(group: SweepGroup): Finding | null {
   if (group.state !== "counted") return GROUP[group.state];
   const { inGroup, limit } = group;
-  if (limit === null) return null;
+  if (limit === "none") return null;
+  if (limit === "unreadable") return warn("Render reported a limit for the group that the factory cannot read, so the count is not judged against it.");
   if (inGroup >= limit) return error(`${inGroup} live sandboxes fill the group's limit of ${limit}, so new turns wait.`);
   return inGroup >= Math.ceil(limit * HEALTH.sandboxWarnShare) ? warn(`${inGroup} of the group's ${limit} sandboxes are live.`) : null;
 }
@@ -164,10 +174,11 @@ function tickFinding(tickAge: number): Finding | null {
   return tickAge > HEALTH.tickStaleMs ? warn(`The last tick was ${minutes(tickAge)} ago.`) : null;
 }
 
-function stepFinding(step: TickStep, tickAt: Date): Finding | null {
-  if (step.state !== "failed") return null;
-  const streakMs = tickAt.getTime() - new Date(step.failingSince).getTime();
-  return streakMs > 0 ? error(`The ${step.name} step has failed on every run for ${minutes(streakMs)} (${step.kind}).`) : warn(`The ${step.name} step failed (${step.kind}).`);
+function stepFinding(step: TickStep): Finding | null {
+  const streak = streakOf(step);
+  if (!streak) return null;
+  const streakMs = new Date(streak.lastAt).getTime() - new Date(streak.since).getTime();
+  return streakMs > 0 ? error(`The ${step.name} step has failed on every run for ${minutes(streakMs)} (${streak.kind}).`) : warn(`The ${step.name} step failed (${streak.kind}).`);
 }
 
 function reconcile(r: HealthReadings, now: Date): SectionHealth {
@@ -177,7 +188,7 @@ function reconcile(r: HealthReadings, now: Date): SectionHealth {
   const sweepAge = r.sweep ? now.getTime() - r.sweep.at.getTime() : null;
   return sectionOf([
     tickFinding(tickAge),
-    ...steps.map((step) => stepFinding(step, at)),
+    ...steps.map(stepFinding),
     sweepAge === null ? warn("No sweep has run yet.") : sweepAge > HEALTH.sweepStaleMs ? warn(`The last sweep was ${minutes(sweepAge)} ago.`) : null,
   ]);
 }

@@ -73,7 +73,7 @@ describeDb("reconcile against Postgres", () => {
     const job: JobDeps = { db: pg.db, runId: "trn-test", tasks, maxRunning, keptSandboxMs: keptMs, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, publicUrl: async () => null, prReader: async () => null, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
     const sandboxes = new SandboxClient(api, { pollMs: 0 });
     const target = { provisionHash: ProvisionHash.parse(randomBytes(32).toString("hex")), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP) };
-    const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, baseTarget: async () => target, factoryGroup: "default", clock, log: () => {} };
+    const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, baseTarget: async () => target, unparsedGroupId: undefined, clock, log: () => {} };
     return { deps, starts, runs, terminated, api, sandboxes, target };
   }
 
@@ -450,8 +450,23 @@ describeDb("reconcile against Postgres", () => {
   test("a configured group the workspace does not have records as missing, not as a group with no limit", async () => {
     const w = world(() => new Date());
     const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 2_400_000);
-    const tick = await reconcile({ ...w.deps, factoryGroup: SandboxGroupId.parse("sbg-gone") }, { at: tenth.toISOString() });
+    const tick = await reconcile({ ...w.deps, unparsedGroupId: "sbg-gone" }, { at: tenth.toISOString() });
     expect(tick.sweep).toEqual({ listed: 0, group: { state: "not_listed" }, swept: {} });
+  });
+
+  test("a malformed RENDER_SANDBOX_GROUP_ID records as an invalid group id while the rest of the tick runs", async () => {
+    await pg.db.delete(schema.heartbeats);
+    const w = world(() => new Date());
+    const hour = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000 + 3_600_000);
+
+    const tick = await reconcile({ ...w.deps, unparsedGroupId: "my-group" }, { at: hour.toISOString() });
+
+    expect(tick.sweep).toEqual({ listed: 0, group: { state: "invalid_id" }, swept: {} });
+    expect(tick.poll).toMatchObject({ runId: expect.any(String) });
+    expect(w.api.calls).not.toContain("listGroups");
+    const beats = await readHeartbeats(pg.db);
+    expect(beats.sweep?.reading.group).toEqual({ state: "invalid_id" });
+    expect(beats.tick?.steps.every((step) => step.state === "ran")).toBe(true);
   });
 
   test("a step that fails again on its next run keeps the time of its first failure, and stores a short message", async () => {
@@ -466,7 +481,10 @@ describeDb("reconcile against Postgres", () => {
     const second = new Date(first.getTime() + 600_000);
     await reconcile(w.deps, { at: second.toISOString() });
 
-    const sweep = (await readHeartbeats(pg.db)).tick?.steps.find((step) => step.name === "sweep");
-    expect(sweep).toEqual({ name: "sweep", state: "failed", kind: "DrizzleQueryError", message: "Failed query: select name from sandboxes", failingSince: first.toISOString() });
+    const sweepStep = async () => (await readHeartbeats(pg.db)).tick?.steps.find((step) => step.name === "sweep");
+    const failure = { kind: "DrizzleQueryError", message: "Failed query: select name from sandboxes", since: first.toISOString(), lastAt: second.toISOString() };
+    expect(await sweepStep()).toEqual({ name: "sweep", state: "failed", failure });
+    await reconcile(w.deps, { at: new Date(second.getTime() + 60_000).toISOString() });
+    expect(await sweepStep(), "a skipped minute keeps the failure").toEqual({ name: "sweep", state: "skipped", failure });
   });
 });

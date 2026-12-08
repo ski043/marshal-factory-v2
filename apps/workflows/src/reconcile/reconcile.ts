@@ -5,7 +5,7 @@ import {
   retentionKey,
   snapshotBuildState,
   type ProvisionHash,
-  type SandboxGroupId,
+  SandboxGroupId,
   type SandboxOwner,
   type StepFailure,
   stepFailure,
@@ -35,7 +35,7 @@ export interface ReconcileDeps {
   tasks: TaskStarter;
   sandboxes: Pick<SandboxClient, "listAll" | "listFirstPage" | "terminate" | "deleteSnapshot" | "groups">;
   baseTarget: () => Promise<{ provisionHash: ProvisionHash; groupId: SandboxGroupId }>;
-  factoryGroup: SandboxGroupId | "default";
+  unparsedGroupId: string | undefined;
   clock: () => Date;
   log: (msg: string, fields?: Record<string, unknown>) => void;
 }
@@ -140,6 +140,8 @@ async function sweepAndCount(deps: ReconcileDeps, at: Date): Promise<SweepReadin
 }
 
 async function countFactoryGroup(deps: ReconcileDeps, live: readonly SandboxInfo[]): Promise<SweepGroup> {
+  const wanted = deps.unparsedGroupId ? SandboxGroupId.safeParse(deps.unparsedGroupId).data : "default";
+  if (!wanted) return { state: "invalid_id" };
   let groups;
   try {
     groups = await deps.sandboxes.groups();
@@ -147,7 +149,7 @@ async function countFactoryGroup(deps: ReconcileDeps, live: readonly SandboxInfo
     deps.log("reconcile could not read the sandbox groups", stepFailure(error));
     return { state: "list_failed" };
   }
-  const group = factoryGroupIn(groups, deps.factoryGroup);
+  const group = factoryGroupIn(groups, wanted);
   if (!group) return { state: "not_listed" };
   return { state: "counted", inGroup: live.filter((sandbox) => sandbox.groupId === group.id).length, limit: group.concurrencyLimit };
 }

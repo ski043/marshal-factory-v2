@@ -1,4 +1,4 @@
-import { can, HARNESSES, type HealthLevel, type HealthReadings, type HealthSection, healthOf, type HookReading, type SectionHealth, type Source, type SweepGroup, type TickStep, worstLevel } from "@factory/core";
+import { can, type FailureStreak, HARNESSES, type HealthLevel, type HealthReadings, type HealthSection, healthOf, type HookReading, type SectionHealth, type Source, type SweepGroup, type TickStep, worstLevel } from "@factory/core";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -120,7 +120,10 @@ function Connections({ r, now }: { r: HealthReadings; now: Date }) {
 function groupLine(group: SweepGroup): string {
   if (group.state === "not_listed") return "Not found in the Render workspace";
   if (group.state === "list_failed") return "Unknown, Render's group list could not be read";
-  return group.limit === null ? `${group.inGroup} live. Render reported no limit for the group.` : `${group.inGroup} of ${group.limit} live`;
+  if (group.state === "invalid_id") return "Unknown, RENDER_SANDBOX_GROUP_ID is not a group id";
+  if (group.limit === "none") return `${group.inGroup} live. Render reported no limit for the group.`;
+  if (group.limit === "unreadable") return `${group.inGroup} live. Render's limit for the group could not be read.`;
+  return `${group.inGroup} of ${group.limit} live`;
 }
 
 function Sandboxes({ r, now }: { r: HealthReadings; now: Date }) {
@@ -129,7 +132,7 @@ function Sandboxes({ r, now }: { r: HealthReadings; now: Date }) {
   return (
     <Rows>
       <dt>Factory group</dt>
-      <dd data-group={group.state} {...(group.state === "counted" ? { "data-in-group": group.inGroup, "data-limit": group.limit ?? "none" } : {})}>
+      <dd data-group={group.state} {...(group.state === "counted" ? { "data-in-group": group.inGroup, "data-limit": group.limit } : {})}>
         {groupLine(group)}
       </dd>
       <dt>Workspace</dt>
@@ -142,11 +145,12 @@ function Sandboxes({ r, now }: { r: HealthReadings; now: Date }) {
   );
 }
 
-const STEP = { ran: "ran", skipped: "not this minute", failed: "failed" } as const;
+const failureText = ({ kind, message }: FailureStreak, owner: boolean) => (owner && message ? `${kind}: ${message}` : kind);
 
 function stepLine(step: TickStep, owner: boolean): string {
-  if (step.state !== "failed") return STEP[step.state];
-  return owner && step.message ? `failed, ${step.kind}: ${step.message}` : `failed, ${step.kind}`;
+  if (step.state === "ran") return "ran";
+  if (step.state === "failed") return `failed, ${failureText(step.failure, owner)}`;
+  return step.failure ? `not this minute, last run failed, ${failureText(step.failure, owner)}` : "not this minute";
 }
 
 function Reconcile({ r, now, owner }: { r: HealthReadings; now: Date; owner: boolean }) {
