@@ -1,5 +1,5 @@
-import { actorOf } from "@factory/core";
-import { createDatabase, type Database, saveSourceConnection, sealingKeysFrom, sourceConfig, updateSourceConfig } from "@factory/db";
+import { actorOf, ItemKey, JobId, SLACK_SYNC } from "@factory/core";
+import { createDatabase, type Database, saveSourceConnection, schema, sealingKeysFrom, slackDeliveryHealth, sourceConfig, updateSourceConfig } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, FakeSlack, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -45,6 +45,35 @@ describeDb("connectSlack", () => {
       state: "connected",
       config: { teamId: slack.team.id, teamName: slack.team.name, botUserId: slack.botUserId, oauthClientId: null, notify: { kind: "owner_dm" } },
     });
+  });
+
+  test("notifications start from the first connect, which a reconnect keeps; a reconnect retries stuck messages", async () => {
+    const { updatedAt } = await save(slack.botToken);
+    const first = new Date("2026-12-08T10:00:00Z");
+    await connectSlack({ ...deps(), clock: () => first }, { savedAt: updatedAt.toISOString() });
+    expect((await sourceConfig(pg.db, "slack"))?.config.notifyFrom).toBe(first.toISOString());
+    const now = new Date();
+    await pg.db.insert(schema.slackMessages).values({
+      id: "stuck",
+      itemKey: ItemKey.parse("question:dashboard:a#1:q"),
+      job: JobId.parse("dashboard:a"),
+      kind: "question",
+      channel: "D1",
+      state: "open",
+      ts: "1.1",
+      fingerprint: "f",
+      firstClaimedAt: now,
+      claimedAt: now,
+      claimedBy: "run",
+      failures: SLACK_SYNC.maxFailures,
+      lastError: "Slack chat.update failed: fatal_error",
+      updatedAt: now,
+    });
+    expect((await slackDeliveryHealth(pg.db)).stuck).toBe(1);
+    await connectSlack({ ...deps(), clock: () => new Date("2026-12-09T10:00:00Z") }, { savedAt: updatedAt.toISOString() });
+    expect((await sourceConfig(pg.db, "slack"))?.config.notifyFrom).toBe(first.toISOString());
+    expect(await slackDeliveryHealth(pg.db)).toEqual({ stuck: 0, lastError: null });
+    await pg.db.delete(schema.slackMessages);
   });
 
   test("a token Slack refuses fails the connection with a reason the owner can act on", async () => {

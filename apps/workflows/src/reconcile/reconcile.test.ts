@@ -17,6 +17,7 @@ import {
   recordTurnFact,
   sandboxNameOf,
   saveSourceConnection,
+  updateSourceConfig,
   schema,
   sealingKeysFrom,
   seedRepo,
@@ -337,9 +338,11 @@ describeDb("reconcile against Postgres", () => {
       .where(eq(schema.jobs.id, claimed.job));
     expect((await reconcile(w.deps, { at: at.toISOString() })).slack, "not connected: nothing to do").toEqual({ ops: 0, runId: null });
     const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "r".repeat(32) });
-    const config = { teamId: "T1", teamName: "T", botUserId: "U1", oauthClientId: null, notify: { kind: "owner_dm" as const } };
+    const config = { teamId: "T1", teamName: "T", botUserId: "U1", oauthClientId: null, notify: { kind: "owner_dm" as const }, notifyFrom: new Date(0).toISOString() };
     await saveSourceConnection(pg.db, keys, "slack", { config, inbound: { signingSecret: "s", oauthClientSecret: null }, outbound: { botToken: "xoxb-x" }, state: "connected" }, actorOf("owner1"));
     try {
+      expect((await reconcile(w.deps, { at: at.toISOString() })).slack, "the owner's DM with no linked owner: nothing can progress, so nothing starts").toEqual({ ops: 0, runId: null });
+      await updateSourceConfig(pg.db, "slack", { notify: { kind: "channel", id: "C0FACTORY" } });
       expect((await reconcile(w.deps, { at: at.toISOString() })).slack).toMatchObject({ ops: expect.any(Number), runId: expect.any(String) });
       expect(syncs()).toEqual([`slackSync:${at.getTime() / 60_000}`]);
     } finally {
