@@ -32,11 +32,11 @@ async function startRecipeRead(repo: RepoFullName, requestId: string): Promise<b
 const RepoForm = z.object({ repo: RepoFullName, requestId: z.uuid() });
 
 export async function addRepository(form: FormData): Promise<void> {
-  await requireCan("change_settings");
+  const owner = await requireCan("change_settings");
   const parsed = RepoForm.safeParse({ repo: form.get("repo"), requestId: form.get("requestId") });
   if (!parsed.success) redirect(REPOS_PATH);
   const name = await reached(parsed.data.repo);
-  await addRepo(db().db, name);
+  await addRepo(db().db, { repo: name, by: actorOf(owner.id), requestId: parsed.data.requestId });
   // A read that does not start now is started by reconcile, which reads every enabled repo never read.
   await startRecipeRead(name, parsed.data.requestId);
   redirect(resultPath("added", name));
@@ -75,7 +75,8 @@ export async function rebuildWarmSnapshot(form: FormData): Promise<void> {
 export async function saveSecret(form: FormData): Promise<void> {
   const owner = await requireCan("change_settings");
   const repo = RepoFullName.safeParse(form.get("repo"));
-  if (!repo.success) redirect(REPOS_PATH);
+  const requestId = z.uuid().safeParse(form.get("requestId"));
+  if (!repo.success || !requestId.success) redirect(REPOS_PATH);
   const name = SecretName.safeParse(form.get("name"));
   if (!name.success) redirect(resultPath("secret_bad_name", repo.data));
   const value = SecretValue.safeParse(form.get("value"));
@@ -83,25 +84,27 @@ export async function saveSecret(form: FormData): Promise<void> {
   if (!(await isRegisteredRepo(db().db, repo.data))) redirect(resultPath("not_registered", repo.data));
   const listed = (await loadRepoRecipe(db().db, repo.data))?.recipe?.recipe.env ?? [];
   if (listed.length > 0 && !listed.some((env) => env.name === name.data)) redirect(resultPath("secret_not_in_recipe", repo.data, name.data));
-  await saveRepoSecret(db().db, sealingKey(), { repo: repo.data, name: name.data, value: value.data }, actorOf(owner.id));
+  await saveRepoSecret(db().db, sealingKey(), { repo: repo.data, name: name.data, value: value.data, by: actorOf(owner.id), requestId: requestId.data });
   redirect(resultPath("secret_saved", repo.data, name.data));
 }
 
 export async function deleteSecret(form: FormData): Promise<void> {
-  await requireCan("change_settings");
+  const owner = await requireCan("change_settings");
   const repo = RepoFullName.safeParse(form.get("repo"));
   const name = SecretName.safeParse(form.get("name"));
-  if (!repo.success || !name.success) redirect(REPOS_PATH);
-  const deleted = await deleteRepoSecret(db().db, repo.data, name.data);
-  redirect(resultPath(deleted ? "secret_deleted" : "secret_not_found", repo.data, name.data));
+  const requestId = z.uuid().safeParse(form.get("requestId"));
+  if (!repo.success || !name.success || !requestId.success) redirect(REPOS_PATH);
+  const result = await deleteRepoSecret(db().db, { repo: repo.data, name: name.data, by: actorOf(owner.id), requestId: requestId.data });
+  redirect(resultPath(result === "not_found" ? "secret_not_found" : "secret_deleted", repo.data, name.data));
 }
 
 export async function setRepositoryEnabled(form: FormData): Promise<void> {
-  await requireCan("change_settings");
-  const repo = RepoFullName.safeParse(form.get("repo"));
+  const owner = await requireCan("change_settings");
+  const parsed = RepoForm.safeParse({ repo: form.get("repo"), requestId: form.get("requestId") });
   const enabled = form.get("enabled");
-  if (!repo.success || (enabled !== "true" && enabled !== "false")) redirect(REPOS_PATH);
-  if (enabled === "true") await reached(repo.data);
-  const changed = await setRepoEnabled(db().db, repo.data, enabled === "true");
-  redirect(resultPath(changed ? (enabled === "true" ? "enabled" : "disabled") : "not_registered", repo.data));
+  if (!parsed.success || (enabled !== "true" && enabled !== "false")) redirect(REPOS_PATH);
+  const { repo, requestId } = parsed.data;
+  if (enabled === "true") await reached(repo);
+  const result = await setRepoEnabled(db().db, { repo, by: actorOf(owner.id), requestId }, enabled === "true");
+  redirect(resultPath(result === "not_registered" ? "not_registered" : enabled === "true" ? "enabled" : "disabled", repo));
 }

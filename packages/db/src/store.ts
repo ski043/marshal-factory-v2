@@ -24,6 +24,10 @@ import {
   memberRemoved,
   settingsChanged,
   repoPolicyChanged,
+  repoAdded,
+  repoEnabledChanged,
+  repoSecretSaved,
+  repoSecretRemoved,
   mergeApproved,
   prDispatched,
   prFailed,
@@ -113,6 +117,10 @@ export const OWNERS: ReadonlyMap<string, string> = new Map([
   [memberRemoved.type, "removeMember"],
   [settingsChanged.type, "changeSettings"],
   [repoPolicyChanged.type, "setRepoPolicy"],
+  [repoAdded.type, "addRepo"],
+  [repoEnabledChanged.type, "setRepoEnabled"],
+  [repoSecretSaved.type, "saveRepoSecret"],
+  [repoSecretRemoved.type, "deleteRepoSecret"],
 ]);
 
 /**

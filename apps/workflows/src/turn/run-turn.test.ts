@@ -389,11 +389,11 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         await recordRecipeRead(pg.db, repo, "f".repeat(40), { kind: "ok", recipe }, new Date(), null);
       }
       const owner = actorOf("owner1");
-      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("secret"), name: "API_TOKEN", value: SECRETS.token }, owner);
-      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("secret"), name: "UNLISTED", value: SECRETS.unlisted }, owner);
-      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("missing"), name: "API_TOKEN", value: SECRETS.token }, owner);
-      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("echoes"), name: "API_TOKEN", value: SECRETS.echoed }, owner);
-      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("leaks"), name: "LEAKED", value: SECRETS.leaked }, owner);
+      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("secret"), name: "API_TOKEN", value: SECRETS.token, by: owner, requestId: randomUUID() });
+      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("secret"), name: "UNLISTED", value: SECRETS.unlisted, by: owner, requestId: randomUUID() });
+      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("missing"), name: "API_TOKEN", value: SECRETS.token, by: owner, requestId: randomUUID() });
+      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("echoes"), name: "API_TOKEN", value: SECRETS.echoed, by: owner, requestId: randomUUID() });
+      await saveRepoSecret(pg.db, LLM_KEY, { repo: repoOf("leaks"), name: "LEAKED", value: SECRETS.leaked, by: owner, requestId: randomUUID() });
     });
 
     const setupDirOf = async (s: Scenario) => {

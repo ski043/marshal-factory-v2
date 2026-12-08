@@ -56,7 +56,7 @@ describeDb("runChecks against Postgres, a local sandbox and a git server", () =>
       await recordRecipeRead(pg.db, repo, "f".repeat(40), { kind: "ok", recipe }, new Date(), null);
     }
     await seedRepo(pg.db, RepoFullName.parse("acme/checks-none"));
-    await saveRepoSecret(pg.db, KEYS, { repo: RepoFullName.parse("acme/checks-mixed"), name: "API_TOKEN", value: TOKEN_SECRET }, actorOf("owner1"));
+    await saveRepoSecret(pg.db, KEYS, { repo: RepoFullName.parse("acme/checks-mixed"), name: "API_TOKEN", value: TOKEN_SECRET, by: actorOf("owner1"), requestId: randomUUID() });
   });
   afterAll(async () => {
     api?.dispose();

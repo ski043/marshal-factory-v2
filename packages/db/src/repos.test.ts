@@ -49,26 +49,49 @@ describeDb("the repo registry on Postgres", () => {
     await pg.db.delete(repos);
   });
 
-  test("addRepo registers a repo enabled, and adding it again enables it and keeps its autonomy", async () => {
+  const OWNER = actorOf("owner1");
+  const as = (repo: RepoFullName, requestId = randomUUID()) => ({ repo, by: OWNER, requestId });
+  const typesOn = async (repo: RepoFullName) => (await pg.db.select({ type: events.type }).from(events).where(eq(events.stream, repoStream(repo))).orderBy(events.seq)).map((row) => row.type);
+
+  test("addRepo registers a repo enabled with one repo.added, and adding it again enables it, keeps its autonomy and writes only the change", async () => {
     const repo = RepoFullName.parse("acme/added");
-    await addRepo(pg.db, repo);
-    await addRepo(pg.db, repo);
+    const request = as(repo);
+    expect(await addRepo(pg.db, request)).toBe("added");
+    expect(await addRepo(pg.db, request), "the same request again").toBe("repeated");
+    expect(await addRepo(pg.db, as(repo)), "an enabled repo added again").toBe("unchanged");
     expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, policy: { ...DEFAULT_REPO_POLICY, autonomy: "auto" } }]);
+    expect(await pg.db.select({ key: events.idempotencyKey, payload: events.payload }).from(events).where(eq(events.stream, repoStream(repo)))).toEqual([
+      { key: `repo.added:${repo}:${request.requestId}`, payload: { by: OWNER, request_id: request.requestId } },
+    ]);
+    expect((await listActivity(pg.db, { limit: 1 })).entries[0]).toMatchObject({ subject: { kind: "repo", repo }, actor: OWNER, action: "added_repo" });
     await pg.db.update(repos).set({ enabled: false, autonomy: "trial" });
-    await addRepo(pg.db, repo);
+    expect(await addRepo(pg.db, as(repo))).toBe("enabled");
     expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, policy: { ...DEFAULT_REPO_POLICY, autonomy: "trial" } }]);
+    expect(await typesOn(repo)).toEqual(["repo.added", "repo.enabled_changed"]);
     await pg.db.delete(repos);
   });
 
-  test("setRepoEnabled flips a registered repo and reports an unregistered one", async () => {
+  test("setRepoEnabled flips a registered repo with one repo.enabled_changed each way, in the activity log under the repo, and writes nothing for a no-op, a repeat or an unknown repo", async () => {
     const repo = RepoFullName.parse("acme/flip");
-    await addRepo(pg.db, repo);
-    expect(await setRepoEnabled(pg.db, repo, false)).toBe(true);
+    await seedRepo(pg.db, repo);
+    const disable = as(repo);
+    expect(await setRepoEnabled(pg.db, disable, false)).toBe("changed");
     expect(await isEnabledRepo(pg.db, repo)).toBe(false);
-    expect(await setRepoEnabled(pg.db, repo, true)).toBe(true);
+    expect((await listActivity(pg.db, { limit: 1 })).entries[0]).toMatchObject({ subject: { kind: "repo", repo }, actor: OWNER, action: "disabled_repo" });
+    expect(await setRepoEnabled(pg.db, as(repo), false)).toBe("unchanged");
+    expect(await setRepoEnabled(pg.db, disable, true), "the disable's request id again").toBe("repeated");
+    expect(await isEnabledRepo(pg.db, repo)).toBe(false);
+    expect(await setRepoEnabled(pg.db, as(repo), true)).toBe("changed");
     expect(await isEnabledRepo(pg.db, repo)).toBe(true);
-    expect(await setRepoEnabled(pg.db, RepoFullName.parse("acme/unknown"), true)).toBe(false);
+    expect((await listActivity(pg.db, { limit: 1 })).entries[0]).toMatchObject({ subject: { kind: "repo", repo }, actor: OWNER, action: "enabled_repo" });
+    expect(await setRepoEnabled(pg.db, as(repo), true)).toBe("unchanged");
+    expect(await setRepoEnabled(pg.db, as(RepoFullName.parse("acme/unknown")), true)).toBe("not_registered");
     expect(await listRepos(pg.db), "an unknown repo is not registered by enabling it").toEqual([{ fullName: repo, enabled: true, policy: { ...DEFAULT_REPO_POLICY, autonomy: "auto" } }]);
+    expect(await pg.db.select({ payload: events.payload }).from(events).where(eq(events.stream, repoStream(repo))).orderBy(events.seq)).toEqual([
+      { payload: { by: OWNER, request_id: disable.requestId, enabled: false } },
+      { payload: { by: OWNER, request_id: expect.any(String), enabled: true } },
+    ]);
+    expect(await typesOn(RepoFullName.parse("acme/unknown"))).toEqual([]);
     await pg.db.delete(repos);
   });
 
@@ -79,6 +102,7 @@ describeDb("the repo registry on Postgres", () => {
     expect(await disableRepos(pg.db, lost)).toEqual([on]);
     expect(await disableRepos(pg.db, lost)).toEqual([]);
     expect(await disableRepos(pg.db, [])).toEqual([]);
+    expect(await typesOn(on), "a delivery is no person, so it leaves no activity").toEqual([]);
     expect((await listRepos(pg.db)).map((r) => [r.fullName, r.enabled])).toEqual([
       [off, false],
       [on, false],
@@ -98,12 +122,11 @@ describeDb("the repo registry on Postgres", () => {
     await pg.db.delete(repos);
   });
 
-  const OWNER = actorOf("owner1");
   const facts = (repo: RepoFullName) => pg.db.select({ payload: events.payload, key: events.idempotencyKey, version: events.streamVersion }).from(events).where(eq(events.stream, repoStream(repo))).orderBy(events.seq);
 
   test("setRepoPolicy writes the row and one repo.policy_changed naming only what changed, in the activity log under the repo", async () => {
     const repo = RepoFullName.parse("acme/policy");
-    await addRepo(pg.db, repo);
+    await seedRepo(pg.db, repo);
     const next: RepoPolicy = { autonomy: "trial", maxRunning: 2, defaultHarness: "codex", defaultModel: "gpt-6.2-sol", requireBugbot: true };
     const requestId = randomUUID();
     expect(await setRepoPolicy(pg.db, { repo, next, by: OWNER, requestId })).toBe("changed");
@@ -122,7 +145,7 @@ describeDb("the repo registry on Postgres", () => {
 
   test("setRepoPolicy writes nothing for a repeated request, a policy that matches the row, an unregistered repo or a model the harness lacks", async () => {
     const repo = RepoFullName.parse("acme/repeat");
-    await addRepo(pg.db, repo);
+    await seedRepo(pg.db, repo);
     const requestId = randomUUID();
     const set = (next: RepoPolicy, id = randomUUID()) => setRepoPolicy(pg.db, { repo, next, by: OWNER, requestId: id });
     expect(await set({ ...DEFAULT_REPO_POLICY, maxRunning: 1 }, requestId)).toBe("changed");

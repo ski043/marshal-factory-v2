@@ -1,8 +1,11 @@
 import type { ActorId, RepoFullName } from "@factory/core";
+import { repoSecretRemoved, repoSecretSaved } from "@factory/events";
 import { and, asc, eq } from "drizzle-orm";
-import type { Queryable } from "./pool";
+import type { Db, Queryable } from "./pool";
+import { recordRepoFact, wasRecorded } from "./repos";
 import { repoSecrets } from "./schema";
 import { needsReseal, type SealingKeys, seal, unseal } from "./sealed";
+import { withRetries } from "./store";
 
 /** The associated data binds a sealed value to its repo and name, so a ciphertext copied to another row fails to open. */
 const purposeOf = (repo: RepoFullName, name: string) => `repo-secret:${repo}:${name}`;
@@ -19,23 +22,39 @@ export interface RepoSecret {
   value: string;
 }
 
-export async function saveRepoSecret(db: Queryable, keys: SealingKeys, secret: { repo: RepoFullName; name: string; value: string }, actor: ActorId): Promise<RepoSecretInfo> {
-  const row = { sealed: seal(keys, purposeOf(secret.repo, secret.name), secret.value), updatedBy: actor, updatedAt: new Date() };
-  const [saved] = await db
-    .insert(repoSecrets)
-    .values({ repo: secret.repo, name: secret.name, ...row })
-    .onConflictDoUpdate({ target: [repoSecrets.repo, repoSecrets.name], set: row })
-    .returning({ repo: repoSecrets.repo, name: repoSecrets.name, updatedAt: repoSecrets.updatedAt });
-  if (!saved) throw new Error(`the secret ${secret.name} of ${secret.repo} was not written`);
-  return saved;
+export type RepoSecretRequest = { repo: RepoFullName; name: string; by: ActorId; requestId: string };
+
+/** Writes the sealed row and a `repo.secret_saved` that names the secret, never its value. */
+export async function saveRepoSecret(db: Db, keys: SealingKeys, { repo, name, value, by, requestId }: RepoSecretRequest & { value: string }): Promise<"saved" | "repeated"> {
+  const key = `repo.secret_saved:${repo}:${name}:${requestId}`;
+  return withRetries(() =>
+    db.transaction(async (tx) => {
+      if (await wasRecorded(tx, key)) return "repeated";
+      const row = { sealed: seal(keys, purposeOf(repo, name), value), updatedBy: by, updatedAt: new Date() };
+      await tx
+        .insert(repoSecrets)
+        .values({ repo, name, ...row })
+        .onConflictDoUpdate({ target: [repoSecrets.repo, repoSecrets.name], set: row });
+      await recordRepoFact(tx, repo, repoSecretSaved, { by, request_id: requestId, name }, key);
+      return "saved";
+    }),
+  );
 }
 
-export async function deleteRepoSecret(db: Queryable, repo: RepoFullName, name: string): Promise<boolean> {
-  const deleted = await db
-    .delete(repoSecrets)
-    .where(and(eq(repoSecrets.repo, repo), eq(repoSecrets.name, name)))
-    .returning({ name: repoSecrets.name });
-  return deleted.length === 1;
+export async function deleteRepoSecret(db: Db, { repo, name, by, requestId }: RepoSecretRequest): Promise<"removed" | "not_found" | "repeated"> {
+  const key = `repo.secret_removed:${repo}:${name}:${requestId}`;
+  return withRetries(() =>
+    db.transaction(async (tx) => {
+      if (await wasRecorded(tx, key)) return "repeated";
+      const deleted = await tx
+        .delete(repoSecrets)
+        .where(and(eq(repoSecrets.repo, repo), eq(repoSecrets.name, name)))
+        .returning({ name: repoSecrets.name });
+      if (deleted.length === 0) return "not_found";
+      await recordRepoFact(tx, repo, repoSecretRemoved, { by, request_id: requestId, name }, key);
+      return "removed";
+    }),
+  );
 }
 
 /** Names and times only: no value, sealed or not, leaves this module but through `unsealRepoSecrets`. */

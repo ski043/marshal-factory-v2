@@ -78,6 +78,7 @@ function Registered({ repos, recipes, secrets, warm, reach }: { repos: RepoRow[]
                     <form action={setRepositoryEnabled}>
                       <input type="hidden" name="repo" value={repo.fullName} />
                       <input type="hidden" name="enabled" value={String(!repo.enabled)} />
+                      <input type="hidden" name="requestId" value={randomUUID()} />
                       <Button type="submit" variant="outline" size="sm" aria-label={`${repo.enabled ? "Disable" : "Enable"} ${repo.fullName}`}>
                         {repo.enabled ? "Disable" : "Enable"}
                       </Button>
@@ -157,6 +158,7 @@ function SecretRow({ repo, name, saved, required, purpose }: { repo: RepoFullNam
           <form action={deleteSecret}>
             <input type="hidden" name="repo" value={repo} />
             <input type="hidden" name="name" value={name} />
+            <input type="hidden" name="requestId" value={randomUUID()} />
             <Button type="submit" variant="outline" size="sm" aria-label={`Delete ${name} of ${repo}`}>
               Delete
             </Button>
@@ -172,6 +174,7 @@ function SecretForm({ repo, name }: { repo: RepoFullName; name: string | null })
   return (
     <form action={saveSecret} className="flex flex-wrap items-center gap-2">
       <input type="hidden" name="repo" value={repo} />
+      <input type="hidden" name="requestId" value={randomUUID()} />
       {name ? (
         <input type="hidden" name="name" value={name} />
       ) : (

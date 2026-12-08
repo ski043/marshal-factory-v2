@@ -1,5 +1,5 @@
 import { ActorId, actorOf, DEFAULT_REPO_POLICY, DEFAULT_SETTINGS, externalIdOf, jobIdOf, RepoFullName, type RunStatus, type SourceRef, type TaskStarter } from "@factory/core";
-import { addRepo, changeSettings, createDatabase, type Database, loadSettings, schema, seedRepo, setRepoPolicy } from "@factory/db";
+import { changeSettings, createDatabase, type Database, loadSettings, schema, seedRepo, setRepoPolicy } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -122,7 +122,7 @@ describeDb("intake", () => {
 
   test("a repo's default harness and model beat the workspace default, and a named harness beats both", async () => {
     const withDefault = RepoFullName.parse("acme/grok-first");
-    await addRepo(pg.db, withDefault);
+    await seedRepo(pg.db, withDefault);
     await setRepoPolicy(pg.db, { repo: withDefault, next: { ...DEFAULT_REPO_POLICY, defaultHarness: "grok", defaultModel: "grok-4.6" }, by: actorOf("owner1"), requestId: crypto.randomUUID() });
     const deps = { db: pg.db, tasks: async () => recordingTasks(), settings: { ...NO_CAP, defaultHarness: "codex", defaultModel: "gpt-6.2-sol" } } as const;
     const fromRepo = await intake(deps, fromIssue({ source: "github", repo: withDefault, number: 8 }));

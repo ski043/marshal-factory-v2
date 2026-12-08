@@ -1,5 +1,5 @@
 import { type Action, actorOf, can, DEFAULT_REPO_POLICY, RepoFullName, type Role } from "@factory/core";
-import { addRepo, claimJob, createDatabase, type Database, listRepos, repoStream, schema } from "@factory/db";
+import { claimJob, createDatabase, type Database, listRepos, repoStream, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
@@ -58,7 +58,7 @@ describeDb("the Repositories page's policy action", () => {
     role = "owner";
     asked.length = 0;
     kicked.length = 0;
-    await addRepo(database!.db, REPO);
+    await seedRepo(database!.db, REPO);
     await database!.db.update(schema.repos).set(DEFAULT_REPO_POLICY).where(eq(schema.repos.fullName, REPO));
     await database!.db.delete(schema.events).where(eq(schema.events.stream, repoStream(REPO)));
   });

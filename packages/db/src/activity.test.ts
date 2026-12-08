@@ -22,6 +22,13 @@ describe("the activity catalog", () => {
     for (const type of intents) expect(HUMAN_TYPES as readonly string[], type).toContain(type);
   });
 
+  test("every repo fact a person causes is activity", () => {
+    const repoWriters = new Set(["setRepoPolicy", "addRepo", "setRepoEnabled", "saveRepoSecret", "deleteRepoSecret"]);
+    const types = [...OWNERS].filter(([, owner]) => repoWriters.has(owner)).map(([type]) => type);
+    expect(types).toHaveLength(5);
+    for (const type of types) expect(HUMAN_TYPES as readonly string[], type).toContain(type);
+  });
+
   test("every seat fact is activity", () => {
     for (const type of ["member.invited", "member.joined", "member.removed"]) expect(HUMAN_TYPES as readonly string[]).toContain(type);
   });
