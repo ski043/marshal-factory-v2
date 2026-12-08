@@ -1,4 +1,4 @@
-import { type Action, AttemptNumber, type BoardCard, INBOX_ACTIONS, type InboxAction, type InboxItem, type ItemKey } from "@factory/core";
+import { AttemptNumber, type BoardCard, INBOX_ACTIONS, type InboxAction, type InboxItem, type ItemKey } from "@factory/core";
 import type { Intent } from "@factory/db";
 import { clip } from "@factory/events";
 import { uuidOf } from "../ids";
@@ -9,22 +9,11 @@ const OPTION_BUTTONS_MAX = 5;
 const OPTION_TEXT_MAX = 75;
 const INPUT_MAX = 3000;
 
-export const ACTION_RIGHT: Record<InboxAction, Action> = {
-  answer: "answer",
-  approve_merge: "approve_merge",
-  request_changes: "steer",
-  retry_job: "retry_job",
-  retry_revert: "retry_revert",
-  steer: "steer",
-  stop: "stop",
-  hand_back: "hand_back",
-  dismiss: "dismiss",
-};
-
-const INBOX_ACTION_SET: ReadonlySet<string> = new Set(Object.keys(ACTION_RIGHT));
+const INBOX_ACTION_SET: ReadonlySet<string> = new Set(Object.values(INBOX_ACTIONS).flat());
 export const isInboxAction = (value: string): value is InboxAction => INBOX_ACTION_SET.has(value);
 
-export const pressRequestId = (itemKey: ItemKey, action: InboxAction) => uuidOf("slack", itemKey, action);
+/** One press is one intent. Slack already dedupes a redelivered press by its trigger id, so a second, deliberate press records again, as on the dashboard. */
+export const pressRequestId = (triggerId: string) => uuidOf("slack", "press", triggerId);
 
 export const inboxActionId = (action: InboxAction, option?: number) => `${PREFIX}${action}${option === undefined ? "" : `:${option}`}`;
 
