@@ -1,7 +1,7 @@
 import type { MergeAssessment } from "./assessment";
 import { COMMAND_POLL_MS, type CommandId, type CommandsView, type OpenCommand } from "./commands";
 import type { ControlId, ControlKind } from "./controls";
-import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, NOTE_LIMITS, noteEffectId, revertEffectId, revertMergeEffectId, type SourceNote } from "./effects";
+import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, NOTE_LIMITS, type NoteStage, NOTES_BY_SOURCE, noteEffectId, revertEffectId, revertMergeEffectId, type SourceNote } from "./effects";
 import { AttemptNumber, type JobId, type RepoFullName, type SandboxId, type TurnId } from "./ids";
 import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeMethod, type MergeVerdict, refusedReason } from "./merge-decision";
 import { clipText, type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
@@ -10,7 +10,7 @@ import type { RunStatus } from "./dispatch";
 import { type AttemptBrief, type CiEvidence, composeStartPrompt, composeTurnPrompt, EVIDENCE_MAX, type ReviewEvidence, reviewEvidenceOf, type TurnOrigin } from "./prompts";
 import type { Answer, Question, QuestionId } from "./questions";
 import { briefOf, failureText, isFailureCause, type RetryRecord, retryRecordOf, type RetryRequest } from "./retry";
-import { sourceRefOf } from "./source-ref";
+import { type ExternalSource, sourceRefOf } from "./source-ref";
 import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
 import { type Driver, driverOf, originOf } from "./takeover";
 import { type ComparedCommit, comparedCommitOf, decideWatch, type MainObservation, WATCH, WATCH_DETAIL_MAX, type WatchEnd, watchUntil } from "./watch";
@@ -734,28 +734,33 @@ const failureOf = (v: EffectView): string | null => {
   return null;
 };
 
-/** Claimed once per job, each question while it waits, and each failure unless a person stopped the job and already knows. */
-function wantedNotes(p: JobProgress): SourceNote[] {
+const NOTE_STAGE: { readonly [S in Stage]?: NoteStage } = { triage: "running", investigating: "running", implementing: "running", verifying: "running", pr: "pr", merged: "merged" };
+
+function wantedNotes(p: JobProgress, source: ExternalSource): SourceNote[] {
   const notes: SourceNote[] = [];
   if (p.attempt.n === 1) notes.push({ kind: "claimed" });
+  const stage = NOTE_STAGE[p.job.stage];
+  if (stage) notes.push({ kind: "stage", attempt: p.attempt.n, stage, pr: stage !== "running" && p.pr ? { number: p.pr.number, url: p.pr.url } : null });
   const question = p.job.stage === "waiting" ? p.question : null;
   if (question) {
     const options = question.options.slice(0, NOTE_LIMITS.options).map((o) => clipText(o, NOTE_LIMITS.option));
     notes.push({ kind: "question", questionId: question.id, text: clipText(question.text, NOTE_LIMITS.text), options });
   }
-  if (p.job.stage === "failed" && p.job.stageCause !== "stop" && p.job.stageEventId) {
+  const stopperAlreadyKnows = p.job.stageCause === "stop";
+  if (p.job.stage === "failed" && !stopperAlreadyKnows && p.job.stageEventId) {
     const cause = p.job.stageCause;
     const why = isFailureCause(cause) ? failureText({ cause, outcome: p.attempt.turns.at(-1)?.outcome ?? null }) : "the job failed";
     notes.push({ kind: "failed", stageEventId: p.job.stageEventId, text: clipText(why, NOTE_LIMITS.failure) });
   }
-  return notes;
+  return notes.filter((note) => NOTES_BY_SOURCE[source].has(note.kind));
 }
 
 /** Writes back to the job's source thread. Its origin is world, so notes still go out while a person drives; a note that gives up never blocks the job. */
 export function decideSourceNotes(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
-  if (!sourceRefOf(p.job.id)) return null;
+  const ref = sourceRefOf(p.job.id);
+  if (!ref) return null;
   const waits: Wait[] = [];
-  for (const note of wantedNotes(p)) {
+  for (const note of wantedNotes(p, ref.source)) {
     const id = noteEffectId(p.job.id, note);
     const planned = p.effects.get(id);
     const next = planned ? nextEffectAttempt(planned.state, reads.runId, now) : ({ kind: "perform", attempt: 1, fresh: true } as const);

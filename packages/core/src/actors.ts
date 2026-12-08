@@ -2,30 +2,57 @@ import { z } from "zod";
 
 const USER = /^user:([A-Za-z0-9_-]{1,64})$/;
 const GITHUB = /^github:(\d{1,20})\/([A-Za-z0-9_-]{1,64})$/;
+/** What an event's `by` field holds. */
+const BY_MAX = 100;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const LINEAR_SLUG_MAX = BY_MAX - "linear:".length - 36 - "/".length;
+const LINEAR_ACTOR = `linear:(${UUID})\\/([A-Za-z0-9_.-]{1,${LINEAR_SLUG_MAX}})`;
+const LINEAR = new RegExp(`^${LINEAR_ACTOR}$`);
 
 export const ActorId = z
   .string()
-  .regex(/^(user:[A-Za-z0-9_-]{1,64}|github:\d{1,20}\/[A-Za-z0-9_-]{1,64}|factory)$/, "expected user:<id>, github:<id>/<login> or factory")
+  .regex(new RegExp(`^(user:[A-Za-z0-9_-]{1,64}|github:\\d{1,20}\\/[A-Za-z0-9_-]{1,64}|${LINEAR_ACTOR}|factory)$`), "expected user:<id>, github:<id>/<login>, linear:<uuid>/<name> or factory")
   .brand<"ActorId">();
 export type ActorId = z.infer<typeof ActorId>;
 
 export const FACTORY_ACTOR = ActorId.parse("factory");
 
-/** `github`: a GitHub user with no factory account, acting on an issue. The numeric id is the identity; the login is a display snapshot. */
-export type ActorRef = { kind: "user"; id: string } | { kind: "github"; id: number; login: string } | { kind: "factory" } | { kind: "legacy"; login: string };
+/**
+ * `github` and `linear`: a person with no factory account, acting on an issue. The source's id is the identity; the
+ * login or name is a display snapshot.
+ */
+export type ActorRef =
+  | { kind: "user"; id: string }
+  | { kind: "github"; id: number; login: string }
+  | { kind: "linear"; id: string; name: string }
+  | { kind: "factory" }
+  | { kind: "legacy"; login: string };
 
-/** A GitHub login has no colon, so a legacy `by` never reads as a user id or a GitHub actor. */
+/** A GitHub login has no colon, so a legacy `by` never reads as a user id or an external actor. */
 export function parseActor(by: string): ActorRef {
   if (by === "factory") return { kind: "factory" };
   const user = USER.exec(by);
   if (user) return { kind: "user", id: user[1]! };
   const github = GITHUB.exec(by);
-  return github ? { kind: "github", id: Number(github[1]), login: github[2]! } : { kind: "legacy", login: by };
+  if (github) return { kind: "github", id: Number(github[1]), login: github[2]! };
+  const linear = LINEAR.exec(by);
+  return linear ? { kind: "linear", id: linear[1]!, name: linear[2]! } : { kind: "legacy", login: by };
 }
 
 export const actorOf = (userId: string): ActorId => ActorId.parse(`user:${userId}`);
 
 export const githubActor = (id: number, login: string): ActorId => ActorId.parse(`github:${id}/${login}`);
+
+export function externalName(ref: ActorRef): string | null {
+  if (ref.kind === "github") return `@${ref.login}`;
+  if (ref.kind === "linear") return `${ref.name} (Linear)`;
+  return null;
+}
+
+export function linearActor(id: string, name: string): ActorId {
+  const slug = name.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, LINEAR_SLUG_MAX);
+  return ActorId.parse(`linear:${id}/${slug || "user"}`);
+}
 
 export const ROLES = ["owner", "member"] as const;
 export type Role = (typeof ROLES)[number];

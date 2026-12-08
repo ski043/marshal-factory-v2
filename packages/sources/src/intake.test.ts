@@ -1,4 +1,4 @@
-import { ActorId, actorOf, DEFAULT_REPO_POLICY, DEFAULT_SETTINGS, externalIdOf, jobIdOf, RepoFullName, type RunStatus, type SourceRef, type TaskStarter } from "@factory/core";
+import { ActorId, actorOf, DEFAULT_REPO_POLICY, DEFAULT_SETTINGS, externalIdOf, type GithubRef, jobIdOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
 import { changeSettings, createDatabase, type Database, loadSettings, schema, seedRepo, setRepoPolicy } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
@@ -23,8 +23,8 @@ const NO_CAP = { ...DEFAULT_SETTINGS, maxRunning: 1_000 };
 const repo = RepoFullName.parse("acme/web");
 const disabled = RepoFullName.parse("acme/archived");
 const by = ActorId.parse("user:owner1");
-const issue = (number: number): SourceRef => ({ source: "github", repo, number });
-const fromIssue = (ref: SourceRef, overrides: Partial<IntakeRequest> = {}): IntakeRequest => ({ source: ref.source, externalId: externalIdOf(ref), task: "Fix the login bug", repo: ref.repo, by, ...overrides });
+const issue = (number: number): GithubRef => ({ source: "github", repo, number });
+const fromIssue = (ref: GithubRef, overrides: Partial<IntakeRequest> = {}): IntakeRequest => ({ source: ref.source, externalId: externalIdOf(ref), task: "Fix the login bug", repo: ref.repo, by, ...overrides });
 
 describeDb("intake", () => {
   let database: TestDatabase;
@@ -60,7 +60,7 @@ describeDb("intake", () => {
     ["disabled", disabled],
   ])("a repo that is %s is refused, and nothing is claimed or started", async (_, target) => {
     const tasks = recordingTasks();
-    const ref: SourceRef = { source: "github", repo: target, number: 7 };
+    const ref: GithubRef = { source: "github", repo: target, number: 7 };
     expect(await intake({ db: pg.db, tasks: async () => tasks, settings: NO_CAP }, fromIssue(ref))).toEqual({ kind: "refused", reason: "repo_unavailable" });
     expect(await jobRow(jobIdOf(ref))).toBeUndefined();
     expect(await pg.db.select().from(schema.events).where(eq(schema.events.job, jobIdOf(ref)))).toEqual([]);

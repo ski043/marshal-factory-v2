@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { ACTIONS, ActorId, actorOf, can, githubActor, parseActor, principalOf } from "./actors";
+import { ACTIONS, ActorId, actorOf, can, externalName, githubActor, linearActor, parseActor, principalOf } from "./actors";
 
 describe("actors", () => {
   test("a bare login parses as legacy, user:<id> as user, and can(member, change_settings) is false", () => {
@@ -30,6 +30,20 @@ describe("actors", () => {
     expect(() => githubActor(1, "a".repeat(65))).toThrow();
     expect(ActorId.safeParse("github:octocat").success, "the numeric id is required").toBe(false);
     expect(parseActor("github:octocat"), "a legacy login never reads as a GitHub actor").toEqual({ kind: "legacy", login: "github:octocat" });
+  });
+
+  test("a Linear user with no factory account is linear:<uuid>/<slug of the name>, fits an event's by, and shows as <name> (Linear)", () => {
+    const id = "2b9c6c3e-4f1a-4b8e-9d2c-7a1e5f3b8c10";
+    expect(linearActor(id, "Jan Marshal")).toBe(`linear:${id}/Jan-Marshal` as ActorId);
+    expect(parseActor(linearActor(id, "Jan Marshal"))).toEqual({ kind: "linear", id, name: "Jan-Marshal" });
+    expect(externalName(parseActor(linearActor(id, "Jan Marshal")))).toBe("Jan-Marshal (Linear)");
+    expect(linearActor(id, "  Zoë  O'Brien!  "), "everything outside the slug alphabet becomes one dash").toBe(`linear:${id}/Zo-O-Brien` as ActorId);
+    expect(linearActor(id, "李雷"), "a name with no slug characters keeps the id").toBe(`linear:${id}/user` as ActorId);
+    expect(linearActor(id, "x".repeat(200)).length).toBeLessThanOrEqual(100);
+    expect(ActorId.safeParse(`linear:${id.toUpperCase()}/jan`).success, "Linear ids are lowercase").toBe(false);
+    expect(parseActor("linear:jan"), "a legacy login never reads as a Linear actor").toEqual({ kind: "legacy", login: "linear:jan" });
+    expect(externalName(parseActor(githubActor(583231, "octo-cat")))).toBe("@octo-cat");
+    expect(externalName(parseActor(actorOf("u1")))).toBeNull();
   });
 
   test("a principal carries the user's actor id, not the login", () => {

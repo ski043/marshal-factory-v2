@@ -1156,6 +1156,39 @@ describe("decideSourceNotes", () => {
     expect(noteOf(nextJobStep({ ...held, attempt: { ...held.attempt, turns: [turn({ state: "done" })] } }, fresh, now))).toEqual({ kind: "claimed" });
   });
 
+  const drain = (p: JobProgress): { notes: { id: string; note: unknown }[]; p: JobProgress } => {
+    const notes: { id: string; note: unknown }[] = [];
+    for (let step = steps.decideSourceNotes(p, fresh, now); step; step = steps.decideSourceNotes(p, fresh, now)) {
+      if (step.kind !== "perform_effect" || step.effect.op !== "source_note") throw new Error(`expected a note, got ${step.kind}`);
+      notes.push({ id: step.effect.id, note: step.effect.note });
+      p = posted(p, step);
+    }
+    return { notes, p };
+  };
+  const at = (p: JobProgress, stage: JobProgress["job"]["stage"], over: Partial<JobProgress> = {}): JobProgress => ({ ...p, ...over, job: { ...p.job, stage } });
+
+  test("a GitHub issue hears of no stage: its notes stay the claim, each question and the failure", () => {
+    const claimed = drain(sourced()).p;
+    for (const stage of ["implementing", "verifying", "pr", "merged"] as const) expect(drain(at(claimed, stage, { pr: prView() })).notes, stage).toEqual([]);
+  });
+
+  test("a Linear issue hears of each stage once per attempt, and running again after a question adds nothing", () => {
+    const linearJob = JobId.parse("linear:2b9c6c3e-4f1a-4b8e-9d2c-7a1e5f3b8c10");
+    const first = drain(progress({ job: { id: linearJob, stage: "implementing" } }));
+    expect(first.notes).toEqual([
+      { id: `note:${linearJob}:claimed`, note: { kind: "claimed" } },
+      { id: `note:${linearJob}:stage:1:running`, note: { kind: "stage", attempt: 1, stage: "running", pr: null } },
+    ]);
+    const asked = drain(at(first.p, "waiting", { question }));
+    expect(asked.notes.map((n) => n.note)).toEqual([expect.objectContaining({ kind: "question" })]);
+    expect(drain(at(asked.p, "verifying")).notes, "back to work after the answer").toEqual([]);
+    const pr = drain(at(asked.p, "pr", { pr: prView() }));
+    expect(pr.notes).toEqual([{ id: `note:${linearJob}:stage:1:pr`, note: { kind: "stage", attempt: 1, stage: "pr", pr: { number: 7, url: prView().url } } }]);
+    expect(drain(at(pr.p, "merged")).notes.map((n) => n.id)).toEqual([`note:${linearJob}:stage:1:merged`]);
+    const retried = at(pr.p, "implementing", { attempt: { ...pr.p.attempt, n: AttemptNumber.parse(2) }, pr: null });
+    expect(drain(retried).notes.map((n) => n.id), "a retry is a new attempt, so running is noted again").toEqual([`note:${linearJob}:stage:2:running`]);
+  });
+
   test("a note id past the EffectId limit is hashed", () => {
     const long = JobId.parse(`github:${"o".repeat(39)}/${"r".repeat(100)}#123456789012345`);
     const id = noteEffectId(long, { kind: "question", questionId: agentQuestionId(TurnId.parse(`t${"x".repeat(150)}`), 3), text: "", options: [] });

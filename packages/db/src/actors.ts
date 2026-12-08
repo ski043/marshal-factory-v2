@@ -1,9 +1,8 @@
-import { parseActor, type Principal, principalOf } from "@factory/core";
+import { externalName, parseActor, type Principal, principalOf } from "@factory/core";
 import { and, eq, inArray } from "drizzle-orm";
 import type { Queryable } from "./pool";
 import { accounts, members, ownerBinding, users } from "./schema";
 
-/** A GitHub actor carries its login, so it displays as `@login` with no read. */
 export async function resolveActors(db: Queryable, actors: readonly string[]): Promise<Record<string, string>> {
   const ids = actors.flatMap((actor) => {
     const ref = parseActor(actor);
@@ -14,7 +13,7 @@ export async function resolveActors(db: Queryable, actors: readonly string[]): P
   return Object.fromEntries(
     actors.map((actor) => {
       const ref = parseActor(actor);
-      return [actor, ref.kind === "user" ? (login.get(ref.id) ?? actor) : ref.kind === "github" ? `@${ref.login}` : actor];
+      return [actor, ref.kind === "user" ? (login.get(ref.id) ?? actor) : (externalName(ref) ?? actor)];
     }),
   );
 }

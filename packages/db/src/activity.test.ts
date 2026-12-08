@@ -1,4 +1,4 @@
-import { actorOf, AS_FACTORY, githubActor, RepoFullName } from "@factory/core";
+import { actorOf, AS_FACTORY, githubActor, linearActor, RepoFullName } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -119,6 +119,11 @@ describeDb("activity on Postgres", () => {
       "user:gone": "user:gone",
       [outsider]: "@outside-dev",
     });
+  });
+
+  test("resolveActors shows a Linear actor as <name> (Linear) with no read", async () => {
+    const linear = linearActor("2b9c6c3e-4f1a-4b8e-9d2c-7a1e5f3b8c10", "Jan Marshal");
+    expect(await resolveActors(pg.db, [linear])).toEqual({ [linear]: "Jan-Marshal (Linear)" });
   });
 
   test("ownerPrincipal is the bound owner's user, the one ops tasks act as", async () => {

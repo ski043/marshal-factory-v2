@@ -3,6 +3,7 @@ import { AttemptNumber, type JobId } from "./ids";
 import { MERGE_METHODS } from "./merge-decision";
 import { hashOf } from "./pr-view";
 import { QuestionId } from "./questions";
+import type { ExternalSource } from "./source-ref";
 
 export const EffectId = z.string().min(1).max(200).brand<"EffectId">();
 export type EffectId = z.infer<typeof EffectId>;
@@ -19,13 +20,27 @@ const checkNames = z.array(z.string().min(1).max(200)).max(50);
 
 export const NOTE_LIMITS = { text: 2_000, option: 500, options: 3, failure: 1_000 } as const;
 
-/** What the factory writes back to the job's source thread: that it took the job, a question, or why the job failed. */
+export const NOTE_STAGES = ["running", "pr", "merged"] as const;
+export type NoteStage = (typeof NOTE_STAGES)[number];
+
 export const SourceNote = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("claimed") }),
   z.strictObject({ kind: z.literal("question"), questionId: QuestionId, text: z.string().max(NOTE_LIMITS.text), options: z.array(z.string().max(NOTE_LIMITS.option)).max(NOTE_LIMITS.options) }),
   z.strictObject({ kind: z.literal("failed"), stageEventId: z.string().min(1).max(500), text: z.string().max(NOTE_LIMITS.failure) }),
+  z.strictObject({
+    kind: z.literal("stage"),
+    attempt: AttemptNumber,
+    stage: z.enum(NOTE_STAGES),
+    pr: z.strictObject({ number: z.number().int().positive(), url: z.string().max(500) }).nullable(),
+  }),
 ]);
 export type SourceNote = z.infer<typeof SourceNote>;
+
+/** GitHub's issue shows the PR itself, so only Linear hears of each stage. */
+export const NOTES_BY_SOURCE: { readonly [S in ExternalSource]: ReadonlySet<SourceNote["kind"]> } = {
+  github: new Set(["claimed", "question", "failed"]),
+  linear: new Set(["claimed", "question", "failed", "stage"]),
+};
 
 export const Effect = z.discriminatedUnion("op", [
   z.strictObject({
@@ -74,7 +89,7 @@ export const EffectResult = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("head_moved") }),
   z.strictObject({ kind: z.literal("blocked"), message: z.string().max(1_000) }),
   z.strictObject({ kind: z.literal("refused"), reasons }),
-  z.strictObject({ kind: z.literal("commented"), commentId: z.number().int().positive(), action: z.enum(["created", "edited"]) }),
+  z.strictObject({ kind: z.literal("commented"), commentId: z.union([z.number().int().positive(), z.string().min(1).max(100)]), action: z.enum(["created", "edited"]) }),
   z.strictObject({ kind: z.literal("closed"), commentId: z.number().int().positive() }),
   z.strictObject({ kind: z.literal("already_closed") }),
   z.strictObject({ kind: z.literal("already_merged") }),
@@ -97,9 +112,21 @@ export const revertMergeEffectId = (mergeId: string, retry: boolean) => `revert-
 export const commentEffectId = (job: string, number: number, cause: string) => `comment:${job}:${number}:${cause}` as EffectId;
 export const closeEffectId = (job: string, number: number, requestId: string) => `close-pr:${job}:${number}:${requestId}` as EffectId;
 
-/** One note per job for the claim, per question, and per failure. An id past the EffectId limit is hashed. */
+function noteTail(note: SourceNote): string {
+  switch (note.kind) {
+    case "claimed":
+      return "claimed";
+    case "question":
+      return note.questionId;
+    case "failed":
+      return `failed:${note.stageEventId}`;
+    case "stage":
+      return `stage:${note.attempt}:${note.stage}`;
+  }
+}
+
 export function noteEffectId(job: JobId, note: SourceNote): EffectId {
-  const tail = note.kind === "claimed" ? "claimed" : note.kind === "question" ? note.questionId : `failed:${note.stageEventId}`;
+  const tail = noteTail(note);
   const id = `note:${job}:${tail}`;
   return EffectId.parse(id.length <= 200 ? id : `note:${hashOf([job, tail])}`);
 }
