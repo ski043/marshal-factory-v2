@@ -1,4 +1,4 @@
-import { ActorId, BUGBOT_ABSENT, BUGBOT_RUNNING, type BoardCard, decideMerge, inboxItemOf, JobId, type MergeInput, RepoFullName } from "@factory/core";
+import { ActorId, BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, type BoardCard, decideMerge, inboxItemOf, JobId, type MergeInput, RepoFullName } from "@factory/core";
 import { describe, expect, test } from "bun:test";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -33,12 +33,12 @@ describe("the owner's Merge while a required Bugbot has not reviewed", () => {
     const view: JobView = { ...EMPTY_VIEW, stage: "pr", merge: { prState: "open", decision: { headSha: HEAD, outcome, blockers, reasons }, merging: null, watch: null } };
     const html = asOwner(<MergePanel job="dashboard:abc" view={view} />);
     expect(text(html)).toContain("Waiting");
-    expect(text(html)).toContain(`Your Merge overrules ${BUGBOT_RUNNING}`);
+    expect(text(html)).toContain(`Your Merge overrules ${BUGBOT_PENDING}`);
     expect(html).toMatch(mergeButton);
   });
 
   test("the inbox row names Bugbot as the handover reason beside Merge", () => {
-    const { reasons } = verdict({ state: "absent" }, 60 * 60_000);
+    const { reasons } = verdict({ state: "pending" }, BUGBOT_WAIT_MS);
     const card: BoardCard = {
       id: JobId.parse("dashboard:00000000-0000-4000-8000-000000000001"),
       key: "d-job1",
@@ -63,7 +63,7 @@ describe("the owner's Merge while a required Bugbot has not reviewed", () => {
     const item = inboxItemOf(card, NOW);
     if (!item) throw new Error("a handover is an inbox item");
     const html = asOwner(<InboxRow item={item} now={NOW.getTime()} at={NOW} />);
-    expect(text(html)).toContain(BUGBOT_ABSENT);
+    expect(text(html)).toContain(BUGBOT_LATE);
     expect(html).toMatch(mergeButton);
   });
 });

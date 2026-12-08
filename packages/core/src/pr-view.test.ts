@@ -52,8 +52,8 @@ describe("classifyChecks", () => {
 });
 
 describe("bugbotReviewOf", () => {
-  test("no Bugbot run is absent, a run still going is pending, and a neutral or successful run reviewed", () => {
-    expect(bugbotReviewOf([run("test", "completed", "success")])).toEqual({ state: "absent" });
+  test("no Bugbot run or a run still going is pending, a neutral or successful run reviewed, and any other conclusion failed", () => {
+    expect(bugbotReviewOf([run("test", "completed", "success")])).toEqual({ state: "pending" });
     expect(bugbotReviewOf([run("Cursor Bugbot", "in_progress"), run("Cursor Bugbot", "completed", "neutral", 2)])).toEqual({ state: "pending" });
     expect(bugbotReviewOf([run("Cursor Bugbot", "completed", "neutral")])).toEqual({ state: "reviewed" });
     expect(bugbotReviewOf([run("Cursor Bugbot", "completed", "cancelled")])).toEqual({ state: "failed", conclusion: "cancelled" });

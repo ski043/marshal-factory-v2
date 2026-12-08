@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { type ActionState, BOARD_COLUMNS, boardCard, type BoardRow, type DecisionRow, jobActions } from "./board";
 import { ActorId, ROLES } from "./actors";
 import { CommandId, NO_COMMANDS } from "./commands";
-import { BUGBOT_ABSENT, decideMerge } from "./merge-decision";
+import { BUGBOT_LATE, BUGBOT_WAIT_MS, decideMerge } from "./merge-decision";
 import { MAX_ATTEMPTS } from "./retry";
 import { JobId, RepoFullName, TurnId } from "./ids";
 import { agentQuestionId } from "./questions";
@@ -150,17 +150,17 @@ describe("the board", () => {
   test("a handover for a required Bugbot names Bugbot on the card and still offers the owner's Merge", () => {
     const head = "a".repeat(40);
     const { outcome, blockers, reasons } = decideMerge({
-      pr: { headSha: head, draft: false, mergeable: "mergeable", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, bugbot: { state: "absent" }, baseRef: "main", author: "marshal-factory[bot]", reviews: [], files: [], filesTruncated: false },
+      pr: { headSha: head, draft: false, mergeable: "mergeable", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, bugbot: { state: "pending" }, baseRef: "main", author: "marshal-factory[bot]", reviews: [], files: [], filesTruncated: false },
       headOwned: true,
-      assessment: null,
+      assessment: { recommendation: "merge", interpretation: "Rename it.", assumptions: [], confidence: { confident: true } },
       limits: [],
       refused: null,
       autonomy: "auto",
       requireBugbot: true,
-      waitedMs: 60 * 60_000,
+      waitedMs: BUGBOT_WAIT_MS,
     });
     const card = boardCard(row({ stage: "pr", prState: "open", pr: { number: 7, url: "https://github.com/acme/web/pull/7" }, observed: { state: "open", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, headOwned: true, mergeable: "mergeable" }, decision: { headSha: head, outcome, blockers, reasons } }));
-    expect(card.attention).toEqual({ kind: "handover", reason: BUGBOT_ABSENT, headSha: head });
+    expect(card.attention).toEqual({ kind: "handover", reason: BUGBOT_LATE, headSha: head });
     expect(jobActions(card.acts, OWNER).merge).toEqual({ headSha: head });
   });
 

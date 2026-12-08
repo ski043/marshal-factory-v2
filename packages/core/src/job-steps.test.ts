@@ -13,7 +13,7 @@ import { type BranchPr, type ControlState, decideEffects, decideRetry, loopReaso
 import { RetryRecord } from "./retry";
 import { RETIRED_CAUSES, STAGE_TRANSITIONS, type StoredCause } from "./stages";
 import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId, noteEffectId } from "./effects";
-import { BUGBOT_ABSENT, BUGBOT_RUNNING, FOREIGN_HEAD, mergeGate } from "./merge-decision";
+import { BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, FOREIGN_HEAD, mergeGate } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
 import { after, decided, fresh, HEAD, mergeView, observation, type Over, progress, prView, read, recorded, sandboxId, stageAt, turn, turnId } from "./progress-fixture";
 
@@ -658,25 +658,25 @@ describe("merge effects", () => {
     expect(nextJobStep(hinted, read({ ...green, at: after(2) }, { prReadAt: after(0) }), now), "the re-read's own time is not the read's").toEqual({ kind: "observe_pr", number: 7, only: null });
   });
 
-  test("a required Bugbot review holds the factory's merge, polling each minute while Bugbot runs, but never the owner's", () => {
+  test("a required Bugbot review holds the factory's merge, polling each minute while Bugbot is pending, but never the owner's", () => {
     const auto = { autonomy: "auto" as const, requireBugbot: true };
     const bugbot = (state: PrObservation["bugbot"]) => ({ ...green, bugbot: state });
-    const running = bugbot({ state: "pending" });
+    const pending = bugbot({ state: "pending" });
+    const soon = after(BUGBOT_WAIT_MS - 60_000);
     const at = (o: PrObservation, over: Over = auto) => atPr({ pr: prView(recorded(o)), ...over });
-    expect(nextJobStep(at(running), read(running), now)).toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "pending", blockers: [], reasons: [BUGBOT_RUNNING], waitingOn: ["Bugbot"] } } });
-    expect(decided(at(running), read(running), now), "past the fresh-head window it still polls each minute").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.busyPrPollMs), on: "ci" });
+    expect(nextJobStep(at(pending), read(pending), soon)).toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "pending", blockers: [], reasons: [BUGBOT_PENDING], waitingOn: ["Bugbot"] } } });
+    expect(decided(at(pending), read(pending), soon), "a pending verdict polls each minute").toEqual({ kind: "wait", until: new Date(soon.getTime() + JOB_LIMITS.busyPrPollMs), on: "ci" });
 
-    const step = decideEffects(at(running, { ...auto, approvals: [approval("r1")] }), read(running), now);
+    const step = decideEffects(at(pending, { ...auto, approvals: [approval("r1")] }), read(pending), soon);
     expect(step).toMatchObject({ kind: "perform_effect", effect: { via: "owner" } });
     const gate = step?.kind === "perform_effect" ? step.gate : null;
     expect(gate && mergeGate(gate, "owner"), "the owner's merge passes its gate").toEqual([]);
-    expect(gate && mergeGate(gate, "auto")).toEqual([BUGBOT_RUNNING]);
+    expect(gate && mergeGate(gate, "auto")).toEqual([BUGBOT_PENDING]);
 
+    expect(decided(at(pending), read(pending), now), "past 10 minutes with checks green it hands over naming Bugbot").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner", handover: BUGBOT_LATE });
     const reviewed = bugbot({ state: "reviewed" });
-    expect(nextJobStep(at(reviewed), read(reviewed), now)).toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "merge" } } });
-    const absent = bugbot({ state: "absent" });
-    expect(decided(at(absent), read(absent), now), "no Bugbot run past the grace hands over at once").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.quietPrPollMs), on: "owner", handover: BUGBOT_ABSENT });
-    expect(nextJobStep(at(absent, { autonomy: "auto" }), read(absent), now), "off, a repo without Bugbot merges").toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "merge" } } });
+    expect(nextJobStep(at(reviewed), read(reviewed), now), "a later review merges").toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "merge" } } });
+    expect(nextJobStep(at(pending, { autonomy: "auto" }), read(pending), now), "off, a repo without Bugbot merges").toMatchObject({ kind: "record", fact: { kind: "merge_decided", verdict: { outcome: "merge" } } });
   });
 
   test("the status comment follows the latest decision and the factory's merge, under one marker id per cause", () => {

@@ -9,6 +9,7 @@ export const autonomySchema = z.enum(AUTONOMY_LEVELS);
 export type Autonomy = z.infer<typeof autonomySchema>;
 
 export const CHECKS_TIMEOUT_MS = 60 * 60_000;
+export const BUGBOT_WAIT_MS = 10 * 60_000;
 /** How long a head with no check run and no status may wait for CI to start before it counts as having none. */
 export const DEFAULT_NO_CI_GRACE_MS = 5 * 60_000;
 
@@ -28,9 +29,8 @@ const CHECKS_RUNNING = "Checks are still running on the latest commit.";
 const MERGEABILITY_UNKNOWN = "GitHub is still checking whether the pull request merges cleanly.";
 const WAITS: Readonly<Record<string, string>> = { [CHECKS_RUNNING]: "checks", [MERGEABILITY_UNKNOWN]: "GitHub's mergeability check" };
 const BUGBOT = "Bugbot";
-export const BUGBOT_RUNNING = "Bugbot has not finished reviewing the latest commit, and the repo requires its review.";
-export const BUGBOT_STARTING = "Bugbot has not started on the latest commit yet, and the repo requires its review.";
-export const BUGBOT_ABSENT = "Bugbot has not run on this PR, and the repo requires its review.";
+export const BUGBOT_PENDING = "Bugbot has not reviewed the latest commit yet, and the repo requires its review.";
+export const BUGBOT_LATE = `Bugbot didn't review the latest commit within ${BUGBOT_WAIT_MS / 60_000} minutes, and the repo requires its review.`;
 const bugbotFailed = (conclusion: string) => `Bugbot's run ended ${conclusion}, and the repo requires its review.`;
 
 export const refusedReason = (detail: string) => `The factory's merge was refused: ${detail}`;
@@ -92,7 +92,7 @@ function agentReasons({ assessment }: Pick<MergeInput, "assessment">): string[] 
 type BugbotDemand = { kind: "met" } | { kind: "wait"; reason: string } | { kind: "unmet"; reason: string };
 
 /** A required Bugbot review binds the factory's own merge only. It is never a fact blocker, so the owner's Merge stays offered. */
-function bugbotDemand({ pr, requireBugbot, waitedMs }: Pick<MergeInput, "pr" | "requireBugbot" | "waitedMs">): BugbotDemand {
+function bugbotDemand({ pr, requireBugbot }: Pick<MergeInput, "pr" | "requireBugbot">): BugbotDemand {
   if (!requireBugbot) return { kind: "met" };
   switch (pr.bugbot.state) {
     case "reviewed":
@@ -100,9 +100,7 @@ function bugbotDemand({ pr, requireBugbot, waitedMs }: Pick<MergeInput, "pr" | "
     case "failed":
       return { kind: "unmet", reason: bugbotFailed(pr.bugbot.conclusion) };
     case "pending":
-      return { kind: "wait", reason: BUGBOT_RUNNING };
-    case "absent":
-      return waitedMs < DEFAULT_NO_CI_GRACE_MS ? { kind: "wait", reason: BUGBOT_STARTING } : { kind: "unmet", reason: BUGBOT_ABSENT };
+      return { kind: "wait", reason: BUGBOT_PENDING };
   }
 }
 
@@ -135,7 +133,9 @@ export function decideMerge(input: MergeInput): MergeVerdict {
   const waitingOn = [...blockerWaits, ...(held.length > 0 ? [BUGBOT] : [])];
   if (policy.length > 0 || blockers.length > blockerWaits.length) return { outcome: "handover", blockers, reasons, waitingOn };
   if (waitingOn.length > 0) {
-    if (input.waitedMs < CHECKS_TIMEOUT_MS) return { outcome: "pending", blockers, reasons, waitingOn };
+    const limitMs = blockerWaits.length > 0 ? CHECKS_TIMEOUT_MS : BUGBOT_WAIT_MS;
+    if (input.waitedMs < limitMs) return { outcome: "pending", blockers, reasons, waitingOn };
+    if (blockerWaits.length === 0) return { outcome: "handover", blockers, reasons: [BUGBOT_LATE], waitingOn };
     const late = `${waitingOn.join(", ")} didn't finish within ${CHECKS_TIMEOUT_MS / 60_000} minutes.`;
     return { outcome: "handover", blockers, reasons: [late.charAt(0).toUpperCase() + late.slice(1)], waitingOn };
   }

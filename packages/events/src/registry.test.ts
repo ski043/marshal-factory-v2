@@ -53,14 +53,14 @@ describe("the attempt rule", () => {
     expect(() => factory.sandboxReserved.payload.parse({ name: "fx-bad", recipe_hash: "nope" })).toThrow();
   });
 
-  test("a pr.observed stored before Bugbot's absent state still parses, with its pending Bugbot", () => {
+  test("a pr.observed with a pending Bugbot parses, and a Bugbot state an older build cannot read is refused", () => {
     const observation = {
       number: 7, state: "open", draft: false, headSha: "a".repeat(40), baseRef: "main", author: "marshal-factory[bot]", mergedSha: null, mergedBy: null, mergeable: "mergeable",
       checks: { kind: "read", value: { kind: "success", names: ["test"] } }, bugbot: { state: "pending" }, reviews: [], files: [], filesTruncated: false,
     };
     const old = factory.prObserved.payload.parse({ attempt: 1, fingerprint: "0".repeat(16), head_owned: true, observation });
     expect(old.observation.bugbot).toEqual({ state: "pending" });
-    expect(factory.prObserved.payload.parse({ attempt: 1, fingerprint: "0".repeat(16), head_owned: true, observation: { ...observation, bugbot: { state: "absent" } } }).observation.bugbot).toEqual({ state: "absent" });
+    expect(() => factory.prObserved.payload.parse({ attempt: 1, fingerprint: "0".repeat(16), head_owned: true, observation: { ...observation, bugbot: { state: "absent" } } })).toThrow();
   });
 
   test("a repo.policy_changed stored before the Bugbot requirement still parses, and a change of only the requirement is one change", () => {
