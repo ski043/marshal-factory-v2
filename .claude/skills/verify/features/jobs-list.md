@@ -6,8 +6,9 @@
 
 - `list-order` sorts by `jobs.claimed_at`, then the job id, both descending. Local.
 - `list-spend` shows the same model spend, compute estimate and tokens as the board card, read by `jobSpends`. Local for a Claude job. The tokens and not metered paths need another harness and are covered by `packages/db/src/job-list.test.ts`.
-- `list-filters` reads `stage` (`active`, `waiting`, `merged`, `failed`), `repo`, `harness`, `model` (`default` for the agent's default, or a model id), `source`, `period` (`7d`, `30d`, `month`, `custom` with `from` and `to` as UTC days). A value the page cannot read counts as unset. Local.
+- `list-filters` reads `stage` (`active`, `waiting`, `merged`, `failed`, `archived`), `repo`, `harness`, `model` (`default` for the agent's default, or a model id), `source`, `period` (`7d`, `30d`, `month`, `custom` with `from` and `to` as UTC days). A value the page cannot read counts as unset. Local.
 - `list-pages` shows `Older` while more jobs match, with the cursor in `after`, and `Newest` to go back. Not local in practice: a run rarely holds 50 jobs, so `packages/db/src/job-list.test.ts` walks the pages one job at a time.
+- `list-archived` lists a job that retention archived under `Stage` `Archived` only, and with any stage it carries an `archived` badge after its stage. `Merged` and `Failed` hold the finished jobs still on the board. A pruned job is not listed. Not reachable through the page locally: a check calls the `retention` task with a future `at`, as in `board-archived` in [Board](./board.md). `packages/db/src/retention.test.ts` covers it.
 - `list-claimed` keeps `jobs.claimed_at`, the `job.claimed` time, which migration 0044 backfills. Local.
 
 ## How to get to it (user POV)

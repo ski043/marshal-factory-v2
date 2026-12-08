@@ -10,6 +10,7 @@ The board on `/` shows every job as a card in its stage column and moves cards l
 - `board-live` moves a card between columns as the agent reports stages. Local.
 - `board-waiting` puts a job with an open question in `Waiting on you`. Local.
 - `board-failed` adds a `Failed` region once a job has failed, and puts the job there. Local, after a stop.
+- `board-archived` drops a merged or failed job once the retention task archives it, unless it still has an inbox item. The job page then shows `The job was archived and left the board.`, and after the prune only a summary card (`Its timeline was deleted on …`) with its turns and spend. Not reachable through the page locally: reconcile, which starts `retention`, is not registered, so a check calls the task function with a future `at` and settles the kept-sandbox wake by hand.
 
 ## How to get to it (user POV)
 
