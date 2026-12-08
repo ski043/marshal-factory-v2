@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { DEFAULT_MAX_RUNNING, MAX_RUNNING_LIMIT } from "./dispatch";
-import { DEFAULT_JOB_HARNESS, HARNESS_IDS, HARNESSES, type JobHarness, offersModel } from "./harness";
+import { DEFAULT_JOB_HARNESS, HARNESS_IDS, harnessLabel, type JobHarness, modelLabel, offersModel } from "./harness";
 
 export const MODEL_ID_MAX = 100;
 
@@ -40,8 +40,8 @@ export function settingsChanges(from: WorkspaceSettings, to: WorkspaceSettings):
 const LABEL: Record<SettingName, string> = { default_harness: "Default harness", default_model: "Default model", max_running: "Max running jobs" };
 
 const shown = (name: SettingName, value: string | number | null): string => {
-  if (name === "default_harness") return HARNESSES[value as keyof typeof HARNESSES]?.label ?? String(value);
-  if (name === "default_model") return value === null ? "Harness default" : (Object.values(HARNESSES).flatMap((h) => h.models).find((m) => m.id === value)?.label ?? String(value));
+  if (name === "default_harness") return harnessLabel(String(value));
+  if (name === "default_model") return value === null ? "Harness default" : modelLabel(String(value));
   return String(value);
 };
 

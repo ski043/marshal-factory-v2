@@ -77,6 +77,10 @@ export const chooseHarness = (layers: readonly (JobHarness | null)[]): JobHarnes
 
 export const offersModel = (harness: HarnessId, model: string | null) => model === null || HARNESSES[harness].models.some((m) => m.id === model);
 
+export const harnessLabel = (harness: string): string => HARNESSES[harness as HarnessId]?.label ?? harness;
+
+export const modelLabel = (model: string): string => Object.values(HARNESSES).flatMap((h) => h.models).find((m) => m.id === model)?.label ?? model;
+
 export const harnessLine = ({ harness, model }: JobHarness): string => {
   const spec = HARNESSES[harness];
   return `${spec.label} · ${model === null ? "Default" : (spec.models.find((m) => m.id === model)?.label ?? model)}`;
