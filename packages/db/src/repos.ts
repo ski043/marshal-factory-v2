@@ -38,7 +38,7 @@ export type RepoPolicyResult = "changed" | "unchanged" | "repeated" | "not_regis
 
 export async function setRepoPolicy(db: Db, input: RepoPolicyChange): Promise<RepoPolicyResult> {
   const next = RepoPolicy.parse(input.next);
-  const key = `repo.policy_changed:${input.requestId}`;
+  const key = `repo.policy_changed:${input.repo}:${input.requestId}`;
   const stream = repoStream(input.repo);
   return withRetries(() =>
     db.transaction(async (tx): Promise<RepoPolicyResult> => {

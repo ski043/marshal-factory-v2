@@ -21,7 +21,11 @@ export type RepoOption = { fullName: string; preset: JobHarness };
 /** `preset` is the workspace default, and each repo's own preset already falls back to it. */
 export function NewJobForm({ submissionId: rendered, repos, connected, preset: workspace }: { submissionId: string; repos: readonly RepoOption[]; connected: readonly ProviderId[]; preset: JobHarness }) {
   const [submissionId, setSubmissionId] = useState(() => (spent.has(rendered) ? crypto.randomUUID() : rendered));
-  const presetOf = (fullName: string) => repos.find((option) => option.fullName === fullName)?.preset ?? workspace;
+  const presetOf = (fullName: string): JobHarness => {
+    const chosen = repos.find((option) => option.fullName === fullName)?.preset ?? workspace;
+    if (usable(chosen.harness, connected)) return chosen;
+    return { harness: HARNESS_IDS.find((id) => usable(id, connected)) ?? chosen.harness, model: null };
+  };
   const [repo, setRepo] = useState(repos.length === 1 ? (repos[0]?.fullName ?? "") : "");
   const preset = presetOf(repo);
   const [harness, setHarness] = useState<HarnessId>(preset.harness);

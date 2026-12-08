@@ -89,10 +89,17 @@ try {
   expect(unchanged.outcome === "Nothing changed.", "a save with nothing changed says so", { outcome: unchanged.outcome });
   expect((await policyFacts()) === 1, "a save with nothing changed appends nothing");
 
-  await page.goto("/");
-  await page.getByRole("combobox", { name: "Repository" }).selectOption(repo);
-  const preset = [await page.getByRole("combobox", { name: "Harness" }).inputValue(), await page.getByRole("combobox", { name: "Model" }).inputValue()];
-  expect(Bun.deepEquals(preset, ["codex", "gpt-6.2-sol"]), "the New job form switches to the repo's default harness and model", { preset });
+  const presetFor = async () => {
+    await page.goto("/");
+    await page.getByRole("combobox", { name: "Repository" }).selectOption(repo);
+    return [await page.getByRole("combobox", { name: "Harness" }).inputValue(), await page.getByRole("combobox", { name: "Model" }).inputValue()];
+  };
+  const unconnected = await presetFor();
+  expect(Bun.deepEquals(unconnected, ["claude", ""]), "a repo default that is not connected (Codex here) makes the New job form start on a connected harness", { preset: unconnected });
+  await owner.capture("03a-new-job-unconnected-default", "main");
+  await save(owner, { harness: "claude", model: "claude-sonnet-5-5" });
+  const preset = await presetFor();
+  expect(Bun.deepEquals(preset, ["claude", "claude-sonnet-5-5"]), "the New job form switches to the repo's default harness and model", { preset });
   await owner.capture("03-new-job-repo-preset", "main");
 
   await page.goto("/activity");

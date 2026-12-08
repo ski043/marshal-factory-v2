@@ -110,7 +110,7 @@ describeDb("the repo registry on Postgres", () => {
     expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, policy: next }]);
     expect(await facts(repo)).toEqual([
       {
-        key: `repo.policy_changed:${requestId}`,
+        key: `repo.policy_changed:${repo}:${requestId}`,
         version: 1,
         payload: { by: OWNER, request_id: requestId, changes: { autonomy: { from: "auto", to: "trial" }, max_running: { from: null, to: 2 }, default_harness: { from: null, to: "codex" }, default_model: { from: null, to: "gpt-6.2-sol" } } },
       },
