@@ -153,19 +153,49 @@ describeDb("the slack routes", () => {
     expect(await jobsOf("cmd/7.7.ef")).toHaveLength(1);
   });
 
-  test("the shortcut sends the composer through the response_url, prefilled with the message and its permalink; the same message files one job", async () => {
+  test("the shortcut sends the composer through the response_url, prefilled with the message and its permalink; each composer files once, so a message can be filed again", async () => {
     const message = { channel: "C0BUGS", ts: "1700000000.000100", text: "checkout is <https://shop.example|broken>" };
-    const shortcut = await send("interactions", slack.shortcut(OWNER_SLACK, message));
+    const shortcut = await send("interactions", slack.shortcut(OWNER_SLACK, message, { trigger: "70.1.aa" }));
     expect(shortcut.response.status).toBe(200);
     const composer = JSON.stringify(slack.responses.at(-1)?.body);
     expect(composer).toContain("checkout is broken (https://shop.example)");
     expect(composer).toContain(`From Slack: https://${slack.team.domain}.slack.com/archives/C0BUGS/p1700000000000100`);
-    expect(composer).toContain('"value":"C0BUGS/1700000000.000100"');
+    const first = "C0BUGS/1700000000.000100/70.1.aa";
+    expect(composer).toContain(`"value":"${first}"`);
 
-    await send("interactions", slack.blockAction(OWNER_SLACK, { action_id: "factory:file", value: "C0BUGS/1700000000.000100" }, values("checkout is broken")));
-    await send("interactions", slack.shortcut(MONA_SLACK, message));
-    expect(slack.responses.at(-1)?.body).toMatchObject({ text: "Already filed · checkout is broken", response_type: "ephemeral" });
-    expect(await jobsOf("C0BUGS/1700000000.000100")).toEqual([{ id: jobId("slack", "C0BUGS/1700000000.000100"), by: actorOf("owner1"), title: "checkout is broken" }]);
+    const file = (externalId: string) => send("interactions", slack.blockAction(OWNER_SLACK, { action_id: "factory:file", value: externalId }, values("checkout is broken")));
+    await Promise.all([file(first), file(first)]);
+    expect(await jobsOf(first), "a double File on one composer files one job").toEqual([{ id: jobId("slack", first), by: actorOf("owner1"), title: "checkout is broken" }]);
+
+    await send("interactions", slack.shortcut(MONA_SLACK, message, { trigger: "70.2.bb" }));
+    const second = "C0BUGS/1700000000.000100/70.2.bb";
+    expect(JSON.stringify(slack.responses.at(-1)?.body), "a new shortcut on the same message opens a new composer").toContain(`"value":"${second}"`);
+    await file(second);
+    expect(await jobsOf(second)).toHaveLength(1);
+  });
+
+  test("/factory text is read as plain text, like the shortcut's", async () => {
+    const { json } = await send("commands", slack.command(OWNER_SLACK, "fix <https://ci.example/7|the build> for <@U0MONA|mona> &amp; me"));
+    expect(JSON.stringify(json)).toContain('"initial_value":"fix the build (https://ci.example/7) for @mona & me"');
+  });
+
+  test("an unsigned request is refused before the signing secret or the connection is read, and the refusal is logged", async () => {
+    const said: string[] = [];
+    let secretReads = 0;
+    const { d } = deps();
+    const response = await handleSlack(new Request(`${BASE}/api/slack/commands`, { method: "POST", body: "command=%2Ffactory" }), "commands", {
+      ...d,
+      db: undefined as never,
+      signingSecret: async () => (secretReads++, slack.signingSecret),
+      log: (msg) => void said.push(msg),
+    });
+    expect(response.status).toBe(401);
+    expect(secretReads).toBe(0);
+    expect(said).toEqual(["slack signature refused"]);
+
+    const wrong = await handleSlack(slack.command(OWNER_SLACK, "", { secret: "f".repeat(32) }), "commands", { ...d, log: (msg) => void said.push(msg) });
+    expect(wrong.status).toBe(401);
+    expect(said).toEqual(["slack signature refused", "slack signature refused"]);
   });
 
   test("an empty task or no repository is refused with a note, and files nothing", async () => {

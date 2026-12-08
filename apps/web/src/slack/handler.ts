@@ -1,11 +1,13 @@
 import { can, jobId, jobPath, type Principal, RepoFullName, type TaskStarter } from "@factory/core";
-import { type Db, loadSettings, listRepos, principalOfExternal, recordSourceDelivery, schema, sourceConfig } from "@factory/db";
+import { type Db, jobTitle, loadSettings, listRepos, principalOfExternal, recordSourceDelivery, sourceConfig } from "@factory/db";
 import { clip, TASK_MAX } from "@factory/events";
 import {
   commandExternalId,
   composer,
   ephemeral,
   filed,
+  fromMrkdwn,
+  type IntakeResult,
   intake,
   linkPrompt,
   messageExternalId,
@@ -13,13 +15,13 @@ import {
   parseSlackCommand,
   parseSlackInteraction,
   shortcutTask,
+  signedRecently,
   SLACK_REQUEST_MAX_BYTES,
   type SlackReply,
   type SlackRequest,
   USAGE,
   verifySlackSignature,
 } from "@factory/sources";
-import { eq } from "drizzle-orm";
 import { readCapped } from "../lib/read-capped";
 
 export type SlackRoute = "commands" | "interactions";
@@ -47,10 +49,13 @@ export async function handleSlack(request: Request, route: SlackRoute, deps: Sla
   const now = (deps.clock ?? (() => new Date()))();
   const body = await readCapped(request, SLACK_REQUEST_MAX_BYTES);
   if (!body) return new Response("payload too large", { status: 413 });
-  const [connection, secret] = await Promise.all([sourceConfig(deps.db, "slack"), deps.signingSecret()]);
+  if (!signedRecently(request.headers, now)) return refuseSignature(say, route, "missing or stale");
+  const secret = await deps.signingSecret();
+  if (!secret) return new Response("slack is not connected", { status: 503 });
+  if (!verifySlackSignature(request.headers, body, secret, now)) return refuseSignature(say, route, "mismatch");
+  const connection = await sourceConfig(deps.db, "slack");
   const teamId = connection?.state === "connected" ? connection.config.teamId : null;
-  if (!secret || !teamId) return new Response("slack is not connected", { status: 503 });
-  if (!verifySlackSignature(request.headers, body, secret, now)) return new Response("invalid signature", { status: 401 });
+  if (!teamId) return new Response("slack is not connected", { status: 503 });
   const text = Buffer.from(body).toString("utf8");
   const parsed = route === "commands" ? parseSlackCommand(text) : parseSlackInteraction(text);
   if (parsed.kind === "ignore") return ack();
@@ -75,12 +80,17 @@ export async function handleSlack(request: Request, route: SlackRoute, deps: Sla
   }
 }
 
+function refuseSignature(say: (msg: string, fields: Record<string, unknown>) => void, route: SlackRoute, why: string): Response {
+  say("slack signature refused", { route, why });
+  return new Response("invalid signature", { status: 401 });
+}
+
 function verdictOf(request: Acting): string {
   switch (request.kind) {
     case "command":
       return "composer";
     case "shortcut":
-      return `composer for ${messageExternalId(request.message.channel, request.message.ts)}`;
+      return `composer for ${messageExternalId(request.message.channel, request.message.ts, request.triggerId)}`;
     case "file":
       return `filing ${request.externalId}`;
   }
@@ -108,13 +118,11 @@ async function commandReply(deps: SlackDeps, request: Extract<Acting, { kind: "c
   if (request.text.trim().toLowerCase() === "help") return ephemeral(USAGE);
   const repos = await enabledRepos(deps.db);
   if (repos.length === 0) return noRepos(new URL("/repos", deps.baseUrl).href);
-  return composer({ externalId: commandExternalId(request.triggerId), task: request.text, repos, heading: "File a job for the factory." });
+  return composer({ externalId: commandExternalId(request.triggerId), task: fromMrkdwn(request.text), repos, heading: "File a job for the factory." });
 }
 
 async function shortcutReply(deps: SlackDeps, request: Extract<Acting, { kind: "shortcut" }>): Promise<SlackReply> {
-  const externalId = messageExternalId(request.message.channel, request.message.ts);
-  const existing = await jobTitle(deps.db, externalId);
-  if (existing !== null) return { ...filed("already_filed", existing, jobUrl(deps, externalId)), replace_original: false, response_type: "ephemeral" };
+  const externalId = messageExternalId(request.message.channel, request.message.ts, request.triggerId);
   const repos = await enabledRepos(deps.db);
   if (repos.length === 0) return noRepos(new URL("/repos", deps.baseUrl).href);
   return composer({ externalId, task: shortcutTask(request.message.text, request.permalink), repos, heading: "Send this message to the factory." });
@@ -122,9 +130,11 @@ async function shortcutReply(deps: SlackDeps, request: Extract<Acting, { kind: "
 
 const jobUrl = (deps: SlackDeps, externalId: string) => new URL(jobPath(jobId("slack", externalId)), deps.baseUrl).href;
 
-async function jobTitle(db: Db, externalId: string): Promise<string | null> {
-  const [job] = await db.select({ title: schema.jobs.title }).from(schema.jobs).where(eq(schema.jobs.id, jobId("slack", externalId))).limit(1);
-  return job?.title ?? null;
+function refusalText(refused: Extract<IntakeResult, { kind: "refused" }>, repo: RepoFullName): string {
+  switch (refused.reason) {
+    case "repo_unavailable":
+      return `${repo} is not an enabled repository any more. Pick another one.`;
+  }
 }
 
 async function fileJob(deps: SlackDeps, me: Principal, request: Extract<Acting, { kind: "file" }>): Promise<void> {
@@ -134,11 +144,12 @@ async function fileJob(deps: SlackDeps, me: Principal, request: Extract<Acting, 
   const repo = RepoFullName.safeParse(request.repo);
   if (!repo.success) return answer(ephemeral("Pick a repository, then press File again."));
   try {
-    const existing = await jobTitle(deps.db, request.externalId);
+    const job = jobId("slack", request.externalId);
+    const existing = await jobTitle(deps.db, job);
     if (existing !== null) return answer(filed("already_filed", existing, jobUrl(deps, request.externalId)));
     const result = await intake({ db: deps.db, tasks: deps.tasks, settings: await loadSettings(deps.db), log: deps.log ?? log }, { source: "slack", externalId: request.externalId, task, repo: repo.data, by: me.actor });
-    if (result.kind === "refused") return answer(ephemeral(`${repo.data} is not an enabled repository any more. Pick another one.`));
-    await answer(filed("filed", (await jobTitle(deps.db, request.externalId)) ?? task, jobUrl(deps, request.externalId)));
+    if (result.kind === "refused") return answer(ephemeral(refusalText(result, repo.data)));
+    await answer(filed("filed", (await jobTitle(deps.db, job)) ?? task, jobUrl(deps, request.externalId)));
   } catch (error) {
     (deps.log ?? log)("filing from slack failed", { externalId: request.externalId, error: String(error) });
     await answer(ephemeral("The factory could not file the job. Press File again in a minute."));

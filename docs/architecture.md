@@ -86,14 +86,14 @@ Slack is a door, not a thread source: a Slack job has no `SourceRef`, no source 
 
 `/api/slack/commands` and `/api/slack/interactions` are public paths (`apps/web/src/slack/handler.ts`). Each request:
 
-1. Reads the body capped at 1 MB, and answers 503 until the connection is `connected`.
-2. Verifies `X-Slack-Signature`, `v0=` and the HMAC-SHA256 of `v0:<timestamp>:<body>` under the signing secret, with at most 300 s of skew (`verifySlackSignature` in `packages/sources/src/slack/request.ts`).
+1. Reads the body capped at 1 MB, and answers 401 when the signature headers are missing, malformed or more than 300 s old (`signedRecently`), before any database read.
+2. Verifies `X-Slack-Signature`, `v0=` and the HMAC-SHA256 of `v0:<timestamp>:<body>` under the signing secret (`verifySlackSignature` in `packages/sources/src/slack/request.ts`), and answers 503 until the connection is `connected`. The web process caches the unsealed signing secret for 30 s, and a save on `/setup/slack` clears it. Every refused signature is logged; Slack shows a wrong signing secret as `dispatch_failed`.
 3. Parses it into a `SlackRequest` (`command`, `shortcut`, `file` or `ignore`) and refuses a team other than the connected one.
 4. Resolves the Slack user with `principalOfExternal`. An unlinked user gets an ephemeral "Link your account" button to `/account#linked-accounts`, which carries nothing about them, and nothing is recorded or filed.
 5. Records the delivery under the request's `trigger_id` with `recordSourceDelivery`, so a repeat does nothing.
 6. Answers within Slack's 3 seconds and does slower work after the response, replying through the request's `response_url`. The web app never holds the bot token.
 
-`/factory [text]` answers with an ephemeral composer: the task, prefilled with the text, a repository select of the enabled repos (the only one preselected), and a File button. The *Send to factory* message shortcut sends the same composer through the `response_url`, prefilled with the message as plain text and its permalink. File runs `intake` as the linked principal with source `slack`. The external id is `<channel>/<ts>` for a message, so the same message files one job, and `cmd/<trigger id>` for the command, so a second press files the same job. The reply replaces the composer with "Filed" and a link to the job.
+`/factory [text]` answers with an ephemeral composer: the task, prefilled with the text as plain text, a repository select of the enabled repos (the only one preselected), and a File button. The *Send to factory* message shortcut sends the same composer through the `response_url`, prefilled with the message as plain text and its permalink. File runs `intake` as the linked principal with source `slack`. One composer is one filing: the external id is `<channel>/<ts>/<shortcut trigger id>` for a message and `cmd/<trigger id>` for the command, so a second File press on a composer files the same job, and a new shortcut on the same message can file it again after a failed or misfiled job. The reply replaces the composer with "Filed" and a link to the job.
 
 #### GitHub issues
 
