@@ -70,8 +70,12 @@ describe("packages/driver boundaries", () => {
 });
 
 describe("apps/web write boundary", () => {
-  test.each(["append", "appendTurnLines", "recordTurnFact", "moveStage", "unsealConnection"])("refuses importing %p from @factory/db", async (name) => {
+  test.each(["append", "appendTurnLines", "recordTurnFact", "moveStage", "unsealConnection", "unsealRepoSecrets", "sourceOutbound", "unseal"])("refuses importing %p from @factory/db", async (name) => {
     expect(await coreErrors(`import { ${name} } from "@factory/db";\nexport const x = ${name};`, "apps/web/src/jobs/probe.ts")).toEqual(["no-restricted-imports"]);
+  });
+
+  test("lets apps/web read a source's inbound secrets, which verify deliveries and exchange link codes", async () => {
+    expect(await coreErrors('import { sourceInbound } from "@factory/db";\nexport const x = sourceInbound;', "apps/web/src/identity-links/probe.ts")).toEqual([]);
   });
 
   test.each([

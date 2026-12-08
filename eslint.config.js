@@ -28,7 +28,7 @@ const HOST_SIDE = "packages/driver/src/host.ts runs on the Workflow side: it spe
 const WEB_WRITES =
   "apps/web writes events only through claimJob, dispatchTurn and reviveTurn: append, appendTurnLines, recordTurnFact and moveStage belong to the Workflow side.";
 const WEB_CREDENTIALS =
-  "apps/web never unseals a credential: unsealConnection, unsealRepoSecrets and unseal belong to the Workflow side. The Connect screen reads only listConnections, and /repos only listRepoSecrets.";
+  "apps/web never unseals a credential that writes: unsealConnection, unsealRepoSecrets, sourceOutbound and unseal belong to the Workflow side. The Connect screen reads only listConnections, /repos only listRepoSecrets, and account linking only sourceInbound.";
 const WEB_SANDBOX =
   "apps/web reads a sandbox only through createLens (@factory/driver/lens): three typed reads and no upload. SandboxClient and driverHost can exec and write, which belongs to Workflow tasks.";
 const WEB_RAW_API = "apps/web/src/services.ts is the one place that holds the raw sandbox API, to build the Lens from it.";
@@ -41,7 +41,7 @@ const webImports = (sandbox) => [
   {
     paths: [
       { name: "@factory/db", importNames: ["append", "appendTurnLines", "recordTurnFact", "moveStage"], message: WEB_WRITES },
-      { name: "@factory/db", importNames: ["unsealConnection", "unsealRepoSecrets", "unseal"], message: WEB_CREDENTIALS },
+      { name: "@factory/db", importNames: ["unsealConnection", "unsealRepoSecrets", "sourceOutbound", "unseal"], message: WEB_CREDENTIALS },
       sandbox,
     ],
     patterns: [
