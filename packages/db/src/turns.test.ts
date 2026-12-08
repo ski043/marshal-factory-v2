@@ -25,6 +25,7 @@ import { requestTurn } from "./requests";
 import { recordIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { loadTurnProgress, recordTurnFact, turnCostUsd, type TurnFact } from "./turns";
+import { moveStageNow } from "./testing";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
@@ -380,7 +381,7 @@ describeDb("turn storage on Postgres", () => {
       const c = await doneTurn();
       const h = await handoff(c);
       expect(await recordIntent(pg.db, OWNER, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toMatchObject({ ok: true });
-      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: `stop:${c.job}#${c.attempt}` }));
+      await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: `stop:${c.job}#${c.attempt}` }));
       await recordPrResult(pg.db, h, { kind: "opened", number: 9, url: "https://github.com/acme/web/pull/9", headSha: "d".repeat(40) }, "trn-pr-1");
       expect(await prFacts(c)).toEqual([{ type: "pr.opened", reason: undefined }]);
       expect(await stageOf(c)).toBe("failed");

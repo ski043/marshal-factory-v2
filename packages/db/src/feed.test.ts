@@ -15,6 +15,7 @@ import { seedRepo } from "./repos";
 import { moveStage } from "./stage";
 import { appendTurnLines } from "./turn-log";
 import { loadTurnProgress, recordTurnFact } from "./turns";
+import { moveStageNow } from "./testing";
 
 const FIXTURE = fileURLToPath(new URL("../../testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
 const TURN_LINES = readFileSync(FIXTURE, "utf8").trim().split("\n").map(parseLine);
@@ -79,7 +80,7 @@ describeDb("the job feed on Postgres", () => {
     const stream = `job:${c.job}`;
     await pg.db.execute(sql`insert into events (stream, stream_version, job, type, version, source, payload) values (${stream}, 2, ${c.job}, 'job.renamed', 1, 'test', '{}')`);
     await pg.db.execute(sql`insert into events (stream, stream_version, job, type, version, source, payload) values (${stream}, 3, ${c.job}, 'job.stage_changed', 1, 'test', '{"from":"queued"}')`);
-    await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "implementing", at: new Date(), eventId: `test:${randomUUID()}`, branch: attemptBranch(jobKeyOf(c.job), c.attempt) }));
+    await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "implementing", eventId: `test:${randomUUID()}`, branch: attemptBranch(jobKeyOf(c.job), c.attempt) }));
     const rows = await readJob(pg.db, c.job, undefined, 1_000);
 
     const { events, cursor } = await readJobFeed(pg.db, c.job);

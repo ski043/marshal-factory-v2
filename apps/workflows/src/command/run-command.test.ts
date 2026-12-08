@@ -1,5 +1,5 @@
 import { actorOf, AttemptNumber, COMMAND_LIMITS, CommandId, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter } from "@factory/core";
-import { attemptStream, type Claimed, claimJob, commandIdOf, commandStream, createDatabase, type Database, insertEvents, loadTurnProgress, moveStage, readStream, recordIntent, recordTurnFact, seedRepo, type TurnFact } from "@factory/db";
+import { attemptStream, type Claimed, claimJob, commandIdOf, commandStream, createDatabase, type Database, insertEvents, loadTurnProgress, readStream, recordIntent, recordTurnFact, seedRepo, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { commandRequested } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
@@ -10,6 +10,7 @@ import { noJobCrash } from "../job/crash";
 import type { JobDeps } from "../job/deps";
 import { type CommandCrashHook, noCommandCrash } from "./crash";
 import { type CommandDeps, type CommandExec, type CommandStop, RunCommandInput, runCommand } from "./run-command";
+import { moveStageNow } from "@factory/db/testing";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 const sandboxId = SandboxId.parse("sbx-command1");
@@ -114,7 +115,7 @@ describeDb("runCommand against Postgres", () => {
   async function failedJob(): Promise<Started<Claimed>> {
     const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Fix the build", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
     for (const fact of attached) expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
-    await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: reportMoveId(c.turn, 1) }));
+    await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: reportMoveId(c.turn, 1) }));
     return c;
   }
 

@@ -18,6 +18,7 @@ import { attempts, events, jobs } from "./schema";
 import { append, insertEvents, type NewEvent, VersionConflict } from "./store";
 import { appendTurnLines } from "./turn-log";
 import { attemptStream, jobStream } from "./streams";
+import { moveStageNow } from "./testing";
 
 const source = "test";
 
@@ -254,7 +255,7 @@ describeDb("jobs projection", () => {
       await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [opened(turnOf("e"), 21)]);
     });
     await pg.db.update(jobs).set({ prState: "open", checks: { kind: "read", value: { head: "a".repeat(40), checks: [] } } as never, prHeadOwned: true, prMergeable: "mergeable", stopRequestedAt: new Date(), rounds: { ciFix: 1, conflict: 2, review: 3 }, decision: { headSha: "a".repeat(40), outcome: "handover", blockers: [], reasons: [] }, merging: "merge:x" }).where(eq(jobs.id, id));
-    await moveStage(id, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", id, 1) });
+    await pg.db.transaction((tx) => moveStageNow(tx, id, { stage: "failed", eventId: settleMoveId("stop", id, 1) }));
     const retry = await retryFailedJob(pg.db, id);
     return { id, ...retry };
   }
@@ -378,7 +379,7 @@ describeDb("jobs projection", () => {
 
     const failed = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
     await take(failed.job, actorOf("alice"));
-    await pg.db.transaction((tx) => moveJobStage(tx, failed.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", failed.job, 1) }));
+    await pg.db.transaction((tx) => moveStageNow(tx, failed.job, { stage: "failed", eventId: settleMoveId("stop", failed.job, 1) }));
     expect(await row(failed.job)).toMatchObject(cleared);
   });
 

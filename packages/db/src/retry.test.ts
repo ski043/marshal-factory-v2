@@ -15,9 +15,9 @@ import { seedRepo } from "./repos";
 import { jobsWaitingForSlot } from "./requests";
 import { retryFailedJob } from "./retry-fixture";
 import { jobs, jobWakes } from "./schema";
-import { moveStage } from "./stage";
 import { attemptStream, jobStream } from "./streams";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
+import { moveStageNow } from "./testing";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
@@ -36,7 +36,7 @@ describeDb("Retry job on Postgres", () => {
   });
 
   const claim = async () => started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
-  const fail = (job: JobId, n: number) => pg.db.transaction((tx) => moveStage(tx, job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", job, AttemptNumber.parse(n)) }));
+  const fail = (job: JobId, n: number) => pg.db.transaction((tx) => moveStageNow(tx, job, { stage: "failed", eventId: settleMoveId("stop", job, AttemptNumber.parse(n)) }));
   const stopped = async () => {
     const c = await claim();
     await fail(c.job, 1);

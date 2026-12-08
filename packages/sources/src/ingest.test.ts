@@ -13,6 +13,7 @@ import { githubIssues } from "./github-issues";
 import { uuidOf } from "./ids";
 import { githubLink } from "./github-link";
 import { ingest, type IngestDeps } from "./ingest";
+import { moveStageNow } from "@factory/db/testing";
 
 function recordingTasks(): TaskStarter & { keys: string[] } {
   const keys: string[] = [];
@@ -215,10 +216,10 @@ describeDb("ingest a GitHub issue", () => {
 
   test("a stop for a failed or merged job is not admitted", async () => {
     const failed = await running(204);
-    await pg.db.transaction((tx) => moveStage(tx, failed.job, { stage: "failed", at: new Date(), eventId: `turn_failed:${failed.turn}` }));
+    await pg.db.transaction((tx) => moveStageNow(tx, failed.job, { stage: "failed", eventId: `turn_failed:${failed.turn}` }));
     expect(await admits(pg.db, stopEvent(failed.ref, "closed"))).toBe(false);
     const merged = await running(205);
-    await pg.db.transaction((tx) => moveStage(tx, merged.job, { stage: "merged", at: new Date(), eventId: `merged:${"a".repeat(40)}` }));
+    await pg.db.transaction((tx) => moveStageNow(tx, merged.job, { stage: "merged", eventId: `merged:${"a".repeat(40)}` }));
     expect(await admits(pg.db, stopEvent(merged.ref, "closed")), "Fixes #205 closes the issue when the PR merges").toBe(false);
     expect(await admits(pg.db, stopEvent({ source: "github", repo, number: 299 }, "closed")), "an issue with no job").toBe(false);
   });

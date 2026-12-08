@@ -13,9 +13,9 @@ import { readStream } from "./read";
 import { loadPrHandoff, recordPrResult } from "./pr";
 import { seedRepo } from "./repos";
 import { retryFailedJob } from "./retry-fixture";
-import { moveStage } from "./stage";
 import { jobStream } from "./streams";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
+import { moveStageNow } from "./testing";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
@@ -89,7 +89,7 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
   });
 
   const claim = (task: string) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
-  const fail = (job: Parameters<typeof retryFailedJob>[1]) => pg.db.transaction((tx) => moveStage(tx, job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", job, 1) }));
+  const fail = (job: Parameters<typeof retryFailedJob>[1]) => pg.db.transaction((tx) => moveStageNow(tx, job, { stage: "failed", eventId: settleMoveId("stop", job, 1) }));
 
   test("a stop, a steer and an interrupt of attempt 1 are absent from attempt 2's progress", async () => {
     const c = await claim("Controls");

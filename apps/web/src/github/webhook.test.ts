@@ -1,5 +1,5 @@
 import { AttemptNumber, AS_FACTORY, HINT_BUCKET_MS, jobId, RepoFullName, reportMoveId, type TaskStarter, TurnId } from "@factory/core";
-import { append, attemptStream, claimJob, createDatabase, type Database, dueWakes, insertEvents, isEnabledRepo, jobStream, moveStage, schema, seedRepo } from "@factory/db";
+import { append, attemptStream, claimJob, createDatabase, type Database, dueWakes, insertEvents, isEnabledRepo, jobStream, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { attemptStarted, jobClaimed, prOpened } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, webhookRequest } from "@factory/testing";
@@ -7,6 +7,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, like } from "drizzle-orm";
 import { handleGitHubWebhook, type WebhookDeps } from "./webhook";
+import { moveStageNow } from "@factory/db/testing";
 
 const SECRET = "route-secret";
 const REPO = "ski043/marshal-factory-demo";
@@ -59,7 +60,7 @@ describeDb("POST /api/github/webhook", () => {
       await append(tx, jobStream(id), [{ type: jobClaimed, source: "test", payload: { key, title: "t", repo: REPO } }], { expectedVersion: 0 });
       await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: attemptStarted, source: "test", payload: {} }], { expectedVersion: 0 });
       await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: prOpened, source: "test", payload: { turn_id: turn, number: 11, url: `https://github.com/${REPO}/pull/11`, head_sha: HEAD } }]);
-      await moveStage(tx, id, { stage: "pr", at: new Date(), eventId: reportMoveId(turn, 1) });
+      await moveStageNow(tx, id, { stage: "pr", eventId: reportMoveId(turn, 1) });
     });
     return id;
   }
@@ -239,7 +240,7 @@ describeDb("POST /api/github/webhook", () => {
     expect(tasks.started).toEqual([{ task: "ingestSource", args: [{ delivery, event: { kind: "stop", ref: { source: "github", repo: REPO, number: 50 }, why: "unlabeled", by: { source: "github", id: 101, login: "alice" } } }] }]);
     expect(await verdictOf(delivery)).toMatchObject({ verdict: `stopping ${REPO}#50` });
     const failed = await claimJob(pg.db, { source: "github", externalId: `${REPO}#51`, task: "Fix it", repo: RepoFullName.parse(REPO), claimedBy: AS_FACTORY.actor, harness: "claude", model: null }, 1_000);
-    await pg.db.transaction((tx) => moveStage(tx, failed.job, { stage: "failed", at: new Date(), eventId: "turn_failed:t-51" }));
+    await pg.db.transaction((tx) => moveStageNow(tx, failed.job, { stage: "failed", eventId: "turn_failed:t-51" }));
     const late = deps();
     await handleGitHubWebhook(webhookRequest(SECRET, "issues", issueEvent("closed", 51)), late.d);
     await late.settled();
@@ -248,7 +249,7 @@ describeDb("POST /api/github/webhook", () => {
 
   test("a collaborator's comment on a waiting job's issue starts an answer; on a job with no question, or by an outsider, nothing", async () => {
     const waiting = await claimJob(pg.db, { source: "github", externalId: `${REPO}#52`, task: "Fix it", repo: RepoFullName.parse(REPO), claimedBy: AS_FACTORY.actor, harness: "claude", model: null }, 1_000);
-    await pg.db.transaction((tx) => moveStage(tx, waiting.job, { stage: "waiting", at: new Date(), eventId: "pr_result:waiting:t-52" }));
+    await pg.db.transaction((tx) => moveStageNow(tx, waiting.job, { stage: "waiting", eventId: "pr_result:waiting:t-52" }));
     await claimJob(pg.db, { source: "github", externalId: `${REPO}#53`, task: "Fix it", repo: RepoFullName.parse(REPO), claimedBy: AS_FACTORY.actor, harness: "claude", model: null }, 1_000);
     const run = async (body: string) => {
       const delivery = randomUUID();
