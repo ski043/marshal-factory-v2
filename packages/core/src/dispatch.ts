@@ -82,7 +82,7 @@ export const openPrKey = (turn: TurnId, generation = 1): string => (generation =
 
 export const ingestKey = (source: ExternalSource, deliveryId: string): string => `ingest:${source}:${deliveryId}`;
 
-export const connectLinearKey = (savedAt: Date): string => `connectLinear:${savedAt.toISOString()}`;
+export const connectLinearKey = (savedAt: Date, recheckedAt: Date | null = null): string => `connectLinear:${savedAt.toISOString()}${recheckedAt ? `:${recheckedAt.toISOString()}` : ""}`;
 
 /** A missed source webhook is caught within this many minutes. */
 export const POLL_EVERY_MINUTES = 5;

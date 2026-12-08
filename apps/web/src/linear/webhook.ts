@@ -6,7 +6,7 @@ import { readCapped } from "../lib/read-capped";
 import { verdictOf } from "../lib/source-verdict";
 
 export interface LinearInbound {
-  webhookSecret: string | null;
+  secret: string | null;
   organizationId: string | null;
 }
 
@@ -21,7 +21,6 @@ export interface LinearWebhookDeps {
 
 const log = (msg: string, fields: Record<string, unknown>) => console.error(JSON.stringify({ level: "info", component: "linear-webhook", msg, ...fields }));
 
-/** Verifies, records and answers within Linear's timeout; the event itself applies in an ingestSource run started after the response. */
 export async function handleLinearWebhook(request: Request, deps: LinearWebhookDeps): Promise<Response> {
   const clock = deps.clock ?? (() => new Date());
   const say = deps.log ?? log;
@@ -29,11 +28,11 @@ export async function handleLinearWebhook(request: Request, deps: LinearWebhookD
   const body = await readCapped(request, WEBHOOK_MAX_BYTES);
   if (!body) return new Response("payload too large", { status: 413 });
   const inbound = await deps.inbound();
-  if (!inbound?.webhookSecret) {
+  if (!inbound?.secret) {
     say("no Linear webhook secret; connect Linear on /setup/linear", {});
     return new Response("linear is not connected", { status: 503 });
   }
-  const verdict = verifyLinearDelivery(request.headers, body, inbound.webhookSecret, receivedAt);
+  const verdict = verifyLinearDelivery(request.headers, body, inbound.secret, receivedAt);
   if (verdict.kind === "refused") {
     say("delivery refused", { status: verdict.status, why: verdict.why, delivery: request.headers.get("linear-delivery")?.slice(0, 100) ?? null });
     return new Response(null, { status: verdict.status });
@@ -41,12 +40,12 @@ export async function handleLinearWebhook(request: Request, deps: LinearWebhookD
   const { delivery } = verdict;
   const foreign = inbound.organizationId !== null && delivery.payload.organizationId !== inbound.organizationId;
   const event: SourceEvent = foreign ? { kind: "ignore", why: "outsider" } : linearIssues.parse(delivery);
-  const admitted = await admits(deps.db, event);
   const name = `${delivery.payload.type}.${delivery.payload.action}`;
-  const { duplicate } = await recordSourceDelivery(deps.db, "linear", delivery.id, { event: name, verdict: verdictOf(event, admitted), ms: Math.max(0, clock().getTime() - receivedAt.getTime()) });
-  say("delivery recorded", { delivery: delivery.id, event: name, duplicate, admitted });
-  if (admitted && !duplicate) deps.afterResponse(() => ingestLater(deps, delivery.id, event));
-  return new Response(null, { status: 202 });
+  if (!(await admits(deps.db, event))) return new Response(null, { status: 200 });
+  const { duplicate } = await recordSourceDelivery(deps.db, "linear", delivery.id, { event: name, verdict: verdictOf(event, true), ms: Math.max(0, clock().getTime() - receivedAt.getTime()) });
+  say("delivery recorded", { delivery: delivery.id, event: name, duplicate });
+  if (!duplicate) deps.afterResponse(() => ingestLater(deps, delivery.id, event));
+  return new Response(null, { status: 200 });
 }
 
 async function ingestLater(deps: LinearWebhookDeps, delivery: string, event: SourceEvent) {

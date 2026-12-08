@@ -1,5 +1,5 @@
 import { listRepos, recentDeliveries, sourceConfig } from "@factory/db";
-import { LinearForm } from "@/components/setup/linear-form";
+import { LinearCheckAgain, LinearForm } from "@/components/setup/linear-form";
 import { Badge } from "@/components/ui/badge";
 import { authConfig } from "../../../../auth";
 import { requireCan } from "../../../../principal";
@@ -42,14 +42,25 @@ export default async function LinearSetup() {
       </header>
       {info?.state === "connected" && info.config.organizationName ? (
         <p className="text-sm" data-linear-organization>
-          Connected to the {info.config.organizationName} workspace. Its webhook sends issue and comment changes from every public team to {new URL("/api/linear/webhook", base).toString()}.
+          Connected to the {info.config.organizationName} workspace. Its webhook sends issue and comment changes from every public team to {info.config.webhookUrl ?? "the factory"}.
+        </p>
+      ) : null}
+      {info?.state === "connected" && info.detail ? (
+        <p role="alert" className="text-sm text-destructive" data-linear-warning>
+          {sentence(info.detail)}
         </p>
       ) : null}
       {info?.state === "failed" ? (
         <p role="alert" className="text-sm text-destructive" data-linear-failure>
-          {sentence(info.detail ?? "The last check failed")} Paste a working key and save again.
+          {sentence(info.detail ?? "The last check failed")} Paste a working key and save, or fix it in Linear and check again.
         </p>
       ) : null}
+      {info?.state === "connecting" ? (
+        <p className="text-sm text-muted-foreground" data-linear-checking>
+          The factory is checking the key with Linear. If this does not change within a few minutes, check again.
+        </p>
+      ) : null}
+      {info && info.state !== "connected" ? <LinearCheckAgain /> : null}
       <LinearForm saved={info !== null} repos={repos.filter((r) => r.enabled).map((r) => r.fullName)} defaultRepo={info?.config.defaultRepo ?? null} oauthClientId={info?.config.oauthClientId ?? null} />
       <section className="flex flex-col gap-2 text-sm">
         <h2 className="font-medium">Linking accounts</h2>

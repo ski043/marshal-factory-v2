@@ -56,8 +56,20 @@ try {
   expect(failure.includes("Linear refused the API key"), "the page shows why", { failure });
   await owner.capture("03-linear-key-refused", "main");
 
+  const down = { status: 503, body: {} };
+  fake.scripted.set("Viewer", Array.from({ length: 60 }, () => down));
   await save({ apiKey: API_KEY, defaultRepo: REPO });
-  expect(await settle("connected"), "a good key ends in connected");
+  for (let i = 0; i < 30 && !fake.calls.some((c) => c.operation === "Viewer"); i++) await page.waitForTimeout(500);
+  await page.waitForTimeout(3_000);
+  await page.reload();
+  expect((await state()) === "connecting", "an outage leaves the connection checking, not failed", { state: await state() });
+  const checkAgain = page.getByRole("button", { name: "Check again" });
+  expect(await checkAgain.isVisible(), "a connection still checking offers Check again");
+  await owner.capture("03b-linear-checking", "main");
+  fake.scripted.delete("Viewer");
+  await checkAgain.click();
+  await page.getByRole("status").waitFor();
+  expect(await settle("connected"), "Check again connects once Linear answers");
   const organization = await page.locator("[data-linear-organization]").innerText();
   expect(organization.includes("Acme") && organization.includes("/api/linear/webhook"), "the page names the workspace and the webhook URL", { organization });
   const hooks = [...fake.webhooks.values()];
@@ -71,7 +83,7 @@ try {
   const alice = fake.addUser("Alice Member");
   const issue = fake.seedIssue({ title: "Verify the Linear webhook" });
   const delivered = await deliver(fake.issueDelivery(issue.id, "update", alice, fake.label(issue.id, "factory", alice).updatedFrom), "verify-delivery-1");
-  expect(delivered.status === 202, "a signed delivery is accepted", { status: delivered.status });
+  expect(delivered.status === 200, "a signed delivery is accepted", { status: delivered.status });
   const forged = fake.sign(fake.issueDelivery(issue.id, "update", alice), "verify-forged", "not-the-secret");
   const refused = await fetch(new URL("/api/linear/webhook", owner.base), { method: "POST", headers: forged.headers, body: forged.body });
   expect(refused.status === 401, "a delivery signed with another secret is refused", { status: refused.status });

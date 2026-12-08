@@ -7,7 +7,8 @@ The owner connects Linear on `/setup/linear`: a personal API key, a default repo
 - `linear-optional-step` shows `Connect Linear` on `/setup` with an `Optional` badge, `data-state="todo"` until connected and `done` after, and never changes `data-setup-remaining`. Local.
 - `linear-connect-refused` ends in `Failed` with `Linear refused the API key` when the fake rejects the key. Local.
 - `linear-connect` ends in `Connected`, names the workspace and the webhook URL, creates one webhook and the three labels in the fake, stores the default repo and keeps the key sealed. Local.
-- `linear-webhook` accepts a delivery signed with the stored secret (202, verdict `filing <issue uuid>` in Recent deliveries) and refuses one signed with another secret (401). Local. The `ingestSource` run it starts is not registered on the local workflow server; `apps/workflows/src/sources/poll-linear.test.ts` and `packages/sources/src/linear/link.test.ts` cover what it does.
+- `linear-check-again` shows `Check again` while the connection is checking or failed; it restarts `connectLinear` for the saved key, which ends in `Connected` once the fake accepts it. Local.
+- `linear-webhook` accepts a delivery signed with the stored secret (200, verdict `filing <issue uuid>` in Recent deliveries) and refuses one signed with another secret (401). Local. The `ingestSource` run it starts is not registered on the local workflow server; `apps/workflows/src/sources/poll-linear.test.ts` and `packages/sources/src/linear/link.test.ts` cover what it does.
 - Filing, stopping, answering and the notes on the issue need a Linear workspace. Covered by the tests above and `apps/workflows/src/job/linear-notes.test.ts`, and by the owner's manual check on a real workspace.
 
 ## How to get to it (user POV)
@@ -26,11 +27,11 @@ Steps:
 
 - `page.locator('[data-step="linear"]')` on `/setup`; its `Connect Linear` link opens `/setup/linear`.
 - `getByLabel("API key")`, `getByLabel("Default repository")`, then `getByRole("button", { name: "Connect Linear" })`. Wait for `getByRole("status")`, then reload until `[data-linear-state]` reads `connected` or `failed`.
-- `[data-linear-failure]` holds the failure reason; `[data-linear-organization]` the workspace and webhook URL; `getByRole("list", { name: "Recent Linear deliveries" })` the verdicts.
+- `[data-linear-failure]` holds the failure reason, and `getByRole("button", { name: "Check again" })` restarts the check; `[data-linear-organization]` the workspace and webhook URL; `getByRole("list", { name: "Recent Linear deliveries" })` the verdicts.
 - Pair with `db.sh rows "select state, config from source_connections where source = 'linear'"`.
 
 ## Gotchas
 
 - The page never reads the API key back. Leave it blank to change only the default repository; a new OAuth client needs the key again.
-- `connectLinear` rotates the webhook secret on every run, so sign a delivery after the last save.
+- `connectLinear` keeps the stored webhook secret, so a delivery signed before a save still verifies after it.
 - A run started before this checkout added `FACTORY_LOCAL_LINEAR_API_URL` to `up.sh` has no fake Linear address; restart it.

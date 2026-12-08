@@ -42,7 +42,7 @@ describeDb("POST /api/linear/webhook", () => {
     const deps: LinearWebhookDeps = {
       db: pg.db,
       tasks: async () => tasks,
-      inbound: async () => (over.connected === false ? null : { webhookSecret: SECRET, organizationId: over.organizationId === undefined ? linear.organization.id : over.organizationId }),
+      inbound: async () => (over.connected === false ? null : { secret: SECRET, organizationId: over.organizationId === undefined ? linear.organization.id : over.organizationId }),
       afterResponse: (work) => void later.push(work),
       log: () => {},
     };
@@ -58,7 +58,7 @@ describeDb("POST /api/linear/webhook", () => {
 
   test("a signed label delivery is recorded and starts one ingestSource run keyed by its delivery id", async () => {
     const { status, started } = await post(labeled(), { delivery: "d-file" });
-    expect(status).toBe(202);
+    expect(status).toBe(200);
     expect(started).toEqual([{ task: "ingestSource", args: [expect.objectContaining({ delivery: "d-file", event: expect.objectContaining({ kind: "file" }) })], key: ingestKey("linear", "d-file") }]);
     expect((await recentDeliveries(pg.db, "linear", 10)).find((d) => d.id === "d-file")).toMatchObject({ event: "Issue.update", verdict: expect.stringMatching(/^filing /) });
   });
@@ -67,7 +67,7 @@ describeDb("POST /api/linear/webhook", () => {
     const payload = labeled();
     expect((await post(payload, { delivery: "d-dup" })).started).toHaveLength(1);
     const again = await post(payload, { delivery: "d-dup" });
-    expect(again.status).toBe(202);
+    expect(again.status).toBe(200);
     expect(again.started).toEqual([]);
   });
 
@@ -78,10 +78,13 @@ describeDb("POST /api/linear/webhook", () => {
     expect((await recentDeliveries(pg.db, "linear", 50)).map((d) => d.id)).not.toEqual(expect.arrayContaining(["d-stale"]));
   });
 
-  test("a delivery from another Linear workspace is recorded as ignored and starts nothing", async () => {
-    const { status, started } = await post(labeled(), { delivery: "d-foreign", organizationId: crypto.randomUUID() });
-    expect({ status, started }).toEqual({ status: 202, started: [] });
-    expect((await recentDeliveries(pg.db, "linear", 50)).find((d) => d.id === "d-foreign")).toMatchObject({ verdict: "ignored: outsider" });
+  test("a delivery from another Linear workspace, or one that changes nothing the factory acts on, is answered and not recorded", async () => {
+    expect(await post(labeled(), { delivery: "d-foreign", organizationId: crypto.randomUUID() })).toEqual({ status: 200, started: [] });
+    const issue = linear.seedIssue();
+    expect(await post(linear.issueDelivery(issue.id, "update", alice, { title: "Old" }), { delivery: "d-edit" })).toEqual({ status: 200, started: [] });
+    const ids = (await recentDeliveries(pg.db, "linear", 50)).map((d) => d.id);
+    expect(ids).not.toContain("d-foreign");
+    expect(ids).not.toContain("d-edit");
   });
 
   test("with Linear not connected the route answers 503", async () => {

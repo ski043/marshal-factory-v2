@@ -7,7 +7,7 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/c
 import { Input } from "@/components/ui/input";
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Spinner } from "@/components/ui/spinner";
-import { type LinearFormState, saveLinear } from "../../app/(dashboard)/setup/linear/actions";
+import { checkLinearAgain, type LinearFormState, saveLinear } from "../../app/(dashboard)/setup/linear/actions";
 
 const STATUS: Partial<Record<LinearFormState["kind"], string>> = { checking: "Saved. Checking the key with Linear; reload in a few seconds.", saved: "Saved." };
 
@@ -62,5 +62,23 @@ export function LinearForm({ saved, repos, defaultRepo, oauthClientId }: { saved
         </CardFooter>
       </form>
     </Card>
+  );
+}
+
+export function LinearCheckAgain() {
+  const [state, action, pending] = useActionState(checkLinearAgain, { kind: "idle" });
+  return (
+    <form action={action} aria-label="Check the Linear connection again" className="flex items-center gap-3">
+      <Button type="submit" variant="outline" size="sm" disabled={pending}>
+        {pending ? <Spinner data-icon="inline-start" /> : null}
+        Check again
+      </Button>
+      {state.kind === "error" ? <FieldError>{state.message}</FieldError> : null}
+      {state.kind === "checking" ? (
+        <span role="status" className="text-sm text-muted-foreground">
+          Checking the key with Linear; reload in a few seconds.
+        </span>
+      ) : null}
+    </form>
   );
 }
