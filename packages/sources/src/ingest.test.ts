@@ -1,4 +1,4 @@
-import { actorOf, agentQuestionId, DEFAULT_SETTINGS, controlKindOf, githubActor, jobIdOf, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
+import { actorOf, agentQuestionId, DEFAULT_SETTINGS, controlKindOf, githubActor, type GithubRef, jobIdOf, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
 import { appendTurnLines, claimJob, createDatabase, type Database, loadTurnProgress, moveStage, readStream, recordIntent, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
 import type { ParsedLine } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
@@ -179,7 +179,7 @@ describeDb("ingest a GitHub issue", () => {
   const answers = async (job: string) => (await readStream(pg.db, `job:${job}`)).filter((e) => e.type === "answer.recorded").map((e) => e.payload as { option: number | null; text: string; by: string });
   const stopEvent = (ref: SourceRef, why: "unlabeled" | "closed", by: { id: number; login: string } | null = alice) => ({ kind: "stop", ref, why, by: by && { source: "github" as const, ...by } }) as const;
   let commentIds = 50_000;
-  const reply = (ref: SourceRef, body: string, at: Date, by = alice, commentId = commentIds++) =>
+  const reply = (ref: GithubRef, body: string, at: Date, by = alice, commentId = commentIds++) =>
     githubIssues.parse({ kind: "comment", repo: ref.repo, number: ref.number, isPr: false, commentId, body, createdAt: at.toISOString(), author: { ...by, bot: false, association: "COLLABORATOR" } });
 
   test("a source request id is a UUID the event log accepts, derived from its parts", () => {

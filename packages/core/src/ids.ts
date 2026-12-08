@@ -12,7 +12,6 @@ export type ConnectedSource = z.infer<typeof ConnectedSource>;
 export const EXTERNAL_ID_MAX = 200;
 const JOB_ID = new RegExp(`^(?:${SOURCES.join("|")}):\\S{1,${EXTERNAL_ID_MAX}}$`);
 
-/** `<source>:<externalId>`, as in `linear:FAC-12` or `github:acme/web#42`. */
 export const JobId = z.string().regex(JOB_ID, "expected <source>:<externalId>").brand<"JobId">();
 export type JobId = z.infer<typeof JobId>;
 

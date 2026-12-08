@@ -18,7 +18,7 @@ import { migrate } from "@factory/db/migrate";
 import { authSecretValues, driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, gitHubFetch, prReader, type PrReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
-import { githubLink } from "@factory/sources/link";
+import { sourceLinks } from "./sources/links";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, webServiceUrl, workflowSlug } from "@factory/sandbox";
 import type { ChecksDeps } from "./checks/run-checks";
 import type { CommandCrashHook } from "./command/crash";
@@ -347,7 +347,7 @@ export async function withIngestDeps<T>(run: (deps: IngestSourceDeps) => Promise
       db: database.db,
       tasks: async () => renderTasks(apiKey, await workflowSlug(apiKey, env)),
       settings: await loadSettings(database.db),
-      links: { github: reader ? githubLink(reader, database.db) : null },
+      links: sourceLinks(database.db, reader),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "sources", msg, ...fields })),
     });
   } finally {

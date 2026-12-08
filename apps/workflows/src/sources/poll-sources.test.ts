@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, FACTORY_ACTOR, githubActor, jobIdOf, POLL_EVERY_MINUTES, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
+import { DEFAULT_SETTINGS, FACTORY_ACTOR, githubActor, jobIdOf, POLL_EVERY_MINUTES, RepoFullName, reportMoveId, type GithubRef, type RunStatus, SandboxId, SnapshotId, type TaskStarter } from "@factory/core";
 import { appendTurnLines, claimJob, createDatabase, loadTurnProgress, moveStage, readStream, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
 import type { ParsedLine } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
@@ -53,7 +53,7 @@ describeDb("the sources poll catches what a missed webhook left behind", () => {
     await world?.database.drop();
   });
 
-  const ref = (number: number): SourceRef => ({ source: "github", repo, number });
+  const ref = (number: number): GithubRef => ({ source: "github", repo, number });
   const jobOf = async (number: number) => (await world.pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, jobIdOf(ref(number)))))[0];
   const claimedBy = async (number: number) =>
     (await world.pg.db.select({ source: schema.events.source }).from(schema.events).where(and(eq(schema.events.job, jobIdOf(ref(number))), eq(schema.events.type, "job.claimed")))).map((e) => e.source);
@@ -187,7 +187,7 @@ describeDb("the sources poll catches what a missed webhook left behind", () => {
     labeledUnheard(41, alice);
     const deps = world.deps();
     const github = deps.links.github!;
-    const failing = { ...github, current: (r: SourceRef) => (r.number === 40 ? Promise.reject(new Error("GitHub answered 502")) : github.current(r)) };
+    const failing = { ...github, current: (r: GithubRef) => (r.number === 40 ? Promise.reject(new Error("GitHub answered 502")) : github.current(r)) };
     const summary = await pollSources({ ...deps, links: { github: failing } }, { at: new Date(999 * TICK_MS).toISOString() });
     expect(summary.failed).toBe(1);
     expect(await jobOf(40)).toBeUndefined();
