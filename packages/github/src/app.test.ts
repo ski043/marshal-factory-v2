@@ -83,6 +83,19 @@ test("an App whose settings hold no webhook URL reads as no hook, and an update 
   expect(await app().hook()).toEqual({ url: "https://factory.test/api/github/webhook", content_type: "json" });
 });
 
+test("an aborted hook read cancels its request to GitHub", async () => {
+  const hanging: typeof github.fetch = (_url, init) =>
+    new Promise((_resolve, reject) => {
+      const signal = init?.signal;
+      if (signal?.aborted) reject(signal.reason);
+      signal?.addEventListener("abort", () => reject(signal.reason));
+    });
+  const giveUp = new AbortController();
+  const read = app(hanging).hook(giveUp.signal);
+  giveUp.abort();
+  await expect(read).rejects.toMatchObject({ name: "AbortError" });
+});
+
 test("installationRepos lists every repo each installation reaches, with its installation and visibility", async () => {
   github.seedRepo("acme/api", { "README.md": "api\n" }, 88);
   github.seedRepo("acme/web", { "README.md": "web\n" }, 88);
