@@ -117,7 +117,7 @@ export function awakeWindows(clock: SandboxClock): AwakeWindow[] {
 export const awakeSeconds = (windows: readonly AwakeWindow[], now: number, since = Number.NEGATIVE_INFINITY): number =>
   Math.round(windows.reduce((ms, w) => ms + Math.max(0, Math.min(w.to ?? now, now) - Math.max(w.from, since)), 0) / 1000);
 
-export const computeSeconds = (clock: SandboxClock, now: number, since?: number): number => awakeSeconds(awakeWindows(clock), now, since);
+export const computeSeconds = (clock: SandboxClock, now: number): number => awakeSeconds(awakeWindows(clock), now);
 
 export const jobAwake = (attempts: readonly SandboxClock[]): AwakeWindow[] => attempts.flatMap(awakeWindows);
 
