@@ -27,9 +27,6 @@ const REFUSED_CANCEL: ReadonlySet<number> = new Set([400, 409, 422]);
 const Workflows = z.array(z.object({ workflow: z.object({ name: z.string(), slug: z.string() }) }));
 const WebServices = z.array(z.object({ service: z.object({ name: z.string(), serviceDetails: z.object({ url: z.string().url() }) }) }));
 
-/** The dashboard reaches a local `render workflows dev` server only off Render, where Render's own `RENDER` variable is unset. */
-export const localWorkflowsRequested = (env: Env): boolean => !env.RENDER && env.RENDER_USE_LOCAL_DEV === "true";
-
 async function renderGet(apiKey: string, path: string, fetchFn: typeof fetch): Promise<unknown> {
   const response = await fetchFn(`https://api.render.com${path}`, { headers: { authorization: `Bearer ${apiKey}`, accept: "application/json" } });
   if (!response.ok) throw new Error(`GET ${path} returned ${response.status}`);

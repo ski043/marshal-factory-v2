@@ -1,6 +1,6 @@
 import { gitHubAppCredentials } from "@factory/db";
-import { gitHubApp, type GitHubApp } from "@factory/github";
-import { db, gitHubFetch, sealingKey } from "../services";
+import { gitHubApp, type GitHubApp, gitHubFetch } from "@factory/github";
+import { db, sealingKey } from "../services";
 
 /** The stored GitHub App as the dashboard calls it, or null when none is stored. */
 export async function storedApp(): Promise<GitHubApp | null> {

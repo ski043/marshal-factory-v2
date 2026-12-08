@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { globToRegExp } from "./globs";
-import { buildScript, canonicalRecipe, missingEnv, parseCheckResults, parseRecipe, logExcerpt, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
+import { buildScript, canonicalRecipe, missingEnv, parseCheckResults, parseRecipe, logExcerpt, recipeEgress, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
 
 const valid = { system: ["libvips-dev"], runtimes: { node: "22", bun: "1.4.4" }, setup: ["bun install --frozen-lockfile"], checks: { test: "bun test", lint: "bun run lint" } };
 const parsed = parseRecipe(JSON.stringify(valid));
@@ -27,6 +27,62 @@ describe("parseRecipe", () => {
     const reordered = parseRecipe(JSON.stringify({ checks: valid.checks, setup: valid.setup, runtimes: { bun: "1.4.4", node: "22" }, system: valid.system }));
     expect(reordered.ok && canonicalRecipe(reordered.recipe)).toBe(canonicalRecipe(recipe));
     expect(canonicalRecipe({ ...recipe, setup: ["bun install"] })).not.toBe(canonicalRecipe(recipe));
+  });
+});
+
+describe("hosts", () => {
+  test("takes lowercase domain names", () => {
+    expect(parseRecipe(JSON.stringify({ ...valid, hosts: ["pypi.org", "npm.pkg.github.com", "files.xn--80ak6aa92e.com"] })).ok).toBe(true);
+  });
+
+  test.each([
+    ["a wildcard", "*.example.com"],
+    ["an IPv4 address", "10.0.0.1"],
+    ["an IPv6 address", "::1"],
+    ["a single label", "localhost"],
+    ["uppercase", "PyPI.org"],
+    ["a scheme", "https://pypi.org"],
+    ["a port", "pypi.org:443"],
+    ["a path", "pypi.org/simple"],
+    ["a trailing dot", "pypi.org."],
+  ])("refuses %s", (_, name) => {
+    expect(parseRecipe(JSON.stringify({ ...valid, hosts: [name] }))).toMatchObject({ ok: false, error: expect.stringMatching(/^\.factory\/setup\.json: hosts\.0: Name a host/) });
+  });
+
+  test("refuses more than 30", () => {
+    const hosts = Array.from({ length: 31 }, (_, i) => `h${i}.example.com`);
+    expect(parseRecipe(JSON.stringify({ ...valid, hosts })).ok).toBe(false);
+    expect(parseRecipe(JSON.stringify({ ...valid, hosts: hosts.slice(0, 30) })).ok).toBe(true);
+  });
+});
+
+describe("recipeEgress", () => {
+  const bare = { setup: [], checks: {} };
+
+  test("a recipe with no hosts, runtimes or system packages needs nothing more", () => {
+    expect(recipeEgress(bare)).toEqual([]);
+  });
+
+  test("each pinned runtime adds the hosts its installer downloads from", () => {
+    expect(recipeEgress({ ...bare, runtimes: { node: "22" } })).toEqual(["deb.debian.org", "deb.nodesource.com"]);
+    expect(recipeEgress({ ...bare, runtimes: { bun: "1.4.4" } })).toEqual(["bun.sh", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"]);
+    expect(recipeEgress({ ...bare, runtimes: { python: "3.12" } })).toEqual(["astral.sh", "github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com", "releases.astral.sh"]);
+  });
+
+  test("system packages add the Debian mirror, and an empty list adds nothing", () => {
+    expect(recipeEgress({ ...bare, system: ["libvips-dev"] })).toEqual(["deb.debian.org"]);
+    expect(recipeEgress({ ...bare, system: [] })).toEqual([]);
+  });
+
+  test("the recipe's own hosts come through, sorted and without repeats", () => {
+    expect(recipeEgress({ ...bare, hosts: ["pypi.org", "github.com"], runtimes: { bun: "1.4.4" }, system: ["git"] })).toEqual([
+      "bun.sh",
+      "deb.debian.org",
+      "github.com",
+      "objects.githubusercontent.com",
+      "pypi.org",
+      "release-assets.githubusercontent.com",
+    ]);
   });
 });
 

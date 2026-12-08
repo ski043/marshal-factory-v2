@@ -1,6 +1,6 @@
-import { externalIdOf, hintKick, ingestKey, type JobId, type TaskStarter, watchHintKick } from "@factory/core";
-import { type Db, kickJobs, recordDelivery } from "@factory/db";
-import { parseDelivery, WEBHOOK_MAX_BYTES } from "@factory/github";
+import { externalIdOf, hintKick, ingestKey, type JobId, type RepoFullName, syncRepoKey, type TaskStarter, watchHintKick } from "@factory/core";
+import { type Db, isRegisteredRepo, kickJobs, recordDelivery } from "@factory/db";
+import { type Delivery, parseDelivery, WEBHOOK_MAX_BYTES } from "@factory/github";
 import { admits, githubIssues, type SourceEvent } from "@factory/sources";
 
 export interface WebhookDeps {
@@ -54,8 +54,26 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
   const recorded = await recordDelivery(deps.db, parsed.delivery, receivedAt, clock, event && verdictOf(event, admitted));
   say("delivery recorded", { delivery: parsed.delivery.id, event: parsed.delivery.name, duplicate: recorded.duplicate, jobs: recorded.jobs.length, ms: clock().getTime() - receivedAt.getTime() });
   if (recorded.jobs.length > 0) deps.afterResponse(() => kick(deps, recorded.jobs, recorded.watched, receivedAt));
+  // Also on a redelivery: a first try that failed after recording would otherwise lose the read. The key dedupes the rest.
+  const recipeSync = await recipeSyncOf(deps.db, parsed.delivery);
+  if (recipeSync) deps.afterResponse(() => syncRecipe(deps, recipeSync.repo, recipeSync.after));
   if (admitted && !recorded.duplicate) deps.afterResponse(() => ingestLater(deps, parsed.delivery.id, event));
   return new Response(null, { status: 202 });
+}
+
+/** Every push to main of a registered repo: GitHub leaves paths out of large commits, so the file list cannot say the recipe is unchanged. */
+async function recipeSyncOf(db: Db, delivery: Delivery): Promise<{ repo: RepoFullName; after: string } | null> {
+  const after = delivery.mainPush;
+  if (!after || !delivery.repo || !(await isRegisteredRepo(db, delivery.repo))) return null;
+  return { repo: delivery.repo, after };
+}
+
+async function syncRecipe(deps: WebhookDeps, repo: RepoFullName, after: string) {
+  try {
+    await (await deps.tasks()).start("syncRepo", [{ repo }], syncRepoKey(repo, { cause: "push", sha: after }));
+  } catch (error) {
+    (deps.log ?? log)("the recipe read did not start; the Refresh recipe button on /repos starts it", { repo, error: String(error) });
+  }
 }
 
 const VERDICTS = {

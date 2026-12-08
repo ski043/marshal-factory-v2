@@ -21,7 +21,7 @@ This directory is the maintained source for verifying the dashboard's user-facin
 - Capture the action and the state after it with `capture(step)`, and record facts with `note({...})`.
 - Database proof: `db.sh job <id>` saved next to the screenshots, `db.sh cursors <id>` empty, and `db.sh rebuild-check` exit 0 after any mutation.
 - `browser.log` in the evidence folder has no `pageerror` and no unexpected `http 5xx`.
-- When a path needs GitHub, the Lens or a real agent, report it as not verified locally. The one exception is the GitHub API the dashboard calls itself, which a check can serve from a fake (see [Repositories](./repositories.md)). Name what blocked it: a `Task Not found: local/<task>` line in `logs/workflows.log`, a Lens 500, or the recording not applying a steer.
+- When a path needs GitHub, the Lens or a real agent, report it as not verified locally. The one exception is the GitHub API the dashboard and `syncRepo` call, which a check can serve from a fake (see [Repositories](./repositories.md)). Name what blocked it: a `Task Not found: local/<task>` line in `logs/workflows.log`, a Lens 500, or the recording not applying a steer.
 
 ## Feature entry contract
 
@@ -36,6 +36,6 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Sign-in and the owner gate](./auth.md) covers signed-out redirects, 401s on streams, the owner binding, refused accounts and passkeys.
 - [Members and invites](./members.md) covers inviting by GitHub login, joining through the link, what a member may do, revoking, removing and the seat rows in the activity log.
 - [Connections](./connections.md) covers the Connect page for harness credentials.
-- [Repositories](./repositories.md) covers adding, disabling and enabling repositories, and the webhook that disables a repository the GitHub App lost.
+- [Repositories](./repositories.md) covers adding, disabling and enabling repositories, the recipe read from each repository's main, and the webhook that disables a repository the GitHub App lost.
 - [Base snapshot](./base-snapshot.md) covers the dashboard card for the base sandbox snapshot and its `Build again` button.
 - [Setup checklist](./setup.md) covers the `/setup` page, its step states, the header link and the home page line.

@@ -1,9 +1,23 @@
+import { localWorkflowsRequested } from "@factory/core";
 import { z } from "zod";
 
 export type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 
 export const GITHUB_API = "https://api.github.com";
 const TIMEOUT_MS = 30_000;
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
+/**
+ * The verify harness serves a fake GitHub on a loopback port. FACTORY_LOCAL_GITHUB_API_URL reaches it only off Render, with local
+ * workflows requested, and at a loopback address, so a stray value on a deploy leaves every caller on api.github.com.
+ */
+export function gitHubFetch(env: Record<string, string | undefined>, fetchFn: Fetch = fetch): Fetch {
+  const local = env.FACTORY_LOCAL_GITHUB_API_URL;
+  if (!local || !localWorkflowsRequested(env) || !LOOPBACK.has(new URL(local).hostname)) return fetchFn;
+  const base = local.replace(/\/$/, "");
+  return (url, init) => fetchFn(url.startsWith(GITHUB_API) ? base + url.slice(GITHUB_API.length) : url, init);
+}
 
 export const GitSha = z.string().regex(/^[0-9a-f]{40}$/, "expected a 40-character git sha");
 

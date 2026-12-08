@@ -1,0 +1,65 @@
+import { canonicalRecipe, type Recipe, RecipeHash, type RecipeRead, type RepoFullName } from "@factory/core";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { createHash } from "node:crypto";
+import type { Db, Queryable } from "./pool";
+import { recipes, repoRecipes, repos } from "./schema";
+
+export const recipeHashOf = (recipe: Recipe): RecipeHash => RecipeHash.parse(createHash("sha256").update(canonicalRecipe(recipe)).digest("hex"));
+
+/** The latest read of a repo's recipe on main. `recipe` is the last good one, which an invalid read keeps. */
+export interface RepoRecipe {
+  repo: RepoFullName;
+  mainSha: string;
+  readAt: Date;
+  error: string | null;
+  recipe: { hash: RecipeHash; recipe: Recipe } | null;
+}
+
+/**
+ * Records what a read of main at `mainSha` found. `readAt` is when main was resolved: a read that resolved main earlier
+ * than the recorded one changes nothing, so concurrent reads settle on the newest main and a retry lands on the same row.
+ */
+export async function recordRecipeRead(db: Db, repo: RepoFullName, mainSha: string, read: RecipeRead, readAt: Date): Promise<{ recorded: boolean }> {
+  return db.transaction(async (tx) => {
+    const hash = read.kind === "ok" ? recipeHashOf(read.recipe) : null;
+    if (hash && read.kind === "ok") await tx.insert(recipes).values({ hash, recipe: read.recipe }).onConflictDoNothing();
+    const error = read.kind === "invalid" ? read.error : null;
+    const written = await tx
+      .insert(repoRecipes)
+      .values({ repo, recipeHash: hash, mainSha, error, readAt })
+      .onConflictDoUpdate({
+        target: repoRecipes.repo,
+        set: { recipeHash: read.kind === "invalid" ? sql`${repoRecipes.recipeHash}` : sql`excluded.recipe_hash`, mainSha, error, readAt },
+        setWhere: sql`${repoRecipes.readAt} <= excluded.read_at`,
+      })
+      .returning({ repo: repoRecipes.repo });
+    return { recorded: written.length > 0 };
+  });
+}
+
+const RECIPE_COLUMNS = { repo: repoRecipes.repo, mainSha: repoRecipes.mainSha, readAt: repoRecipes.readAt, error: repoRecipes.error, hash: recipes.hash, recipe: recipes.recipe };
+
+type Row = { repo: RepoFullName; mainSha: string; readAt: Date; error: string | null; hash: RecipeHash | null; recipe: Recipe | null };
+const repoRecipeOf = ({ hash, recipe, ...read }: Row): RepoRecipe => ({ ...read, recipe: hash && recipe ? { hash, recipe } : null });
+
+/** Null when the repo's recipe was never read. */
+export async function loadRepoRecipe(db: Queryable, repo: RepoFullName): Promise<RepoRecipe | null> {
+  const [row] = await db.select(RECIPE_COLUMNS).from(repoRecipes).leftJoin(recipes, eq(recipes.hash, repoRecipes.recipeHash)).where(eq(repoRecipes.repo, repo));
+  return row ? repoRecipeOf(row) : null;
+}
+
+export async function listRepoRecipes(db: Queryable): Promise<RepoRecipe[]> {
+  const rows = await db.select(RECIPE_COLUMNS).from(repoRecipes).leftJoin(recipes, eq(recipes.hash, repoRecipes.recipeHash)).orderBy(asc(repoRecipes.repo));
+  return rows.map(repoRecipeOf);
+}
+
+/** Registered, enabled repos whose recipe was never read. */
+export async function unreadRecipeRepos(db: Queryable): Promise<RepoFullName[]> {
+  const rows = await db
+    .select({ repo: repos.fullName })
+    .from(repos)
+    .leftJoin(repoRecipes, eq(repoRecipes.repo, repos.fullName))
+    .where(and(eq(repos.enabled, true), isNull(repoRecipes.repo)))
+    .orderBy(asc(repos.fullName));
+  return rows.map((row) => row.repo);
+}

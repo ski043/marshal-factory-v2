@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { JobId } from "./ids";
-import { hintKick, kickKey, WAKE_REKICK_MS, wakeKick, watchHintKick } from "./dispatch";
+import { hintKick, kickKey, localWorkflowsRequested, WAKE_REKICK_MS, wakeKick, watchHintKick } from "./dispatch";
 
 describe("wakeKick", () => {
   const job = JobId.parse("dashboard:j1");
@@ -25,4 +25,12 @@ describe("watchHintKick", () => {
     expect(keys(watchHintKick), "a push to main every second for a minute").toBe(2);
     expect(keys(hintKick)).toBe(12);
   });
+});
+
+test.each([
+  [{ RENDER_USE_LOCAL_DEV: "true" }, true],
+  [{ RENDER_USE_LOCAL_DEV: "true", RENDER: "true" }, false],
+  [{}, false],
+])("local workflows are requested for %p: %p", (env, expected) => {
+  expect(localWorkflowsRequested(env)).toBe(expected);
 });

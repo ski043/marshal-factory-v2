@@ -15,7 +15,7 @@ import {
 import { migrate } from "@factory/db/migrate";
 import { authSecretValues, driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
-import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, prReader, type PrReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
+import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, gitHubFetch, prReader, type PrReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
 import { githubLink } from "@factory/sources/link";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, webServiceUrl, workflowSlug } from "@factory/sandbox";
 import type { CommandCrashHook } from "./command/crash";
@@ -26,6 +26,7 @@ import type { LoginDeps } from "./connect/login";
 import type { ConfigureWebhookDeps } from "./ops/configure-webhook";
 import type { PrDeps } from "./pr/open-pr";
 import type { ReconcileDeps } from "./reconcile/reconcile";
+import type { SyncRepoDeps } from "./repo/sync-repo";
 import type { IngestSourceDeps } from "./sources/ingest-source";
 import type { SpikeLensDeps } from "./ops/spike-lens";
 import { type CrashHook, noCrash } from "./turn/crash";
@@ -107,7 +108,7 @@ export const REACTOR_READ_RETRY: RetryPolicy = { ...RATE_LIMIT_RETRY, attempts: 
 
 export async function readerOf(db: Db, env: Env, retry: RetryPolicy = RATE_LIMIT_RETRY) {
   const credentials = await gitHubAppCredentials(db, sealingKeysFrom(env));
-  return credentials ? prReader(credentials, fetch, retry) : null;
+  return credentials ? prReader(credentials, gitHubFetch(env), retry) : null;
 }
 
 export interface RunOptions {
@@ -270,6 +271,16 @@ export async function withConfigureWebhookDeps<T>(run: (deps: ConfigureWebhookDe
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
   try {
     return await run({ db: database.db, keys: sealingKeysFrom(env), publicUrl });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withSyncRepoDeps<T>(run: (deps: SyncRepoDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "FACTORY_ENCRYPTION_KEY");
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
+  try {
+    return await run({ db: database.db, prReader: () => readerOf(database.db, env), clock: () => new Date() });
   } finally {
     await database.end();
   }

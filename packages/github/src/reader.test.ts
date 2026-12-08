@@ -119,6 +119,20 @@ test("the rules are asked for the raw base branch, not the clipped label", async
   expect([pull.baseBranch, pull.baseRef.length]).toEqual([branch, SNAPSHOT_LIMITS.name]);
 });
 
+test("readFile reads a file's text at a ref, null where no file is, and never mistakes a missing install for a missing file", async () => {
+  const before = github.refs.get(`${repo}#main`) ?? "";
+  const after = github.pushAsHuman(repo, "main", { ".factory/setup.json": '{"setup":["bun install"],"checks":{}}\n', "docs/ü b.md": "é".repeat(80) });
+  const read = reader();
+
+  expect(await read.readFile(repo, ".factory/setup.json", after)).toBe('{"setup":["bun install"],"checks":{}}\n');
+  expect(await read.readFile(repo, "docs/ü b.md", after), "a path is encoded, and base64 wrapped across lines decodes whole").toBe("é".repeat(80));
+  expect(await read.readFile(repo, ".factory/setup.json", before), "the ref decides the version").toBeNull();
+  expect(github.minted.at(-1)?.permissions).toEqual({ pull_requests: "read", contents: "read", metadata: "read" });
+
+  github.installations.delete(repo);
+  await expect(reader().readFile(repo, ".factory/setup.json", after)).rejects.toThrow("returned 404");
+});
+
 test("an issue comment written after `since` is found in one list call on a thread past one page; without `since` paging still finds it", async () => {
   github.seedIssue(repo, 40);
   const old = new Date(Date.now() - 3_600_000);

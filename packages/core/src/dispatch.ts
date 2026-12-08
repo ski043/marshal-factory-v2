@@ -1,9 +1,9 @@
 import type { CommandId } from "./commands";
-import type { JobId, TurnId } from "./ids";
+import type { JobId, RepoFullName, TurnId } from "./ids";
 import type { ExternalSource } from "./source-ref";
 import { isTerminalTurn, type TurnState } from "./turns";
 
-export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand" | "connectLogin" | "buildBaseSnapshot" | "ingestSource" | "pollSources";
+export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand" | "connectLogin" | "syncRepo" | "buildBaseSnapshot" | "ingestSource" | "pollSources";
 export type RunStatus = "pending" | "running" | "succeeded" | "failed" | "canceled" | "unknown";
 
 export interface TaskStarter {
@@ -35,7 +35,7 @@ export interface RetryPolicy {
   backoffScaling: number;
 }
 
-export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300, connectLogin: 35 * 60, buildBaseSnapshot: 3_600, ingestSource: 120, pollSources: 240 } as const satisfies Record<TaskName, number>;
+export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300, connectLogin: 35 * 60, syncRepo: 120, buildBaseSnapshot: 3_600, ingestSource: 120, pollSources: 240 } as const satisfies Record<TaskName, number>;
 
 export const RETRY = {
   runTurn: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 },
@@ -45,6 +45,7 @@ export const RETRY = {
   configureWebhook: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   runCommand: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   connectLogin: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
+  syncRepo: { maxRetries: 3, waitDurationMs: 10_000, backoffScaling: 2 },
   buildBaseSnapshot: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   ingestSource: { maxRetries: 3, waitDurationMs: 5_000, backoffScaling: 2 },
   pollSources: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
@@ -88,6 +89,17 @@ export const pollSourcesKey = (at: Date): string => `pollSources:${pollTick(at)}
 /** No generation: a command's run is never started again. */
 export const commandRunKey = (command: CommandId): string => `runCommand:${command}:1`;
 
+/** What starts a read of a repo's recipe: a push to main, a person on /repos, or reconcile finding a repo never read. */
+export type SyncRepoTrigger = { cause: "push"; sha: string } | { cause: "request"; id: string } | { cause: "reconcile"; at: Date };
+
+/** Reconcile retries an unread repo at most once a bucket, so a read still running is not started again each minute. */
+export const SYNC_RECONCILE_BUCKET_MS = 10 * 60_000;
+
+export function syncRepoKey(repo: RepoFullName, trigger: SyncRepoTrigger): string {
+  const id = trigger.cause === "push" ? trigger.sha : trigger.cause === "request" ? trigger.id : String(Math.floor(trigger.at.getTime() / SYNC_RECONCILE_BUCKET_MS));
+  return `syncRepo:${repo}:${trigger.cause}:${id}`;
+}
+
 export const HINT_BUCKET_MS = 5_000;
 
 export const hintKick = (now: Date): KickReason => ({ cause: "hint", id: String(Math.floor(now.getTime() / HINT_BUCKET_MS)) });
@@ -103,7 +115,10 @@ export function wakeKick(wakeAt: Date, now: Date): KickReason {
   return { cause: "wake", id: rekick > 0 ? `${wakeAt.getTime()}+${rekick}` : String(wakeAt.getTime()) };
 }
 
-const MAX_RUNNING_SETTING = "FACTORY_MAX_RUNNING_JOBS";
+/** A local `render workflows dev` server, and the verify harness's fake GitHub, are reached only off Render, where Render's own `RENDER` variable is unset. */
+export const localWorkflowsRequested = (env: Record<string, string | undefined>): boolean => !env.RENDER && env.RENDER_USE_LOCAL_DEV === "true";
+
+const MAX_RUNNING_SETTING ="FACTORY_MAX_RUNNING_JOBS";
 export const DEFAULT_MAX_RUNNING = 3;
 
 const KEPT_SANDBOX_SETTING = "FACTORY_KEPT_SANDBOX_MS";

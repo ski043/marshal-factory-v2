@@ -46,6 +46,8 @@ export interface PrReader {
   allFiles(repo: RepoFullName, number: number, maxPages?: number): Promise<{ paths: string[]; complete: boolean }>;
   commit(repo: RepoFullName, sha: string): Promise<CommitRead>;
   branchHead(repo: RepoFullName, branch: string): Promise<string>;
+  /** The file's text at `ref`, or null when no file is at that path. */
+  readFile(repo: RepoFullName, path: string, ref: string): Promise<string | null>;
   revertTarget(repo: RepoFullName, number: number): Promise<RevertTarget>;
   revert(repo: RepoFullName, target: Pick<RevertTarget, "id">, text: { title: string; body: string }): Promise<RevertPull>;
   findRevert(repo: RepoFullName, number: number, marker: string, options?: FindRevert): Promise<(RevertPull & { author: string | null }) | null>;
@@ -107,6 +109,8 @@ export interface CommitRead {
   byGitHub: boolean;
 }
 const Ref = z.object({ object: z.object({ sha: z.string() }) });
+/** GitHub answers a directory with an array and a file over 1 MB with encoding "none"; neither is a file this reads. */
+const FileContents = z.object({ type: z.literal("file"), encoding: z.literal("base64"), content: z.string() });
 /** GitHub lists at most 3,000 files of a PR. */
 const FILE_PAGES_MAX = 30;
 const ReviewComments = z.array(z.object({ path: z.string(), line: z.number().nullish(), original_line: z.number().nullish(), body: z.string() }));
@@ -288,6 +292,17 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
       return { parents: commit.parents.map((p) => p.sha), author: commit.author.name, byGitHub: commit.committer.email === GITHUB_COMMITTER && (commit.verification?.verified ?? false) };
     },
     branchHead: async (repo, branch) => (await get(repo, "prRead", `/git/ref/heads/${encodeURIComponent(branch)}`, Ref)).object.sha,
+    async readFile(repo, path, ref) {
+      // Minted first, so a 404 for an App not installed on the repo does not read as a missing file.
+      await token(repo, "prRead");
+      const contents = `/contents/${path.split("/").map(encodeURIComponent).join("/")}?${new URLSearchParams({ ref })}`;
+      try {
+        return Buffer.from((await get(repo, "prRead", contents, FileContents)).content, "base64").toString("utf8");
+      } catch (error) {
+        if (error instanceof GitHubError && error.status === 404) return null;
+        throw error;
+      }
+    },
     revertTarget: (repo, number) => revertTarget(graphql, repo, number),
     revert: (repo, target, text) => revertPullRequest(graphql, repo, target, text),
     findRevert: (repo, number, marker, options) => findRevert(call, repo, number, marker, options),

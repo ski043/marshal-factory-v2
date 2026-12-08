@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { localWorkflowsRequested, renderTasks, webServiceUrl } from "./workflows";
+import { renderTasks, webServiceUrl } from "./workflows";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -24,14 +24,6 @@ test("task starts go to the Render API even when RENDER_USE_LOCAL_DEV is set", a
 
 test("a caller that asks for the local workflow server gets it", async () => {
   expect(await hostsOfTaskStart({ localDev: true })).toEqual(["localhost:8120"]);
-});
-
-test.each([
-  [{ RENDER_USE_LOCAL_DEV: "true" }, true],
-  [{ RENDER_USE_LOCAL_DEV: "true", RENDER: "true" }, false],
-  [{}, false],
-])("the dashboard routes locally for %p: %p", (env, expected) => {
-  expect(localWorkflowsRequested(env)).toBe(expected);
 });
 
 const webService = (name: string, url: string) => ({ cursor: name, service: { name, type: "web_service", serviceDetails: { url } } });

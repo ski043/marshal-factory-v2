@@ -1,13 +1,13 @@
-import { baseBuildKey, baseBuildState, POLL_EVERY_MINUTES, pollSourcesKey, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReason, type TaskStarter, wakeKick } from "@factory/core";
-import { abandonStaleBaseSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners } from "@factory/db";
+import { baseBuildKey, baseBuildState, POLL_EVERY_MINUTES, pollSourcesKey, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
+import { abandonStaleBaseSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners, unreadRecipeRepos } from "@factory/db";
 import { BUILD_LEASE, SANDBOX_STATUSES, type SandboxClient, terminateBuilder } from "@factory/sandbox";
 import { z } from "zod";
 
 export const ReconcileInput = z.strictObject({ at: z.iso.datetime({ offset: true }) });
 export type ReconcileInput = z.infer<typeof ReconcileInput>;
 
-/** 40 kicks leave 10 of Hobby's 50 root-run starts a minute for web kicks, hints and the sources poll. */
-export const RECONCILE = { kicksPerTick: 40, sweepEveryMinutes: 10, pruneEveryMinutes: 60 } as const;
+/** 40 kicks, 5 recipe reads and the sources poll leave 4 of Hobby's 50 root-run starts a minute for web kicks and hints. */
+export const RECONCILE = { kicksPerTick: 40, recipeReadsPerTick: 5, sweepEveryMinutes: 10, pruneEveryMinutes: 60 } as const;
 
 const LIVE_SANDBOX = SANDBOX_STATUSES.filter((status) => status !== "terminated");
 
@@ -26,6 +26,7 @@ type Scheduled<T> = Step<T> | "not_this_minute";
 export interface ReconcileTick {
   kicks: Step<{ due: number; kicked: number; lagMs: number | null }>;
   builds: Step<{ abandoned: number; base: "ready" | "building" | "started" | "exhausted" }>;
+  recipes: Step<{ unread: number; started: number }>;
   sweep: Scheduled<{ listed: number; swept: Partial<Record<SweepReason, number>> }>;
   prune: Scheduled<{ deleted: number }>;
   poll: Scheduled<{ runId: string }>;
@@ -60,6 +61,16 @@ async function settleBaseBuilds(deps: ReconcileDeps, at: Date) {
   return { abandoned: abandoned.length, base: "started" as const };
 }
 
+async function readUnreadRecipes(deps: ReconcileDeps) {
+  const unread = await unreadRecipeRepos(deps.db);
+  const at = deps.clock();
+  // A read that keeps failing stays unread; rotating the window by the minute keeps it from starving the repos behind it.
+  const start = unread.length > 0 ? (Math.floor(at.getTime() / 60_000) * RECONCILE.recipeReadsPerTick) % unread.length : 0;
+  const batch = [...unread, ...unread].slice(start, start + Math.min(RECONCILE.recipeReadsPerTick, unread.length));
+  for (const repo of batch) await deps.tasks.start("syncRepo", [{ repo }], syncRepoKey(repo, { cause: "reconcile", at }));
+  return { unread: unread.length, started: batch.length };
+}
+
 async function sweepOrphans(deps: ReconcileDeps) {
   const listed = await deps.sandboxes.listAll({ status: LIVE_SANDBOX });
   const owners = await sandboxOwners(deps.db, listed.flatMap((s) => (s.name ? [s.name] : [])));
@@ -82,6 +93,7 @@ export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Pro
   const tick: ReconcileTick = {
     kicks: await isolated(() => kickDueJobs(deps)),
     builds: await isolated(() => settleBaseBuilds(deps, at)),
+    recipes: await isolated(() => readUnreadRecipes(deps)),
     sweep: every(at, RECONCILE.sweepEveryMinutes) ? await isolated(() => sweepOrphans(deps)) : "not_this_minute",
     prune: every(at, RECONCILE.pruneEveryMinutes) ? await isolated(async () => ({ deleted: await pruneTaskAttempts(deps.db) })) : "not_this_minute",
     poll: every(at, POLL_EVERY_MINUTES) ? await isolated(() => deps.tasks.start("pollSources", [{ at: input.at }], pollSourcesKey(at))) : "not_this_minute",

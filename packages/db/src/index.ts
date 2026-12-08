@@ -17,7 +17,8 @@ export { createDatabase, type Database, type Db, type Queryable, type Tx } from 
 export { type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projections";
 export { admitLlmCall, closeLlmAccess, type LlmAdmission, type LlmCallEnd, type LlmCallRequest, type LlmCallResult, type LlmRefusal, llmTurnRefusal, llmTurnToken, settleLlmCall, turnOfLlmToken } from "./llm";
 export { type LogEvent, readJob, readStream, streamHead } from "./read";
-export { addRepo, disableRepos, isEnabledRepo, listRepos, type RepoRow, seedRepo, setRepoEnabled } from "./repos";
+export { addRepo, disableRepos, isEnabledRepo, isRegisteredRepo, listRepos, type RepoRow, seedRepo, setRepoEnabled } from "./repos";
+export { listRepoRecipes, loadRepoRecipe, recipeHashOf, recordRecipeRead, type RepoRecipe, unreadRecipeRepos } from "./recipes";
 export { loadSetupFacts } from "./setup";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";

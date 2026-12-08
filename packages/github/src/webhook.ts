@@ -33,6 +33,8 @@ export interface Delivery {
   issue: IssueDelivery | null;
   /** Repos the App can no longer reach: removed from its installation, or the installation deleted or suspended. */
   lostRepos: RepoFullName[];
+  /** The sha a push moved main to. */
+  mainPush: string | null;
 }
 
 export interface GitHubUser {
@@ -61,7 +63,10 @@ const PAYLOADS = {
   status: z.object({ sha: GitSha }),
   pull_request: z.object({ action: z.string(), number: z.number().int().positive(), pull_request: z.object({ head: z.object({ ref: z.string() }) }) }),
   pull_request_review: z.object({ action: z.string(), pull_request: z.object({ number: z.number().int().positive(), head: Head }), review: z.object({ state: z.string() }) }),
-  push: z.object({ ref: z.string(), after: GitSha }),
+  push: z.object({
+    ref: z.string(),
+    after: GitSha,
+  }),
 } as const;
 type Known = keyof typeof PAYLOADS;
 
@@ -149,6 +154,12 @@ function targetsOf(event: Known, payload: Record<string, unknown>, repo: z.infer
   }
 }
 
+/** V2 works on main only, whatever branch the repo calls its default. */
+function mainPushOf(payload: Record<string, unknown>): string | null {
+  const p = PAYLOADS.push.parse(payload);
+  return p.ref === "refs/heads/main" ? p.after : null;
+}
+
 const isKnown = (event: string): event is Known => Object.hasOwn(PAYLOADS, event);
 const isIssueEvent = (event: string): event is IssueEvent => Object.hasOwn(ISSUE_PAYLOADS, event);
 
@@ -167,14 +178,15 @@ export function parseDelivery(headers: Headers, body: Uint8Array, secret: string
   const name = action ? `${header}.${action}` : header;
   const repository = Repository.safeParse(payload.repository);
   try {
-    if (isAccessEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo: null, reviewState: null, targets: null, issue: null, lostRepos: lostReposOf(header, payload) } };
+    if (isAccessEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo: null, reviewState: null, targets: null, issue: null, lostRepos: lostReposOf(header, payload), mainPush: null } };
     if (!repository.success || !(isKnown(header) || isIssueEvent(header))) {
-      return { kind: "ok", delivery: { id, event: "other", name, repo: repository.success ? repository.data.full_name : null, reviewState: null, targets: null, issue: null, lostRepos: [] } };
+      return { kind: "ok", delivery: { id, event: "other", name, repo: repository.success ? repository.data.full_name : null, reviewState: null, targets: null, issue: null, lostRepos: [], mainPush: null } };
     }
     const repo = repository.data.full_name;
-    if (isIssueEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo, reviewState: null, targets: null, issue: issueOf(header, payload, repo), lostRepos: [] } };
+    if (isIssueEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo, reviewState: null, targets: null, issue: issueOf(header, payload, repo), lostRepos: [], mainPush: null } };
     const { targets, reviewState } = targetsOf(header, payload, repository.data);
-    return { kind: "ok", delivery: { id, event: header, name, repo, reviewState, targets, issue: null, lostRepos: [] } };
+    const mainPush = header === "push" ? mainPushOf(payload) : null;
+    return { kind: "ok", delivery: { id, event: header, name, repo, reviewState, targets, issue: null, lostRepos: [], mainPush } };
   } catch (error) {
     if (error instanceof z.ZodError) return { kind: "refused", status: 400 };
     throw error;

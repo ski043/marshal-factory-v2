@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
 import { SEAT_STATES } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
@@ -46,6 +46,30 @@ export const repos = pgTable(
   },
   (t) => [check("repos_autonomy", sql`${t.autonomy} in ('off', 'trial', 'auto')`)],
 );
+
+/** Primary data: each recipe a repo's main has held, named by the sha256 of its canonical text. A row never changes. */
+export const recipes = pgTable("recipes", {
+  hash: text("hash").$type<RecipeHash>().primaryKey(),
+  recipe: jsonb("recipe").$type<Recipe>().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * Primary data: the latest read of each repo's RECIPE_PATH on main. An invalid file sets `error` and keeps the last good
+ * `recipe_hash`; no file at all clears both.
+ */
+export const repoRecipes = pgTable("repo_recipes", {
+  repo: text("repo")
+    .$type<RepoFullName>()
+    .primaryKey()
+    .references(() => repos.fullName),
+  recipeHash: text("recipe_hash")
+    .$type<RecipeHash>()
+    .references(() => recipes.hash),
+  mainSha: text("main_sha").notNull(),
+  error: text("error"),
+  readAt: timestamp("read_at", { withTimezone: true }).notNull(),
+});
 
 /** Projection of the job streams; rebuilt from events by `bun run db:rebuild`. */
 export const jobs = pgTable("jobs", {

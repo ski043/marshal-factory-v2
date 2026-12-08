@@ -79,6 +79,20 @@ describe("parseDelivery", () => {
     expect(delivered("push", { ref: "refs/heads/factory/FAC-7", after: head, repository })).toMatchObject({ delivery: { targets: null } });
   });
 
+  test("a push to main names the sha it moved main to, whatever its commits list", () => {
+    const commits = [{ added: [], modified: ["README.md"], removed: [] }];
+    expect(delivered("push", { ref: "refs/heads/main", after: head, repository, commits })).toMatchObject({ delivery: { mainPush: head } });
+    expect(delivered("push", { ref: "refs/heads/main", after: head, repository, forced: true, commits: [] })).toMatchObject({ delivery: { mainPush: head } });
+    expect(delivered("push", { ref: "refs/heads/factory/FAC-7", after: head, repository, commits })).toMatchObject({ delivery: { mainPush: null } });
+    expect(delivered("status", { sha: head, repository })).toMatchObject({ delivery: { mainPush: null } });
+  });
+
+  test("only a push to main reads the recipe, whatever branch the repo calls its default", () => {
+    const develop = { ...repository, default_branch: "develop" };
+    expect(delivered("push", { ref: "refs/heads/develop", after: head, repository: develop })).toMatchObject({ delivery: { mainPush: null } });
+    expect(delivered("push", { ref: "refs/heads/main", after: head, repository: develop })).toMatchObject({ delivery: { mainPush: head } });
+  });
+
   const issue = { number: 42, title: "Fix the login bug", body: "It 500s.", labels: [{ name: "factory" }] };
   const sender = { id: 101, login: "alice", type: "User" };
 

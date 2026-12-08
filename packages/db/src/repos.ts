@@ -23,6 +23,11 @@ export async function isEnabledRepo(db: Queryable, name: RepoFullName): Promise<
   return row !== undefined;
 }
 
+export async function isRegisteredRepo(db: Queryable, name: RepoFullName): Promise<boolean> {
+  const [row] = await db.select({ fullName: repos.fullName }).from(repos).where(eq(repos.fullName, name));
+  return row !== undefined;
+}
+
 /** Registers the repo with the table defaults; a repo already registered keeps its row as it is. */
 export async function seedRepo(db: Queryable, name: RepoFullName): Promise<void> {
   await db.insert(repos).values({ fullName: name }).onConflictDoNothing();

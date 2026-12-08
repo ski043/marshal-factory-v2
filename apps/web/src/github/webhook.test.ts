@@ -139,6 +139,33 @@ describeDb("POST /api/github/webhook", () => {
     expect(tasks.keys).toEqual([]);
   });
 
+  const pushTo = (repo: string, ref: string, after: string) =>
+    JSON.stringify({ ref, after, repository: { full_name: repo, default_branch: "main" }, commits: [{ added: [], modified: ["src/a.ts"], removed: [] }] });
+  const recipeReads = (keys: string[]) => keys.filter((key) => key.startsWith("syncRepo:"));
+  const pushed = async (body: string, delivery: string, over: Partial<WebhookDeps> = {}) => {
+    const { d, tasks, settled } = deps(over);
+    expect((await handleGitHubWebhook(webhookRequest(SECRET, "push", body, { delivery }), d)).status).toBe(202);
+    await settled();
+    return recipeReads(tasks.keys);
+  };
+
+  test("a push to main of a registered repo starts one recipe read keyed by its sha, though its file list leaves the recipe out", async () => {
+    const after = "1".repeat(40);
+    expect(await pushed(pushTo(REPO, "refs/heads/main", after), randomUUID())).toEqual([`syncRepo:${REPO}:push:${after}`]);
+    expect(await pushed(pushTo("acme/unregistered", "refs/heads/main", "2".repeat(40)), randomUUID()), "an unregistered repo").toEqual([]);
+  });
+
+  test("a redelivery of a push whose first try recorded it but started nothing starts the read under the same key", async () => {
+    const after = "3".repeat(40);
+    const delivery = randomUUID();
+    expect(await pushed(pushTo(REPO, "refs/heads/main", after), delivery, { afterResponse: () => {} }), "the first try dies before its after-response work").toEqual([]);
+    expect(await pushed(pushTo(REPO, "refs/heads/main", after), delivery)).toEqual([`syncRepo:${REPO}:push:${after}`]);
+  });
+
+  test("a push to another branch starts no recipe read", async () => {
+    expect(await pushed(pushTo(REPO, "refs/heads/factory/FAC-7", "4".repeat(40)), randomUUID())).toEqual([]);
+  });
+
   const issueEvent = (action: string, number: number, { label = "factory", isPr = false, bot = false } = {}) =>
     JSON.stringify({
       action,

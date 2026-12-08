@@ -1,6 +1,6 @@
 # Repositories
 
-The owner-only Repositories page (`requireCan("change_settings")`; a member gets a 404, checked by `checks/members.ts`) lists the registered repositories with their Enabled or Disabled state, and below them the repositories the GitHub App's installations reach that are not registered yet. The owner adds a repository, and disables or enables a registered one. The New job form offers only enabled repositories. When GitHub tells the factory that the App lost a repository, the webhook disables it, and the page marks it `GitHub App has no access`.
+The owner-only Repositories page (`requireCan("change_settings")`; a member gets a 404, checked by `checks/members.ts`) lists the registered repositories with their Enabled or Disabled state, and below them the repositories the GitHub App's installations reach that are not registered yet. The owner adds a repository, and disables or enables a registered one. The New job form offers only enabled repositories. Each registered repository shows what the factory last read from `.factory/setup.json` on its main: not read yet, no recipe, the recipe's short hash and read time, or why the file is not a recipe and which good recipe is kept. When GitHub tells the factory that the App lost a repository, the webhook disables it, and the page marks it `GitHub App has no access`.
 
 ## Sub-features
 
@@ -9,6 +9,8 @@ The owner-only Repositories page (`requireCan("change_settings")`; a member gets
 - `repos-add` registers a repository enabled. The server re-reads GitHub's list before it writes. Local.
 - `repos-toggle` disables and enables a registered repository. Enable re-checks that the App still reaches it. Local.
 - `repos-webhook` disables a repository named in a signed `installation_repositories` `removed` delivery. Local, by posting the delivery from the check.
+- `repos-recipe` starts the `syncRepo` task on Add and on `Refresh recipe <repo>`. The task reads the recipe from the fake GitHub, and the row shows the result once it finishes. Local.
+- `repos-recipe-push` starts `syncRepo` for every signed `push` delivery to main of a registered repo, whatever files its commits list, and again for a redelivery. Local, by posting the delivery from the check.
 - `repos-unreachable` shows `GitHub did not answer` when the GitHub API fails. Local, by stopping the fake.
 - A real installation, a real `installation` or `installation_repositories` delivery, and the App's install page. Render only.
 
@@ -28,13 +30,15 @@ Preconditions:
 - **Add.** Click `getByRole("button", { name: "Add <repo>" })`. A status reads `<repo> added. New jobs can use it.`, and `getByRole("list", { name: "Registered repositories" })` shows the repository with `Enabled`.
 - **Toggle.** Click `Disable <repo>`, then `Enable <repo>`. The status and the badge follow each click. The `Repository` select on `/` offers the repository only while it is enabled.
 - **Webhook.** Remove the repository from the fake (`github.installations.delete(repo)`), then `fetch(webhookRequest(webhookSecret, "installation_repositories", body, { url: "<base>/api/github/webhook" }))` with `repositories_removed` naming it. The answer is 202. Open `/repos` again: the repository reads `Disabled` and `GitHub App has no access`, and `Enable <repo>` answers `The GitHub App cannot reach <repo>`.
-- **Proof.** `db.sh rows "select enabled from repos where full_name = '<repo>'"` after each step, and `db.sh rows "select payload->>'verdict' from events where stream = 'delivery:github:<guid>'"` reads `lost access to 1 repo`.
+- **Recipe.** Seed the repository with a recipe: `serveFakeGitHub({ [repo]: { installation: 7, files: { ".factory/setup.json": "…" } } })`. After Add, reload `/repos` until the row reads `Recipe <first 12 of the hash>.` The task runs after the action redirects, so the first load may still read `Recipe not read yet.` Push a broken file with `served.github.pushAsHuman(repo, "main", { ".factory/setup.json": "{ not json" })`, click `Refresh recipe of <repo>`, and the status reads `Reading the recipe on <repo>'s main.` Reload until the row reads `Recipe invalid: .factory/setup.json is not valid JSON.` and `Last good recipe kept (<short hash>).` Then push a fixed recipe to the fake and post `webhookRequest(webhookSecret, "push", body, { url })`, where `body` has `ref: "refs/heads/main"`, the new `after` sha, `repository: { full_name, default_branch: "main" }` and a commit whose `modified` lists only `README.md`, so the read cannot depend on the file list. The answer is 202, and the row reads the new recipe's hash with no error.
+- **Proof.** `db.sh rows "select recipe_hash, main_sha, error from repo_recipes where repo = '<repo>'"` after each read: the hash stays while `main_sha` and `error` follow main. `db.sh rows "select enabled from repos where full_name = '<repo>'"` after each step, and `db.sh rows "select payload->>'verdict' from events where stream = 'delivery:github:<guid>'"` reads `lost access to 1 repo`.
 
-The ready-made check runs all of this: `bun .claude/skills/verify/checks/repositories.ts`.
+The ready-made checks run all of this: `bun .claude/skills/verify/checks/repositories.ts` and `bun .claude/skills/verify/checks/recipe.ts`.
 
 ## Gotchas
 
 - The fake listens only while the check runs. After it exits, `/repos` reads `GitHub did not answer` and every other page that calls GitHub (`/setup/github-app`) fails the same way.
 - The demo repository from `FACTORY_DEMO_REPO` is registered by `db:migrate`, and the fake does not reach it unless the check seeds it, so it reads `GitHub App has no access`.
 - Repository rows persist for the whole run. The check names its repositories with a random suffix so it can run again.
+- A repository the fake does not seed with files has no main, so its `syncRepo` run fails with a 404 in `logs/workflows.log`, and the row stays `Recipe not read yet.`
 - After an action the URL keeps `?result=…`, so a reload shows the last notice again. Open `/repos` to read the page without it.
