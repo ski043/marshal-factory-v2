@@ -18,7 +18,9 @@ export interface IntakeRequest {
   model?: string | null;
 }
 
-export type IntakeResult = { kind: "claimed"; claimed: Claimed } | { kind: "refused"; reason: "repo_unavailable" | "job_pruned" };
+export type IntakeRefusal = "repo_unavailable" | "job_pruned";
+
+export type IntakeResult = { kind: "claimed"; claimed: Claimed } | { kind: "refused"; reason: IntakeRefusal };
 
 /** A failed dispatch is logged, never thrown: the claim stands, and the reconcile cron or the job's wake row recovers it. */
 export async function intake(deps: IntakeDeps, req: IntakeRequest): Promise<IntakeResult> {

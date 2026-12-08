@@ -1,8 +1,9 @@
-import { actorOf, principalOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
+import { actorOf, jobPath, principalOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
 import { changeSettings, createDatabase, type Database, saveConnection, schema, sealingKeysFrom, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { randomBytes, randomUUID } from "node:crypto";
 import * as services from "../services";
 
@@ -76,6 +77,16 @@ describeDb("the New job form's createJob action", () => {
 
     expect(await outcomeOf(createJob({ error: null }, jobForm("claude")))).toMatchObject({ redirect: expect.stringMatching(/^\/jobs\//) });
     expect(await database!.db.select({ repo: schema.jobs.repo }).from(schema.jobs)).toEqual([{ repo: demo }]);
+  });
+
+  test("createJob says so when the form's job was pruned, instead of blaming the repository", async () => {
+    const form = jobForm("claude");
+    const first = await outcomeOf(createJob({ error: null }, form));
+    const [row] = await database!.db.select().from(schema.jobs);
+    expect(first.redirect).toBe(jobPath(row!.id));
+    await database!.db.insert(schema.prunedJobs).values({ id: row!.id, source: row!.source, repo: demo, title: row!.title, harness: row!.harness, stage: "failed", attempts: 1, claimedAt: row!.claimedAt, finishedAt: new Date(), archivedAt: new Date(), awake: [] });
+    await database!.db.delete(schema.jobs).where(eq(schema.jobs.id, row!.id));
+    expect(await outcomeOf(createJob({ error: null }, form))).toEqual({ state: { error: "This form already started a job, and that job's history has since been deleted. Reload the page to file a new job." } });
   });
 
   test("createJob refuses a model the harness does not list, and a harness with no connection", async () => {
