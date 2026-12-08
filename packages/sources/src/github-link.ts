@@ -107,9 +107,9 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
   };
 
   const lists = new Map<RepoFullName, { numbers: ReadonlySet<number>; complete: boolean }>();
-  const failures = new Map(targets.failed.map((f) => [f.job, f.failedAt]));
-  /** `failedAt`: set for a failed job's thread, which files again only by a label added after the failure. */
-  const labeled: { ref: SourceRef; issue: FiledIssue; failedAt: Date | null }[] = [];
+  const ended = new Map(targets.failed.map((f) => [f.job, f.endedAt]));
+  /** `endedAt`: set for a failed job's thread, which files again only by a label added after its attempt began to end. */
+  const labeled: { ref: SourceRef; issue: FiledIssue; endedAt: Date | null }[] = [];
   for (const repo of rotated([...targets.repos].sort(), tick)) {
     if (!spend("repos")) continue;
     const listed = await tried({ repo }, () => client.filedIssues(repo, FACTORY_LABEL));
@@ -119,8 +119,8 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
     for (const issue of issues) {
       const ref = { source: "github", repo, number: issue.number } as const;
       const job = jobIdOf(ref);
-      const failedAt = targets.known.has(job) ? failures.get(job) : null;
-      if (failedAt !== undefined) labeled.push({ ref, issue, failedAt });
+      const endedAt = targets.known.has(job) ? ended.get(job) : null;
+      if (endedAt !== undefined) labeled.push({ ref, issue, endedAt });
     }
   }
   const open = [...targets.open].sort(byKey((o) => o.job));
@@ -153,7 +153,7 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
 
   phase(1);
   let claims = 0;
-  for (const { ref, issue, failedAt } of rotated(labeled.sort(byKey((f) => jobIdOf(f.ref))), tick)) {
+  for (const { ref, issue, endedAt } of rotated(labeled.sort(byKey((f) => jobIdOf(f.ref))), tick)) {
     const maxPages = room();
     if (claims >= budget.maxNewClaims || maxPages === 0) {
       unread.labelers++;
@@ -164,7 +164,7 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
     // Null when the timeline outran the budget: a later label may name someone else, so only the webhook files it.
     if (!timeline?.labeled) continue;
     const labeledAt = Date.parse(timeline.labeled.at);
-    if (failedAt && labeledAt <= failedAt.getTime()) continue;
+    if (endedAt && labeledAt <= endedAt.getTime()) continue;
     // A refusal answers this labeling already; only a new label asks again.
     const refusals = INGEST_REFUSALS.map((reason) => markerOf(refusalMarker(reason, ref)));
     if (timeline.comments.some((c) => c.author.bot && refusals.some((m) => c.body.includes(m)) && Date.parse(c.updatedAt) >= labeledAt)) continue;

@@ -18,7 +18,7 @@ export async function pollTargets(db: Queryable, source: ExternalSource): Promis
     const ref = sourceRefOf(job);
     if (!ref) continue;
     known.add(job);
-    if (row.stage === "failed") failed.push({ job, ref, failedAt: row.stageAt });
+    if (row.stage === "failed") failed.push({ job, ref, endedAt: row.stopRequestedAt ?? row.stageAt });
     if (row.stage === "failed" || row.stage === "merged" || row.stopRequestedAt) continue;
     open.push({ job, ref, askedAt: row.stage === "waiting" ? (questionOf(row.question)?.askedAt ?? null) : null });
   }

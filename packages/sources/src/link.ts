@@ -19,8 +19,11 @@ export interface PollTargets {
   known: ReadonlySet<JobId>;
   /** Jobs neither failed, merged nor asked to stop. `askedAt`: when the open question was asked, while the job waits. */
   open: { job: JobId; ref: SourceRef; askedAt: Date | null }[];
-  /** Failed jobs, which a person may retry by filing the thread again after `failedAt`. */
-  failed: { job: JobId; ref: SourceRef; failedAt: Date }[];
+  /**
+   * Failed jobs, which a person may retry by filing the thread again after `endedAt`: when the attempt began to end, its
+   * stop request or else its failure. A person who stops by unlabeling and relabels before the stop lands is retrying.
+   */
+  failed: { job: JobId; ref: SourceRef; endedAt: Date }[];
 }
 
 export interface ScanOptions {

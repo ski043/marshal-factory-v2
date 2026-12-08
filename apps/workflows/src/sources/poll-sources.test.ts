@@ -1,5 +1,5 @@
-import { DEFAULT_SETTINGS, FACTORY_ACTOR, githubActor, jobIdOf, POLL_EVERY_MINUTES, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
-import { appendTurnLines, claimJob, createDatabase, loadTurnProgress, moveStage, readStream, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
+import { AS_FACTORY, DEFAULT_SETTINGS, FACTORY_ACTOR, githubActor, jobIdOf, POLL_EVERY_MINUTES, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
+import { appendTurnLines, claimJob, createDatabase, loadTurnProgress, moveStage, readStream, recordIntent, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
 import type { ParsedLine } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { moveStageNow } from "@factory/db/testing";
@@ -8,6 +8,7 @@ import { githubIssues } from "@factory/sources";
 import { githubLink, ingest, POLL, type PollBudget } from "@factory/sources/link";
 import { describeDb, FakeGitHub, freshDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import type { IngestSourceDeps } from "./ingest-source";
 import { pollSources } from "./poll-sources";
@@ -211,6 +212,19 @@ describeDb("the sources poll catches what a missed webhook left behind", () => {
     await world.poll();
     expect(await retries(byFactory.job)).toEqual([]);
     expect(await retries(older.job)).toEqual([]);
+  });
+
+  test("a label added back while the stop is still landing retries the job once it has failed", async () => {
+    const r = await running(74);
+    world.github.labelIssue(repo, 74, alice, new Date(Date.now() - 3_600_000));
+    expect(await recordIntent(world.pg.db, AS_FACTORY, r.job, { kind: "stop", requestId: randomUUID(), reason: "source" })).toMatchObject({ ok: true });
+    const stopAt = (await jobOf(74))!.stopRequestedAt!;
+    world.github.labelIssue(repo, 74, alice, new Date(stopAt.getTime() + 1));
+    await Bun.sleep(5);
+    await world.pg.db.transaction((tx) => moveStageNow(tx, r.job, { stage: "failed", eventId: `stop:${r.job}#1` }));
+    expect((await jobOf(74))!.stageAt.getTime(), "the label predates the failure").toBeGreaterThan(stopAt.getTime() + 1);
+    await world.poll();
+    expect(await retries(r.job)).toEqual([expect.objectContaining({ from: 1, by: githubActor(alice.id, alice.login) })]);
   });
 
   test("a retry delivered by the webhook and then found by the poll is asked for once", async () => {
