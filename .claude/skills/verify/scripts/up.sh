@@ -16,7 +16,7 @@ docker info >/dev/null 2>&1 || die "Docker is not running"
 
 # A run that never reached down.sh leaves its Postgres. Each container names its checkout, so this checkout's leftovers
 # (the current run has none, checked above) and those of deleted checkouts are removed here.
-docker ps -aq --filter "label=factory-verify.root=$REPO_ROOT" | xargs -r docker rm -f -v >/dev/null
+for id in $(docker ps -aq --filter "label=factory-verify.root=$REPO_ROOT"); do docker rm -f -v "$id" >/dev/null; done
 docker ps -a --filter label=factory-verify.root --format '{{.ID}} {{.Label "factory-verify.root"}}' | while read -r id root; do
   [ -d "$root" ] || docker rm -f -v "$id" >/dev/null
 done

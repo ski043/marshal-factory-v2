@@ -11,9 +11,9 @@ export function docker(args: string[], unavailable = "Tests need a running Docke
   return result.stdout.trim();
 }
 
-/** A process is named by its pid and start time, so a reused pid does not keep a dead run's containers. */
+/** A process is named by its pid and start time, so a reused pid does not keep a dead run's containers. The start time is read in one zone and locale, so every run reads the same key for a process. */
 function processKey(pid: number): string | null {
-  const started = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim().replace(/\s+/g, " ");
+  const started = spawnSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: { ...process.env, TZ: "UTC", LC_ALL: "C" } }).stdout.trim().replace(/\s+/g, " ");
   return started ? `${pid}@${started}` : null;
 }
 
