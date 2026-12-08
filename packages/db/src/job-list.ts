@@ -52,8 +52,14 @@ function whereOf(filter: JobListFilter, after: JobListCursor | null): SQL | unde
   );
 }
 
-export async function listJobs(db: Queryable, { filter, after, limit }: { filter: JobListFilter; after: JobListCursor | null; limit: number }): Promise<JobListPage> {
-  const found = await db
+interface JobListPageQuery {
+  filter: JobListFilter;
+  after: JobListCursor | null;
+  limit: number;
+}
+
+export const jobListQuery = (db: Queryable, { filter, after, limit }: JobListPageQuery) =>
+  db
     .select({
       id: sql<JobId>`${jobs.id}`,
       title: jobs.title,
@@ -70,11 +76,14 @@ export async function listJobs(db: Queryable, { filter, after, limit }: { filter
     .where(whereOf(filter, after))
     .orderBy(desc(jobs.claimedAt), desc(jobs.id))
     .limit(limit + 1);
-  const page = found.slice(0, limit);
+
+export async function listJobs(db: Queryable, query: JobListPageQuery): Promise<JobListPage> {
+  const found = await jobListQuery(db, query);
+  const page = found.slice(0, query.limit);
   const spends = await jobSpends(db, page);
   const last = page.at(-1);
   return {
     rows: page.map((r) => ({ id: r.id, title: r.title, repo: r.repo, harness: r.harness, model: r.model, stage: r.stage, claimedAt: r.claimedAt, lastActivityAt: r.lastActivityAt, spend: spends.get(r.id) ?? NO_JOB_SPEND })),
-    next: found.length > limit && last ? { claimedUs: last.claimedUs, id: last.id } : null,
+    next: found.length > query.limit && last ? { claimedUs: last.claimedUs, id: last.id } : null,
   };
 }

@@ -2,8 +2,9 @@ import { awakeSeconds, type HarnessId, RepoFullName, SandboxId, SnapshotId } fro
 import type { ParsedLine } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { type JobListFilter, listJobs, NO_JOB_FILTER } from "./job-list";
+import { type JobListFilter, jobListQuery, listJobs, NO_JOB_FILTER } from "./job-list";
 import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
@@ -103,6 +104,20 @@ describeDb("the jobs list and the spend summary", () => {
         after = page.next;
       } while (after !== null);
       expect(seen).toEqual([fourth.job, third.job, second.job, first.job]);
+    });
+
+    test("the newest-claim order and the page cursor read jobs_claimed in order, with no sort", async () => {
+      const after = { claimedUs: "1800000000000000", id: first.job };
+      for (const page of [{ after: null }, { after }]) {
+        const plan = await pg.db.transaction(async (tx) => {
+          await tx.execute(sql`set local enable_seqscan = off`);
+          await tx.execute(sql`set local enable_sort = off`);
+          const { rows } = await tx.execute<{ "QUERY PLAN": string }>(sql`explain ${jobListQuery(tx, { filter: NO_JOB_FILTER, limit: 50, ...page })}`);
+          return rows.map((r) => r["QUERY PLAN"]).join("\n");
+        });
+        expect(plan).toContain("Index Scan using jobs_claimed");
+        expect(plan).not.toContain("Sort");
+      }
     });
   });
 

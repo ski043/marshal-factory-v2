@@ -1,5 +1,5 @@
 {
-  "id": "81957c1b-a044-46e4-9d8f-c137df9d1a43",
+  "id": "c34817f2-a192-4a27-8fe7-95a91409abdd",
   "prevId": "d70bbdb0-b935-46bc-a4b1-1d6b3ca1c377",
   "version": "7",
   "dialect": "postgresql",
@@ -996,13 +996,13 @@
               "expression": "claimed_at",
               "isExpression": false,
               "asc": false,
-              "nulls": "last"
+              "nulls": "first"
             },
             {
               "expression": "id",
               "isExpression": false,
               "asc": false,
-              "nulls": "last"
+              "nulls": "first"
             }
           ],
           "isUnique": false,

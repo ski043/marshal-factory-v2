@@ -165,7 +165,7 @@ export const jobs = pgTable(
     model: text("model"),
     claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),
   },
-  (t) => [index("jobs_claimed").on(t.claimedAt.desc(), t.id.desc())],
+  (t) => [index("jobs_claimed").on(t.claimedAt.desc().nullsFirst(), t.id.desc().nullsFirst())],
 );
 
 export const merges = pgTable(
