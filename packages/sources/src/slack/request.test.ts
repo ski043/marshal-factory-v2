@@ -38,8 +38,7 @@ describe("parsing", () => {
     expect(parsed).toMatchObject({ kind: "command", who: { team: slack.team.id, user: "U1" }, triggerId: "1.2.ab", text: "fix the login" });
   });
 
-  test("Slack's ssl check and another command are ignored", () => {
-    expect(parseSlackCommand("ssl_check=1&token=x")).toEqual({ kind: "ignore", why: "ssl_check" });
+  test("another command is ignored", () => {
     expect(parseSlackCommand(new URLSearchParams({ team_id: "T1", user_id: "U1", command: "/other", text: "", trigger_id: "1.2.ab", response_url: "https://hooks.slack.com/x" }).toString())).toEqual({
       kind: "ignore",
       why: "other_command",
@@ -62,11 +61,11 @@ describe("parsing", () => {
 
   test("a File press reads the form's state and the external id the button carries", async () => {
     const values = { task: { task: { type: "plain_text_input", value: "Fix it" } }, repo: { repo: { type: "static_select", selected_option: { value: "acme/web" } } } };
-    const parsed = parseSlackInteraction(await slack.blockAction("U1", { action_id: SLACK_ACTIONS.file, value: "C0123/1700000000.000100" }, values).text());
-    expect(parsed).toMatchObject({ kind: "file", externalId: "C0123/1700000000.000100", task: "Fix it", repo: "acme/web" });
+    const parsed = parseSlackInteraction(await slack.blockAction("U1", { action_id: SLACK_ACTIONS.file, value: "C0123/1700000000.000100/1.2.ab" }, values).text());
+    expect(parsed).toMatchObject({ kind: "file", externalId: "C0123/1700000000.000100/1.2.ab", task: "Fix it", repo: "acme/web" });
   });
 
-  test.each(["../etc", "cmd/", "C0123/17", "slack:C0123/1700000000.000100"])("a File press with the external id %p is malformed", async (value) => {
+  test.each(["../etc", "cmd/", "C0123/17", "C0123/1700000000.000100", "slack:C0123/1700000000.000100/1.2.ab"])("a File press with the external id %p is malformed", async (value) => {
     expect(parseSlackInteraction(await slack.blockAction("U1", { action_id: SLACK_ACTIONS.file, value }).text())).toEqual({ kind: "ignore", why: "malformed" });
   });
 

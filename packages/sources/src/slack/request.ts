@@ -11,11 +11,17 @@ export const SLACK_SHORTCUT = "send_to_factory";
 export const SLACK_ACTIONS = { file: "factory:file", link: "factory:link", open: "factory:open" } as const;
 export const COMPOSER_BLOCKS = { task: "task", repo: "repo", file: "file" } as const;
 
+/** The signature headers are present, well formed and recent. Cheap enough to run before the signing secret is read. */
+export function signedRecently(headers: Headers, now: Date): boolean {
+  const timestamp = headers.get("x-slack-request-timestamp") ?? "";
+  if (!/^\d{1,12}$/.test(timestamp) || !/^v0=[0-9a-f]{64}$/.test(headers.get("x-slack-signature") ?? "")) return false;
+  return Math.abs(now.getTime() / 1000 - Number(timestamp)) <= SLACK_MAX_SKEW_SECONDS;
+}
+
 export function verifySlackSignature(headers: Headers, body: Uint8Array, signingSecret: string, now: Date): boolean {
+  if (!signingSecret || !signedRecently(headers, now)) return false;
   const timestamp = headers.get("x-slack-request-timestamp") ?? "";
   const signature = headers.get("x-slack-signature") ?? "";
-  if (!signingSecret || !/^\d{1,12}$/.test(timestamp)) return false;
-  if (Math.abs(now.getTime() / 1000 - Number(timestamp)) > SLACK_MAX_SKEW_SECONDS) return false;
   const expected = Buffer.from(`v0=${createHmac("sha256", signingSecret).update(`v0:${timestamp}:`).update(body).digest("hex")}`);
   const given = Buffer.from(signature);
   return expected.length === given.length && timingSafeEqual(expected, given);
@@ -36,11 +42,12 @@ export type SlackRequest =
   | (Interaction & { kind: "command"; text: string })
   | (Interaction & { kind: "shortcut"; message: { channel: string; ts: string; text: string }; permalink: string })
   | (Interaction & { kind: "file"; externalId: string; task: string; repo: string | null })
-  | { kind: "ignore"; why: "ssl_check" | "other_command" | "other_interaction" | "malformed" };
+  | { kind: "ignore"; why: "other_command" | "other_interaction" | "malformed" };
 
-const FILING_ID = /^(?:cmd\/\d+\.\d+\.[0-9a-f]+|[CDG][A-Z0-9]{2,20}\/\d{10}\.\d{6})$/;
+const FILING_ID = /^(?:cmd\/\d+\.\d+\.[0-9a-f]+|[CDG][A-Z0-9]{2,20}\/\d{10}\.\d{6}\/\d+\.\d+\.[0-9a-f]+)$/;
 export const commandExternalId = (triggerId: string) => `cmd/${triggerId}`;
-export const messageExternalId = (channel: string, ts: string) => `${channel}/${ts}`;
+/** One composer is one filing, so a message can be filed again from a new shortcut after a failed or misfiled job. */
+export const messageExternalId = (channel: string, ts: string, triggerId: string) => `${channel}/${ts}/${triggerId}`;
 
 export const messagePermalink = (teamDomain: string, channel: string, ts: string) => `https://${teamDomain}.slack.com/archives/${channel}/p${ts.replace(".", "")}`;
 
@@ -78,7 +85,6 @@ const Kind = z.object({ type: z.string() });
 
 export function parseSlackCommand(body: string): SlackRequest {
   const form = new URLSearchParams(body);
-  if (form.get("ssl_check") === "1") return { kind: "ignore", why: "ssl_check" };
   const parsed = Command.safeParse(Object.fromEntries(form));
   if (!parsed.success) return { kind: "ignore", why: "malformed" };
   const c = parsed.data;
