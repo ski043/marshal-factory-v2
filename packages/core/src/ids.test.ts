@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { AttemptNumber, BaseSnapshotBuildId, JobId, jobId, ProvisionHash, RepoFullName, SandboxGroupId, SandboxId, SnapshotId, sourceOf } from "./ids";
 
 describe("JobId", () => {
-  test.each(["linear:FAC-12", "github:acme/web#42", "slack:C123/1700000000.000100", "dashboard:job_01HX"])("accepts %p", (id) => {
+  test.each(["linear:FAC-12", "github:acme/web#42", "slack:C123/1700000000.000100", "dashboard:job_01HX", "onboarding:acme/web", "onboarding:acme/web#2"])("accepts %p", (id) => {
     expect(JobId.safeParse(id).success).toBe(true);
   });
 

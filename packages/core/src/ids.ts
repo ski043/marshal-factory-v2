@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const SOURCES = ["dashboard", "github", "linear", "slack"] as const;
+export const SOURCES = ["dashboard", "github", "linear", "slack", "onboarding"] as const;
 export const Source = z.enum(SOURCES);
 export type Source = z.infer<typeof Source>;
 
