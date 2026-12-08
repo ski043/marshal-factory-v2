@@ -284,6 +284,16 @@ No value reaches an event, a log line, a snapshot or the browser. Shorter values
 
 The job page shows the latest result on the PR stage (each check passed or failed, and a failing check's output tail) and every result in the timeline. The board card shows `evidenceLine`, held against `jobs.pr_head`. **The checks do not gate the merge yet**: `decideMerge` does not read them, so a failing check neither blocks a merge nor allows one.
 
+### 5.8 The merge decision
+
+`decideMerge` (`packages/core/src/merge-decision.ts`) reads the latest PR observation and records `merge.decided` with an outcome, `blockers`, `reasons` and `waiting_on`.
+
+- **Blockers** are facts that stop any merge: a foreign head, a conflict, a failed or running check, a standing changes request. The owner's Merge is offered only when there are none, and `mergeGate(…, "owner")` checks them again before the call.
+- **Reasons** are policy the owner overrules: no CI, the agent's assessment, a draft, autonomy. They stop the factory's own merge (`mergeGate(…, "auto")`), and the job page lists them under "Your Merge overrules".
+- **Waits** keep the outcome `pending`: running checks, GitHub's mergeability check, and a running Bugbot when the repo requires it. A wait that lasts 60 minutes from when the head was first seen (`CHECKS_TIMEOUT_MS`) hands over. While the outcome is `pending`, the reactor reads the PR every minute.
+
+**Require Bugbot review** binds the factory's merge only, never the owner's. The snapshot's `bugbot` is `absent` (no Bugbot run at the head), `pending` (a run still going), `reviewed` or `failed`. Rows written before `absent` existed say `pending` for both and read as running. With the requirement on, a running Bugbot is a wait with a reason, so the owner sees the warning beside Merge. No Bugbot run 5 minutes after the head was first seen (`DEFAULT_NO_CI_GRACE_MS`), or a failed run, is a reason, and the job hands over at once instead of waiting the hour. Bugbot's reason comes first, so the inbox row, which shows one reason, names it. The requirement is `JobProgress.policy.requireBugbot`, which is `false` until `repos` has a column for it.
+
 
 ## 6. The sandbox driver
 
