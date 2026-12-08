@@ -5,7 +5,7 @@ The owner describes a change on `/` and starts a job. The browser lands on the j
 ## Sub-features
 
 - `job-submit` creates a job from the form and opens its page. Local.
-- `job-header` shows the title, stage, run state, cost, harness, model, repo and the live status. Local.
+- `job-header` shows the title, stage, run state, model spend and compute estimate ([Spend](./spend.md)), harness, model, repo and the live status. Local.
 - `job-timeline` streams rows (`Queued`, `Turn 1 requested`, `Turn 1 started in sandbox …`, tool calls, stage reports, `PR requested: …`, the agent's message, `Turn 1 ended: done · $…`). Local.
 - `job-reload` keeps every row after a reload mid-turn and adds no duplicate. Local.
 - `job-reconnect` shows `Reconnecting`, then `Live`, after the network drops under the open stream. Local.

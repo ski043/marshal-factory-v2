@@ -38,5 +38,6 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Connections](./connections.md) covers the Connect page for harness credentials.
 - [Repositories](./repositories.md) covers adding, disabling and enabling repositories, each repository's policy (autonomy, cap, default harness), the recipe read from each repository's main, and the webhook that disables a repository the GitHub App lost.
 - [Workspace settings](./settings.md) covers the `/settings` page, the `settings` row and its `settings.changed` facts, the New job form's preset and the member's 404.
+- [Spend](./spend.md) covers the model spend, tokens and not metered per turn, and the sandbox compute estimate, on the board card and the job page.
 - [Base snapshot](./base-snapshot.md) covers the dashboard card for the base sandbox snapshot and its `Build again` button.
 - [Setup checklist](./setup.md) covers the `/setup` page, its step states, the header link and the home page line.
