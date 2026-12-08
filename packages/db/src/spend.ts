@@ -2,7 +2,7 @@ import { AttemptNumber, awakeSeconds, clockWith, earliestClockFactFor, jobAwake,
 import { CLOCK_KEYS, CLOCK_TYPES, clockEventOf, clockFactsOf } from "@factory/events";
 import { and, eq, gt, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
-import type { Queryable } from "./pool";
+import type { Db, Queryable, Tx } from "./pool";
 import { CLOCK_TYPE_LIST, events, jobs, prunedJobs, prunedTurns, turns } from "./schema";
 import { attemptStream, jobStream, parseStream } from "./streams";
 
@@ -89,7 +89,11 @@ export async function jobSpends(db: Queryable, jobs: readonly { id: JobId; attem
   );
 }
 
-export async function spendSummary(db: Queryable, { from, to }: Period, now = new Date()): Promise<SpendSummary> {
+export function spendSummary(db: Db, period: Period, now = new Date()): Promise<SpendSummary> {
+  return db.transaction((tx) => readSpendSummary(tx, period, now), { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
+async function readSpendSummary(db: Tx, { from, to }: Period, now: Date): Promise<SpendSummary> {
   const until = Math.min(to.getTime(), now.getTime());
   const turnRows = await db
     .select({ harness: jobs.harness, model: sql<string | null>`coalesce(${turns.model}, ${jobs.model})`, repo: sql<RepoFullName>`${jobs.repo}`, ...turnMetering })
