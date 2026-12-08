@@ -5,7 +5,7 @@ export { ownerPrincipal, principalOfGitHubUser, resolveActors } from "./actors";
 export * from "./base-snapshots";
 export * from "./warm-snapshots";
 export { dispatchFirstPr, dispatchTurn, isLatestTurn, type PrRetryBlock, prRetryBlock, type PrRevival, revivePr, reviveTurn } from "./dispatch";
-export { controlIntent, type ControlIntent, type Intent, type IntentRefusal, type IntentResult, type IntentState, recordIntent, submitIntent } from "./intents";
+export { controlIntent, type ControlIntent, type Intent, type IntentRefusal, type IntentResult, type IntentState, questionAnswered, recordIntent, submitIntent } from "./intents";
 export { failEffect, finishEffect, startEffect } from "./effects";
 export { type JobFact, loadJobProgress, recordJobFact } from "./job-progress";
 export { type DeliveryRecord, type DeliverySource, recordDelivery, recordSourceDelivery, type RecentDelivery, recentDeliveries } from "./deliveries";
@@ -62,4 +62,20 @@ export { beginTaskAttempt, pruneTaskAttempts } from "./task-attempts";
 export { sandboxOwners } from "./sweep";
 export { type ChecksEvidence, type ChecksFact, checksFinishedKey, type ChecksRef, type ChecksTarget, loadChecksTarget, recordChecksFact } from "./checks";
 export { appendCommandOutput, type CommandChunk, type CommandLifecycle, type CommandRef, type CommandRun, loadCommandRun, recordCommandFact } from "./commands";
-export { claimSlackMessage, editSlackMessage, openSlackMessage, resolveSlackMessage, type SlackClaim, type SlackClaimRequest, slackMessageById, slackMessageRows } from "./slack-messages";
+export {
+  claimSlackMessage,
+  editSlackMessage,
+  failSlackMessage,
+  openSlackMessage,
+  reopenSlackMessage,
+  resolveSlackMessage,
+  retryStuckSlackMessages,
+  type SlackClaim,
+  type SlackClaimRequest,
+  type SlackDeliveryHealth,
+  type SlackDestination,
+  slackDeliveryHealth,
+  slackDestination,
+  slackMessageById,
+  slackMessageRows,
+} from "./slack-messages";

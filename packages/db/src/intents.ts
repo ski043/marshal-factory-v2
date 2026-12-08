@@ -3,7 +3,7 @@ import { answerRecorded, attemptIfLater, attemptRetryRequested, attentionDismiss
 import { and, eq, sql } from "drizzle-orm";
 import { loadBoardRow } from "./board";
 import { type PrRetryBlock, prRetryBlock } from "./dispatch";
-import type { Db, Tx } from "./pool";
+import type { Db, Queryable, Tx } from "./pool";
 import { accounts, events, jobs, members } from "./schema";
 import { insertEvents, type NewEvent, withRetries } from "./store";
 import { commandIdOf } from "./jobs";
@@ -377,8 +377,15 @@ async function recordPrRetry(db: Db, me: Actor, job: JobId, intent: Extract<Inte
   );
 }
 
+const answerKey = (job: JobId, questionId: string) => `answer:${job}:${questionId}`;
+
+export async function questionAnswered(db: Queryable, job: JobId, questionId: string): Promise<boolean> {
+  const [first] = await db.select({ seq: events.seq }).from(events).where(eq(events.idempotencyKey, answerKey(job, questionId))).limit(1);
+  return first !== undefined;
+}
+
 async function recordAnswer(db: Db, me: Actor, job: JobId, intent: Extract<Intent, { kind: "answer" }>): Promise<IntentResult> {
-  const key = `answer:${job}:${intent.questionId}`;
+  const key = answerKey(job, intent.questionId);
   const event: NewEvent = {
     type: answerRecorded,
     source: "web",

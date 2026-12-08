@@ -1,5 +1,5 @@
 {
-  "id": "59178055-c668-44d5-9645-53076bce3151",
+  "id": "cafa328f-5733-4479-894a-707bb6807943",
   "prevId": "d741e8f1-867b-46bc-83fa-94267e3af362",
   "version": "7",
   "dialect": "postgresql",
@@ -2067,6 +2067,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "first_claimed_at": {
+          "name": "first_claimed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
         "claimed_at": {
           "name": "claimed_at",
           "type": "timestamp with time zone",
@@ -2078,6 +2084,19 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true
+        },
+        "failures": {
+          "name": "failures",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "last_error": {
+          "name": "last_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "updated_at": {
           "name": "updated_at",
