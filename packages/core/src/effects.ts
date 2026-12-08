@@ -28,8 +28,9 @@ export const SourceNote = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("claimed") }),
   z.strictObject({ kind: z.literal("retried"), attempt: AttemptNumber }),
   z.strictObject({ kind: z.literal("question"), questionId: QuestionId, text: z.string().max(NOTE_LIMITS.text), options: z.array(z.string().max(NOTE_LIMITS.option)).max(NOTE_LIMITS.options) }),
-  z.strictObject({ kind: z.literal("failed"), stageEventId: z.string().min(1).max(500), text: z.string().max(NOTE_LIMITS.failure) }),
-  z.strictObject({ kind: z.literal("stopped"), stageEventId: z.string().min(1).max(500) }),
+  /** `last`: the attempt was the job's last, so the thread is not told it can retry. Absent on notes written before it existed. */
+  z.strictObject({ kind: z.literal("failed"), stageEventId: z.string().min(1).max(500), text: z.string().max(NOTE_LIMITS.failure), last: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("stopped"), stageEventId: z.string().min(1).max(500), last: z.boolean() }),
   z.strictObject({ kind: z.literal("merged"), number: z.number().int().positive(), url: z.url().max(300) }),
 ]);
 export type SourceNote = z.infer<typeof SourceNote>;

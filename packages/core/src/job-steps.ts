@@ -9,7 +9,7 @@ import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
 import { type AttemptBrief, type CiEvidence, composeStartPrompt, composeTurnPrompt, EVIDENCE_MAX, type ReviewEvidence, reviewEvidenceOf, type TurnOrigin } from "./prompts";
 import type { Answer, Question, QuestionId } from "./questions";
-import { briefOf, failureText, isFailureCause, type RetryRecord, retryRecordOf, type RetryRequest } from "./retry";
+import { briefOf, failureText, isFailureCause, MAX_ATTEMPTS, type RetryRecord, retryRecordOf, type RetryRequest } from "./retry";
 import { sourceRefOf } from "./source-ref";
 import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
 import { type Driver, driverOf, originOf } from "./takeover";
@@ -401,8 +401,11 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
   return { kind: "perform_effect", effect, attempt: next.attempt, fresh: next.fresh, gate: null };
 }
 
-/** A note on the source thread never holds the job up. */
-const holdsJob = (v: EffectView) => isOpenEffect(v) && v.effect.op !== "source_note";
+/**
+ * A note waiting to retry never holds the job up. One in flight does: its run may be between reading the thread and
+ * writing it, and the next attempt's note would read the thread before that write lands.
+ */
+const holdsJob = (v: EffectView) => isOpenEffect(v) && (v.effect.op !== "source_note" || v.state.state === "in_flight");
 
 const pullUrl = (p: JobProgress, number: number) => (p.pr?.number === number ? p.pr.url : `https://github.com/${p.job.repo}/pull/${number}`);
 
@@ -748,13 +751,14 @@ function wantedNotes(p: JobProgress): SourceNote[] {
     notes.push({ kind: "question", questionId: question.id, text: clipText(question.text, NOTE_LIMITS.text), options });
   }
   const stageEventId = p.job.stageEventId;
+  const last = p.attempt.n >= MAX_ATTEMPTS;
   if (p.job.stage === "failed" && stageEventId) {
     if (p.job.stageCause !== "stop") {
       const cause = p.job.stageCause;
       const why = isFailureCause(cause) ? failureText({ cause, outcome: p.attempt.turns.at(-1)?.outcome ?? null }) : "the job failed";
-      notes.push({ kind: "failed", stageEventId, text: clipText(why, NOTE_LIMITS.failure) });
+      notes.push({ kind: "failed", stageEventId, text: clipText(why, NOTE_LIMITS.failure), last });
     } else if (p.intents.stop?.reason !== "source") {
-      notes.push({ kind: "stopped", stageEventId });
+      notes.push({ kind: "stopped", stageEventId, last });
     }
   }
   if (p.job.stage === "merged" && p.merge) notes.push({ kind: "merged", number: p.merge.number, url: pullUrl(p, p.merge.number) });

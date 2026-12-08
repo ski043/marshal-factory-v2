@@ -10,9 +10,9 @@ import type { MainObservation } from "./watch";
 import type { RunStatus } from "./dispatch";
 import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
 import { type BranchPr, type ControlState, decideEffects, decideRetry, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
-import { RetryRecord } from "./retry";
+import { MAX_ATTEMPTS, RetryRecord } from "./retry";
 import { RETIRED_CAUSES, STAGE_TRANSITIONS, type StoredCause } from "./stages";
-import { closeEffectId, commentEffectId, type Effect, type EffectId, type EffectResult, type EffectView, mergeEffectId, noteEffectId } from "./effects";
+import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectResult, type EffectView, mergeEffectId, noteEffectId } from "./effects";
 import { BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, FOREIGN_HEAD, mergeGate } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
 import { after, decided, fresh, HEAD, mergeView, observation, type Over, progress, prView, read, recorded, sandboxId, stageAt, turn, turnId } from "./progress-fixture";
@@ -791,6 +791,15 @@ describe("decideRetry", () => {
     expect(decideRetry(stopped(withClose({ state: "retry", attempt: 1, nextAt: after(600_000), error: "GitHub 502" })), read(open), now)).toMatchObject({ kind: "wait", on: "effect" });
   });
 
+  test("a source note in flight holds the retry, and one waiting to retry does not", () => {
+    const note: Effect = { op: "source_note", id: EffectId.parse("note:dashboard:j1:stopped:stop:j1#1"), note: { kind: "stopped", stageEventId: "stop:j1#1", last: false } };
+    const withNote = (state: EffectView["state"]): Over => ({ ...noPr, effects: new Map([[note.id, { effect: note, startedAt: stageAt, state }]]) });
+    const inFlight = withNote({ state: "in_flight", attempt: 1, runId: "run-other", leaseUntil: after(600_000) });
+    expect(decideRetry(stopped(inFlight), read(open), now), "its run may still write the thread").toMatchObject({ kind: "wait", on: "effect" });
+    const backingOff = withNote({ state: "retry", attempt: 1, nextAt: after(600_000), error: "GitHub 502" });
+    expect(decideRetry(stopped(backingOff), read(open), now)).toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
+  });
+
   test("rows 3 and 4: the PR is read first, an unreadable PR waits its retry time, and a merged PR is decideSettle's", () => {
     expect(decideRetry(stopped(), fresh, now)).toBeNull();
     expect(nextJobStep(stopped(), fresh, now)).toEqual({ kind: "observe_pr", number: 7, only: null });
@@ -1124,13 +1133,16 @@ describe("decideSourceNotes", () => {
   test("a failure is noted with why, a stop from the dashboard is noted, and a stop from the issue is not", () => {
     const claimed = posted(sourced(), steps.decideSourceNotes(sourced(), fresh, now));
     const p = { ...claimed, job: { ...claimed.job, stage: "failed" as const, stageCause: "turn_failed" as const, stageEventId: `turn_failed:${turnId}` }, attempt: { ...claimed.attempt, turns: [turn({ state: "failed", outcome: "failed_agent" })] } };
-    expect(noteOf(steps.decideSourceNotes(p, fresh, now))).toEqual({ kind: "failed", stageEventId: `turn_failed:${turnId}`, text: "a turn failed: the agent failed" });
+    expect(noteOf(steps.decideSourceNotes(p, fresh, now))).toEqual({ kind: "failed", stageEventId: `turn_failed:${turnId}`, text: "a turn failed: the agent failed", last: false });
     const stopBy = (reason: ControlState["reason"]) => ({
       ...p,
       job: { ...p.job, stageCause: "stop" as const, stageEventId: `stop:${issueJob}#1` },
       intents: { ...p.intents, stop: { ...stopControl, reason } },
     });
-    expect(noteOf(steps.decideSourceNotes(stopBy("owner"), fresh, now))).toEqual({ kind: "stopped", stageEventId: `stop:${issueJob}#1` });
+    expect(noteOf(steps.decideSourceNotes(stopBy("owner"), fresh, now))).toEqual({ kind: "stopped", stageEventId: `stop:${issueJob}#1`, last: false });
+    const lastTry = { ...stopBy("owner"), attempt: { ...p.attempt, n: AttemptNumber.parse(MAX_ATTEMPTS) } };
+    const retriedNoted = posted(lastTry, steps.decideSourceNotes(lastTry, fresh, now));
+    expect(noteOf(steps.decideSourceNotes(retriedNoted, fresh, now)), "the last attempt offers no retry").toMatchObject({ kind: "stopped", last: true });
     expect(steps.decideSourceNotes(stopBy("source"), fresh, now), "the person who stopped it from the issue already knows").toBeNull();
   });
 

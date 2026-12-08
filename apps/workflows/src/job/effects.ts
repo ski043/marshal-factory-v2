@@ -184,6 +184,8 @@ async function closePr(ctx: EffectContext, e: EffectOf<"close_pr">): Promise<Eff
 
 const quoted = (text: string) => neutralize(text).split("\n").map((line) => `> ${line}`).join("\n");
 
+const LAST_ATTEMPT = `That was the factory's last attempt at this issue, so it cannot be retried.`;
+
 export function noteBody(note: SourceNote, jobUrl: string | null): string {
   switch (note.kind) {
     case "claimed":
@@ -201,10 +203,10 @@ export function noteBody(note: SourceNote, jobUrl: string | null): string {
     case "failed":
       return [
         `**Marshal Factory** could not finish this issue because ${note.text}.`,
-        `Add the \`factory\` label again to retry it${jobUrl ? `, or retry it from ${jobUrl}` : ""}.`,
+        note.last ? LAST_ATTEMPT : `Add the \`factory\` label again to retry it${jobUrl ? `, or retry it from ${jobUrl}` : ""}.`,
       ].join("\n\n");
     case "stopped":
-      return [`**Marshal Factory** stopped working on this issue: the job was stopped${jobUrl ? ` at ${jobUrl}` : ""}.`, "Add the `factory` label again to start a new attempt."].join("\n\n");
+      return [`**Marshal Factory** stopped working on this issue: the job was stopped${jobUrl ? ` at ${jobUrl}` : ""}.`, note.last ? LAST_ATTEMPT : "Add the `factory` label again to start a new attempt."].join("\n\n");
     case "merged":
       return `**Marshal Factory** merged ${note.url} for this issue.`;
   }
