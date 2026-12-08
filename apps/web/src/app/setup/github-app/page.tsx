@@ -78,7 +78,7 @@ async function StoredApp({ app, installations }: { app: GitHubAppInfo; installat
     secretStored: (await webhookSecret(db().db, sealingKey())) !== null,
     events: installations.kind === "listed" ? installations.app.events : null,
     hook: installations.kind === "listed" ? installations.hook : ({ kind: "unknown", error: installations.error } as const),
-    deliveries: await recentDeliveries(db().db, 10),
+    deliveries: await recentDeliveries(db().db, "github", 10),
   };
   return (
     <section className="flex flex-col gap-4">

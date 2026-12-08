@@ -1,6 +1,7 @@
-import { type JobId, WATCH } from "@factory/core";
+import { type JobId, type Source, WATCH } from "@factory/core";
 import { DELIVERY_JOBS_MAX, deliveryRecorded } from "@factory/events";
 import type { Delivery, HintTargets } from "@factory/github";
+import type { z } from "zod";
 import { sql } from "drizzle-orm";
 import type { Db, Queryable } from "./pool";
 import { disableRepos } from "./repos";
@@ -52,14 +53,22 @@ export async function recordDelivery(
     const watched = found.filter((j) => j.watched).map((j) => j.id);
     const verdict = verdictOf(d, jobs, sourceVerdict);
     const payload = { event: d.name, verdict, jobs, ms: Math.max(0, clock().getTime() - receivedAt.getTime()), ...(d.reviewState ? { review_state: d.reviewState } : {}) };
-    const key = `delivery:github:${id}`;
-    const [recorded] = await append(tx, deliveryStream("github", id), [{ type: deliveryRecorded, source: "github", payload, idempotencyKey: key }]);
-    if (!recorded?.inserted) return { duplicate: true, jobs: [], watched: [] };
+    if ((await recordSourceDelivery(tx, "github", id, payload)).duplicate) return { duplicate: true, jobs: [], watched: [] };
     for (const job of jobs) await hintJob(tx, job);
     // Only a first delivery disables: a late redelivery must not undo an owner who re-added access and enabled the repo since.
     await disableRepos(tx, d.lostRepos);
     return { duplicate: false, jobs, watched };
   });
+}
+
+export type DeliveryRecord = z.input<typeof deliveryRecorded.payload>;
+
+/** Records one delivery before anything acts on it. A delivery id the source already sent records nothing and reports a duplicate. */
+export async function recordSourceDelivery(db: Queryable, source: Source, id: string, record: DeliveryRecord): Promise<{ duplicate: boolean }> {
+  const delivery = DeliveryId.parse(id);
+  const key = `delivery:${source}:${delivery}`;
+  const [recorded] = await db.transaction((tx) => append(tx, deliveryStream(source, delivery), [{ type: deliveryRecorded, source, payload: record, idempotencyKey: key }]));
+  return { duplicate: !recorded?.inserted };
 }
 
 export interface RecentDelivery {
@@ -71,13 +80,14 @@ export interface RecentDelivery {
   at: Date;
 }
 
-export async function recentDeliveries(db: Queryable, limit = 10): Promise<RecentDelivery[]> {
+export async function recentDeliveries(db: Queryable, source: Source, limit = 10): Promise<RecentDelivery[]> {
+  const prefix = `delivery:${source}:`;
   const { rows } = await db.execute<{ stream: string; payload: unknown; created_at: string | Date }>(sql`
-    select stream, payload, created_at from events where type = ${deliveryRecorded.type} and stream like 'delivery:github:%' order by seq desc limit ${limit}`);
+    select stream, payload, created_at from events where type = ${deliveryRecorded.type} and stream like ${`${prefix}%`} order by seq desc limit ${limit}`);
   return rows.map((row) => {
     const p = deliveryRecorded.payload.parse(row.payload);
     return {
-      id: row.stream.slice("delivery:github:".length),
+      id: row.stream.slice(prefix.length),
       event: p.review_state ? `${p.event} (${p.review_state})` : p.event,
       verdict: p.verdict,
       jobs: p.jobs?.length ?? 0,
