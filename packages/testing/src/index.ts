@@ -9,3 +9,4 @@ export * from "./github";
 export * from "./git-http";
 export * from "./claims";
 export * from "./identity-provider";
+export * from "./slack";

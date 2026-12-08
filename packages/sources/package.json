@@ -4,7 +4,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./link": "./src/link.ts"
+    "./link": "./src/link.ts",
+    "./slack-api": "./src/slack/api.ts"
   },
   "dependencies": {
     "@factory/core": "workspace:*",

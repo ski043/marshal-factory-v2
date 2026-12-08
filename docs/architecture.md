@@ -68,7 +68,7 @@ render.yaml
 
 ### Job sources
 
-Job ids carry a source (`dashboard`, `github`, `linear` or `slack`, `SOURCES` in `packages/core/src/ids.ts`). The dashboard form and GitHub issues create jobs today.
+Job ids carry a source (`dashboard`, `github`, `linear` or `slack`, `SOURCES` in `packages/core/src/ids.ts`). The dashboard form, GitHub issues and Slack create jobs today.
 
 Every job enters through `intake` in `packages/sources` (`@factory/sources`). It refuses a repo that is not registered and enabled (`repo_unavailable`), claims the job with `claimJob`, and then starts the first turn or kicks the reactor. A failed start is logged, not thrown: the claim stands, and the reconcile cron or the job's wake row recovers it. A source other than the form gets the `claude` harness and no model. The New job form's `startJob` calls `intake`. The form keeps its own check that the harness is connected, because that is form UX.
 
@@ -79,6 +79,21 @@ The package also declares the seam a source plugs into.
 - `SourceAdapter` (`@factory/sources`) is the inbound half. It parses one verified delivery into one `SourceEvent`: `file`, `stop`, `answer` or `ignore`. It is pure, so the web app can run it.
 - `SourceLink` (`@factory/sources/link`) is the outbound half. It verifies who may act on a thread, reads the thread, and posts comments by marker. A source with a polling backup also scans for missed events. It needs source credentials, so only Workflow tasks build one. Lint bans `@factory/sources/link` in `apps/web`.
 - `ingest` (`@factory/sources/link`) applies one `SourceEvent`. It is the only code that turns a source event into a claim or a refusal.
+
+#### Slack
+
+Slack is a door, not a thread source: a Slack job has no `SourceRef`, no source link and no notes back to Slack, and there is no `slack:` actor. The owner connects it on `/setup/slack` (`requireCan("change_settings")`): the page renders the app manifest with this factory's public URLs, and the owner pastes the bot token, signing secret, client id and client secret, and picks where notifications go (the owner's DM by default, or a channel). The web app seals them into `source_connections` and starts `connectSlack`, which calls `auth.test` with the bot token and stores the team and bot user. The setup checklist shows Slack as an optional step.
+
+`/api/slack/commands` and `/api/slack/interactions` are public paths (`apps/web/src/slack/handler.ts`). Each request:
+
+1. Reads the body capped at 1 MB, and answers 401 when the signature headers are missing, malformed or more than 300 s old (`hasFreshSignatureHeaders`), before any database read.
+2. Verifies `X-Slack-Signature`, `v0=` and the HMAC-SHA256 of `v0:<timestamp>:<body>` under the signing secret (`verifySlackSignature` in `packages/sources/src/slack/request.ts`), and answers 503 until the connection is `connected`. The web process caches the unsealed signing secret for 30 s, and a save on `/setup/slack` clears it. Every refused signature is logged; Slack shows a wrong signing secret as `dispatch_failed`.
+3. Parses it into a `SlackRequest` (`command`, `shortcut`, `file` or `ignore`) and refuses a team other than the connected one.
+4. Resolves the Slack user with `principalOfExternal`. An unlinked user gets an ephemeral "Link your account" button to `/account#linked-accounts`, which carries nothing about them, and nothing is recorded or filed.
+5. Records the delivery under the request's `trigger_id` with `recordSourceDelivery`, so a repeat does nothing.
+6. Answers within Slack's 3 seconds and does slower work after the response, replying through the request's `response_url`. The web app never holds the bot token.
+
+`/factory [text]` answers with an ephemeral composer: the task, prefilled with the text as plain text, a repository select of the enabled repos (the only one preselected), and a File button. The *Send to factory* message shortcut sends the same composer through the `response_url`, prefilled with the message as plain text and its permalink. File runs `intake` as the linked principal with source `slack`. One composer is one filing: the external id is `<channel>/<ts>/<shortcut trigger id>` for a message and `cmd/<trigger id>` for the command, so a second File press on a composer files the same job, and a new shortcut on the same message can file it again after a failed or misfiled job. The reply replaces the composer with "Filed" and a link to the job.
 
 #### GitHub issues
 
@@ -181,6 +196,7 @@ Tasks are small, single-purpose, and safe to retry. Each one starts by loading t
 | `reconcile({ at })` | the cron, once a minute, keyed by the minute | Kicks `advanceJob` for up to 38 due wakes, abandons stuck base snapshot builds, starts `syncRepo` for up to 5 enabled repos whose recipe was never read, starts `buildBaseSnapshot` when the current base snapshot is missing (`snapshotBuildState` in `packages/core/src/snapshot-build.ts`), abandons stuck warm builds, deletes up to 10 retired warm snapshots Render has not confirmed deleted, starts `buildWarmSnapshot` for up to 2 repos whose current warm key has no ready or building row and fewer than 3 failures in a row, sweeps orphan sandboxes every 10 minutes (a checks sandbox once its result is recorded or it is older than a `runChecks` run can last), starts `pollSources` every 5 minutes, and prunes `task_attempts` hourly (`apps/workflows/src/reconcile/reconcile.ts`) |
 | `ingestSource({ delivery, event })` | the GitHub webhook, for an issue event that `admits` passes | Runs `ingest` (`@factory/sources/link`): for a label, reads the issue again, then refuses with one marked comment or claims the job through `intake`; for a stop or an answer, checks the issue or the replier and records the intent through `submitIntent`. Every step dedupes, so it retries up to 3 times |
 | `pollSources({ at })` | `reconcile`, every 5 minutes, keyed by the 5-minute tick | Scans each enabled repo's labeled issues, the open `github:` jobs' issues and the waiting jobs' replies, and runs `ingest` on every event a missed webhook left behind (see Missed webhooks in §3). Not retried: the next tick reads again (`apps/workflows/src/sources/poll-sources.ts`) |
+| `connectSlack({ savedAt })` | Save on `/setup/slack`, under the key `connectSlack:<saved at>` | Calls Slack's `auth.test` with the saved bot token and stores the team and bot user, or marks the connection failed with a reason. It checks the token saved now and writes only while that token is still saved, so a run for an older save or a retry converges. Retried twice: each step converges (`apps/workflows/src/ops/connect-slack.ts`) |
 | `configureWebhook()` | the Configure webhook button on `/setup/github-app` | Generates a new webhook secret, points the App's webhook at `<public URL>/api/github/webhook` (§10), and stores the secret sealed |
 
 ### 5.2 One agent turn

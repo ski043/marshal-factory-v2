@@ -37,7 +37,7 @@ export default async function SetupPage() {
               )}
               {step.detail ? <span className="text-muted-foreground">{step.detail}</span> : null}
             </div>
-            <Badge variant={BADGE[step.state].variant}>{BADGE[step.state].label}</Badge>
+            <Badge variant={BADGE[step.state].variant}>{step.optional && step.state === "todo" ? "Optional" : BADGE[step.state].label}</Badge>
           </li>
         ))}
       </ol>

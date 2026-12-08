@@ -112,6 +112,8 @@ describe("apps/web write boundary", () => {
     ['import type { SourceLink } from "@factory/sources/link";\nexport type X = SourceLink;', "apps/web/src/github/probe.ts", "no-restricted-imports"],
     ['import type { SourceLink } from "@factory/sources/link";\nexport type X = SourceLink;', "apps/web/src/services.ts", "no-restricted-imports"],
     ['export const x = () => import("@factory/sources/link");', "apps/web/src/github/probe.ts", "no-restricted-syntax"],
+    ['import { slackApi } from "@factory/sources/slack-api";\nexport const x = slackApi;', "apps/web/src/slack/probe.ts", "no-restricted-imports"],
+    ['export const x = () => import("@factory/sources/slack-api");', "apps/web/src/slack/probe.ts", "no-restricted-syntax"],
   ])("apps/web may not import the source link, which holds source credentials: %p in %p", async (code, file, rule) => {
     expect(await coreErrors(code, file)).toEqual([rule]);
   });
