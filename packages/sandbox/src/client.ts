@@ -252,6 +252,15 @@ export class SandboxClient {
     }
   }
 
+  /** Render answers 204 for a snapshot already deleted or expired, and a 404 means the same here. Sandboxes created from it keep running. */
+  async deleteSnapshot(groupId: SandboxGroupId, id: SnapshotId): Promise<void> {
+    try {
+      await this.call(() => this.api.snapshots.delete({ sandboxGroupId: groupId, snapshotId: id }), TRANSIENT);
+    } catch (error) {
+      if (statusOf(error) !== 404) throw error;
+    }
+  }
+
   async terminate(id: SandboxId): Promise<void> {
     try {
       await this.call(() => this.api.terminate(id), TRANSIENT);

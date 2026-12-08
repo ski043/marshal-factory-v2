@@ -1,4 +1,4 @@
-import { BaseSnapshotBuildId, type BaseBuildStatus, baseBuildKey, JOB_LIMITS, ProvisionHash, RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, SWEEP, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
+import { BaseSnapshotBuildId, type SnapshotBuildStatus, baseBuildKey, JOB_LIMITS, ProvisionHash, RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, SWEEP, type TaskName, type TaskStarter, type TurnId, WarmKey, WarmSnapshotBuildId } from "@factory/core";
 import {
   checksSandboxNameOf,
   claimJob,
@@ -6,6 +6,7 @@ import {
   type Database,
   dispatchTurn,
   loadPrHandoff,
+  loadWarmTarget,
   loadTurnProgress,
   otherLiveJobs,
   readStream,
@@ -27,6 +28,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { advanceJob } from "../job/advance-job";
 import { noJobCrash } from "../job/crash";
 import type { JobDeps } from "../job/deps";
+import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
 import { reconcile, type ReconcileDeps } from "./reconcile";
 
 const sandboxId = SandboxId.parse("sbx-reconcile1");
@@ -182,7 +184,7 @@ describeDb("reconcile against Postgres", () => {
 
   const baseBuilds = (starts: { task: TaskName; key: string }[]) => starts.filter((s) => s.task === "buildBaseSnapshot").map((s) => s.key);
 
-  async function seedBuilds(target: { provisionHash: ProvisionHash; groupId: SandboxGroupId }, oldestFirst: BaseBuildStatus[]) {
+  async function seedBuilds(target: { provisionHash: ProvisionHash; groupId: SandboxGroupId }, oldestFirst: SnapshotBuildStatus[]) {
     for (const [i, status] of oldestFirst.entries()) {
       const startedAt = new Date(Date.now() - (oldestFirst.length - i) * 60_000);
       const settled = { startedAt, finishedAt: new Date(startedAt.getTime() + 30_000) };
@@ -259,7 +261,7 @@ describeDb("reconcile against Postgres", () => {
     await reconcile(later.deps, { at: at.toISOString() });
     expect(reads(later.starts), "the next minute repeats the key, so Render returns the run already started").toEqual([`syncRepo:${web}:reconcile:${window}`]);
 
-    await recordRecipeRead(pg.db, web, "f".repeat(40), { kind: "none" }, at);
+    await recordRecipeRead(pg.db, web, "f".repeat(40), { kind: "none" }, at, null);
     const read = world(() => at);
     expect((await reconcile(read.deps, { at: at.toISOString() })).recipes).toEqual({ unread: 0, started: 0 });
     await pg.db.delete(schema.repoRecipes);
@@ -277,6 +279,32 @@ describeDb("reconcile against Postgres", () => {
     }
     expect(startedRepos.size, "two ticks of 5 reach all 8 unread repos").toBe(8);
     await pg.db.delete(schema.repos).where(sql`${schema.repos.fullName} like 'acme/r%'`);
+  });
+
+  test("each tick starts a warm build for a repo whose key has none once a base is ready, and retries deletes Render refused", async () => {
+    const web = RepoFullName.parse("acme/web");
+    const at = new Date("2026-12-07T12:03:00Z");
+    const w = world(() => at);
+    const warm = () => w.starts.filter((s) => s.task === "buildWarmSnapshot").map((s) => s.key);
+    await recordRecipeRead(pg.db, web, "f".repeat(40), { kind: "ok", recipe: { setup: ["true"], checks: {} } }, at, "a".repeat(64));
+    expect((await reconcile(w.deps, { at: at.toISOString() })).warm, "no base is ready, so no warm build can start").toEqual({ abandoned: 0, deleted: 0, repos: 1, started: 0 });
+
+    await seedReadyBaseSnapshot(pg, w.target.provisionHash, w.target.groupId, "snp-reconcilebase");
+    expect((await reconcile(w.deps, { at: at.toISOString() })).warm).toEqual({ abandoned: 0, deleted: 0, repos: 1, started: 1 });
+    expect(warm()).toHaveLength(1);
+    expect(warm()[0]).toStartWith(`buildWarmSnapshot:${web}:`);
+
+    const recipeHash = (await loadWarmTarget(pg.db, web))?.recipeHash;
+    if (!recipeHash) throw new Error("no recipe");
+    const gone = WarmSnapshotBuildId.parse(`warm_${randomUUID()}`);
+    const snapshotId = SnapshotId.parse("snp-retiredwarm");
+    const row = { repo: web, warmKey: WarmKey.parse("0".repeat(64)), recipeHash, provisionHash: w.target.provisionHash, mainSha: "e".repeat(40), sandboxGroupId: w.target.groupId };
+    await pg.db.insert(schema.warmSnapshots).values({ ...row, id: gone, status: "gone", snapshotId, finishedAt: at, retiredAt: at });
+    expect((await reconcile(w.deps, { at: at.toISOString() })).warm).toMatchObject({ deleted: 1 });
+    expect(w.api.deletedSnapshots).toEqual([snapshotId]);
+    expect((await reconcile(w.deps, { at: at.toISOString() })).warm, "a confirmed delete is not repeated").toMatchObject({ deleted: 0 });
+    await pg.db.delete(schema.warmSnapshots);
+    await pg.db.delete(schema.repoRecipes);
   });
 
   test("the sources poll starts on every fifth minute, once per tick, and not in between", async () => {

@@ -48,6 +48,8 @@ export interface PrReader {
   branchHead(repo: RepoFullName, branch: string): Promise<string>;
   /** The file's text at `ref`, or null when no file is at that path. */
   readFile(repo: RepoFullName, path: string, ref: string): Promise<string | null>;
+  /** Every file of the commit's tree with its blob sha, in one recursive read; `truncated` when GitHub cut the listing short. */
+  treeFiles(repo: RepoFullName, sha: string): Promise<{ files: { path: string; sha: string }[]; truncated: boolean }>;
   revertTarget(repo: RepoFullName, number: number): Promise<RevertTarget>;
   revert(repo: RepoFullName, target: Pick<RevertTarget, "id">, text: { title: string; body: string }): Promise<RevertPull>;
   findRevert(repo: RepoFullName, number: number, marker: string, options?: FindRevert): Promise<(RevertPull & { author: string | null }) | null>;
@@ -111,6 +113,7 @@ export interface CommitRead {
 const Ref = z.object({ object: z.object({ sha: z.string() }) });
 /** GitHub answers a directory with an array and a file over 1 MB with encoding "none"; neither is a file this reads. */
 const FileContents = z.object({ type: z.literal("file"), encoding: z.literal("base64"), content: z.string() });
+const Tree = z.object({ truncated: z.boolean(), tree: z.array(z.object({ path: z.string(), type: z.string(), sha: z.string() })) });
 /** GitHub lists at most 3,000 files of a PR. */
 const FILE_PAGES_MAX = 30;
 const ReviewComments = z.array(z.object({ path: z.string(), line: z.number().nullish(), original_line: z.number().nullish(), body: z.string() }));
@@ -302,6 +305,10 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
         if (error instanceof GitHubError && error.status === 404) return null;
         throw error;
       }
+    },
+    async treeFiles(repo, sha) {
+      const listed = await get(repo, "prRead", `/git/trees/${encodeURIComponent(sha)}?recursive=1`, Tree);
+      return { files: listed.tree.filter((entry) => entry.type === "blob").map(({ path, sha: blob }) => ({ path, sha: blob })), truncated: listed.truncated };
     },
     revertTarget: (repo, number) => revertTarget(graphql, repo, number),
     revert: (repo, target, text) => revertPullRequest(graphql, repo, target, text),

@@ -29,6 +29,7 @@ import type { ConfigureWebhookDeps } from "./ops/configure-webhook";
 import type { PrDeps } from "./pr/open-pr";
 import type { ReconcileDeps } from "./reconcile/reconcile";
 import type { SyncRepoDeps } from "./repo/sync-repo";
+import type { WarmBuildDeps } from "./warm/build-warm-snapshot";
 import type { IngestSourceDeps } from "./sources/ingest-source";
 import type { SpikeLensDeps } from "./ops/spike-lens";
 import { type CrashHook, noCrash } from "./turn/crash";
@@ -284,14 +285,24 @@ export async function withConfigureWebhookDeps<T>(run: (deps: ConfigureWebhookDe
   }
 }
 
+/** The base snapshot jobs start from: the shipped script's hash in the group job sandboxes run in. */
+const baseTargetOf = (sandboxes: SandboxClient, env: Env) => async () => ({ provisionHash: baseProvision().hash, groupId: await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID) });
+
 export async function withSyncRepoDeps<T>(run: (deps: SyncRepoDeps) => Promise<T>, env: Env = process.env): Promise<T> {
-  required(env, "DATABASE_URL", "FACTORY_ENCRYPTION_KEY");
+  required(env, "DATABASE_URL", "RENDER_API_KEY", "FACTORY_ENCRYPTION_KEY");
+  const apiKey = env.RENDER_API_KEY as string;
+  const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
   try {
-    return await run({ db: database.db, prReader: () => readerOf(database.db, env), clock: () => new Date() });
+    return await run({ db: database.db, prReader: () => readerOf(database.db, env), clock: () => new Date(), tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)), baseTarget: baseTargetOf(sandboxes, env) });
   } finally {
     await database.end();
   }
+}
+
+/** A warm build makes a sandbox, clones main and runs its setup as a turn's run does; the run's id holds the lease. */
+export function withWarmBuildDeps<T>(owner: string, run: (deps: WarmBuildDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  return withTurnDeps({ crash: noCrash }, (deps) => run({ ...deps, owner }), env);
 }
 
 export async function withGitHubApp<T>(run: (credentials: AppCredentials) => Promise<T>, env: Env = process.env): Promise<T> {
@@ -316,7 +327,7 @@ export async function withReconcileDeps<T>(run: (deps: ReconcileDeps) => Promise
       db: database.db,
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
       sandboxes,
-      baseTarget: async () => ({ provisionHash: baseProvision().hash, groupId: await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID) }),
+      baseTarget: baseTargetOf(sandboxes, env),
       clock: () => new Date(),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reconcile", msg, ...fields })),
     });

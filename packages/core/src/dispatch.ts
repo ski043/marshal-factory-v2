@@ -3,7 +3,7 @@ import type { AttemptNumber, JobId, RepoFullName, TurnId } from "./ids";
 import type { ExternalSource } from "./source-ref";
 import { isTerminalTurn, type TurnState } from "./turns";
 
-export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand" | "connectLogin" | "syncRepo" | "buildBaseSnapshot" | "runChecks" | "ingestSource" | "pollSources";
+export type TaskName = "runTurn" | "openPr" | "advanceJob" | "reconcile" | "configureWebhook" | "runCommand" | "connectLogin" | "syncRepo" | "buildBaseSnapshot" | "runChecks" | "buildWarmSnapshot" | "ingestSource" | "pollSources";
 export type RunStatus = "pending" | "running" | "succeeded" | "failed" | "canceled" | "unknown";
 
 export interface TaskStarter {
@@ -35,7 +35,7 @@ export interface RetryPolicy {
   backoffScaling: number;
 }
 
-export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300, connectLogin: 35 * 60, syncRepo: 120, buildBaseSnapshot: 3_600, runChecks: 7_200, ingestSource: 120, pollSources: 240 } as const satisfies Record<TaskName, number>;
+export const TASK_TIMEOUT_SECONDS = { runTurn: 4 * 3_600, openPr: 1_800, advanceJob: 900, reconcile: 300, configureWebhook: 120, runCommand: 300, connectLogin: 35 * 60, syncRepo: 120, buildBaseSnapshot: 3_600, runChecks: 7_200, buildWarmSnapshot: 3_600, ingestSource: 120, pollSources: 240 } as const satisfies Record<TaskName, number>;
 
 export const RETRY = {
   runTurn: { maxRetries: 6, waitDurationMs: 5_000, backoffScaling: 2 },
@@ -48,6 +48,7 @@ export const RETRY = {
   syncRepo: { maxRetries: 3, waitDurationMs: 10_000, backoffScaling: 2 },
   buildBaseSnapshot: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   runChecks: { maxRetries: 2, waitDurationMs: 10_000, backoffScaling: 2 },
+  buildWarmSnapshot: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
   ingestSource: { maxRetries: 3, waitDurationMs: 5_000, backoffScaling: 2 },
   pollSources: { maxRetries: 0, waitDurationMs: 1_000, backoffScaling: 1 },
 } as const satisfies Record<TaskName, RetryPolicy>;

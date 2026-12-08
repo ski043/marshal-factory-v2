@@ -1,23 +1,25 @@
-import { RECIPE_PATH, type RecipeRead, recipeRead, RepoFullName } from "@factory/core";
-import { BASE_BRANCH, type Db, isRegisteredRepo, recordRecipeRead } from "@factory/db";
+import { type Recipe, RECIPE_PATH, type RecipeRead, recipeRead, RepoFullName, truncatedWarmFiles, warmFileLines } from "@factory/core";
+import { BASE_BRANCH, type Db, isRegisteredRepo, loadRepoRecipe, loadWarmTarget, recordRecipeRead, warmFilesDigest } from "@factory/db";
 import type { PrReader } from "@factory/github";
 import { z } from "zod";
 import { Refused } from "../failure";
+import { ensureWarmBuild, type WarmStart, type WarmStartDeps } from "../warm/build-warm-snapshot";
 
 export const SyncRepoInput = z.strictObject({ repo: RepoFullName });
 export type SyncRepoInput = z.infer<typeof SyncRepoInput>;
 
-export interface SyncRepoDeps {
+export interface SyncRepoDeps extends WarmStartDeps {
   db: Db;
   prReader: () => Promise<PrReader | null>;
   clock: () => Date;
 }
 
-export type SyncRepoResult = { read: RecipeRead["kind"]; mainSha: string; recorded: boolean };
+export type SyncRepoResult = { read: RecipeRead["kind"]; mainSha: string; recorded: boolean; warm: WarmStart | null };
 
 /**
- * Reads RECIPE_PATH at the sha main points at now and records what it found. It reads main, not the sha a push named, so runs
- * that finish out of order still settle on the newest main.
+ * Reads RECIPE_PATH and the warm key's files at the sha main points at now, records what it found, and starts a warm
+ * snapshot build when main's warm key has none. It reads main, not the sha a push named, so runs that finish out of order
+ * still settle on the newest main.
  */
 export async function syncRepo(deps: SyncRepoDeps, { repo }: SyncRepoInput): Promise<SyncRepoResult> {
   if (!(await isRegisteredRepo(deps.db, repo))) throw new Refused(`${repo} is not registered`);
@@ -26,6 +28,22 @@ export async function syncRepo(deps: SyncRepoDeps, { repo }: SyncRepoInput): Pro
   const resolvedAt = deps.clock();
   const mainSha = await reader.branchHead(repo, BASE_BRANCH);
   const read = recipeRead(await reader.readFile(repo, RECIPE_PATH, mainSha));
-  const { recorded } = await recordRecipeRead(deps.db, repo, mainSha, read, resolvedAt);
-  return { read: read.kind, mainSha, recorded };
+  const kept = await keptRecipe(deps.db, repo, read);
+  const warmFiles = kept ? await warmFilesAt(reader, repo, mainSha, kept) : null;
+  const { recorded } = await recordRecipeRead(deps.db, repo, mainSha, read, resolvedAt, warmFiles);
+  const target = recorded ? await loadWarmTarget(deps.db, repo) : null;
+  const warm = target ? await ensureWarmBuild(deps, target, resolvedAt) : null;
+  return { read: read.kind, mainSha, recorded, warm };
+}
+
+/** The recipe the row keeps after this read: the new one, the last good one past an invalid file, or none. */
+async function keptRecipe(db: Db, repo: RepoFullName, read: RecipeRead): Promise<Recipe | null> {
+  if (read.kind === "ok") return read.recipe;
+  if (read.kind === "none") return null;
+  return (await loadRepoRecipe(db, repo))?.recipe?.recipe ?? null;
+}
+
+async function warmFilesAt(reader: PrReader, repo: RepoFullName, mainSha: string, recipe: Recipe): Promise<string> {
+  const tree = await reader.treeFiles(repo, mainSha);
+  return tree.truncated ? truncatedWarmFiles(mainSha) : warmFilesDigest(warmFileLines(recipe, tree.files));
 }

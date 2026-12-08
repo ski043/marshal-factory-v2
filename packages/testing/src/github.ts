@@ -659,7 +659,8 @@ export class FakeGitHub {
     }
     if (method === "GET" && rest.startsWith("trees/")) {
       const sha = rest.slice("trees/".length);
-      const tree = this.trees.get(sha);
+      // GitHub takes a commit sha for the tree too.
+      const tree = this.trees.get(sha) ?? this.trees.get(this.commits.get(sha)?.tree ?? "");
       if (!tree) throw new Refusal(404, "Not Found");
       const entries = [...tree].map(([path, entry]) => ({ path, mode: entry.mode, type: "blob", sha: entry.sha }));
       return [200, { sha, tree: entries.slice(0, this.treeListingLimit), truncated: entries.length > this.treeListingLimit }];

@@ -8,7 +8,8 @@ import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { BASE_SCRIPT_PATH, baseProvision, BUILD_LEASE, buildBaseSnapshot, BUILDER_EGRESS, provision, ToolVersions } from "./base-snapshot";
+import { BASE_SCRIPT_PATH, baseProvision, buildBaseSnapshot, BUILDER_EGRESS, provision, ToolVersions } from "./base-snapshot";
+import { BUILD_LEASE } from "./snapshot-build";
 import { ExecFailed, SandboxClient } from "./client";
 
 const VERSIONS = { node: "24.22.1", bun: "1.4.5", git: "2.39.5", claudeAgentAcp: "0.110.1", acpSdk: "2.9.1", codexAcp: "2.12.1", cursorAgent: "2026.11.22-e9042b2", grok: "1.0.92", runnerUid: 1000 };
@@ -140,7 +141,7 @@ describeDb("buildBaseSnapshot", () => {
     expect(await getBaseSnapshotBuild(pg.db, dead.id)).toMatchObject({ status: "failed", error: expect.stringContaining("abandoned stale") });
     expect(api.sandboxes.get(dead.orphan.id)?.status).toBe("terminated");
     expect(logged.indexOf("abandoned stale")).toBeGreaterThanOrEqual(0);
-    expect(logged.indexOf("abandoned stale")).toBeLessThan(logged.indexOf("base snapshot build started"));
+    expect(logged.indexOf("abandoned stale")).toBeLessThan(logged.indexOf("snapshot build started"));
     expect((await deps.store.findReady(deps.provision.hash, deps.groupId))?.id).toBe(result.snapshot.id);
   });
 

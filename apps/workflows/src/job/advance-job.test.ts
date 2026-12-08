@@ -592,7 +592,7 @@ describeDb("advanceJob against Postgres", () => {
 
   test("a PR head with pinned checks starts one runChecks: two kicks start it once, a new head starts another, a repo without checks none", async () => {
     const recipe: Recipe = { setup: [], checks: { test: "bun test" } };
-    await recordRecipeRead(pg.db, RepoFullName.parse("acme/web"), "f".repeat(40), { kind: "ok", recipe }, new Date());
+    await recordRecipeRead(pg.db, RepoFullName.parse("acme/web"), "f".repeat(40), { kind: "ok", recipe }, new Date(), null);
     const { c, github, deps: d, tasks } = await withPr({ recipeHash: recipeHashOf(recipe) });
     github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
     await Promise.all([advanceJob(d, { job: c.job }), advanceJob(d, { job: c.job })]);
@@ -618,7 +618,7 @@ describeDb("advanceJob against Postgres", () => {
 
   test("a runChecks run that ended without a result is recorded lost once, and its head is not started again", async () => {
     const recipe: Recipe = { setup: [], checks: { lint: "true" } };
-    await recordRecipeRead(pg.db, RepoFullName.parse("acme/web"), "f".repeat(40), { kind: "ok", recipe }, new Date());
+    await recordRecipeRead(pg.db, RepoFullName.parse("acme/web"), "f".repeat(40), { kind: "ok", recipe }, new Date(), null);
     const { c, github, deps: d, tasks } = await withPr({ recipeHash: recipeHashOf(recipe) });
     github.checkRuns.set(HEAD, [{ id: 3, name: "test", status: "completed", conclusion: "success", app: "github-actions" }]);
     await advanceJob(d, { job: c.job });

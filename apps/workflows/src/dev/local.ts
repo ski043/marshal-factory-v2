@@ -15,7 +15,8 @@ import { AdvanceInput, advanceJob } from "../job/advance-job";
 import { noJobCrash } from "../job/crash";
 import { OpenPrInput, openPr } from "../pr/open-pr";
 import { SyncRepoInput, syncRepo } from "../repo/sync-repo";
-import { commandDepsOf, connectionStore, jobDepsOf, type JobWiring, withSyncRepoDeps } from "../services";
+import { commandDepsOf, connectionStore, jobDepsOf, type JobWiring, readerOf } from "../services";
+import { BuildWarmSnapshotInput, buildWarmSnapshot } from "../warm/build-warm-snapshot";
 import { noCrash } from "../turn/crash";
 import { TURN_TIMINGS, type TurnDeps } from "../turn/deps";
 import { runTurn } from "../turn/run-turn";
@@ -104,4 +105,13 @@ task({ name: "runChecks", plan: "starter" }, (ctx, input: unknown) =>
 );
 
 /** Reads GitHub through FACTORY_LOCAL_GITHUB_API_URL, where the verify harness serves its fake GitHub. */
-task({ name: "syncRepo", plan: "starter" }, (_ctx, input: unknown) => withSyncRepoDeps((deps) => syncRepo(deps, SyncRepoInput.parse(input))));
+task({ name: "syncRepo", plan: "starter" }, (_ctx, input: unknown) =>
+  withLocalDeps((deps) =>
+    syncRepo({ db: deps.db, prReader: () => readerOf(deps.db, process.env), clock: deps.clock, tasks: deps.tasks, baseTarget: async () => ({ provisionHash: deps.provisionHash, groupId: deps.groupId }) }, SyncRepoInput.parse(input)),
+  ),
+);
+
+/** LocalSandboxApi takes no snapshots and the workspace is scratch, so the build refuses before it writes a row. */
+task({ name: "buildWarmSnapshot", plan: "starter" }, (ctx, input: unknown) =>
+  withLocalDeps((deps) => buildWarmSnapshot({ ...deps, owner: ctx.metadata.taskRunId ?? `local:${randomUUID()}` }, BuildWarmSnapshotInput.parse(input))),
+);

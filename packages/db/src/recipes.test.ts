@@ -32,8 +32,8 @@ describeDb("recipe reads on Postgres", () => {
   });
 
   test("a valid recipe is stored once under its hash, and the repo points at it", async () => {
-    expect(await recordRecipeRead(pg.db, repo, "sha1", ok(good), at(0))).toEqual({ recorded: true });
-    expect(await recordRecipeRead(pg.db, repo, "sha1", ok(good), at(0)), "a retry lands on the same row").toEqual({ recorded: true });
+    expect(await recordRecipeRead(pg.db, repo, "sha1", ok(good), at(0), null)).toEqual({ recorded: true });
+    expect(await recordRecipeRead(pg.db, repo, "sha1", ok(good), at(0), null), "a retry lands on the same row").toEqual({ recorded: true });
     expect(await loadRepoRecipe(pg.db, repo)).toEqual({ repo, mainSha: "sha1", readAt: at(0), error: null, recipe: { hash: recipeHashOf(good), recipe: good } });
     expect(await pg.db.select().from(recipes)).toHaveLength(1);
   });
@@ -46,8 +46,8 @@ describeDb("recipe reads on Postgres", () => {
   });
 
   test("an invalid read keeps the last good recipe and records why; the next good read clears the error", async () => {
-    await recordRecipeRead(pg.db, repo, "sha1", ok(good), at(0));
-    await recordRecipeRead(pg.db, repo, "sha2", recipeRead("{"), at(1));
+    await recordRecipeRead(pg.db, repo, "sha1", ok(good), at(0), null);
+    await recordRecipeRead(pg.db, repo, "sha2", recipeRead("{"), at(1), null);
     expect(await loadRepoRecipe(pg.db, repo)).toEqual({
       repo,
       mainSha: "sha2",
@@ -55,26 +55,26 @@ describeDb("recipe reads on Postgres", () => {
       error: ".factory/setup.json is not valid JSON.",
       recipe: { hash: recipeHashOf(good), recipe: good },
     });
-    await recordRecipeRead(pg.db, repo, "sha3", ok(better), at(2));
+    await recordRecipeRead(pg.db, repo, "sha3", ok(better), at(2), null);
     expect(await loadRepoRecipe(pg.db, repo)).toMatchObject({ mainSha: "sha3", error: null, recipe: { hash: recipeHashOf(better) } });
     expect(await pg.db.select().from(recipes), "an older recipe stays, for the jobs pinned to it").toHaveLength(2);
   });
 
   test("an invalid first read records the error with no recipe", async () => {
-    await recordRecipeRead(pg.db, repo, "sha1", { kind: "invalid", error: "bad" }, at(0));
+    await recordRecipeRead(pg.db, repo, "sha1", { kind: "invalid", error: "bad" }, at(0), null);
     expect(await loadRepoRecipe(pg.db, repo)).toMatchObject({ error: "bad", recipe: null });
   });
 
   test("no file clears the recipe and the error", async () => {
-    await recordRecipeRead(pg.db, repo, "sha1", ok(good), at(0));
-    await recordRecipeRead(pg.db, repo, "sha2", { kind: "invalid", error: "bad" }, at(1));
-    await recordRecipeRead(pg.db, repo, "sha3", recipeRead(null), at(2));
+    await recordRecipeRead(pg.db, repo, "sha1", ok(good), at(0), null);
+    await recordRecipeRead(pg.db, repo, "sha2", { kind: "invalid", error: "bad" }, at(1), null);
+    await recordRecipeRead(pg.db, repo, "sha3", recipeRead(null), at(2), null);
     expect(await loadRepoRecipe(pg.db, repo)).toEqual({ repo, mainSha: "sha3", readAt: at(2), error: null, recipe: null });
   });
 
   test("a read that resolved main before the recorded one changes nothing", async () => {
-    await recordRecipeRead(pg.db, repo, "new", ok(better), at(5));
-    expect(await recordRecipeRead(pg.db, repo, "old", ok(good), at(4))).toEqual({ recorded: false });
+    await recordRecipeRead(pg.db, repo, "new", ok(better), at(5), null);
+    expect(await recordRecipeRead(pg.db, repo, "old", ok(good), at(4), null)).toEqual({ recorded: false });
     expect(await loadRepoRecipe(pg.db, repo)).toMatchObject({ mainSha: "new", recipe: { hash: recipeHashOf(better) } });
   });
 
@@ -86,13 +86,20 @@ describeDb("recipe reads on Postgres", () => {
     await setRepoEnabled(pg.db, off, false);
     expect(await loadRepoRecipe(pg.db, other)).toBeNull();
     expect(await unreadRecipeRepos(pg.db)).toEqual([repo, other]);
-    await recordRecipeRead(pg.db, repo, "sha1", recipeRead(null), at(0));
+    await recordRecipeRead(pg.db, repo, "sha1", recipeRead(null), at(0), null);
     expect(await unreadRecipeRepos(pg.db)).toEqual([other]);
     expect((await listRepoRecipes(pg.db)).map((r) => r.repo)).toEqual([repo]);
   });
 
+  test("a recipe read before reads recorded warm files is read again, once", async () => {
+    await recordRecipeRead(pg.db, repo, "sha1", ok(good), at(0), null);
+    expect(await unreadRecipeRepos(pg.db)).toEqual([repo]);
+    await recordRecipeRead(pg.db, repo, "sha1", ok(good), at(1), "f".repeat(64));
+    expect(await unreadRecipeRepos(pg.db)).toEqual([]);
+  });
+
   test("an unregistered repo cannot be recorded", async () => {
-    await expect(recordRecipeRead(pg.db, RepoFullName.parse("acme/unknown"), "sha1", ok(good), at(0))).rejects.toThrow();
+    await expect(recordRecipeRead(pg.db, RepoFullName.parse("acme/unknown"), "sha1", ok(good), at(0), null)).rejects.toThrow();
     expect(await pg.db.select().from(recipes), "the transaction leaves no orphan recipe").toHaveLength(0);
   });
 });

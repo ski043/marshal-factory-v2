@@ -1,4 +1,4 @@
-import type { SandboxCreateInput, SandboxSnapshotCreateInput, SandboxSnapshotGetInput } from "@renderinc/sdk";
+import type { SandboxCreateInput, SandboxSnapshotCreateInput, SandboxSnapshotDeleteInput, SandboxSnapshotGetInput } from "@renderinc/sdk";
 
 export const SANDBOX_STATUSES = ["creating", "running", "suspending", "suspended", "resuming", "errored", "terminated"] as const;
 export type SandboxStatus = (typeof SANDBOX_STATUSES)[number];
@@ -15,6 +15,8 @@ export interface SandboxApi {
   snapshots: {
     create(input: SandboxSnapshotCreateInput): Promise<unknown>;
     get(input: SandboxSnapshotGetInput): Promise<unknown>;
+    /** Render answers 204 for a snapshot already deleted or expired; sandboxes created from it keep running. */
+    delete(input: SandboxSnapshotDeleteInput): Promise<void>;
   };
 }
 

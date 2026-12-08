@@ -38,7 +38,7 @@ mock.module("../../../services", () => ({
 }));
 mock.module("../../../github/app", () => ({ storedApp: async () => app }));
 
-const { addRepository, deleteSecret, refreshRecipe, saveSecret, setRepositoryEnabled } = await import("./actions");
+const { addRepository, deleteSecret, rebuildWarmSnapshot, refreshRecipe, saveSecret, setRepositoryEnabled } = await import("./actions");
 const { noticeOf } = await import("./result");
 
 const REQUEST = "5f0c7f8e-2b1d-4c3a-9e8f-1a2b3c4d5e6f";
@@ -121,6 +121,24 @@ describeDb("the Repositories page's actions", () => {
     expect(starts).toEqual([]);
   });
 
+  test("Rebuild starts a warm build keyed by the press for a repo with a recipe, and says when it cannot", async () => {
+    const web = RepoFullName.parse("acme/web");
+    expect(await redirectOf(rebuildWarmSnapshot(form({ repo: "acme/web" })))).toBe("/repos?result=not_registered&repo=acme%2Fweb");
+    await redirectOf(addRepository(form({ repo: "acme/web" })));
+    starts = [];
+    expect(await redirectOf(rebuildWarmSnapshot(form({ repo: "acme/web" })))).toBe("/repos?result=warm_no_recipe&repo=acme%2Fweb");
+    await recordRecipeRead(database!.db, web, "f".repeat(40), { kind: "ok", recipe: { setup: ["true"], checks: {} } }, new Date(), "a".repeat(64));
+    expect(await redirectOf(rebuildWarmSnapshot(form({ repo: "acme/web" })))).toBe("/repos?result=warm_rebuilding&repo=acme%2Fweb");
+    expect(starts).toEqual([{ task: "buildWarmSnapshot", args: [{ repo: "acme/web", rebuild: true }], key: `buildWarmSnapshot:rebuild:${REQUEST}` }]);
+    startRefusal = new Error("Render 503");
+    expect(await redirectOf(rebuildWarmSnapshot(form({ repo: "acme/web" })))).toBe("/repos?result=warm_not_started&repo=acme%2Fweb");
+    startRefusal = null;
+    signedIn = null;
+    starts = [];
+    expect(await redirectOf(rebuildWarmSnapshot(form({ repo: "acme/web" })))).toBe("/sign-in");
+    expect(starts).toEqual([]);
+  });
+
   test("Add stores GitHub's spelling of the name", async () => {
     await redirectOf(addRepository(form({ repo: "acme/api" })));
     expect(await registered()).toEqual([["Acme/API", true]]);
@@ -199,7 +217,7 @@ describeDb("the Repositories page's actions", () => {
       const multiline = await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: `${VALUE}\nsecond` })));
       expect(multiline).toBe("/repos?result=secret_bad_value&repo=acme%2Fweb&name=API_TOKEN");
       expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: "" })))).toBe("/repos?result=secret_bad_value&repo=acme%2Fweb&name=API_TOKEN");
-      await recordRecipeRead(database!.db, RepoFullName.parse("acme/web"), "f".repeat(40), { kind: "ok", recipe: { setup: ["true"], checks: {}, env: [{ name: "API_TOKEN", purpose: "", required: true }] } }, new Date());
+      await recordRecipeRead(database!.db, RepoFullName.parse("acme/web"), "f".repeat(40), { kind: "ok", recipe: { setup: ["true"], checks: {}, env: [{ name: "API_TOKEN", purpose: "", required: true }] } }, new Date(), null);
       expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "OTHER", value: VALUE })))).toBe("/repos?result=secret_not_in_recipe&repo=acme%2Fweb&name=OTHER");
       expect(await saved()).toEqual([]);
       expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: VALUE })))).toBe("/repos?result=secret_saved&repo=acme%2Fweb&name=API_TOKEN");

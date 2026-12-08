@@ -1,4 +1,4 @@
-import { BASE_BUILD_MAX_FAILURES, type BaseSnapshotPhase, baseSnapshotPhase } from "@factory/core";
+import { SNAPSHOT_BUILD_MAX_FAILURES, type BaseSnapshotPhase, baseSnapshotPhase } from "@factory/core";
 import type { BaseSnapshotOverview } from "@factory/db";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -23,7 +23,7 @@ function shownOf(overview: BaseSnapshotOverview | null): Shown {
       return {
         state: baseSnapshotPhase(state),
         badge: baseSnapshotPhase(state) === "failed" ? <Badge variant="destructive">Failed</Badge> : <Badge variant="outline">Not started</Badge>,
-        description: `${NEEDED} Reconcile starts build ${state.failures + 1} of ${BASE_BUILD_MAX_FAILURES} within a minute.`,
+        description: `${NEEDED} Reconcile starts build ${state.failures + 1} of ${SNAPSHOT_BUILD_MAX_FAILURES} within a minute.`,
         body: newest.status === "failed" ? <BuildError error={newest.error} /> : undefined,
       };
     case "exhausted":

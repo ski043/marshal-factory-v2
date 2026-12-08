@@ -267,6 +267,13 @@
       "when": 1796671573920,
       "tag": "0037_next_tattoo",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1796674488955,
+      "tag": "0038_dizzy_killraven",
+      "breakpoints": true
     }
   ]
 }

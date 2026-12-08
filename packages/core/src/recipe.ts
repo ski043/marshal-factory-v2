@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { matchesAny } from "./globs";
 import { LLM_TOKEN_PATTERN } from "./llm";
 
 export const RECIPE_PATH = ".factory/setup.json";
@@ -104,10 +103,6 @@ export function recipeRead(text: string | null): RecipeRead {
 }
 
 export const warmKeyOf = (recipe: Recipe) => [...(recipe.warmKey ?? DEFAULT_WARM_KEY), RECIPE_PATH];
-
-/** Whether a push touching these files makes the warm image stale. */
-export const warmKeyTouched = (recipe: Recipe | undefined, files: readonly string[]) =>
-  files.some((file) => file === RECIPE_PATH || matchesAny(file, recipe ? warmKeyOf(recipe) : DEFAULT_WARM_KEY));
 
 const canonical = (value: unknown): unknown =>
   Array.isArray(value)

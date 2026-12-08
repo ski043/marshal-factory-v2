@@ -4,6 +4,7 @@ export const SWEEP = {
   unownedGraceMs: 10 * 60_000,
   jobPrefix: "fx-",
   buildPrefix: "base_",
+  warmBuildPrefix: "warm_",
   loginPrefix: "login_",
   checksPrefix: "chk-",
   loginKeepMs: (TASK_TIMEOUT_SECONDS.connectLogin + 5 * 60) * 1_000,
@@ -42,7 +43,7 @@ export function sweepDecision(sandbox: SweepCandidate, owner: SandboxOwner, now:
     return KEEP;
   }
   if (sandbox.name.startsWith(SWEEP.loginPrefix)) return age >= SWEEP.loginKeepMs ? sweep("login_over") : KEEP;
-  if (sandbox.name.startsWith(SWEEP.buildPrefix)) return owner.kind === "build" && owner.building ? KEEP : sweep("build_settled");
+  if (sandbox.name.startsWith(SWEEP.buildPrefix) || sandbox.name.startsWith(SWEEP.warmBuildPrefix)) return owner.kind === "build" && owner.building ? KEEP : sweep("build_settled");
   // A run creates its sandbox before the reactor records checks.started, so a sandbox no fact names yet may still be in use.
   if (sandbox.name.startsWith(SWEEP.checksPrefix)) return (owner.kind === "checks" && owner.finished) || age >= SWEEP.checksKeepMs ? sweep("checks_over") : KEEP;
   return KEEP;

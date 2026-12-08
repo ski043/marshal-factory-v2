@@ -27,9 +27,10 @@ import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { ReconcileInput, reconcile } from "./reconcile/reconcile";
 import { SyncRepoInput, syncRepo } from "./repo/sync-repo";
-import { withChecksDeps, withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withIngestDeps, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps } from "./services";
+import { withChecksDeps, withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withIngestDeps, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps, withWarmBuildDeps } from "./services";
 import { IngestSourceInput, ingestSource } from "./sources/ingest-source";
 import { PollSourcesInput, pollSources } from "./sources/poll-sources";
+import { BuildWarmSnapshotInput, buildWarmSnapshot } from "./warm/build-warm-snapshot";
 import { noCrash, parseSelfKill, selfKillAt } from "./turn/crash";
 import { runTurn } from "./turn/run-turn";
 
@@ -123,4 +124,8 @@ task({ name: "connectLogin", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECON
 
 task({ name: "syncRepo", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.syncRepo, retry: RETRY.syncRepo }, (_ctx, input: unknown) =>
   withSyncRepoDeps((deps) => syncRepo(deps, SyncRepoInput.parse(input))),
+);
+
+task({ name: "buildWarmSnapshot", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.buildWarmSnapshot, retry: RETRY.buildWarmSnapshot }, (ctx, input: unknown) =>
+  withWarmBuildDeps(ctx.metadata.taskRunId ?? `local:${randomUUID()}`, (deps) => buildWarmSnapshot(deps, BuildWarmSnapshotInput.parse(input))),
 );

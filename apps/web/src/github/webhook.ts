@@ -61,7 +61,10 @@ export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): 
   return new Response(null, { status: 202 });
 }
 
-/** Every push to main of a registered repo: GitHub leaves paths out of large commits, so the file list cannot say the recipe is unchanged. */
+/**
+ * Every push to main of a registered repo: GitHub leaves paths out of large commits, so the file list cannot say the recipe
+ * or the warm key's files are unchanged. syncRepo keys the warm snapshot by content, so a push of unrelated files builds nothing.
+ */
 async function recipeSyncOf(db: Db, delivery: Delivery): Promise<{ repo: RepoFullName; after: string } | null> {
   const after = delivery.mainPush;
   if (!after || !delivery.repo || !(await isRegisteredRepo(db, delivery.repo))) return null;
