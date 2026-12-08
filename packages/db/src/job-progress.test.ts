@@ -89,7 +89,7 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
     expect((await loadJobProgress(pg.db, c.job, NO_LIMIT)).attempt.turns).toMatchObject([{ pr: "opened" }]);
   });
 
-  test("a repo that requires Bugbot hands over a PR whose Bugbot is pending past 10 minutes with Bugbot's reason first, and leaves the owner's Merge open", async () => {
+  test("a repo that requires Bugbot hands over a PR whose Bugbot is pending past 10 minutes with the Bugbot wait among its reasons, and leaves the owner's Merge open", async () => {
     const repo = RepoFullName.parse("acme/bugbot");
     await seedRepo(pg.db, repo);
     const requireBugbot = (on: boolean) => setRepoPolicy(pg.db, { repo, next: { ...DEFAULT_REPO_POLICY, requireBugbot: on }, by: OWNER.actor, requestId: randomUUID() });
@@ -109,7 +109,7 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
     const required = await loadJobProgress(pg.db, c.job, NO_LIMIT);
     expect(required.policy.requireBugbot).toBe(true);
     const input = mergeInputOf(required, read, pastWait);
-    expect(decideMerge(input)).toMatchObject({ outcome: "handover", reasons: [BUGBOT_PENDING, expect.anything()] });
+    expect(decideMerge(input)).toMatchObject({ outcome: "handover", reasons: [expect.anything(), BUGBOT_PENDING] });
     expect(mergeGate(input, "auto")).toContain(BUGBOT_PENDING);
     expect(mergeGate(input, "owner"), "the owner's Merge is never held for Bugbot").toEqual([]);
 

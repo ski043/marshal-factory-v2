@@ -128,7 +128,7 @@ export function decideMerge(input: MergeInput): MergeVerdict {
   const blockers = factBlockers(input);
   const policy = policyReasons(input);
   const held = bugbotWait(input);
-  const reasons = [...held, ...policy];
+  const reasons = [...policy, ...held];
   const blockerWaits = blockers.flatMap((b) => WAITS[b] ?? []);
   const waitingOn = [...blockerWaits, ...(held.length > 0 ? [BUGBOT] : [])];
   if (policy.length > 0 || blockers.length > blockerWaits.length) return { outcome: "handover", blockers, reasons, waitingOn };

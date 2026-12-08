@@ -108,7 +108,11 @@ describe("a required Bugbot review", () => {
   test("a failed run hands over, and Bugbot's reason leads the others so the inbox row names it", () => {
     const failed = bugbot({ state: "failed", conclusion: "cancelled" }, { assessment: null });
     expect(decideMerge(failed)).toMatchObject({ outcome: "handover", reasons: ["Bugbot's run ended cancelled, and the repo requires its review.", "The agent didn't report an assessment."] });
-    expect(decideMerge(bugbot({ state: "pending" }, { assessment: null })).reasons[0]).toBe(BUGBOT_PENDING);
+  });
+
+  test("a handover for another reason names that reason first, not the Bugbot wait", () => {
+    expect(decideMerge(bugbot({ state: "pending" }, { assessment: null }))).toMatchObject({ outcome: "handover", reasons: ["The agent didn't report an assessment.", BUGBOT_PENDING] });
+    expect(decideMerge(bugbot({ state: "pending" }, { autonomy: "off" })).reasons[0]).toBe("Autonomy is off, so the factory does not merge on its own.");
   });
 
   test("off, Bugbot changes no outcome", () => {
