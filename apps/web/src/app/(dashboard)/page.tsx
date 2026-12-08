@@ -1,5 +1,5 @@
-import { can, setupRemaining } from "@factory/core";
-import { newestBaseSnapshotOverview, listConnections, listRepos } from "@factory/db";
+import { can, setupRemaining, workspaceHarness } from "@factory/core";
+import { newestBaseSnapshotOverview, listConnections, listRepos, loadSettings } from "@factory/db";
 import { GitBranchIcon } from "lucide-react";
 import Link from "next/link";
 import { randomUUID } from "node:crypto";
@@ -18,7 +18,7 @@ const baseNotice = (base: string | string[] | undefined) => (base === "started" 
 export default async function Home({ searchParams }: { searchParams: Promise<{ base?: string | string[] }> }) {
   const me = await requirePrincipal();
   const { base } = await searchParams;
-  const [connections, repos, overview, steps] = await Promise.all([listConnections(db().db), listRepos(db().db), newestBaseSnapshotOverview(db().db), setupSteps()]);
+  const [connections, repos, overview, steps, settings] = await Promise.all([listConnections(db().db), listRepos(db().db), newestBaseSnapshotOverview(db().db), setupSteps(), loadSettings(db().db)]);
   const remaining = setupRemaining(steps);
   const mayChangeSettings = can(me.role, "change_settings");
   const connected = connections.map((row) => row.provider);
@@ -36,7 +36,7 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ b
         ) : null}
         {mayChangeSettings ? <BaseSnapshotCard overview={overview} notice={baseNotice(base)} /> : null}
         {enabled.length > 0 ? (
-          <NewJobForm submissionId={randomUUID()} repos={enabled} connected={connected} />
+          <NewJobForm submissionId={randomUUID()} repos={enabled} connected={connected} preset={workspaceHarness(settings)} />
         ) : (
           <Empty className="border">
             <EmptyHeader>

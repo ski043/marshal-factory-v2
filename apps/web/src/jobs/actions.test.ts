@@ -1,5 +1,5 @@
 import { actorOf, principalOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, saveConnection, schema, sealingKeysFrom, seedRepo } from "@factory/db";
+import { changeSettings, createDatabase, type Database, saveConnection, schema, sealingKeysFrom, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
@@ -91,5 +91,13 @@ describeDb("the New job form's createJob action", () => {
       { harness: "claude", model: null },
       { harness: "codex", model: "gpt-6.2-sol" },
     ]);
+  });
+
+  test("a form that names no harness files the job on the workspace default harness and model", async () => {
+    await changeSettings(database!.db, { next: { defaultHarness: "codex", defaultModel: "gpt-6.2-sol", maxRunning: 3 }, by: actorOf("owner1"), requestId: randomUUID() });
+    const form = jobForm("");
+    form.delete("harness");
+    expect(await outcomeOf(createJob({ error: null }, form))).toMatchObject({ redirect: expect.stringMatching(/^\/jobs\//) });
+    expect(await jobs()).toEqual([{ harness: "codex", model: "gpt-6.2-sol" }]);
   });
 });
