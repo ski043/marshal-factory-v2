@@ -64,7 +64,7 @@ describeDb("advanceJob against Postgres", () => {
       deliverControl: async (_sandbox, turn, message) => void delivered.push({ turn, message }),
       stopCommand: async () => {},
       followTurn: async () => {},
-      publicUrl: async () => null, linear: async () => null,
+      publicUrl: async () => null,
       prReader,
       crash: noJobCrash,
       clock: () => new Date(),

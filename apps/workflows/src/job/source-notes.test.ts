@@ -44,7 +44,7 @@ describeDb("notes on a job's GitHub issue", () => {
     deliverControl: async () => {},
     stopCommand: async () => {},
     followTurn: async () => {},
-    publicUrl: async () => "https://factory.test", linear: async () => null,
+    publicUrl: async () => "https://factory.test",
     prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch),
     crash: noJobCrash,
     clock: () => new Date(),

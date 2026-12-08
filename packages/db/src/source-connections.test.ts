@@ -6,7 +6,19 @@ import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { sourceConnections } from "./schema";
 import { sealingKeysFrom, unseal } from "./sealed";
-import { resealSourceConnections, saveSourceConnection, setSourceState, sourceConfig, sourceInbound, sourceOutbound, updateSourceConfig, workspaceOf } from "./source-connections";
+import {
+  ensureLinearWebhookSecret,
+  linearWebhookSecret,
+  patchSourceConnection,
+  resealSourceConnections,
+  saveSourceConnection,
+  setSourceState,
+  sourceConfig,
+  sourceInbound,
+  sourceOutbound,
+  updateSourceConfig,
+  workspaceOf,
+} from "./source-connections";
 
 const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "a".repeat(32) });
 const OWNER = actorOf("owner1");
@@ -18,7 +30,7 @@ const slack = {
   state: "connected" as const,
 };
 const linear = {
-  config: { organizationId: "org-1", organizationName: "Acme", urlKey: "acme", webhookId: null, defaultRepo: null, oauthClientId: null },
+  config: { organizationId: "org-1", organizationName: "Acme", urlKey: "acme", webhookId: null, webhookUrl: null, defaultRepo: null, oauthClientId: null },
   inbound: { webhookSecret: null, oauthClientSecret: null },
   outbound: { apiKey: "lin_api_key" },
   state: "connecting" as const,
@@ -142,6 +154,29 @@ describeDb("source connections on Postgres", () => {
     await updateSourceConfig(pg.db, "linear", { oauthClientId: "sneaked-in" } as never);
     expect((await sourceConfig(pg.db, "linear"))?.config).toEqual({ ...linear.config, webhookId: "wh-1", defaultRepo: repo });
     await expect(updateSourceConfig(pg.db, "slack", { teamName: "Acme" })).rejects.toThrow("no slack connection");
+  });
+
+  test("a patch changes state, detail and config but no secret and not the save time, and a superseded save's patch writes nothing", async () => {
+    const { updatedAt } = await saveSourceConnection(pg.db, keys, "linear", linear, OWNER);
+    const before = await sealed();
+    expect(await patchSourceConnection(pg.db, "linear", updatedAt, { state: "connected", config: { webhookId: "wh-1" } })).toBe(true);
+    expect(await sourceConfig(pg.db, "linear")).toMatchObject({ state: "connected", detail: null, updatedAt, config: { ...linear.config, webhookId: "wh-1" } });
+    expect(await sealed()).toEqual(before);
+    const newer = await saveSourceConnection(pg.db, keys, "linear", linear, OWNER);
+    expect(await patchSourceConnection(pg.db, "linear", updatedAt, { state: "failed", detail: "late" }), "the older save's run is superseded").toBe(false);
+    expect(await sourceConfig(pg.db, "linear")).toMatchObject({ state: "connecting", detail: null, updatedAt: newer.updatedAt });
+    expect(await patchSourceConnection(pg.db, "linear", null, { state: "failed", detail: "auth" }), "an unguarded patch always applies").toBe(true);
+    expect(await sourceConfig(pg.db, "linear")).toMatchObject({ state: "failed", detail: "auth" });
+  });
+
+  test("the webhook secret is generated once: a second run of the same save gets the stored one, and a superseded save gets none", async () => {
+    const { updatedAt } = await saveSourceConnection(pg.db, keys, "linear", { ...linear, config: { ...linear.config, oauthClientId: "client-id" }, inbound: { webhookSecret: null, oauthClientSecret: "client" } }, OWNER);
+    expect(await ensureLinearWebhookSecret(pg.db, keys, updatedAt, "first")).toBe("first");
+    expect(await ensureLinearWebhookSecret(pg.db, keys, updatedAt, "second")).toBe("first");
+    expect(await sourceInbound(pg.db, keys, "linear")).toEqual({ webhookSecret: "first", oauthClientSecret: "client" });
+    expect(await linearWebhookSecret(pg.db, keys), "the narrow reader holds no OAuth secret").toEqual({ secret: "first", organizationId: "org-1" });
+    await saveSourceConnection(pg.db, keys, "linear", linear, OWNER);
+    expect(await ensureLinearWebhookSecret(pg.db, keys, updatedAt, "third")).toBeNull();
   });
 
   test("the workspace of a connection is the Linear organization or the Slack team", () => {
