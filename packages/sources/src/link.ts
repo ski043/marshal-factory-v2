@@ -1,4 +1,4 @@
-import type { Actor, ExternalSource, JobId, RefOf, RepoFullName, SourceNote, SourceRef } from "@factory/core";
+import type { Actor, ExternalSource, JobId, RefOf, RepoFullName, SourceNote, SourceRef, Stage } from "@factory/core";
 import type { SourceEvent, SourceUser, UserOf } from "./events";
 import type { IngestRefusal } from "./ingest";
 
@@ -39,6 +39,8 @@ export type Posted = { commentId: number | string; action: "created" | "edited" 
 export interface NoteContext {
   jobUrl: string | null;
   since: Date | null;
+  /** The job's stage now, which a note written late may be behind. */
+  stage: Stage;
 }
 
 /** The outbound half of a source. It holds source credentials, so only Workflow tasks build one, through `defineLink`. */
@@ -95,3 +97,4 @@ export * from "./poll";
 export * from "./poll-targets";
 export * from "./linear/client";
 export * from "./linear/link";
+export * from "./linear/states";

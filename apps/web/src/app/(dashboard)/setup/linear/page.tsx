@@ -36,7 +36,7 @@ export default async function LinearSetup() {
           )}
         </div>
         <p className="text-sm text-muted-foreground">
-          Add the <code>factory</code> label to an unstarted Linear issue to file it as a job. The factory comments on the issue as the job goes and reads answers from comments. Remove the label or cancel
+          Add the <code>factory</code> label to an unstarted Linear issue to file it as a job. The factory comments on the issue, moves it through the team's states as the job goes, and reads answers from comments. Remove the label or cancel
           the issue to stop the job.
         </p>
       </header>

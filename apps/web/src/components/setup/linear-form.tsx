@@ -21,7 +21,7 @@ export function LinearForm({ saved, repos, defaultRepo, oauthClientId }: { saved
             <Field>
               <FieldLabel htmlFor="apiKey">API key</FieldLabel>
               <Input id="apiKey" name="apiKey" type="password" autoComplete="off" required={!saved} placeholder={saved ? "Stored. Paste a new key to replace it." : "lin_api_…"} />
-              <FieldDescription>A personal API key from Linear's Settings, Security and access. The factory comments on issues and makes its webhook with it, so use an admin's key.</FieldDescription>
+              <FieldDescription>A personal API key from Linear's Settings, Security and access. The factory comments on issues, moves them and makes its webhook with it, so use an admin's key.</FieldDescription>
             </Field>
             <Field>
               <FieldLabel htmlFor="defaultRepo">Default repository</FieldLabel>

@@ -190,7 +190,7 @@ async function sourceNote(deps: JobDeps, p: JobProgress, e: EffectOf<"source_not
   const since = new Date((p.effects.get(e.id)?.startedAt ?? deps.clock()).getTime() - NOTE_SEARCH_SLACK_MS);
   const origin = await deps.publicUrl();
   const jobUrl = origin ? new URL(jobPath(p.job.id), origin).toString() : null;
-  const posted = await link.note(ref, e.id, e.note, { jobUrl, since });
+  const posted = await link.note(ref, e.id, e.note, { jobUrl, since, stage: p.job.stage });
   await deps.crash("after-source-note");
   return posted ? { kind: "commented", ...posted } : { kind: "noted" };
 }
