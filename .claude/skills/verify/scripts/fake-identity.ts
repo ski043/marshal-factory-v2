@@ -49,9 +49,9 @@ export async function serveFakeIdentity(): Promise<ServedIdentity> {
 
 /**
  * Stores the source connection the owner's setup page will store once it exists: connected, with the fake's OAuth client, or
- * without one (`oauth: false`) to show what a member sees before the owner adds it.
+ * without one (`oauth: false`) to show what a member sees before the owner adds it. `workspaceId` connects another team or organization.
  */
-export async function seedConnection(source: "slack" | "linear", { oauth }: { oauth: boolean }): Promise<void> {
+export async function seedConnection(source: "slack" | "linear", { oauth, workspaceId }: { oauth: boolean; workspaceId?: string }): Promise<void> {
   const env = runEnv();
   const database = createDatabase(env.DATABASE_URL ?? "", 1);
   const keys = sealingKeysFrom(env);
@@ -60,10 +60,10 @@ export async function seedConnection(source: "slack" | "linear", { oauth }: { oa
     const [owner] = await database.db.select({ id: schema.users.id }).from(schema.users).where(eq(schema.users.githubLogin, "octocat"));
     const by = actorOf(owner?.id ?? "verify");
     if (source === "slack") {
-      const config = { teamId: SLACK_TEAM, teamName: "Verify", botUserId: "B0VERIFY", oauthClientId: clientId, notify: { kind: "owner_dm" as const } };
+      const config = { teamId: workspaceId ?? SLACK_TEAM, teamName: "Verify", botUserId: "B0VERIFY", oauthClientId: clientId, notify: { kind: "owner_dm" as const } };
       await saveSourceConnection(database.db, keys, "slack", { config, inbound: { signingSecret: "verify-signing", oauthClientSecret: clientSecret }, outbound: { botToken: "xoxb-verify" }, state: "connected" }, by);
     } else {
-      const config = { organizationId: LINEAR_ORG, organizationName: "Verify", urlKey: "verify", webhookId: null, defaultRepo: null, oauthClientId: clientId };
+      const config = { organizationId: workspaceId ?? LINEAR_ORG, organizationName: "Verify", urlKey: "verify", webhookId: null, defaultRepo: null, oauthClientId: clientId };
       await saveSourceConnection(database.db, keys, "linear", { config, inbound: { webhookSecret: null, oauthClientSecret: clientSecret }, outbound: { apiKey: "lin_verify" }, state: "connected" }, by);
     }
   } finally {

@@ -43,11 +43,11 @@ try {
   await owner.page.goto("/account");
   expect((await linkedRow(owner, "slack").innerText()).includes("Not linked"), "Slack is connected with an OAuth client, so the owner can link it");
   expect((await linkedRow(owner, "linear").innerText()).includes("Ask the owner to connect Linear."), "Linear has no OAuth client, so it says to ask the owner");
-  expect((await linkedRow(owner, "linear").getByRole("link").count()) === 0, "Linear offers no Connect link");
+  expect((await linkedRow(owner, "linear").getByRole("button", { name: "Connect Linear" }).count()) === 0, "Linear offers no Connect button");
   await owner.capture("02-owner-connect-offered", "main");
 
   fake.signInAs("slack", { userId: "U0OCTO", workspaceId: SLACK_TEAM, name: "Octo Cat" });
-  await linkedRow(owner, "slack").getByRole("link", { name: "Connect Slack" }).click();
+  await linkedRow(owner, "slack").getByRole("button", { name: "Connect Slack" }).click();
   await owner.page.waitForURL(/\/account\?link=linked/);
   const authorize = fake.authorizations.at(-1);
   expect(authorize?.searchParams.get("team") === SLACK_TEAM && authorize.searchParams.get("scope") === "openid profile", "the start route sent the browser to Slack's OIDC authorize page for the connected team", {
@@ -65,17 +65,17 @@ try {
   await owner.capture("04-owner-replay-refused", "main");
 
   await linkedRow(owner, "slack").getByRole("button", { name: "Disconnect Slack" }).click();
-  await linkedRow(owner, "slack").getByRole("link", { name: "Connect Slack" }).waitFor();
+  await linkedRow(owner, "slack").getByRole("button", { name: "Connect Slack" }).waitFor();
   expect((await rows("select count(*) from identity_links")) === "0", "Disconnect removes the link row");
   fake.signInAs("slack", { userId: "U0OCTO", workspaceId: "T0ELSEWHERE", name: "Octo Cat" });
-  await linkedRow(owner, "slack").getByRole("link", { name: "Connect Slack" }).click();
+  await linkedRow(owner, "slack").getByRole("button", { name: "Connect Slack" }).click();
   await owner.page.waitForURL(/\/account\?link=wrong_workspace/);
   expect((await notice(owner)).includes("another workspace"), "an account in another workspace is refused", { notice: await notice(owner) });
   expect((await rows("select count(*) from identity_links")) === "0", "and links nothing");
   await owner.capture("05-owner-wrong-workspace", "main");
 
   fake.signInAs("slack", { userId: "U0OCTO", workspaceId: SLACK_TEAM, name: "Octo Cat" });
-  await linkedRow(owner, "slack").getByRole("link", { name: "Connect Slack" }).click();
+  await linkedRow(owner, "slack").getByRole("button", { name: "Connect Slack" }).click();
   await owner.page.waitForURL(/\/account\?link=linked/);
 
   await owner.page.goto("/members");
@@ -89,7 +89,7 @@ try {
   await member.page.goto("/account");
   await member.capture("06-member-connect-offered", "main");
   fake.signInAs("slack", { userId: "U0HUBOT", workspaceId: SLACK_TEAM, name: "Hubot" });
-  await linkedRow(member, "slack").getByRole("link", { name: "Connect Slack" }).click();
+  await linkedRow(member, "slack").getByRole("button", { name: "Connect Slack" }).click();
   await member.page.waitForURL(/\/account\?link=linked/);
   expect((await linkedRow(member, "slack").innerText()).includes("Linked as Hubot"), "the member links their own Slack account");
   expect((await linkedRow(member, "linear").innerText()).includes("Ask the owner to connect Linear."), "the member is told to ask the owner about Linear");
@@ -98,7 +98,7 @@ try {
   await seedConnection("linear", { oauth: true });
   fake.signInAs("linear", { userId: "lin-hubot", workspaceId: LINEAR_ORG, name: "Hubot" });
   await member.page.goto("/account");
-  await linkedRow(member, "linear").getByRole("link", { name: "Connect Linear" }).click();
+  await linkedRow(member, "linear").getByRole("button", { name: "Connect Linear" }).click();
   await member.page.waitForURL(/\/account\?link=linked/);
   expect((await linkedRow(member, "linear").innerText()).includes("Linked as Hubot"), "the member links Linear once the owner adds its OAuth client");
   const liveLinear = [...fake.live.values()].filter((token) => token.provider === "linear").length;
@@ -114,10 +114,26 @@ try {
   expect(tokenRows === "0", "no provider token is stored in identity_links, verifications or accounts");
   expect((await rows("select count(*) from accounts where provider_id <> 'github'")) === "0", "linking added no Better Auth account");
 
+  await owner.page.goto("/account/link/slack");
+  expect(new URL(owner.page.url()).pathname === "/account", "a GET of the start path lands on /account and issues no state", { landed: owner.page.url() });
+
+  await seedConnection("slack", { oauth: true, workspaceId: "T0MOVED" });
+  await owner.page.goto("/account");
+  expect((await linkedRow(owner, "slack").innerText()).includes("Linked to another workspace"), "after the owner connects another Slack team, the old link says so");
+  expect((await linkedRow(owner, "slack").getByRole("button", { name: "Reconnect Slack" }).count()) === 1, "and offers Reconnect");
+  await owner.capture("10-owner-other-workspace", "main");
+  fake.signInAs("slack", { userId: "U0OCTO", workspaceId: "T0MOVED", name: "Octo Cat" });
+  await linkedRow(owner, "slack").getByRole("button", { name: "Reconnect Slack" }).click();
+  await owner.page.waitForURL(/\/account\?link=relinked/);
+  expect((await linkedRow(owner, "slack").innerText()).includes("Linked as Octo Cat"), "Reconnect links the account in the new team");
+  expect((await rows("select workspace_id from identity_links where provider = 'slack' and external_id = 'U0OCTO'")) === "T0MOVED", "the link now records the new team");
+
   visitor = await openDashboard("account-links-visitor", { as: "anonymous" });
-  await visitor.page.goto("/account/link/slack");
+  await visitor.page.goto("/account#linked-accounts");
   const landed = new URL(visitor.page.url());
-  expect(landed.pathname === "/sign-in" && landed.searchParams.get("next") === "/account/link/slack", "a signed-out visit to the start route signs in first and returns to it", { landed: landed.pathname + landed.search });
+  expect(landed.pathname === "/sign-in" && landed.searchParams.get("next") === "/account", "a signed-out visit to the Slack button's target signs in first and returns to /account", { landed: landed.pathname + landed.search });
+  await visitor.page.goto(`/sign-in?next=${encodeURIComponent("/.//evil.test")}`);
+  expect((await visitor.page.locator('input[name="next"]').count()) === 0, "sign-in drops a return path that normalizes to another site");
   await visitor.capture("09-signed-out-start");
 
   if (failures.length) throw new Error(failures.join("\n"));
