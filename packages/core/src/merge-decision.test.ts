@@ -1,18 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import type { MergeAssessment } from "./assessment";
-import { decideMerge, factBlockers, FOREIGN_HEAD, mergeGate, type MergeInput, NO_CI, policyReasons } from "./merge-decision";
+import { BUGBOT_ABSENT, BUGBOT_RUNNING, BUGBOT_STARTING, DEFAULT_NO_CI_GRACE_MS, decideMerge, factBlockers, FOREIGN_HEAD, mergeGate, type MergeInput, NO_CI, policyReasons } from "./merge-decision";
 
 const HEAD = "a".repeat(40);
 const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
 const success: MergeInput["pr"]["checks"] = { kind: "read", value: { kind: "success", names: ["test"] } };
 
 const input = (over: Partial<MergeInput> = {}, pr: Partial<MergeInput["pr"]> = {}): MergeInput => ({
-  pr: { headSha: HEAD, draft: false, mergeable: "mergeable", checks: success, baseRef: "main", author: "marshal-factory[bot]", reviews: [], files: [{ path: "hello.txt", additions: 1, deletions: 0 }], filesTruncated: false, ...pr },
+  pr: { headSha: HEAD, draft: false, mergeable: "mergeable", checks: success, bugbot: { state: "absent" }, baseRef: "main", author: "marshal-factory[bot]", reviews: [], files: [{ path: "hello.txt", additions: 1, deletions: 0 }], filesTruncated: false, ...pr },
   headOwned: true,
   assessment: confident,
   limits: [],
   refused: null,
   autonomy: "auto",
+  requireBugbot: false,
   waitedMs: 60_000,
   ...over,
 });
@@ -62,5 +63,49 @@ describe("the merge decision", () => {
     const waiting = input({}, { mergeable: "unknown", checks: { kind: "read", value: { kind: "pending", names: [] } } });
     expect(decideMerge(waiting)).toMatchObject({ outcome: "pending", waitingOn: ["GitHub's mergeability check", "checks"] });
     expect(decideMerge({ ...waiting, waitedMs: 61 * 60_000 })).toMatchObject({ outcome: "handover", reasons: ["GitHub's mergeability check, checks didn't finish within 60 minutes."] });
+  });
+});
+
+describe("a required Bugbot review", () => {
+  const bugbot = (state: MergeInput["pr"]["bugbot"], over: Partial<MergeInput> = {}) => input({ requireBugbot: true, waitedMs: 20 * 60_000, ...over }, { bugbot: state });
+  const unreviewed: MergeInput["pr"]["bugbot"][] = [{ state: "absent" }, { state: "pending" }, { state: "failed", conclusion: "cancelled" }];
+
+  test("holds back the factory's merge but never the owner's", () => {
+    for (const state of unreviewed) {
+      const at = bugbot(state);
+      expect(decideMerge(at).outcome, state.state).not.toBe("merge");
+      expect(decideMerge(at).blockers, state.state).toEqual([]);
+      expect(mergeGate(at, "auto").length, state.state).toBeGreaterThan(0);
+      expect(mergeGate(at, "owner"), state.state).toEqual([]);
+    }
+  });
+
+  test("a PR Bugbot never ran on hands over once the grace has passed, not after the hour", () => {
+    expect(decideMerge(bugbot({ state: "absent" }, { waitedMs: DEFAULT_NO_CI_GRACE_MS - 1 }))).toEqual({ outcome: "pending", blockers: [], reasons: [BUGBOT_STARTING], waitingOn: ["Bugbot"] });
+    expect(decideMerge(bugbot({ state: "absent" }, { waitedMs: DEFAULT_NO_CI_GRACE_MS }))).toEqual({ outcome: "handover", blockers: [], reasons: [BUGBOT_ABSENT], waitingOn: [] });
+  });
+
+  test("a running Bugbot keeps the verdict pending for up to the hour, and a finished review merges", () => {
+    expect(decideMerge(bugbot({ state: "pending" }))).toEqual({ outcome: "pending", blockers: [], reasons: [BUGBOT_RUNNING], waitingOn: ["Bugbot"] });
+    expect(decideMerge(bugbot({ state: "pending" }, { waitedMs: 61 * 60_000 }))).toMatchObject({ outcome: "handover", reasons: ["Bugbot didn't finish within 60 minutes."] });
+    expect(decideMerge(bugbot({ state: "reviewed" }))).toEqual({ outcome: "merge", blockers: [], reasons: [], waitingOn: [] });
+    expect(mergeGate(bugbot({ state: "reviewed" }), "auto")).toEqual([]);
+  });
+
+  test("a failed run hands over, and Bugbot's reason leads the others so the inbox row names it", () => {
+    const failed = bugbot({ state: "failed", conclusion: "cancelled" }, { assessment: null });
+    expect(decideMerge(failed)).toMatchObject({ outcome: "handover", reasons: ["Bugbot's run ended cancelled, and the repo requires its review.", "The agent didn't report an assessment."] });
+    expect(decideMerge(bugbot({ state: "pending" }, { assessment: null })).reasons[0]).toBe(BUGBOT_RUNNING);
+  });
+
+  test("off, Bugbot changes no outcome", () => {
+    for (const state of [...unreviewed, { state: "reviewed" } as const]) {
+      for (const over of [{}, { autonomy: "trial" as const }, { assessment: null }, { waitedMs: 2 * 60 * 60_000 }]) {
+        const off = input(over, { bugbot: state });
+        const reviewed = input(over, { bugbot: { state: "reviewed" } });
+        expect(decideMerge(off), state.state).toEqual(decideMerge(reviewed));
+        expect(mergeGate(off, "auto"), state.state).toEqual(mergeGate(reviewed, "auto"));
+      }
+    }
   });
 });

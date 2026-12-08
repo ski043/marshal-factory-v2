@@ -196,7 +196,7 @@ export interface JobProgress {
   spend: { usd: number; jobUsd: number };
   pr: PrView | null;
   merge: MergeView | null;
-  policy: { autonomy: Autonomy; keptSandboxMs: number };
+  policy: { autonomy: Autonomy; keptSandboxMs: number; requireBugbot: boolean };
   decision: RecordedDecision | null;
   approvals: readonly MergeApproval[];
   effects: ReadonlyMap<EffectId, EffectView>;
@@ -587,7 +587,7 @@ function verdictAt(p: JobProgress, { pr, read }: { pr: PrView; read: PrObservati
   if (p.decision?.fingerprint !== fingerprint) return { kind: "record", fact: { kind: "merge_decided", headSha: read.headSha, verdict, fingerprint } };
   if (read.mergeable === "unknown") return wait(later(now, MERGEABILITY_POLL.thenMs), "mergeability");
   const seenAt = pr.headSeenAt.get(read.headSha) ?? read.at;
-  if (p.attempt.ownedHeads.has(read.headSha) && read.checks.kind === "read" && read.checks.value.kind === "pending") return wait(later(now, JOB_LIMITS.busyPrPollMs), "ci");
+  if (verdict.outcome === "pending" || (p.attempt.ownedHeads.has(read.headSha) && read.checks.kind === "read" && read.checks.value.kind === "pending")) return wait(later(now, JOB_LIMITS.busyPrPollMs), "ci");
   const quiet = wait(later(now, now.getTime() - seenAt.getTime() < JOB_LIMITS.freshHeadMs ? JOB_LIMITS.busyPrPollMs : JOB_LIMITS.quietPrPollMs), "owner");
   const why = verdict.outcome === "handover" ? (verdict.blockers[0] ?? verdict.reasons[0]) : undefined;
   return why ? { ...quiet, handover: why } : quiet;
@@ -602,6 +602,7 @@ export function mergeInputOf(p: JobProgress, read: PrObservation, now: Date): Me
     limits: loopReasons(p, read),
     refused: refusedAt(p, read.headSha),
     autonomy: p.policy.autonomy,
+    requireBugbot: p.policy.requireBugbot,
     waitedMs: now.getTime() - seenAt.getTime(),
   };
 }

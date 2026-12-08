@@ -365,7 +365,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
         spend: { usd: Number(spent?.usd ?? 0), jobUsd: Number(spent?.jobUsd ?? 0) },
         pr: prNumber === null || !prHead ? null : { number: prNumber, url: prUrl, head: prHead.sha, headSeenAt, observed, assessments },
         merge,
-        policy: { autonomy: row.autonomy, keptSandboxMs },
+        policy: { autonomy: row.autonomy, keptSandboxMs, requireBugbot: false },
         decision,
         approvals,
         effects,

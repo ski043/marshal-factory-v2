@@ -27,18 +27,24 @@ export const DRAFT = "The PR is a draft.";
 const CHECKS_RUNNING = "Checks are still running on the latest commit.";
 const MERGEABILITY_UNKNOWN = "GitHub is still checking whether the pull request merges cleanly.";
 const WAITS: Readonly<Record<string, string>> = { [CHECKS_RUNNING]: "checks", [MERGEABILITY_UNKNOWN]: "GitHub's mergeability check" };
+const BUGBOT = "Bugbot";
+export const BUGBOT_RUNNING = "Bugbot has not finished reviewing the latest commit, and the repo requires its review.";
+export const BUGBOT_STARTING = "Bugbot has not started on the latest commit yet, and the repo requires its review.";
+export const BUGBOT_ABSENT = "Bugbot has not run on this PR, and the repo requires its review.";
+const bugbotFailed = (conclusion: string) => `Bugbot's run ended ${conclusion}, and the repo requires its review.`;
 
 export const refusedReason = (detail: string) => `The factory's merge was refused: ${detail}`;
 
 const TRUSTED = [".github/**", RECIPE_PATH];
 
 export interface MergeInput {
-  pr: Pick<PrSnapshot, "headSha" | "draft" | "mergeable" | "checks" | "baseRef" | "author" | "reviews" | "files" | "filesTruncated">;
+  pr: Pick<PrSnapshot, "headSha" | "draft" | "mergeable" | "checks" | "bugbot" | "baseRef" | "author" | "reviews" | "files" | "filesTruncated">;
   headOwned: boolean;
   assessment: MergeAssessment | null;
   limits: readonly string[];
   refused: string | null;
   autonomy: Autonomy;
+  requireBugbot: boolean;
   waitedMs: number;
 }
 
@@ -83,8 +89,32 @@ function agentReasons({ assessment }: Pick<MergeInput, "assessment">): string[] 
   return [`The agent isn't confident: ${assessment.confidence.reason ?? "it recommends handing over."}`];
 }
 
+type BugbotDemand = { kind: "met" } | { kind: "wait"; reason: string } | { kind: "unmet"; reason: string };
+
+/** A required Bugbot review binds the factory's own merge only. It is never a fact blocker, so the owner's Merge stays offered. */
+function bugbotDemand({ pr, requireBugbot, waitedMs }: Pick<MergeInput, "pr" | "requireBugbot" | "waitedMs">): BugbotDemand {
+  if (!requireBugbot) return { kind: "met" };
+  switch (pr.bugbot.state) {
+    case "reviewed":
+      return { kind: "met" };
+    case "failed":
+      return { kind: "unmet", reason: bugbotFailed(pr.bugbot.conclusion) };
+    case "pending":
+      return { kind: "wait", reason: BUGBOT_RUNNING };
+    case "absent":
+      return waitedMs < DEFAULT_NO_CI_GRACE_MS ? { kind: "wait", reason: BUGBOT_STARTING } : { kind: "unmet", reason: BUGBOT_ABSENT };
+  }
+}
+
+const bugbotWait = (input: MergeInput): string[] => {
+  const bugbot = bugbotDemand(input);
+  return bugbot.kind === "wait" ? [bugbot.reason] : [];
+};
+
 export function policyReasons(input: MergeInput): string[] {
-  const reasons: string[] = [];
+  const bugbot = bugbotDemand(input);
+  // First, because the inbox row shows one reason beside the owner's Merge.
+  const reasons: string[] = bugbot.kind === "unmet" ? [bugbot.reason] : [];
   if (input.pr.checks.kind === "read" && input.pr.checks.value.kind === "none") reasons.push(NO_CI);
   reasons.push(...agentReasons(input));
   if (input.pr.draft) reasons.push(DRAFT);
@@ -98,9 +128,12 @@ export function policyReasons(input: MergeInput): string[] {
 
 export function decideMerge(input: MergeInput): MergeVerdict {
   const blockers = factBlockers(input);
-  const reasons = policyReasons(input);
-  const waitingOn = blockers.flatMap((b) => WAITS[b] ?? []);
-  if (reasons.length > 0 || blockers.length > waitingOn.length) return { outcome: "handover", blockers, reasons, waitingOn };
+  const policy = policyReasons(input);
+  const held = bugbotWait(input);
+  const reasons = [...held, ...policy];
+  const blockerWaits = blockers.flatMap((b) => WAITS[b] ?? []);
+  const waitingOn = [...blockerWaits, ...(held.length > 0 ? [BUGBOT] : [])];
+  if (policy.length > 0 || blockers.length > blockerWaits.length) return { outcome: "handover", blockers, reasons, waitingOn };
   if (waitingOn.length > 0) {
     if (input.waitedMs < CHECKS_TIMEOUT_MS) return { outcome: "pending", blockers, reasons, waitingOn };
     const late = `${waitingOn.join(", ")} didn't finish within ${CHECKS_TIMEOUT_MS / 60_000} minutes.`;
@@ -113,5 +146,5 @@ export function mergeGate(input: MergeInput, via: "auto" | "owner"): string[] {
   const blockers = factBlockers(input);
   if (via === "owner") return blockers;
   const capped = input.autonomy === "auto" ? [] : [`The factory may not merge on its own while autonomy is ${input.autonomy}.`];
-  return [...blockers, ...policyReasons(input), ...capped];
+  return [...blockers, ...bugbotWait(input), ...policyReasons(input), ...capped];
 }
