@@ -6,6 +6,12 @@ test.each(["/sign-in", "/sign-in/error", "/api/auth/callback/github", "/api/heal
   expect(isPublicPath(path)).toBe(true);
 });
 
+test("slack's two request urls are public, and nothing else under /api/slack", () => {
+  expect(isPublicPath("/api/slack/commands")).toBe(true);
+  expect(isPublicPath("/api/slack/interactions")).toBe(true);
+  expect(isPublicPath("/api/slack/other")).toBe(false);
+});
+
 test("the webhook path is public", () => {
   expect(isPublicPath("/api/github/webhook")).toBe(true);
   expect(isPublicPath("/api/github/webhook/extra")).toBe(false);
