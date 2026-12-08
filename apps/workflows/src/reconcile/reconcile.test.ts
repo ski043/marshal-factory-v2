@@ -10,6 +10,7 @@ import {
   loadWarmTarget,
   loadTurnProgress,
   otherLiveJobs,
+  readHeartbeats,
   readStream,
   recordChecksFact,
   recordPrResult,
@@ -359,7 +360,7 @@ describeDb("reconcile against Postgres", () => {
     expect((await reconcile(w.deps, { at: new Date(tenth.getTime() + 60_000).toISOString() })).sweep).toBe("not_this_minute");
     expect(w.api.sandboxes.get(orphan)?.status).toBe("running");
 
-    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 5, swept: { orphan: 1, build_settled: 1 } });
+    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 5, inGroup: 3, limit: 10, swept: { orphan: 1, build_settled: 1 } });
     const status = (id: string) => w.api.sandboxes.get(id)?.status;
     expect([orphan, settled].map(status)).toEqual(["terminated", "terminated"]);
     expect([young, owned, foreign].map(status)).toEqual(["running", "running", "running"]);
@@ -380,7 +381,7 @@ describeDb("reconcile against Postgres", () => {
     const old = SWEEP.unownedGraceMs + 60_000;
     const ids = { live: await make(live!, old), done: await make(done!, old), unnamed: await make(unnamed!, old), stale: await make(stale!, SWEEP.checksKeepMs + 60_000) };
     const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 600_000);
-    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 4, swept: { checks_over: 2 } });
+    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 4, inGroup: 2, limit: 10, swept: { checks_over: 2 } });
     const status = (id: string) => w.api.sandboxes.get(id)?.status;
     expect({ live: status(ids.live), done: status(ids.done), unnamed: status(ids.unnamed), stale: status(ids.stale) }).toEqual({ live: "running", done: "terminated", unnamed: "running", stale: "terminated" });
   });
@@ -393,8 +394,27 @@ describeDb("reconcile against Postgres", () => {
     const created = await w.sandboxes.create({ name: sandboxNameOf(c.job, c.attempt), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
     w.api.sandboxes.get(created.id)!.createdAt = new Date(Date.now() - SWEEP.unownedGraceMs - 60_000);
     const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 600_000);
-    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 1, swept: { unrecorded: 1 } });
+    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 1, inGroup: 0, limit: 10, swept: { unrecorded: 1 } });
     expect(w.api.sandboxes.get(created.id)?.status).toBe("terminated");
+  });
+
+  test("every tick records its steps, and a sweep records the live sandboxes in the factory's group against that group's limit", async () => {
+    await pg.db.delete(schema.heartbeats);
+    const w = world(() => new Date());
+    const other = w.api.addGroup();
+    w.api.groups.find((group) => group.id === FAKE_DEFAULT_GROUP)!.concurrencyLimit = 4;
+    for (const [name, group] of [["fx-live-a", FAKE_DEFAULT_GROUP], ["someone-elses", FAKE_DEFAULT_GROUP], ["fx-other-group", other]] as const) {
+      await w.sandboxes.create({ name, groupId: SandboxGroupId.parse(group), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+    }
+    const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 1_200_000);
+    await reconcile(w.deps, { at: tenth.toISOString() });
+    const off = new Date(tenth.getTime() + 60_000);
+    await reconcile(w.deps, { at: off.toISOString() });
+
+    const beats = await readHeartbeats(pg.db);
+    expect(beats.sweep, "the sweep's reading stays until the next sweep").toEqual({ at: tenth, reading: { listed: 3, inGroup: 2, limit: 4, swept: {} } });
+    expect(beats.tick?.at).toEqual(off);
+    expect(beats.tick?.steps.map((step) => `${step.name}:${step.state}`)).toEqual(["kicks:ran", "builds:ran", "recipes:ran", "warm:ran", "sweep:skipped", "prune:skipped", "poll:skipped"]);
   });
 
   test("a failing step is reported and the steps after it still run", async () => {

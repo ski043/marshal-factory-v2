@@ -1,5 +1,5 @@
-import { baseBuildKey, POLL_EVERY_MINUTES, pollSourcesKey, retentionKey, snapshotBuildState, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
-import { abandonStaleBaseSnapshotBuilds, abandonStaleWarmSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners, undeletedWarmSnapshots, unreadRecipeRepos, warmTargets } from "@factory/db";
+import { baseBuildKey, POLL_EVERY_MINUTES, pollSourcesKey, retentionKey, snapshotBuildState, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReading, syncRepoKey, type TaskStarter, tickSteps, wakeKick } from "@factory/core";
+import { abandonStaleBaseSnapshotBuilds, abandonStaleWarmSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, recordHeartbeat, sandboxOwners, undeletedWarmSnapshots, unreadRecipeRepos, warmTargets } from "@factory/db";
 import { BUILD_LEASE, SANDBOX_STATUSES, type SandboxClient, terminateBuilder } from "@factory/sandbox";
 import { z } from "zod";
 import { deleteWarmSnapshots, ensureWarmBuild, type WarmStart } from "../warm/build-warm-snapshot";
@@ -15,7 +15,7 @@ const LIVE_SANDBOX = SANDBOX_STATUSES.filter((status) => status !== "terminated"
 export interface ReconcileDeps {
   db: Db;
   tasks: TaskStarter;
-  sandboxes: Pick<SandboxClient, "listAll" | "listFirstPage" | "terminate" | "deleteSnapshot">;
+  sandboxes: Pick<SandboxClient, "listAll" | "listFirstPage" | "terminate" | "deleteSnapshot" | "groups">;
   baseTarget: () => Promise<{ provisionHash: ProvisionHash; groupId: SandboxGroupId }>;
   clock: () => Date;
   log: (msg: string, fields?: Record<string, unknown>) => void;
@@ -29,7 +29,7 @@ export interface ReconcileTick {
   builds: Step<{ abandoned: number; base: "ready" | "building" | "started" | "exhausted" }>;
   recipes: Step<{ unread: number; started: number }>;
   warm: Step<{ abandoned: number; deleted: number; repos: number; started: number }>;
-  sweep: Scheduled<{ listed: number; swept: Partial<Record<SweepReason, number>> }>;
+  sweep: Scheduled<SweepReading>;
   prune: Scheduled<{ deleted: number }>;
   poll: Scheduled<{ runId: string }>;
   retention: Scheduled<{ runId: string }>;
@@ -98,10 +98,11 @@ async function settleWarmSnapshots(deps: ReconcileDeps, at: Date) {
   return { abandoned: abandoned.length, deleted, repos: targets.length, started };
 }
 
-async function sweepOrphans(deps: ReconcileDeps) {
+async function sweepAndCount(deps: ReconcileDeps, at: Date): Promise<SweepReading> {
   const listed = await deps.sandboxes.listAll({ status: LIVE_SANDBOX });
   const owners = await sandboxOwners(deps.db, listed.flatMap((s) => (s.name ? [s.name] : [])));
-  const swept: Partial<Record<SweepReason, number>> = {};
+  const swept: SweepReading["swept"] = {};
+  const terminated = new Set<string>();
   const now = deps.clock();
   for (const sandbox of listed) {
     if (!sandbox.name || !sandbox.createdAt) continue;
@@ -109,10 +110,16 @@ async function sweepOrphans(deps: ReconcileDeps) {
     const decision = sweepDecision({ id: sandbox.id, name: sandbox.name, createdAt: sandbox.createdAt }, owner, now);
     if (!decision.sweep) continue;
     await deps.sandboxes.terminate(sandbox.id);
+    terminated.add(sandbox.id);
     deps.log("reconcile swept a sandbox", { sandboxId: sandbox.id, name: sandbox.name, reason: decision.reason });
     swept[decision.reason] = (swept[decision.reason] ?? 0) + 1;
   }
-  return { listed: listed.length, swept };
+  const { groupId } = await deps.baseTarget();
+  const limit = (await deps.sandboxes.groups()).find((group) => group.id === groupId)?.concurrencyLimit ?? null;
+  const inGroup = listed.filter((sandbox) => sandbox.groupId === groupId && !terminated.has(sandbox.id)).length;
+  const reading: SweepReading = { listed: listed.length, inGroup, limit, swept };
+  await recordHeartbeat(deps.db, { name: "sweep", detail: reading }, at);
+  return reading;
 }
 
 export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Promise<ReconcileTick> {
@@ -122,11 +129,12 @@ export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Pro
     builds: await isolated(() => settleBaseBuilds(deps, at)),
     recipes: await isolated(() => readUnreadRecipes(deps)),
     warm: await isolated(() => settleWarmSnapshots(deps, at)),
-    sweep: every(at, RECONCILE.sweepEveryMinutes) ? await isolated(() => sweepOrphans(deps)) : "not_this_minute",
+    sweep: every(at, RECONCILE.sweepEveryMinutes) ? await isolated(() => sweepAndCount(deps, at)) : "not_this_minute",
     prune: every(at, RECONCILE.pruneEveryMinutes) ? await isolated(async () => ({ deleted: await pruneTaskAttempts(deps.db) })) : "not_this_minute",
     poll: every(at, POLL_EVERY_MINUTES) ? await isolated(() => deps.tasks.start("pollSources", [{ at: input.at }], pollSourcesKey(at))) : "not_this_minute",
     retention: every(at, 60, RECONCILE.retentionMinute) ? await isolated(() => deps.tasks.start("retention", [{ at: input.at }], retentionKey(at))) : "not_this_minute",
   };
   deps.log("reconcile tick", { at: input.at, ...tick });
+  await recordHeartbeat(deps.db, { name: "reconcile", detail: tickSteps({ ...tick }) }, at);
   return tick;
 }
