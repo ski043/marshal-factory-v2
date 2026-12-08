@@ -98,13 +98,21 @@ const buildingFor = (provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupI
 
 export async function claimBaseSnapshotBuild(db: Queryable, provisionHash: ProvisionHash, sandboxGroupId: SandboxGroupId, owner: string): Promise<BuildClaim> {
   const id = BaseSnapshotBuildId.parse(`base_${randomUUID()}`);
-  const { rows } = await db.execute(sql`
-    insert into base_snapshots (id, provision_hash, sandbox_group_id, lease_owner, heartbeat_at)
-    select ${id}, ${provisionHash}, ${sandboxGroupId}, ${owner}, now()
-    where not exists (select 1 from base_snapshots where provision_hash = ${provisionHash} and sandbox_group_id = ${sandboxGroupId} and status = 'ready')
-    on conflict (provision_hash, sandbox_group_id) where status = 'building' do nothing
-    returning id`);
-  if (rows.length === 1) return { kind: "claimed", lease: { id, owner }, adopted: false };
+  const readyExists = sql`exists (select 1 from base_snapshots where provision_hash = ${provisionHash} and sandbox_group_id = ${sandboxGroupId} and status = 'ready')`;
+  const inserted = await db.transaction(async (tx) => {
+    const { rows } = await tx.execute(sql`
+      insert into base_snapshots (id, provision_hash, sandbox_group_id, lease_owner, heartbeat_at)
+      select ${id}, ${provisionHash}, ${sandboxGroupId}, ${owner}, now()
+      where not ${readyExists}
+      on conflict (provision_hash, sandbox_group_id) where status = 'building' do nothing
+      returning id`);
+    if (rows.length === 0) return false;
+    // The insert checks for a ready row in the snapshot its statement started with. When the building row it waited on
+    // commits to ready, the insert goes through, so only a new statement sees that the key is already built.
+    const { rows: raced } = await tx.execute(sql`delete from base_snapshots where id = ${id} and ${readyExists} returning id`);
+    return raced.length === 0;
+  });
+  if (inserted) return { kind: "claimed", lease: { id, owner }, adopted: false };
   const [held] = await db.select().from(baseSnapshots).where(buildingFor(provisionHash, sandboxGroupId));
   const build = held ? toBuild(held) : null;
   if (build?.status !== "building") return { kind: "settled" };
