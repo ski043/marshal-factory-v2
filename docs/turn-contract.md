@@ -911,7 +911,7 @@ export interface PullRequests {
 
 1. If `pr.opened` for the turn exists, return.
 2. Otherwise run `loadPrHandoff`, then `host.changes(base.sha, limits)` (written to a file and downloaded).
-3. If the change set is empty, record `pr.failed { reason: "no_changes" }`, `moveStage(waiting)` with the `pr_result` cause (`pr_result:waiting:<turn>`) and return. Otherwise run `openOrUpdate`. It finds the PR by the deterministic head branch, so a repeat after a deploy (where the startTask dedupe doesn't apply) updates the PR instead of opening a second one. A change set that writes a `.factory/setup.json` that does not parse, or an onboarding change set that holds more than that file, records `pr.failed { reason: "invalid_recipe" }` the same way before any push ([architecture](architecture.md) §5.7).
+3. If the change set is empty, record `pr.failed { reason: "no_changes" }`, `moveStage(waiting)` with the `pr_result` cause (`pr_result:waiting:<turn>`) and return. Otherwise run `openOrUpdate`. It finds the PR by the deterministic head branch, so a repeat after a deploy (where the startTask dedupe doesn't apply) updates the PR instead of opening a second one. A change set that writes a `.factory/setup.json` that does not parse, or an onboarding change set that holds more than that file, records `pr.failed { reason: "invalid_recipe" }` the same way before any push, unless the change set is truncated, which keeps the `truncated` refusal ([architecture](architecture.md) §5.7).
 4. Append `pr.opened` (key `pr-opened:<turn>`) and `moveStage(pr)` with the existing `inferred` cause (`inferred:pr:<turn>`).
 
 The GitHub App token exists on the Workflow side only. The sandbox never holds a write credential, and the driver can't ask for one.
