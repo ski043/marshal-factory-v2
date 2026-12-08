@@ -39,8 +39,7 @@ export function presetPeriod(preset: PeriodPreset, now: Date): Period {
   }
 }
 
-/** From the start of the first UTC day to the end of the last one, both inclusive. */
-export const dayPeriod = (first: Date, last: Date): Period => ({ from: first, to: new Date(last.getTime() + DAY_MS) });
+export const dayPeriod = (firstUtcDay: Date, lastUtcDayIncluded: Date): Period => ({ from: firstUtcDay, to: new Date(lastUtcDayIncluded.getTime() + DAY_MS) });
 
 /** `claimedUs` is microseconds since the epoch, Postgres' own precision. */
 export interface JobListCursor {

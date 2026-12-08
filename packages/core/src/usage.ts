@@ -52,8 +52,9 @@ export function addModelSpend(a: ModelSpend, b: ModelSpend): ModelSpend {
 
 export const SANDBOX_IDLE_TAIL_MS = 900_000;
 
-/** A turn, a command or a checks run closes its clock span before its task's last retry times out. */
-export const CLOCK_SPAN_MAX_MS = Math.max(runLifetimeMs("runTurn"), runLifetimeMs("runCommand"), runLifetimeMs("runChecks"));
+const CLOCK_SPAN_MAX_MS = Math.max(runLifetimeMs("runTurn"), runLifetimeMs("runCommand"), runLifetimeMs("runChecks"));
+
+export const earliestClockFactFor = (periodStart: Date): Date => new Date(periodStart.getTime() - SANDBOX_IDLE_TAIL_MS - CLOCK_SPAN_MAX_MS);
 
 export const SANDBOX_CPU_USD_PER_ACTIVE_HOUR = 0.12;
 export const SANDBOX_2GB_MEMORY_USD_PER_HOUR = 0.038;

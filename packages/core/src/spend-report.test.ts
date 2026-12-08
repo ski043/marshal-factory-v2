@@ -10,7 +10,7 @@ const tokens = { input: 100, output: 20, cacheRead: 0, cacheWrite: 0 };
 const priced = (usd: number, over: Partial<SpendTurn> = {}): SpendTurn => ({ harness: "claude", model: null, repo: web, metering: { kind: "cost", usd, tokens }, ...over });
 const counted = (over: Partial<SpendTurn> = {}): SpendTurn => ({ harness: "codex", model: "gpt-6.2-sol", repo: api, metering: { kind: "tokens", tokens }, ...over });
 const unmetered = (over: Partial<SpendTurn> = {}): SpendTurn => ({ harness: "cursor", model: null, repo: api, metering: { kind: "not_metered" }, ...over });
-const awake = (seconds: number, over: Partial<SpendCompute> = {}): SpendCompute => ({ harness: "claude", model: null, repo: web, seconds, ...over });
+const awake = (secondsInPeriod: number, over: Partial<SpendCompute> = {}): SpendCompute => ({ harness: "claude", model: null, repo: web, secondsInPeriod, ...over });
 
 describe("summarizeSpend", () => {
   test("the total adds every turn's model spend, tokens and turn count, and the awake time", () => {

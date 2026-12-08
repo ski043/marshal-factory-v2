@@ -1,4 +1,4 @@
-import { AttemptNumber, awakeSeconds, CLOCK_SPAN_MAX_MS, clockWith, jobAwake, type JobId, type JobSpend, meteringOf, modelSpendOf, NO_SANDBOX_CLOCK, type Period, type RepoFullName, SANDBOX_IDLE_TAIL_MS, type SandboxClock, type SpendSummary, summarizeSpend, type TurnTokens } from "@factory/core";
+import { AttemptNumber, awakeSeconds, clockWith, earliestClockFactFor, jobAwake, type JobId, type JobSpend, meteringOf, modelSpendOf, NO_SANDBOX_CLOCK, type Period, type RepoFullName, type SandboxClock, type SpendSummary, summarizeSpend, type TurnTokens } from "@factory/core";
 import { CLOCK_KEYS, CLOCK_TYPES, clockEventOf, clockFactsOf } from "@factory/events";
 import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
@@ -84,10 +84,6 @@ export async function jobSpends(db: Queryable, jobs: readonly { id: JobId; attem
   );
 }
 
-/**
- * Reads only the clock events that can put awake time inside the period: from the longest span plus the idle tail
- * before it, up to its end. A span still open at the period's start began inside that reach.
- */
 export async function spendSummary(db: Queryable, { from, to }: Period, now = new Date()): Promise<SpendSummary> {
   const until = Math.min(to.getTime(), now.getTime());
   const turnRows = await db
@@ -100,13 +96,13 @@ export async function spendSummary(db: Queryable, { from, to }: Period, now = ne
     .select({ stream: events.stream, type: events.type, payload: clockPayload, createdAt: events.createdAt, job: sql<JobId>`${jobs.id}`, harness: jobs.harness, model: jobs.model, repo: sql<RepoFullName>`${jobs.repo}` })
     .from(events)
     .innerJoin(jobs, eq(jobs.id, events.job))
-    .where(and(sql`${events.type} in (${CLOCK_TYPE_LIST})`, gte(events.createdAt, new Date(from.getTime() - SANDBOX_IDLE_TAIL_MS - CLOCK_SPAN_MAX_MS)), lt(events.createdAt, new Date(until))))
+    .where(and(sql`${events.type} in (${CLOCK_TYPE_LIST})`, gte(events.createdAt, earliestClockFactFor(from)), lt(events.createdAt, new Date(until))))
     .orderBy(events.seq);
   const clocks = foldClocks(clockRows);
   const subjects = new Map(clockRows.map((r) => [r.job, { harness: r.harness, model: r.model, repo: r.repo }]));
 
   return summarizeSpend(
     turnRows.map((t) => ({ harness: t.harness, model: t.model, repo: t.repo, metering: meteringOfRow(t) })),
-    [...subjects].map(([job, subject]) => ({ ...subject, seconds: awakeSeconds(jobAwake([...(clocks.get(job)?.values() ?? [])]), until, from.getTime()) })),
+    [...subjects].map(([job, subject]) => ({ ...subject, secondsInPeriod: awakeSeconds(jobAwake([...(clocks.get(job)?.values() ?? [])]), until, from.getTime()) })),
   );
 }
