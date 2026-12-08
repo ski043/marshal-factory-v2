@@ -9,6 +9,7 @@ export function baseSnapshotPhase(state: SnapshotBuildState | null): BaseSnapsho
 }
 
 export interface SetupFacts {
+  passkey: boolean;
   gitHubApp: boolean;
   webhookSecret: boolean;
   providerConnected: boolean;
@@ -19,7 +20,7 @@ export interface SetupFacts {
 }
 
 export type SetupStepId = "sign_in" | "passkey" | "github_app" | "install_app" | "provider" | "base_snapshot" | "repo" | "first_job";
-export type SetupStepState = "done" | "todo" | "coming";
+export type SetupStepState = "done" | "todo";
 
 export interface SetupStep {
   id: SetupStepId;
@@ -43,7 +44,7 @@ const BASE_SNAPSHOT: Record<BaseSnapshotPhase, Progress> = {
 
 const STEPS: readonly { id: SetupStepId; title: string; href?: string; progress: (facts: SetupFacts) => Progress }[] = [
   { id: "sign_in", title: "Sign in as the owner", progress: () => ({ state: "done" }) },
-  { id: "passkey", title: "Add a passkey", progress: () => ({ state: "coming", detail: "Passkey sign-in is on its way. Until then, sign in with GitHub." }) },
+  { id: "passkey", title: "Add a passkey", href: "/account", progress: (facts) => doneWhen(facts.passkey, "Open your account and click Add passkey. It signs you in when GitHub is unavailable.") },
   { id: "github_app", title: "Create the GitHub App", href: "/setup/github-app", progress: (facts) => doneWhen(facts.gitHubApp, "Click Create GitHub App and confirm on GitHub.") },
   {
     id: "install_app",

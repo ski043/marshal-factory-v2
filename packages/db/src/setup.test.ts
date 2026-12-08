@@ -9,13 +9,14 @@ import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { seedRepo } from "./repos";
-import { baseSnapshots, repos } from "./schema";
+import { baseSnapshots, passkeys, repos, users } from "./schema";
 import { sealingKeysFrom } from "./sealed";
 import { loadSetupFacts } from "./setup";
 
 const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
 const SECRET = "setup-test";
 const REPO = RepoFullName.parse("acme/web");
+const OWNER = "owner-without-passkey";
 
 describeDb("the setup facts on Postgres", () => {
   let database: TestDatabase;
@@ -30,8 +31,21 @@ describeDb("the setup facts on Postgres", () => {
     await database?.drop();
   });
 
+  test("the passkey fact is true only for the user who holds a passkey", async () => {
+    await pg.db.insert(users).values([
+      { id: "holder", name: "Octo Cat", email: "octocat@example.test", githubLogin: "octocat" },
+      { id: "bare", name: "Mona", email: "mona@example.test", githubLogin: "monalisa" },
+    ]);
+    const passkeyFor = (id: string, userId: string) => ({ id, publicKey: "key", userId, credentialID: `cred-${id}`, counter: 0, deviceType: "singleDevice", backedUp: false });
+    expect((await loadSetupFacts(pg.db, keys, false, "holder")).passkey).toBe(false);
+    await pg.db.insert(passkeys).values(passkeyFor("pk-1", "holder"));
+    expect((await loadSetupFacts(pg.db, keys, false, "holder")).passkey).toBe(true);
+    expect((await loadSetupFacts(pg.db, keys, false, "bare")).passkey).toBe(false);
+  });
+
   test("each fact turns true from the row the step's own page writes", async () => {
-    expect(await loadSetupFacts(pg.db, keys, false)).toEqual({
+    expect(await loadSetupFacts(pg.db, keys, false, OWNER)).toEqual({
+      passkey: false,
       gitHubApp: false,
       webhookSecret: false,
       providerConnected: false,
@@ -42,10 +56,10 @@ describeDb("the setup facts on Postgres", () => {
     });
 
     await saveGitHubApp(pg.db, keys, { appId: 1, slug: "marshal-factory", htmlUrl: "https://github.com/apps/marshal-factory", ownerLogin: "octocat", clientId: "Iv1.1" }, { clientSecret: "c", webhookSecret: null, privateKey: "k" });
-    expect(await loadSetupFacts(pg.db, keys, true)).toMatchObject({ gitHubApp: true, webhookSecret: false, serverKey: true });
+    expect(await loadSetupFacts(pg.db, keys, true, OWNER)).toMatchObject({ gitHubApp: true, webhookSecret: false, serverKey: true });
 
     await setWebhookSecret(pg.db, keys, SECRET);
-    expect((await loadSetupFacts(pg.db, keys, false)).webhookSecret).toBe(true);
+    expect((await loadSetupFacts(pg.db, keys, false, OWNER)).webhookSecret).toBe(true);
 
     await saveConnection(pg.db, keys, "codex", { method: "api_key", apiKey: "sk-test-4f2a" }, actorOf("owner-1"));
     await pg.db.insert(baseSnapshots).values({
@@ -58,10 +72,10 @@ describeDb("the setup facts on Postgres", () => {
     });
     await seedRepo(pg.db, REPO);
     await pg.db.update(repos).set({ enabled: false });
-    expect(await loadSetupFacts(pg.db, keys, false)).toMatchObject({ providerConnected: true, baseSnapshot: "ready", enabledRepo: false, anyJob: false });
+    expect(await loadSetupFacts(pg.db, keys, false, OWNER)).toMatchObject({ providerConnected: true, baseSnapshot: "ready", enabledRepo: false, anyJob: false });
 
     await pg.db.update(repos).set({ enabled: true });
     await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "first job", repo: REPO, claimedBy: "test" }, NO_LIMIT);
-    expect(await loadSetupFacts(pg.db, keys, false)).toMatchObject({ enabledRepo: true, anyJob: true });
+    expect(await loadSetupFacts(pg.db, keys, false, OWNER)).toMatchObject({ enabledRepo: true, anyJob: true });
   });
 });

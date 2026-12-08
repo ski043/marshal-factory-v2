@@ -9,7 +9,6 @@ export const dynamic = "force-dynamic";
 const BADGE: Record<SetupStepState, { label: string; variant: "default" | "outline" | "secondary" }> = {
   done: { label: "Done", variant: "default" },
   todo: { label: "To do", variant: "outline" },
-  coming: { label: "Coming", variant: "secondary" },
 };
 
 export default async function SetupPage() {

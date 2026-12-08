@@ -48,6 +48,8 @@ The steps take about 15 minutes. Most of that time is the first build and the sa
 
 ### Point sign-in at your dashboard
 
+GitHub OAuth apps have no manifest flow and no API, and Render picks the dashboard URL when it creates the service, often with a random suffix. So the OAuth app can only name the real URL after the first deploy.
+
 1. Open the OAuth app in [GitHub developer settings](https://github.com/settings/developers).
 2. Set **Homepage URL** to the dashboard URL.
 3. Set **Authorization callback URL** to the dashboard URL followed by `/api/auth/callback/github`.
@@ -58,7 +60,7 @@ The steps take about 15 minutes. Most of that time is the first build and the sa
 Open **Setup** in the dashboard header to follow along. The `/setup` page lists these steps in order, marks each one done from the factory's own state, and links to the page that does it.
 
 1. Open the dashboard URL and sign in with GitHub as the owner.
-2. Add a passkey. This step is not built yet, and the Setup page shows it as **Coming**.
+2. Open **Account** in the header and click **Add passkey**. A passkey signs you in when GitHub is unavailable. The Setup page marks the step done once you hold one.
 3. Open **GitHub App** in the header. Click **Create GitHub App** and confirm on GitHub.
 4. On the same page, install the App on the repositories the factory may work on and click **Configure webhook**.
 5. Open **Connect** in the header and connect at least one provider with an API key or a subscription login. Claude Code uses `ANTHROPIC_API_KEY` and needs no step here.

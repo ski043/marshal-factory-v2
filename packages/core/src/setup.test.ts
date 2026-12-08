@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { baseSnapshotPhase, type SetupFacts, setupChecklist, setupRemaining } from "./setup";
 
-const FRESH: SetupFacts = { gitHubApp: false, webhookSecret: false, providerConnected: false, serverKey: false, baseSnapshot: "not_started", enabledRepo: false, anyJob: false };
-const FINISHED: SetupFacts = { gitHubApp: true, webhookSecret: true, providerConnected: true, serverKey: true, baseSnapshot: "ready", enabledRepo: true, anyJob: true };
+const FRESH: SetupFacts = { passkey: false, gitHubApp: false, webhookSecret: false, providerConnected: false, serverKey: false, baseSnapshot: "not_started", enabledRepo: false, anyJob: false };
+const FINISHED: SetupFacts = { passkey: true, gitHubApp: true, webhookSecret: true, providerConnected: true, serverKey: true, baseSnapshot: "ready", enabledRepo: true, anyJob: true };
 
 const stateOf = (facts: SetupFacts) => Object.fromEntries(setupChecklist(facts).map((step) => [step.id, step.state]));
 
@@ -10,7 +10,7 @@ describe("setupChecklist", () => {
   test("lists the steps in deploy order, each linking to the page that does it", () => {
     expect(setupChecklist(FRESH).map(({ id, href }) => [id, href])).toEqual([
       ["sign_in", undefined],
-      ["passkey", undefined],
+      ["passkey", "/account"],
       ["github_app", "/setup/github-app"],
       ["install_app", "/setup/github-app"],
       ["provider", "/connect"],
@@ -20,10 +20,10 @@ describe("setupChecklist", () => {
     ]);
   });
 
-  test("a fresh factory has only the sign-in done and the passkey coming", () => {
+  test("a fresh factory has only the sign-in done", () => {
     expect(stateOf(FRESH)).toEqual({
       sign_in: "done",
-      passkey: "coming",
+      passkey: "todo",
       github_app: "todo",
       install_app: "todo",
       provider: "todo",
@@ -31,12 +31,18 @@ describe("setupChecklist", () => {
       repo: "todo",
       first_job: "todo",
     });
-    expect(setupRemaining(setupChecklist(FRESH))).toBe(6);
+    expect(setupRemaining(setupChecklist(FRESH))).toBe(7);
   });
 
-  test("a finished factory has nothing left, and the coming passkey does not count as left", () => {
-    expect(Object.values(stateOf(FINISHED)).filter((state) => state !== "done")).toEqual(["coming"]);
+  test("a finished factory has nothing left", () => {
+    expect(Object.values(stateOf(FINISHED)).filter((state) => state !== "done")).toEqual([]);
     expect(setupRemaining(setupChecklist(FINISHED))).toBe(0);
+  });
+
+  test("the passkey step is done once the owner has a passkey", () => {
+    const step = (facts: SetupFacts) => setupChecklist(facts).find((s) => s.id === "passkey");
+    expect(step(FRESH)).toMatchObject({ state: "todo", href: "/account", detail: expect.stringContaining("Add passkey") });
+    expect(step({ ...FRESH, passkey: true })).toEqual({ id: "passkey", title: "Add a passkey", href: "/account", state: "done" });
   });
 
   test("the webhook step is done once the stored App has a webhook secret", () => {
