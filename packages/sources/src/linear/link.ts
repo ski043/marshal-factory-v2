@@ -70,6 +70,7 @@ function moveOf(note: SourceNote): Move | null {
     case "claimed":
       return { state: "in_progress", failedLabel: null };
     case "question":
+      return null;
     case "failed":
       return { state: "todo", failedLabel: "add" };
     case "stage":

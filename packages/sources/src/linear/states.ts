@@ -7,10 +7,8 @@ export interface LinearState {
 
 export type WantedState = "in_progress" | "in_review" | "todo" | "done";
 
-/** The default workflow's name first, so a team that renamed nothing lands where V1 put issues; else the first state of the type. */
 const WANTED: Readonly<Record<WantedState, { name: string; type: string | null }>> = {
   in_progress: { name: "In Progress", type: "started" },
-  // Many teams have no review state; then the issue stays where it is.
   in_review: { name: "In Review", type: null },
   todo: { name: "Todo", type: "unstarted" },
   done: { name: "Done", type: "completed" },
