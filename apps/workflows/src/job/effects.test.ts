@@ -65,7 +65,7 @@ describeDb("the merge, revert and comment effects", () => {
       deliverControl: async () => {},
       stopCommand: async () => {},
       followTurn: async () => {},
-      publicUrl: async () => null,
+      publicUrl: async () => null, linear: async () => null,
       prReader: async () => reader(),
       crash: noJobCrash,
       clock: () => new Date(),

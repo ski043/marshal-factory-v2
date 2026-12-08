@@ -20,6 +20,7 @@ import {
 import { failEffect, finishEffect, startEffect } from "@factory/db";
 import { clip } from "@factory/events";
 import { GitHubError, GrantMissing, GraphQLRefused, jobCommentMarker, type PrReader, prTitle, revertMarker, supersededMarker } from "@factory/github";
+import { LinearError } from "@factory/sources/link";
 import { sourceLinks } from "../sources/links";
 import type { JobDeps } from "./deps";
 import { readFailureOf } from "./read-failure";
@@ -187,14 +188,14 @@ async function sourceNote(ctx: EffectContext, e: EffectOf<"source_note">): Promi
   const { p, reader, deps } = ctx;
   const ref = sourceRefOf(p.job.id);
   if (!ref) return { kind: "refused", reasons: [`${p.job.id} came from no source thread.`] };
-  const link = sourceLinks(deps.db, reader)[ref.source];
+  const link = sourceLinks(deps.db, reader, ref.source === "linear" ? await deps.linear() : null)[ref.source];
   if (!link) return { kind: "refused", reasons: [`${ref.source} is not connected to the factory.`] };
   const since = new Date((p.effects.get(e.id)?.startedAt ?? deps.clock()).getTime() - NOTE_SEARCH_SLACK_MS);
   const origin = await deps.publicUrl();
   const jobUrl = origin ? new URL(jobPath(p.job.id), origin).toString() : null;
-  const { commentId, action } = await link.note(ref, e.id, e.note, { jobUrl, since });
+  const posted = await link.note(ref, e.id, e.note, { jobUrl, since });
   await deps.crash("after-source-note");
-  return { kind: "commented", commentId, action };
+  return posted ? { kind: "commented", ...posted } : { kind: "noted" };
 }
 
 export const EFFECTS: { readonly [Op in EffectOp]: Perform<Op> } = { merge_pr: mergePr, revert_pr: revertPr, merge_revert: mergeRevert, pr_comment: prComment, close_pr: closePr, source_note: sourceNote };
@@ -217,6 +218,8 @@ function refusalResult(effect: Effect, error: unknown): EffectResult | null {
         ? `The App lacks ${error.needs.join(", ")}: ${error.detail}`
         : error instanceof GraphQLRefused
           ? error.errors.map((e) => e.message).join(" ")
+          : error instanceof LinearError
+            ? error.message
           : String(error);
   return effect.op === "merge_pr" || effect.op === "merge_revert" ? { kind: "blocked", message } : { kind: "refused", reasons: [message] };
 }

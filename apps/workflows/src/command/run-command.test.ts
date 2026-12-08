@@ -103,7 +103,7 @@ describeDb("runCommand against Postgres", () => {
     deliverControl: async () => {},
     stopCommand,
     followTurn: async () => {},
-    publicUrl: async () => null,
+    publicUrl: async () => null, linear: async () => null,
     prReader: async () => null,
     crash: noJobCrash,
     clock: () => new Date(),

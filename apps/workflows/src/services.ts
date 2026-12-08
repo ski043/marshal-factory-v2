@@ -18,7 +18,8 @@ import { migrate } from "@factory/db/migrate";
 import { authSecretValues, driverHost, type DriverHostOptions } from "@factory/driver/host";
 import { setTimeout as sleep } from "node:timers/promises";
 import { type AppCredentials, cloneAccess, gitHubApp, GitHubError, gitHubFetch, prReader, type PrReader, pullRequests, RATE_LIMIT_RETRY, type RetryPolicy, type Secret } from "@factory/github";
-import { sourceLinks } from "./sources/links";
+import { linearEndpoint } from "@factory/sources/link";
+import { linearConnection, sourceLinks } from "./sources/links";
 import { baseProvision, type NetworkPolicy, renderSandboxApi, renderTasks, resolveSandboxGroupId, resolveWorkspaceId, SandboxClient, webServiceUrl, workflowSlug } from "@factory/sandbox";
 import type { ChecksDeps } from "./checks/run-checks";
 import type { CommandCrashHook } from "./command/crash";
@@ -215,6 +216,7 @@ export async function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCras
       await runTurn(await wiring.turnDeps(), turn, { runId: `advanceJob:${turn}`, last: false });
     },
     prReader: wiring.prReader,
+    linear: () => linearConnection(wiring.db, sealingKeysFrom(env), { endpoint: linearEndpoint(env) }),
     publicUrl: wiring.publicUrl ?? (async () => env.FACTORY_PUBLIC_URL ?? null),
     crash,
     clock: () => new Date(),
@@ -347,7 +349,7 @@ export async function withIngestDeps<T>(run: (deps: IngestSourceDeps) => Promise
       db: database.db,
       tasks: async () => renderTasks(apiKey, await workflowSlug(apiKey, env)),
       settings: await loadSettings(database.db),
-      links: sourceLinks(database.db, reader),
+      links: sourceLinks(database.db, reader, await linearConnection(database.db, sealingKeysFrom(env), { endpoint: linearEndpoint(env) })),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "sources", msg, ...fields })),
     });
   } finally {
