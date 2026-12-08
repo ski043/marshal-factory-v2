@@ -53,6 +53,7 @@ describeDb("the setup facts on Postgres", () => {
       baseSnapshot: "not_started",
       enabledRepo: false,
       anyJob: false,
+      slack: "none",
     });
 
     await saveGitHubApp(pg.db, keys, { appId: 1, slug: "marshal-factory", htmlUrl: "https://github.com/apps/marshal-factory", ownerLogin: "octocat", clientId: "Iv1.1" }, { clientSecret: "c", webhookSecret: null, privateKey: "k" });
