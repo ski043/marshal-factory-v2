@@ -1,6 +1,6 @@
-import { AS_FACTORY, causeKey, commandRunKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type MainObservation, mainObservationOf, type RunMemory, STOP_CAUSE, stoppedTurnOutcome } from "@factory/core";
+import { AS_FACTORY, causeKey, checksKey, commandRunKey, type ControlState, JOB_LIMITS, type JobProgress, type JobStep, type MainObservation, mainObservationOf, type RunMemory, STOP_CAUSE, stoppedTurnOutcome } from "@factory/core";
 import type { PrReader } from "@factory/github";
-import { dispatchFirstPr, finishEffect, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordCommandFact, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
+import { dispatchFirstPr, finishEffect, dispatchTurn, endLostTurn, endPendingTurn, kickWaitingJobs, PayloadTooLarge, recordChecksFact, recordCommandFact, recordIntent, recordJobFact, requestTurn, revivePr, reviveTurn } from "@factory/db";
 import { ZodError } from "zod";
 import type { ControlMessage } from "@factory/driver/host";
 import { classify } from "../failure";
@@ -130,6 +130,13 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       deps.log("reactor ended a command whose run is over without its end", { job: p.job.id, command: step.command, recorded });
       return reads;
     }
+    case "start_checks": {
+      const ref = { job: p.job.id, attempt: p.attempt.n, sha: step.sha };
+      const { runId } = await deps.tasks.start("runChecks", [ref], checksKey(ref.job, ref.attempt, ref.sha));
+      const recorded = await recordChecksFact(deps.db, ref, { kind: "started", runId });
+      deps.log("reactor started the recipe's checks", { job: p.job.id, sha: step.sha, runId, recorded });
+      return reads;
+    }
     case "observe_pr":
       return observe(deps, p, step, reads);
     case "find_pr":
@@ -151,6 +158,13 @@ export async function performJobStep(deps: JobDeps, p: JobProgress, step: Active
       return reads;
     }
     case "record": {
+      if (step.fact.kind === "checks_lost") {
+        const { sha, status } = step.fact;
+        const error = `The check run ended (${status}) without recording a result.`;
+        const recorded = await recordChecksFact(deps.db, { job: p.job.id, attempt: p.attempt.n, sha }, { kind: "finished", evidence: { clean: true, checks: [], error } });
+        deps.log("reactor recorded a lost check run", { job: p.job.id, sha, status, recorded });
+        return reads;
+      }
       if (step.fact.kind === "command_ended") {
         const fact = step.fact;
         const recorded = await recordCommandFact(deps.db, { job: p.job.id, attempt: p.attempt.n, id: fact.command }, { kind: "ended", outcome: fact.outcome, exitCode: null, bytes: 0, truncated: false }, p.attempt.version);

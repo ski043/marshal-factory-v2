@@ -60,6 +60,7 @@ describe("whom a step is for", () => {
       attempt_opened: { fact: { kind: "attempt_opened", record }, origin: "human" },
       retry_refused: { fact: { kind: "retry_refused", requestId: "r1", reason: "pr_not_owned", detail: "" }, origin: "human" },
       command_ended: { fact: { kind: "command_ended", command: CommandId.parse(`cmd_${"a".repeat(24)}`), outcome: "refused" }, origin: "human" },
+      checks_lost: { fact: { kind: "checks_lost", sha: HEAD, status: "failed" }, origin: "world" },
     };
     const turnId = TurnId.parse("turn_1");
     const STEPS: { readonly [K in JobStep["kind"]]: { steps: Extract<JobStep, { kind: K }>[]; origins: Origin[] } } = {
@@ -86,6 +87,7 @@ describe("whom a step is for", () => {
       observe_main: { steps: [{ kind: "observe_main", mergeId: `${job}#1`, sha: HEAD, compare: { kind: "parent" } }], origins: ["world"] },
       request_stop: { steps: [{ kind: "request_stop", reason: "pr_closed" }], origins: ["world"] },
       cancel_effect: { steps: [{ kind: "cancel_effect", effect: EFFECTS["merge_pr:auto"].effect, attempt: 1, reason: "stopped" }], origins: ["world"] },
+      start_checks: { steps: [{ kind: "start_checks", sha: HEAD }], origins: ["world"] },
       wait: { steps: [{ kind: "wait", until: null, on: "driver" }], origins: ["world"] },
     };
     for (const [kind, { steps: fixtures, origins }] of Object.entries(STEPS)) {
@@ -106,6 +108,7 @@ describe("whom a step is for", () => {
       "decidePrDispatch",
       "decidePrRetry",
       "decideSettle",
+      "decideChecks",
       "decideRetry",
       "decideQuestion",
       "decideStart",

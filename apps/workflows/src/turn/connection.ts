@@ -20,9 +20,11 @@ export async function jobPolicy(deps: TurnDeps, p: TurnProgress): Promise<JobPol
     hosts = HARNESSES[harness].egress[method];
   }
   const recipeHosts = p.setup.state === "none" ? [] : recipeEgress(await loadPinnedRecipe(deps.db, p.setup.recipe));
-  const base = deps.networkPolicy;
-  return { kind: "ready", policy: base.type === "allow-list" ? { type: "allow-list", hosts: [...new Set([...base.hosts, ...hosts, ...recipeHosts])] } : base };
+  return { kind: "ready", policy: withHosts(deps.networkPolicy, [...hosts, ...recipeHosts]) };
 }
+
+/** An allow-list widened by the hosts; an allow-all policy stays as it is. */
+export const withHosts = (base: NetworkPolicy, hosts: readonly string[]): NetworkPolicy => (base.type === "allow-list" ? { type: "allow-list", hosts: [...new Set([...base.hosts, ...hosts])] } : base);
 
 export type TurnCredential = { kind: "proxy" | "api_key"; auth: TurnAuth } | { kind: "file"; auth: TurnAuth; signedInAt: Date } | { kind: "not_connected" };
 

@@ -1,5 +1,5 @@
 import { actorOf, agentQuestionId, AttemptNumber, CommandId, controlIdOf, RepoFullName, SandboxId, factoryEventId, type JobId, jobId, reportMoveId, settleMoveId, type StageMove, TurnId } from "@factory/core";
-import { answerRecorded, attemptStarted, attentionDismissed, commandRequested, controlRequested, driverChanged, baseRefreshed, jobClaimed, jobStageChanged, prFailed, prOpened, sandboxAttached, workspacePrepared } from "@factory/events";
+import { checksFinished, checksStarted, answerRecorded, attemptStarted, attentionDismissed, commandRequested, controlRequested, driverChanged, baseRefreshed, jobClaimed, jobStageChanged, prFailed, prOpened, sandboxAttached, workspacePrepared } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -70,6 +70,7 @@ describeDb("jobs projection", () => {
       stopRequestedAt: null,
       prState: null,
       checks: null,
+      evidence: null,
       prHeadOwned: null,
       prMergeable: null,
       rounds: { ciFix: 0, conflict: 0, review: 0 },
@@ -263,6 +264,44 @@ describeDb("jobs projection", () => {
     expect(await row(id)).toMatchObject({ ...ATTEMPT_RESET, attempt: 2, stage: "queued", stageEventId: `retry:${id}#2` });
     const kept = await pg.db.select({ n: attempts.n, keepUntil: attempts.keepUntil }).from(attempts).where(eq(attempts.job, id)).orderBy(asc(attempts.n));
     expect(kept).toEqual([{ n: 1, keepUntil: new Date(record.keepSandboxUntil) }, { n: 2, keepUntil: null }]);
+  });
+
+  test("checks.finished keeps the attempt's latest checks on jobs.evidence, and db:rebuild reproduces it", async () => {
+    const id = newJob();
+    const head = "a".repeat(40);
+    const finished = (sha: string, passed: boolean) => ({
+      type: checksFinished,
+      source,
+      payload: { jobKey: "FAC-11", attempt: 1, repo: "acme/web", sha, clean: true, producer: "runner", source: "recipe", error: null, checks: [{ name: "test", command: "bun test", exitCode: passed ? 0 : 1, startedAt: new Date(0).toISOString(), durationMs: 5, outputTail: "", passed }] },
+    }) as const;
+    await pg.db.transaction(async (tx) => {
+      await claim(tx, id, "FAC-11");
+      await startAttempt(tx, id, 1);
+      await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [finished("b".repeat(40), false), finished(head, true)]);
+    });
+    expect((await row(id))?.evidence).toMatchObject({ sha: head, attempt: 1, producer: "runner", source: "recipe", checks: [{ name: "test", passed: true, exitCode: 0, durationMs: 5 }] });
+    expect((await checkRebuild(pg.db)).tables.find((t) => t.table === "jobs")!.differing[id], "db:rebuild --check").toBeUndefined();
+    await pg.db.update(jobs).set({ evidence: null }).where(eq(jobs.id, id));
+    await rebuild(pg.db);
+    expect((await row(id))?.evidence?.sha).toBe(head);
+  });
+
+  test("a late checks result for a superseded head does not replace the newer head's on jobs.evidence", async () => {
+    const id = newJob();
+    const [older, newer] = ["a".repeat(40), "b".repeat(40)];
+    const begun = (sha: string) => ({ type: checksStarted, source, payload: { sha, run_id: `trn-${sha.slice(0, 4)}` } }) as const;
+    const finished = (sha: string) => ({
+      type: checksFinished,
+      source,
+      payload: { jobKey: "FAC-12", attempt: 1, repo: "acme/web", sha, clean: true, producer: "runner", source: "recipe", error: null, checks: [{ name: "test", command: "bun test", exitCode: 0, startedAt: new Date(0).toISOString(), durationMs: 5, outputTail: "", passed: true }] },
+    }) as const;
+    await pg.db.transaction(async (tx) => {
+      await claim(tx, id, "FAC-12");
+      await startAttempt(tx, id, 1);
+      await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [begun(older), begun(newer), finished(newer), finished(older)]);
+    });
+    expect((await row(id))?.evidence?.sha).toBe(newer);
+    expect((await checkRebuild(pg.db)).tables.find((t) => t.table === "jobs")!.differing[id], "db:rebuild --check").toBeUndefined();
   });
 
   test("a late pr.opened or pr.failed from attempt 1 after attempt 2 started changes no row", async () => {

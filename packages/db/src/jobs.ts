@@ -25,6 +25,7 @@ function digest32(input: string, n: number): string {
 export const jobKeyOf = (job: JobId) => `d-${digest32(job, 8)}`;
 export const turnIdOf = (job: JobId, attempt: AttemptNumber, n: number) => TurnId.parse(`turn_${digest32(`${job}#${attempt}#${n}`, 24)}`);
 export const sandboxNameOf = (job: JobId, attempt: AttemptNumber) => `fx-${digest32(`${job}#${attempt}`, 24)}`;
+export const checksSandboxNameOf = (job: JobId, attempt: AttemptNumber, sha: string) => `chk-${digest32(`${job}#${attempt}:${sha}`, 24)}`;
 export const commandIdOf = (job: JobId, attempt: AttemptNumber, requestId: string) => CommandId.parse(`cmd_${digest32(`${job}#${attempt}:${requestId}`, 24)}`);
 
 export const JobDraft = z.strictObject({

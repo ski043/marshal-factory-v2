@@ -1027,6 +1027,50 @@ describe("commands in nextJobStep", () => {
   });
 });
 
+describe("the recipe's checks in nextJobStep", () => {
+  const green = observation({ checks: { kind: "read", value: { kind: "success", names: ["test"] } } });
+  const NEXT = "c".repeat(40);
+  const planned = { planned: true };
+  const atPr = (over: Over = {}) => progress({ job: { stage: "pr", stageCause: "pr_result" }, pr: prView(recorded(green)), checks: planned, ...over });
+  const started = (sha: string, at = stageAt) => new Map([[sha, { runId: "trn-checks", startedAt: at }]]);
+
+  test("a PR head with no checks run starts one for that head, and a recorded start or result starts no second", () => {
+    expect(nextJobStep(atPr(), read(green), after(1_000))).toEqual({ kind: "start_checks", sha: HEAD });
+    expect(steps.decideChecks(atPr({ checks: { ...planned, started: started(HEAD) } }), fresh, after(1_000))).toMatchObject({ kind: "wait", on: "checks" });
+    expect(steps.decideChecks(atPr({ checks: { ...planned, finished: new Set([HEAD]) } }), fresh, after(1_000)), "a fast run finished before its start was recorded").toBeNull();
+  });
+
+  test("a new head starts another run; the earlier head's result does not count for it", () => {
+    const moved = atPr({ pr: prView({ ...recorded(green), head: NEXT }), checks: { ...planned, started: started(HEAD), finished: new Set([HEAD]) } });
+    expect(steps.decideChecks(moved, fresh, after(1_000))).toEqual({ kind: "start_checks", sha: NEXT });
+  });
+
+  test("no pinned checks, no PR, a terminal job or a stop start nothing", () => {
+    expect(steps.decideChecks(atPr({ checks: { planned: false } }), fresh, after(1_000))).toBeNull();
+    expect(steps.decideChecks(atPr({ pr: null }), fresh, after(1_000))).toBeNull();
+    expect(steps.decideChecks(atPr({ job: { stage: "merged" } }), fresh, after(1_000))).toBeNull();
+    expect(steps.decideChecks(atPr({ job: { stage: "failed" } }), fresh, after(1_000))).toBeNull();
+    const stop: ControlState = { id: controlIdOf("stop", after(1), "r1"), kind: "stop", text: null, reason: "owner", requestedAt: after(1), delivered: null, settled: null };
+    expect(steps.decideChecks(atPr({ intents: { stop } }), fresh, after(1_000))).toBeNull();
+  });
+
+  test("a live run is read after the poll; one over without a result is recorded lost, so the head is not started again", () => {
+    const live = atPr({ checks: { ...planned, started: started(HEAD) } });
+    const due = after(JOB_LIMITS.checksPollMs);
+    expect(steps.decideChecks(live, fresh, after(1_000))).toEqual({ kind: "wait", until: due, on: "checks" });
+    expect(steps.decideChecks(live, fresh, due)).toEqual({ kind: "check_run", runId: "trn-checks" });
+    const withRun = (status: RunStatus) => ({ ...fresh, runs: new Map([["trn-checks", status]]) });
+    expect(steps.decideChecks(live, withRun("running"), due)).toEqual({ kind: "wait", until: new Date(due.getTime() + JOB_LIMITS.checksPollMs), on: "checks" });
+    expect(steps.decideChecks(live, withRun("failed"), due)).toEqual({ kind: "record", fact: { kind: "checks_lost", sha: HEAD, status: "failed" } });
+  });
+
+  test("a job taken over still gets its checks: they only read the PR head", () => {
+    const held = atPr({ driver: { by: ActorId.parse("user:alice"), since: stageAt, lastActiveAt: stageAt } });
+    expect(nextJobStep(held, read(green), after(1_000))).toEqual({ kind: "start_checks", sha: HEAD });
+    expect(originOf({ kind: "start_checks", sha: HEAD })).toBe("world");
+  });
+});
+
 describe("decideSourceNotes", () => {
   const issueJob = JobId.parse("github:acme/web#42");
   const sourced = (over: Over = {}) => progress({ ...over, job: { id: issueJob, ...over.job } });
@@ -1098,4 +1142,3 @@ describe("decideSourceNotes", () => {
     expect(id).toMatch(/^note:[0-9a-f]{16}$/);
   });
 });
-

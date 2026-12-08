@@ -46,6 +46,8 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   sandboxLive: true,
   prPushing: false,
   setupFailure: null,
+  evidence: null,
+  prHead: null,
   ...over,
 });
 

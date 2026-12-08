@@ -1,5 +1,6 @@
 import { BaseSnapshotBuildId, type BaseBuildStatus, baseBuildKey, JOB_LIMITS, ProvisionHash, RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, SWEEP, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
 import {
+  checksSandboxNameOf,
   claimJob,
   createDatabase,
   type Database,
@@ -8,6 +9,7 @@ import {
   loadTurnProgress,
   otherLiveJobs,
   readStream,
+  recordChecksFact,
   recordPrResult,
   recordRecipeRead,
   recordTurnFact,
@@ -319,6 +321,26 @@ describeDb("reconcile against Postgres", () => {
     const status = (id: string) => w.api.sandboxes.get(id)?.status;
     expect([orphan, settled].map(status)).toEqual(["terminated", "terminated"]);
     expect([young, owned, foreign].map(status)).toEqual(["running", "running", "running"]);
+  });
+
+  test("the sweep keeps a checks sandbox while its run may use it, and terminates it once its result is recorded or it outlived the run", async () => {
+    const c = await claim().then(started);
+    const w = world(() => new Date());
+    const [live, done, unnamed, stale] = ["1", "2", "3", "4"].map((d) => d.repeat(40));
+    const ref = (sha: string) => ({ job: c.job, attempt: c.attempt, sha });
+    for (const sha of [live!, done!]) await recordChecksFact(pg.db, ref(sha), { kind: "started", runId: `trn-${sha.slice(0, 1)}` });
+    await recordChecksFact(pg.db, ref(done!), { kind: "finished", evidence: { clean: true, checks: [], error: "x" } });
+    const make = async (sha: string, ageMs: number) => {
+      const sandbox = await w.sandboxes.create({ name: checksSandboxNameOf(c.job, c.attempt, sha), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+      w.api.sandboxes.get(sandbox.id)!.createdAt = new Date(Date.now() - ageMs);
+      return sandbox.id;
+    };
+    const old = SWEEP.unownedGraceMs + 60_000;
+    const ids = { live: await make(live!, old), done: await make(done!, old), unnamed: await make(unnamed!, old), stale: await make(stale!, SWEEP.checksKeepMs + 60_000) };
+    const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 600_000);
+    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 4, swept: { checks_over: 2 } });
+    const status = (id: string) => w.api.sandboxes.get(id)?.status;
+    expect({ live: status(ids.live), done: status(ids.done), unnamed: status(ids.unnamed), stale: status(ids.stale) }).toEqual({ live: "running", done: "terminated", unnamed: "running", stale: "terminated" });
   });
 
   test("a stop that cancelled runTurn between create and sandbox.attached leaves no sandbox past the next sweep", async () => {

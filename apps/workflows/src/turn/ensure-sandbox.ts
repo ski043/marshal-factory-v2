@@ -1,4 +1,4 @@
-import type { SandboxId, TurnProgress } from "@factory/core";
+import type { RepoFullName, SandboxId, TurnProgress } from "@factory/core";
 import { loadTurnProgress, type ReadyBaseSnapshot, readyBaseSnapshot, recordTurnFact } from "@factory/db";
 import type { NetworkPolicy, SandboxInfo, SandboxStatus } from "@factory/sandbox";
 import { FACTORY_ROOT } from "@factory/driver/host";
@@ -9,7 +9,7 @@ import type { CloneCredential, GitHubBlock, TurnDeps, WorkspaceSource } from "./
 
 const q = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
 
-const ALIVE: SandboxStatus[] = ["creating", "running", "suspending", "suspended", "resuming"];
+export const ALIVE: SandboxStatus[] = ["creating", "running", "suspending", "suspended", "resuming"];
 const IDLE_TIMEOUT_SECONDS = 900;
 /** Render's default workspace maximum (30 days). A snapshot-born sandbox would otherwise inherit the builder's short timeout, and later turns of the attempt reuse it after long waits. */
 export const JOB_SANDBOX_TIMEOUT_SECONDS = 30 * 24 * 3600;
@@ -53,15 +53,15 @@ export const NO_MAIN_EXIT = 4;
  * workspace a symlink it planted would point root's writes anywhere, and a directory at the lock path would stop the
  * script before the token file is removed.
  */
-const privateDir = (deps: TurnDeps) => `${deps.driver.root ?? FACTORY_ROOT}/git`;
-const bundleDir = (deps: TurnDeps) => `${deps.driver.root ?? FACTORY_ROOT}/bundles`;
+const privateDir = (deps: Pick<TurnDeps, "driver">) => `${deps.driver.root ?? FACTORY_ROOT}/git`;
+const bundleDir = (deps: Pick<TurnDeps, "driver">) => `${deps.driver.root ?? FACTORY_ROOT}/bundles`;
 
 export const ownDir = (dir: string, mode: "0700" | "0755") => [
   `install -d -m ${mode} ${q(dir)}`,
   `if [ -L ${q(dir)} ] || [ -z "$(find ${q(dir)} -maxdepth 0 -type d -user "$(id -u)" -perm ${mode.slice(1)})" ]; then echo ${q(`${dir} is not a directory only this user owns`)} >&2; exit 1; fi`,
 ];
 
-const holdLock = (deps: TurnDeps, key: string) => [...ownDir(privateDir(deps), "0700"), `exec 9>${q(`${privateDir(deps)}/${key}.lock`)}`, "flock 9"];
+const holdLock = (deps: Pick<TurnDeps, "driver">, key: string) => [...ownDir(privateDir(deps), "0700"), `exec 9>${q(`${privateDir(deps)}/${key}.lock`)}`, "flock 9"];
 
 /** Every exit path removes the token file and, once the token was read, scans for it. */
 function withToken(tokenFile: string, root: string, user: string | null, dir: string): string[] {
@@ -206,7 +206,88 @@ export async function refreshBase(deps: TurnDeps, p: TurnProgress, sandboxId: Sa
   }
 }
 
-async function runPrepare(deps: TurnDeps, sandboxId: SandboxId, lines: string[], via: "clone" | "fetch" = "clone"): Promise<string> {
+export type CheckoutDeps = Pick<TurnDeps, "sandboxes" | "driver" | "workspace" | "source" | "log">;
+
+/** One commit of the job's repo, checked out at `<workspace root>/<key>` in a sandbox that only runs the recipe's checks. */
+export interface CommitTarget {
+  repo: RepoFullName;
+  /** The job's key: a scratch workspace's commits are in the job's own checkout, on the same machine as a local run. */
+  jobKey: string;
+  key: string;
+  sha: string;
+}
+
+export type CheckedOut = { kind: "checked_out" } | { kind: "blocked"; outcome: GitHubBlock };
+
+/** The checkout at `<workspace root>/<key>` is the agent's once handed over, so its HEAD is read as the agent, with git's hooks off. */
+export async function checkoutHead(deps: Pick<CheckoutDeps, "sandboxes" | "workspace">, sandboxId: SandboxId, key: string): Promise<string> {
+  const { user } = deps.workspace;
+  const read = await deps.sandboxes.exec(sandboxId, `9>&- ${user ? `runuser -u ${q(user)} -- ` : ""}git ${AGENT_CONFIG_OFF} -C ${q(`${deps.workspace.rootInSandbox}/${key}`)} rev-parse -q --verify HEAD 2>/dev/null`);
+  return read.stdout.trim();
+}
+
+/** HEAD and every change git sees in the checkout, read as the agent: two equal reads mean nothing in between edited the tree. */
+export async function checkoutState(deps: Pick<CheckoutDeps, "sandboxes" | "workspace">, sandboxId: SandboxId, key: string): Promise<string> {
+  const { user } = deps.workspace;
+  const git = `9>&- ${user ? `runuser -u ${q(user)} -- ` : ""}git ${AGENT_CONFIG_OFF} -C ${q(`${deps.workspace.rootInSandbox}/${key}`)}`;
+  const read = await deps.sandboxes.exec(sandboxId, `${git} rev-parse -q --verify HEAD 2>/dev/null; ${git} status --porcelain=v1 -uall 2>/dev/null`);
+  return read.stdout;
+}
+
+/**
+ * Root fetches the one commit into a directory of its own, with the token in a file and a header as prepareWorkspace
+ * does, and hands the tree to the agent's user only after the token is gone and scanned for. A retry that finds the
+ * checkout at the commit mints no token.
+ */
+export async function checkoutCommit(deps: CheckoutDeps, sandboxId: SandboxId, target: CommitTarget): Promise<CheckedOut> {
+  const { source } = deps;
+  const root = deps.workspace.rootInSandbox;
+  const dir = q(`${root}/${target.key}`);
+  const tmp = q(`${root}/.${target.key}.fetch`);
+  const { user } = deps.workspace;
+  const rootGit = "9>&- git";
+  if ((await checkoutHead(deps, sandboxId, target.key)) === target.sha) return { kind: "checked_out" };
+  const handOver = [
+    `${rootGit} -C ${tmp} -c advice.detachedHead=false checkout -q --detach FETCH_HEAD`,
+    `[ "$(${rootGit} -C ${tmp} rev-parse HEAD)" = ${q(target.sha)} ]`,
+    ...(user ? [`chown -R ${q(user)}:${q(user)} ${tmp}`] : []),
+    `rm -rf ${dir}`,
+    `mv ${tmp} ${dir}`,
+  ];
+  const begin = ["export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null", `rm -rf ${tmp}`, `install -d -m 0700 ${tmp}`, `${rootGit} -C ${tmp} init -q`];
+  if (source.mode === "scratch") {
+    const origin = q(`${root}/${target.jobKey}`);
+    await runPrepare(deps, sandboxId, ["set -e", ...holdLock(deps, target.key), ...begin, `${rootGit} -C ${tmp} fetch -q --no-tags --upload-pack='git -c uploadpack.allowAnySHA1InWant=true upload-pack' -- ${origin} ${q(target.sha)}`, ...handOver]);
+    return { kind: "checked_out" };
+  }
+  const access = await source.access(target.repo);
+  if (access.kind === "blocked") return access;
+  const credential = await source.mint(target.repo);
+  try {
+    const tokenFile = `${privateDir(deps)}/${target.key}.${randomBytes(6).toString("hex")}`;
+    await deps.sandboxes.execOrThrow(sandboxId, ["set -e", ...ownDir(privateDir(deps), "0700")].join("\n"));
+    await deps.sandboxes.writeFile(sandboxId, tokenFile, credential.token);
+    await runPrepare(deps, sandboxId, [
+      "set -e",
+      ...withToken(tokenFile, root, user, `${tmp} ${dir}`),
+      ...holdLock(deps, target.key),
+      `token=$(cat ${q(tokenFile)}); rm -f ${q(tokenFile)}`,
+      ...begin,
+      authHeader,
+      `if ! out=$(LC_ALL=C ${rootGit} -C ${tmp} -c credential.helper= -c core.askPass= -c gc.auto=0 -c maintenance.auto=false fetch -q --no-tags --depth 1 -- ${q(credential.cloneUrl)} ${q(target.sha)} 2>&1); then`,
+      `  echo "$out" >&2`,
+      "  exit 1",
+      "fi",
+      "unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0",
+      ...handOver,
+    ]);
+    return { kind: "checked_out" };
+  } finally {
+    await revoke(deps, credential);
+  }
+}
+
+async function runPrepare(deps: Pick<TurnDeps, "sandboxes">, sandboxId: SandboxId, lines: string[], via: "clone" | "fetch" = "clone"): Promise<string> {
   const run = await deps.sandboxes.exec(sandboxId, lines.join("\n"));
   const stderr = run.stderr.trim().slice(-2_000);
   if (run.exitCode === TOKEN_LEFT_EXIT) throw new Refused(`the clone token was still in the sandbox after the ${via} (${stderr.slice(0, 500)}); the checkout was removed`);
@@ -215,7 +296,7 @@ async function runPrepare(deps: TurnDeps, sandboxId: SandboxId, lines: string[],
   return run.stdout.trim().split("\n").at(-1) ?? "";
 }
 
-async function revoke(deps: TurnDeps, credential: CloneCredential): Promise<void> {
+async function revoke(deps: Pick<TurnDeps, "log">, credential: CloneCredential): Promise<void> {
   try {
     await credential.revoke();
   } catch (error) {

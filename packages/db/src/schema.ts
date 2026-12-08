@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
+import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WatchEnd } from "@factory/core";
 import { SEAT_STATES } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
@@ -111,6 +111,8 @@ export const jobs = pgTable("jobs", {
   stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
   prState: text("pr_state").$type<"open" | "closed" | "merged">(),
   checks: jsonb("checks").$type<Readable<ChecksAtHead>>(),
+  /** The latest checks.finished of the attempt, summarized for cards. */
+  evidence: jsonb("evidence").$type<EvidenceSummary>(),
   prHeadOwned: boolean("pr_head_owned"),
   prMergeable: text("pr_mergeable").$type<"mergeable" | "conflicting" | "unknown">(),
   rounds: jsonb("rounds").$type<LoopRounds>().notNull().default(sql`'{"ciFix":0,"conflict":0,"review":0}'::jsonb`),

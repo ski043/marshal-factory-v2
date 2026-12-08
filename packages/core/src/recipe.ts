@@ -282,7 +282,7 @@ export function buildScript(recipe: Recipe, repoDir: string, { checks, user, sec
   const lines = ["#!/bin/bash", "set -uo pipefail", "export DEBIAN_FRONTEND=noninteractive", `cd ${q(repoDir)} || exit 20`];
   const shell = commandShell(user, secrets);
   lines.push(...shell);
-  const as = shell.some((line) => line.startsWith("as_agent()")) ? "as_agent " : "";
+  const as = agentPrefix(shell);
   if (recipe.system?.length || recipe.runtimes?.node) lines.push(APT_OVER_HTTPS);
   if (recipe.system?.length) lines.push(`apt-get update && apt-get install -y --no-install-recommends ${recipe.system.join(" ")} || exit 10`);
   lines.push(...runtimeSteps(recipe.runtimes));
@@ -297,6 +297,21 @@ export function buildScript(recipe: Recipe, repoDir: string, { checks, user, sec
   }
   lines.push("exit 0");
   return `${lines.join("\n")}\n`;
+}
+
+const agentPrefix = (shell: readonly string[]) => (shell.some((line) => line.startsWith("as_agent()")) ? "as_agent " : "");
+
+/** What `timeout` exits with when it stopped a check: 124 at the limit, 137 when the check outlived the kill grace too. */
+export const CHECK_STOPPED_EXITS: readonly number[] = [124, 137];
+
+/**
+ * One check command in the repo, run as buildScript runs a setup command: as the `user`, with the named secrets from the
+ * root-only file, which the script sources and removes before anything else. `timeout` runs as that user too, so it stops
+ * the whole check. Stderr joins stdout, so the output reads in order.
+ */
+export function checkScript(command: string, repoDir: string, { user, secrets = null, limitSeconds }: { user: string | null; secrets?: SetupSecrets | null; limitSeconds: number }) {
+  const shell = commandShell(user, secrets);
+  return `${["#!/bin/bash", "set -uo pipefail", "exec 2>&1", ...shell, `cd ${q(repoDir)} || exit 20`, `${agentPrefix(shell)}timeout -k 10 ${limitSeconds} ${run(command)}`].join("\n")}\n`;
 }
 
 export function parseCheckResults(text: string | null, recipe: Recipe) {

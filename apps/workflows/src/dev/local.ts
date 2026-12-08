@@ -9,6 +9,7 @@ import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { noCommandCrash } from "../command/crash";
+import { RunChecksInput, runChecks } from "../checks/run-checks";
 import { RunCommandInput, runCommand } from "../command/run-command";
 import { AdvanceInput, advanceJob } from "../job/advance-job";
 import { noJobCrash } from "../job/crash";
@@ -96,6 +97,11 @@ task({ name: "advanceJob", plan: "starter" }, (ctx, input: unknown) =>
 );
 
 task({ name: "runCommand", plan: "starter" }, (_ctx, input: unknown) => withLocalDeps((_deps, wiring) => runCommand(commandDepsOf(wiring, noCommandCrash), RunCommandInput.parse(input))));
+
+/** The scratch workspace has no remote, so the checks fetch the commit from the job's own checkout on this machine. */
+task({ name: "runChecks", plan: "starter" }, (ctx, input: unknown) =>
+  withLocalDeps(async (deps) => runChecks({ ...deps, crash: () => {} }, RunChecksInput.parse(input), await beginTaskAttempt(deps.db, "runChecks", ctx.metadata.taskRunId))),
+);
 
 /** Reads GitHub through FACTORY_LOCAL_GITHUB_API_URL, where the verify harness serves its fake GitHub. */
 task({ name: "syncRepo", plan: "starter" }, (_ctx, input: unknown) => withSyncRepoDeps((deps) => syncRepo(deps, SyncRepoInput.parse(input))));

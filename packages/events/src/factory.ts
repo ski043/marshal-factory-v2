@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { ActorId, GITHUB_LOGIN, HARNESS_IDS, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt, RecipeHash, SETUP_EXCERPT_MAX } from "@factory/core";
+import { ActorId, GITHUB_LOGIN, HARNESS_IDS, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt, RecipeHash, SETUP_EXCERPT_MAX, evidenceShape, checksError } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, MODEL_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -403,6 +403,16 @@ export const commandEnded = defineEvent(
   1,
   z.strictObject({ id: CommandId, outcome: z.enum(["ok", "exit_nonzero", "timeout", "lost", "refused"]), exit_code: z.number().int().nullable(), bytes: count, truncated: z.boolean() }),
 );
+
+/** The reactor started runChecks for one head of the attempt. Key `checks-started:<job>#<attempt>:<sha>`. */
+export const checksStarted = defineEvent("attempt", "checks.started", 1, z.strictObject({ sha, run_id: runId }));
+
+/**
+ * The pinned recipe's checks at one head, run by the factory in a sandbox of its own. Output tails are scrubbed of the
+ * repo's secret values. `error` says why there are no results at all. The reactor writes a lost run's under the same key
+ * `checks-finished:<job>#<attempt>:<sha>`, so the first of the two to land stands.
+ */
+export const checksFinished = defineEvent("attempt", "checks.finished", 1, z.strictObject({ ...evidenceShape, error: checksError }));
 
 /** One sanitized, scrubbed chunk of a command's output, on `command:<job>#<attempt>:<id>`. `seq` is the stream version. */
 export const commandOutput = defineEvent(

@@ -28,6 +28,7 @@ import {
 import type { ReactNode } from "react";
 import { Who } from "@/components/activity/actor-names";
 import { LocalTime } from "@/components/local-time";
+import { CheckList, checksTitle } from "@/components/job/checks";
 import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -416,6 +417,15 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
           ) : null}
         </Row>
       );
+    case "checks": {
+      const failed = item.error !== null || item.checks.some((c) => !c.passed);
+      return (
+        <Row icon={failed ? XCircleIcon : ListChecksIcon} tone={item.error ? "warning" : failed ? "destructive" : "success"} at={item.at}>
+          <span className={item.error ? "text-warning" : failed ? "text-destructive" : undefined}>{checksTitle(item)}.</span>
+          {item.error ? <span className="text-muted-foreground">{item.error}</span> : <CheckList checks={item.checks} />}
+        </Row>
+      );
+    }
     case "answer":
       return (
         <Row icon={MessageSquareIcon} tone="success" at={item.at}>

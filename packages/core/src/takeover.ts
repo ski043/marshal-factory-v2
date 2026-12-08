@@ -55,6 +55,7 @@ export const FACT_ORIGIN = {
   human_merge: "world",
   merge_decided: "world",
   watch_ended: "world",
+  checks_lost: "world",
 } as const satisfies Record<ReactorFact["kind"], Origin>;
 
 const causeClass = (cause: TurnCause): CauseClass => (cause.kind === "changes" ? `changes:${cause.from}` : cause.kind);
@@ -93,6 +94,8 @@ export function originOf(step: JobStep): Origin {
     case "request_stop":
     case "cancel_effect":
     case "release":
+    // Checks only read the PR head, so a person driving the job still gets them.
+    case "start_checks":
     case "wait":
       return "world";
   }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type EvidenceCheck, evidenceLine, headEvidence, outputTail, parseSummary, planChecks, runChecks } from "./evidence";
+import { type EvidenceCheck, evidenceLine, headEvidence, outputTail, parseSummary, planChecks, runChecks, supersededHead } from "./evidence";
 
 const SHA_A = "a".repeat(40);
 const SHA_B = "b".repeat(40);
@@ -179,4 +179,10 @@ describe("runChecks", () => {
       ["lint", true, 250],
     ]);
   });
+});
+
+test("a head is superseded once another head's checks started after its own", () => {
+  expect(supersededHead(["a", "b"], "a")).toBe(true);
+  expect(supersededHead(["a", "b"], "b")).toBe(false);
+  expect(supersededHead(["a", "b", "a"], "a"), "a head pushed again").toBe(false);
 });

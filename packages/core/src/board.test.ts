@@ -1,3 +1,4 @@
+import type { EvidenceSummary } from "./evidence";
 import { describe, expect, test } from "bun:test";
 import { type ActionState, BOARD_COLUMNS, boardCard, type BoardRow, type DecisionRow, jobActions } from "./board";
 import { ActorId, ROLES } from "./actors";
@@ -39,6 +40,8 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   sandboxLive: true,
   prPushing: false,
   setupFailure: null,
+  evidence: null,
+  prHead: null,
   ...over,
 });
 
@@ -94,8 +97,20 @@ describe("the board", () => {
     expect(boardCard(row({ stage: "waiting", turn: done })).attention).toBeNull();
   });
 
-  test("the card carries no turn row, only live, attention, CI and the state jobActions reads", () => {
-    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "costUsd", "id", "key", "live", "dismissedItem", "driver", "harness", "pr", "repo", "stage", "stageAt", "stageCause", "stageEventId", "title"].sort());
+  test("the card carries no turn row, only live, attention, CI, evidence and the state jobActions reads", () => {
+    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "costUsd", "evidence", "id", "key", "live", "dismissedItem", "driver", "harness", "pr", "repo", "stage", "stageAt", "stageCause", "stageEventId", "title"].sort());
+  });
+
+  test("the card words the recipe's checks against the PR head, and shows nothing before any ran", () => {
+    const sha = "a".repeat(40);
+    const evidence: EvidenceSummary = { sha, attempt: 1, clean: true, producer: "runner", source: "recipe", at: "2026-11-26T10:00:00.000Z", checks: [] };
+    const passing: EvidenceSummary = { ...evidence, checks: [{ name: "test", passed: true, exitCode: 0, durationMs: 5 }] };
+    const failing: EvidenceSummary = { ...evidence, checks: [{ name: "test", passed: true, exitCode: 0, durationMs: 5 }, { name: "lint", passed: false, exitCode: 1, durationMs: 5 }] };
+    expect(boardCard(row()).evidence).toBeNull();
+    expect(boardCard(row({ evidence: passing, prHead: sha })).evidence).toEqual({ text: "Verified at aaaaaaa · 1/1 check", tone: "success" });
+    expect(boardCard(row({ evidence: failing, prHead: sha })).evidence).toEqual({ text: "Checks failed at aaaaaaa · 1/2 checks", tone: "destructive" });
+    expect(boardCard(row({ evidence: passing, prHead: "b".repeat(40) })).evidence, "a newer head").toEqual({ text: "Not verified at head", tone: "warning" });
+    expect(boardCard(row({ evidence: { ...evidence, checks: [], error: "the commit could not be fetched" }, prHead: sha })).evidence).toEqual({ text: "Checks did not run at aaaaaaa", tone: "warning" });
   });
 
   test("a queued job with no turn is waiting for a slot; once it has a turn it is not", () => {
