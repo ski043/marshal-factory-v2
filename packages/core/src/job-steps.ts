@@ -52,6 +52,7 @@ const LIST_PULLS = 1;
 const HEAD_COMMIT = 1;
 const COMMENT_LIST = 1;
 const BOT_LOGIN = 1;
+const ISSUE_READ = 1;
 
 export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = {
   merge_pr: 1,
@@ -59,7 +60,7 @@ export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = {
   merge_revert: MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_FILE_PAGES + REREAD_AFTER_REFUSED_PUT,
   pr_comment: COMMENT_LIST,
   close_pr: COMMENT_LIST,
-  source_note: COMMENT_LIST + BOT_LOGIN,
+  source_note: COMMENT_LIST + BOT_LOGIN + ISSUE_READ,
 };
 
 const PARENT_READ = 1;
@@ -734,40 +735,49 @@ const failureOf = (v: EffectView): string | null => {
   return null;
 };
 
-/** Claimed once per job, each question while it waits, and each failure unless a person stopped the job and already knows. */
+/**
+ * In the order the thread should read them: the claim on attempt 1 or the retry on a later one, the question while it
+ * waits, then how the attempt ended. A failure says why. A stop is noted unless the person stopped the job from the
+ * thread and already knows. A merge links its pull request.
+ */
 function wantedNotes(p: JobProgress): SourceNote[] {
-  const notes: SourceNote[] = [];
-  if (p.attempt.n === 1) notes.push({ kind: "claimed" });
+  const notes: SourceNote[] = [p.attempt.n === 1 ? { kind: "claimed" } : { kind: "retried", attempt: p.attempt.n }];
   const question = p.job.stage === "waiting" ? p.question : null;
   if (question) {
     const options = question.options.slice(0, NOTE_LIMITS.options).map((o) => clipText(o, NOTE_LIMITS.option));
     notes.push({ kind: "question", questionId: question.id, text: clipText(question.text, NOTE_LIMITS.text), options });
   }
-  if (p.job.stage === "failed" && p.job.stageCause !== "stop" && p.job.stageEventId) {
-    const cause = p.job.stageCause;
-    const why = isFailureCause(cause) ? failureText({ cause, outcome: p.attempt.turns.at(-1)?.outcome ?? null }) : "the job failed";
-    notes.push({ kind: "failed", stageEventId: p.job.stageEventId, text: clipText(why, NOTE_LIMITS.failure) });
+  const stageEventId = p.job.stageEventId;
+  if (p.job.stage === "failed" && stageEventId) {
+    if (p.job.stageCause !== "stop") {
+      const cause = p.job.stageCause;
+      const why = isFailureCause(cause) ? failureText({ cause, outcome: p.attempt.turns.at(-1)?.outcome ?? null }) : "the job failed";
+      notes.push({ kind: "failed", stageEventId, text: clipText(why, NOTE_LIMITS.failure) });
+    } else if (p.intents.stop?.reason !== "source") {
+      notes.push({ kind: "stopped", stageEventId });
+    }
   }
+  if (p.job.stage === "merged" && p.merge) notes.push({ kind: "merged", number: p.merge.number, url: pullUrl(p, p.merge.number) });
   return notes;
 }
 
-/** Writes back to the job's source thread. Its origin is world, so notes still go out while a person drives; a note that gives up never blocks the job. */
+/**
+ * Writes back to the job's source thread. Its origin is world, so notes still go out while a person drives; a note that
+ * gives up never blocks the job. Notes go out one at a time in order: one in flight or waiting to retry holds every later
+ * one, so the thread ends in the state the last note implies.
+ */
 export function decideSourceNotes(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   if (!sourceRefOf(p.job.id)) return null;
-  const waits: Wait[] = [];
   for (const note of wantedNotes(p)) {
     const id = noteEffectId(p.job.id, note);
     const planned = p.effects.get(id);
     const next = planned ? nextEffectAttempt(planned.state, reads.runId, now) : ({ kind: "perform", attempt: 1, fresh: true } as const);
     if (next.kind === "settled") continue;
-    if (next.kind === "wait") {
-      waits.push(wait(next.until, "effect"));
-      continue;
-    }
+    if (next.kind === "wait") return wait(next.until, "effect");
     if (!affordableGets(reads, EFFECT_GETS.source_note)) return wait(later(now, JOB_LIMITS.busyPrPollMs), "effect");
     return { kind: "perform_effect", effect: planned?.effect ?? { op: "source_note", id, note }, attempt: next.attempt, fresh: next.fresh, gate: null };
   }
-  return waits.reduce<Wait | null>((min, w) => (!min || (w.until && min.until && w.until < min.until) ? w : min), null);
+  return null;
 }
 
 export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {

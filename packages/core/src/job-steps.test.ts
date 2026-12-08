@@ -1118,15 +1118,45 @@ describe("decideSourceNotes", () => {
     expect(noteOf(step)).toEqual({ kind: "question", questionId: question.id, text: "Which name?", options: ["max_items", "limit"] });
     const second = { ...posted(asked, step), question: { ...question, id: agentQuestionId(turnId, 5) } };
     expect(noteOf(steps.decideSourceNotes(second, fresh, now)), "a new question gets its own note").toMatchObject({ kind: "question", questionId: agentQuestionId(turnId, 5) });
-    expect(noteOf(steps.decideSourceNotes({ ...claimed, attempt: { ...claimed.attempt, n: AttemptNumber.parse(2) } }, fresh, now)), "a retried attempt does not note the claim again").toBeNull();
+    expect(noteOf(steps.decideSourceNotes({ ...claimed, attempt: { ...claimed.attempt, n: AttemptNumber.parse(2) } }, fresh, now)), "a retried attempt notes the retry, not the claim").toEqual({ kind: "retried", attempt: AttemptNumber.parse(2) });
   });
 
-  test("a failure is noted with why, but a stop is not", () => {
+  test("a failure is noted with why, a stop from the dashboard is noted, and a stop from the issue is not", () => {
     const claimed = posted(sourced(), steps.decideSourceNotes(sourced(), fresh, now));
     const p = { ...claimed, job: { ...claimed.job, stage: "failed" as const, stageCause: "turn_failed" as const, stageEventId: `turn_failed:${turnId}` }, attempt: { ...claimed.attempt, turns: [turn({ state: "failed", outcome: "failed_agent" })] } };
     expect(noteOf(steps.decideSourceNotes(p, fresh, now))).toEqual({ kind: "failed", stageEventId: `turn_failed:${turnId}`, text: "a turn failed: the agent failed" });
-    const stopped = { ...p, job: { ...p.job, stageCause: "stop" as const, stageEventId: `stop:${issueJob}#1` } };
-    expect(steps.decideSourceNotes(stopped, fresh, now)).toBeNull();
+    const stopBy = (reason: ControlState["reason"]) => ({
+      ...p,
+      job: { ...p.job, stageCause: "stop" as const, stageEventId: `stop:${issueJob}#1` },
+      intents: { ...p.intents, stop: { ...stopControl, reason } },
+    });
+    expect(noteOf(steps.decideSourceNotes(stopBy("owner"), fresh, now))).toEqual({ kind: "stopped", stageEventId: `stop:${issueJob}#1` });
+    expect(steps.decideSourceNotes(stopBy("source"), fresh, now), "the person who stopped it from the issue already knows").toBeNull();
+  });
+
+  test("a merge is noted with its pull request's URL, the recorded one when the numbers match", () => {
+    const claimed = posted(sourced(), steps.decideSourceNotes(sourced(), fresh, now));
+    const merged = (number: number) => ({ ...claimed, job: { ...claimed.job, stage: "merged" as const, stageCause: "merged" as const }, pr: prView(), merge: mergeView({ via: "human", number }) });
+    expect(noteOf(steps.decideSourceNotes(merged(7), fresh, now))).toEqual({ kind: "merged", number: 7, url: "https://github.com/ski043/marshal-factory-demo/pull/7" });
+    expect(noteOf(steps.decideSourceNotes(merged(9), fresh, now))).toEqual({ kind: "merged", number: 9, url: `https://github.com/${claimed.job.repo}/pull/9` });
+  });
+
+  test("an earlier note not yet settled holds every later one, so a late retry note cannot land after the failure", () => {
+    const retried = sourced({ attempt: { n: AttemptNumber.parse(2) } });
+    const first = steps.decideSourceNotes(retried, fresh, now);
+    if (first?.kind !== "perform_effect") throw new Error("expected the retry note");
+    const failedWith = (state: EffectView["state"]) =>
+      sourced({
+        job: { stage: "failed", stageCause: "turn_failed", stageEventId: `turn_failed:${turnId}` },
+        attempt: { n: AttemptNumber.parse(2), turns: [turn({ state: "failed", outcome: "failed_agent" })] },
+        effects: new Map([[first.effect.id, { effect: first.effect, startedAt: stageAt, state }]]),
+      });
+    expect(steps.decideSourceNotes(failedWith({ state: "retry", attempt: 1, nextAt: after(120_000), error: "GitHub answered 502" }), fresh, now), "waits for the retry note's next try").toEqual({ kind: "wait", until: after(120_000), on: "effect" });
+    expect(steps.decideSourceNotes(failedWith({ state: "in_flight", attempt: 1, runId: "other-run", leaseUntil: after(300_000) }), fresh, now), "waits for the other run's lease").toEqual({ kind: "wait", until: after(300_000), on: "effect" });
+    const due = steps.decideSourceNotes(failedWith({ state: "retry", attempt: 1, nextAt: after(30_000), error: "GitHub answered 502" }), fresh, now);
+    expect(due, "a due retry note is tried again before the failure").toMatchObject({ kind: "perform_effect", attempt: 2, effect: { note: { kind: "retried", attempt: 2 } } });
+    expect(noteOf(steps.decideSourceNotes(failedWith({ state: "done", attempt: 2, result: { kind: "commented", commentId: 1, action: "created" } }), fresh, now)), "once it settles the failure goes out").toMatchObject({ kind: "failed" });
+    expect(noteOf(steps.decideSourceNotes(failedWith({ state: "gave_up", attempt: 6, error: "GitHub answered 502" }), fresh, now)), "a retry note that gave up holds nothing").toMatchObject({ kind: "failed" });
   });
 
   test("a note held by another run waits for its lease, and one that gave up never blocks the job", () => {
