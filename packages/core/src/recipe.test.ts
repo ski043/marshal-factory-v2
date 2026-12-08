@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { globToRegExp } from "./globs";
-import { buildScript, buildStepOf, canonicalRecipe, missingEnv, parseCheckResults, parseRecipe, logExcerpt, recipeEgress, SETUP_EXCERPT_MAX, setupExcerpt, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
+import { buildScript, buildStepOf, canonicalRecipe, logExcerpt, missingEnv, missingSecretsStep, parseCheckResults, parseRecipe, recipeEgress, SETUP_EXCERPT_MAX, redactSecrets, SecretValue, secretsFile, setupExcerpt, setupSecretNames, UNMERGED_RECIPE_PATH, warmKeyTouched } from "./recipe";
 
 const valid = { system: ["libvips-dev"], runtimes: { node: "22", bun: "1.4.4" }, setup: ["bun install --frozen-lockfile"], checks: { test: "bun test", lint: "bun run lint" } };
 const parsed = parseRecipe(JSON.stringify(valid));
@@ -155,6 +155,59 @@ test("logExcerpt removes named env values, tokens and URL credentials", () => {
   const redacted = logExcerpt(leaky, ["DATABASE_URL"]);
   expect(redacted).not.toMatch(/hunter2|abcdefghijklmnop|ghp_/);
   expect(redacted).toContain("ok line");
+});
+
+describe("setup secrets", () => {
+  const secrets = { file: "/opt/factory/setup/D1.env", names: ["API_TOKEN", "PATH"] };
+
+  test("the script reads the env file into unexported variables, removes it, and hands each named one to setup commands only", () => {
+    const lines = buildScript(recipe, "/workspace/D1", { checks: false, user: "runner", secrets }).split("\n");
+    const read = lines.indexOf("if [ -e '/opt/factory/setup/D1.env' ]; then . '/opt/factory/setup/D1.env'; rm -f '/opt/factory/setup/D1.env'; fi");
+    expect(read).toBeGreaterThan(-1);
+    expect(read, "read before any install or command").toBeLessThan(lines.findIndex((line) => line.startsWith("apt-get update")));
+    expect(lines).toContain(
+      'as_agent() { runuser -u runner -- env HOME="$agent_home" USER=runner LOGNAME=runner ${factory_secret_API_TOKEN+"API_TOKEN=$factory_secret_API_TOKEN"} ${factory_secret_PATH+"PATH=$factory_secret_PATH"} "$@"; }',
+    );
+    expect(lines.filter((line) => /\bexport\b/.test(line) && line.includes("factory_secret"))).toEqual([]);
+  });
+
+  test("without an agent user, setup commands still get the named secrets, and nothing else changes", () => {
+    const script = buildScript({ setup: ["true"], checks: {} }, "/r", { checks: false, user: null, secrets: { file: "/f.env", names: ["API_TOKEN"] } });
+    expect(script).toContain('as_agent() { env ${factory_secret_API_TOKEN+"API_TOKEN=$factory_secret_API_TOKEN"} "$@"; }');
+    expect(script).toContain('as_agent bash -c "$(echo dHJ1ZQ== | base64 -d)"');
+    expect(buildScript({ setup: ["true"], checks: {} }, "/r", { checks: false, user: null })).not.toContain("as_agent");
+  });
+
+  test("refuses a name that is not an env name, in the script and in the file", () => {
+    expect(() => buildScript(recipe, "/r", { checks: false, user: null, secrets: { file: "/f", names: ["A;rm"] } })).toThrow("is not an env name");
+    expect(() => secretsFile([{ name: "A B", value: "x" }])).toThrow("is not an env name");
+  });
+
+  test("the env file quotes every value whole, quotes and newlines included", () => {
+    expect(secretsFile([{ name: "API_TOKEN", value: `it's $HOME "x"` }])).toBe(`factory_secret_API_TOKEN='it'\\''s $HOME "x"'\n`);
+  });
+
+  test("setup gets the secrets the recipe lists, or every saved one when it lists none", () => {
+    const listing = { ...recipe, env: [{ name: "API_TOKEN", purpose: "", required: true }] };
+    expect(setupSecretNames(listing, ["API_TOKEN", "OTHER"])).toEqual(["API_TOKEN"]);
+    expect(setupSecretNames(recipe, ["API_TOKEN", "OTHER"])).toEqual(["API_TOKEN", "OTHER"]);
+    expect(setupSecretNames({ ...recipe, env: [] }, ["OTHER"])).toEqual(["OTHER"]);
+  });
+
+  test("a missing-secrets step names every missing name and fits the event's 200 characters", () => {
+    expect(missingSecretsStep(["API_TOKEN", "NPM_TOKEN"])).toBe("required secrets are not saved: API_TOKEN, NPM_TOKEN");
+    expect(missingSecretsStep(Array.from({ length: 40 }, (_, i) => `NAME_${i}`)).length).toBe(200);
+  });
+
+  test("redaction replaces each value of 8 or more characters wherever it appears, longest first", () => {
+    expect(redactSecrets("a=s3cret-value b=s3cret-value-long c=short", ["s3cret-value", "s3cret-value-long", "short"])).toBe("a=[redacted] b=[redacted] c=short");
+    expect(setupExcerpt("token is s3cret-value here", recipe, ["s3cret-value"])).toBe("token is [redacted] here");
+  });
+
+  test("a secret value is one line of at most 16 384 characters", () => {
+    expect(SecretValue.safeParse("abc def").success).toBe(true);
+    expect(["", "a\nb", "a\rb", "a\0b", "x".repeat(16_385)].map((v) => SecretValue.safeParse(v).success)).toEqual([false, false, false, false, false]);
+  });
 });
 
 test("missingEnv lists required env names without a saved secret", () => {

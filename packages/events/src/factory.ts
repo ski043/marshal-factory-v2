@@ -109,7 +109,7 @@ export const workspaceSetUp = defineEvent(
   1,
   z.discriminatedUnion("ok", [
     z.strictObject({ ok: z.literal(true) }),
-    z.strictObject({ ok: z.literal(false), exit_code: z.number().int(), step: z.string().min(1).max(200), excerpt: z.string().max(SETUP_EXCERPT_MAX) }),
+    z.strictObject({ ok: z.literal(false), exit_code: z.number().int().nullable(), step: z.string().min(1).max(200), excerpt: z.string().max(SETUP_EXCERPT_MAX) }),
   ]),
 );
 

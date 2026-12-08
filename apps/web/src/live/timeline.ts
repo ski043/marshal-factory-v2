@@ -59,7 +59,7 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "pr"; turn: TurnId; request: PrRequest | null }
   | { kind: "pr_opened"; turn: TurnId; number: number; url: string }
   | { kind: "pr_failed"; turn: TurnId; reason: StoredPrFailure; detail: string }
-  | { kind: "setup"; result: { ok: true } | { ok: false; step: string; exitCode: number; excerpt: string } }
+  | { kind: "setup"; result: { ok: true } | { ok: false; step: string; exitCode: number | null; excerpt: string } }
   | { kind: "answer"; by: string; text: string }
   | { kind: "control"; control: ControlView }
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string; actor?: string }

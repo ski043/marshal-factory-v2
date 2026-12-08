@@ -1,5 +1,5 @@
-import { RECIPE_PATH } from "@factory/core";
-import { listRepoRecipes, listRepos, type RepoRecipe, type RepoRow } from "@factory/db";
+import { missingEnv, type Recipe, RECIPE_PATH, type RepoFullName, SECRET_MIN_LENGTH } from "@factory/core";
+import { listRepoRecipes, listRepos, listRepoSecrets, type RepoRecipe, type RepoRow, type RepoSecretInfo } from "@factory/db";
 import type { ReachableRepo } from "@factory/github";
 import { PlugIcon } from "lucide-react";
 import Link from "next/link";
@@ -10,20 +10,21 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
+import { Input } from "@/components/ui/input";
 import { LocalTime } from "@/components/local-time";
 import { requireCan } from "../../../principal";
 import { db } from "../../../services";
-import { addRepository, refreshRecipe, setRepositoryEnabled } from "./actions";
+import { addRepository, deleteSecret, refreshRecipe, saveSecret, setRepositoryEnabled } from "./actions";
 import { type Reach, reachableRepos, sameRepo } from "./reach";
 import { noticeOf } from "./result";
 
 export const dynamic = "force-dynamic";
 
-export default async function RepositoriesPage({ searchParams }: { searchParams: Promise<{ result?: string | string[]; repo?: string | string[] }> }) {
+export default async function RepositoriesPage({ searchParams }: { searchParams: Promise<{ result?: string | string[]; repo?: string | string[]; name?: string | string[] }> }) {
   await requireCan("change_settings");
-  const { result, repo } = await searchParams;
-  const notice = noticeOf(result, repo);
-  const [registered, recipes, reach] = await Promise.all([listRepos(db().db), listRepoRecipes(db().db), reachableRepos()]);
+  const { result, repo, name } = await searchParams;
+  const notice = noticeOf(result, repo, name);
+  const [registered, recipes, secrets, reach] = await Promise.all([listRepos(db().db), listRepoRecipes(db().db), listRepoSecrets(db().db), reachableRepos()]);
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-8">
       <header className="flex flex-col gap-1">
@@ -35,13 +36,13 @@ export default async function RepositoriesPage({ searchParams }: { searchParams:
           {notice}
         </p>
       ) : null}
-      <Registered repos={registered} recipes={recipes} reach={reach} />
+      <Registered repos={registered} recipes={recipes} secrets={secrets} reach={reach} />
       <Available repos={registered} reach={reach} />
     </main>
   );
 }
 
-function Registered({ repos, recipes, reach }: { repos: RepoRow[]; recipes: RepoRecipe[]; reach: Reach }) {
+function Registered({ repos, recipes, secrets, reach }: { repos: RepoRow[]; recipes: RepoRecipe[]; secrets: RepoSecretInfo[]; reach: Reach }) {
   const lost = (repo: RepoRow) => reach.kind === "listed" && !reach.repos.some((r) => sameRepo(r.fullName, repo.fullName));
   return (
     <Card>
@@ -82,12 +83,110 @@ function Registered({ repos, recipes, reach }: { repos: RepoRow[]; recipes: Repo
                   </div>
                 </div>
                 <RecipeState read={recipes.find((r) => r.repo === repo.fullName) ?? null} />
+                <Secrets
+                  repo={repo.fullName}
+                  recipe={recipes.find((r) => r.repo === repo.fullName)?.recipe?.recipe ?? null}
+                  saved={secrets.filter((s) => s.repo === repo.fullName)}
+                />
               </li>
             ))}
           </ul>
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/**
+ * Names, purposes and times only: the page never holds a value, so none can reach the HTML. A value is typed into a
+ * password field and posted once.
+ */
+function Secrets({ repo, recipe, saved }: { repo: RepoFullName; recipe: Recipe | null; saved: RepoSecretInfo[] }) {
+  const listed = recipe?.env ?? [];
+  const savedOf = (name: string) => saved.find((s) => s.name === name) ?? null;
+  const unlisted = saved.filter((s) => !listed.some((env) => env.name === s.name));
+  const missing = missingEnv(recipe ?? undefined, saved.map((s) => s.name));
+  return (
+    <section aria-label={`Secrets of ${repo}`} className="mt-2 flex flex-col gap-2 rounded-lg border p-3">
+      <h3 className="text-sm font-medium">Secrets</h3>
+      <p className="text-xs text-muted-foreground">
+        {listed.length > 0
+          ? "Setup commands get the secrets the recipe lists as environment variables."
+          : recipe ? "The recipe lists no env names, so setup commands get every secret saved here as an environment variable." : "There is no recipe yet, so no setup runs and jobs use none of these. Once a recipe that lists no env names is read, its setup commands get every secret saved here."}{" "}
+        Values are encrypted and never shown again. The agent never gets them, and setup logs show values of {SECRET_MIN_LENGTH} or more characters as [redacted].
+      </p>
+      {missing.length > 0 ? (
+        <p className="text-xs text-destructive">
+          Missing required: {missing.join(", ")}. Jobs in this repository fail setup until each is saved.
+        </p>
+      ) : null}
+      <ul aria-label={`Secret names of ${repo}`} className="flex flex-col divide-y">
+        {listed.map((env) => (
+          <SecretRow key={env.name} repo={repo} name={env.name} saved={savedOf(env.name)} required={env.required} purpose={env.purpose} />
+        ))}
+        {unlisted.map((s) => (
+          <SecretRow key={s.name} repo={repo} name={s.name} saved={s} required={false} purpose={listed.length > 0 ? "Not in the recipe, so setup does not get it." : ""} />
+        ))}
+      </ul>
+      {listed.length === 0 ? <SecretForm repo={repo} name={null} /> : null}
+    </section>
+  );
+}
+
+function SecretRow({ repo, name, saved, required, purpose }: { repo: RepoFullName; name: string; saved: RepoSecretInfo | null; required: boolean; purpose: string }) {
+  return (
+    <li aria-label={name} className="flex flex-col gap-1 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-mono text-xs">{name}</span>
+        {required ? <Badge variant="secondary">Required</Badge> : null}
+        {saved ? <Badge>Set</Badge> : required ? <Badge variant="destructive">Missing</Badge> : <Badge variant="outline">Not set</Badge>}
+        {saved ? (
+          <span className="text-xs text-muted-foreground">
+            Updated <LocalTime iso={saved.updatedAt.toISOString()} />.
+          </span>
+        ) : null}
+      </div>
+      {purpose ? <p className="text-xs text-muted-foreground">{purpose}</p> : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <SecretForm repo={repo} name={name} />
+        {saved ? (
+          <form action={deleteSecret}>
+            <input type="hidden" name="repo" value={repo} />
+            <input type="hidden" name="name" value={name} />
+            <Button type="submit" variant="outline" size="sm" aria-label={`Delete ${name} of ${repo}`}>
+              Delete
+            </Button>
+          </form>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+function SecretForm({ repo, name }: { repo: RepoFullName; name: string | null }) {
+  const label = name ?? "a new secret";
+  return (
+    <form action={saveSecret} className="flex flex-wrap items-center gap-2">
+      <input type="hidden" name="repo" value={repo} />
+      {name ? (
+        <input type="hidden" name="name" value={name} />
+      ) : (
+        <Input name="name" required pattern="[A-Za-z_][A-Za-z0-9_]*" maxLength={128} autoComplete="off" spellCheck={false} placeholder="NAME" aria-label={`Name of a new secret of ${repo}`} className="h-8 w-48 font-mono text-xs" />
+      )}
+      <Input
+        name="value"
+        type="password"
+        required
+        autoComplete="new-password"
+        spellCheck={false}
+        placeholder="Value"
+        aria-label={`Value of ${label} of ${repo}`}
+        className="h-8 w-56 font-mono text-xs"
+      />
+      <Button type="submit" size="sm" aria-label={`Save ${label} of ${repo}`}>
+        Save
+      </Button>
+    </form>
   );
 }
 

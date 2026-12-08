@@ -406,7 +406,8 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
       ) : (
         <Row icon={XCircleIcon} tone="destructive" at={item.at}>
           <span className="text-destructive">
-            Setup failed: {item.result.step} (exit {item.result.exitCode}).
+            Setup failed: {item.result.step}
+            {item.result.exitCode === null ? "" : ` (exit ${item.result.exitCode})`}.
           </span>
           {item.result.excerpt ? (
             <pre aria-label="Setup log" className="max-h-64 overflow-auto rounded-md bg-muted p-2 font-mono text-xs whitespace-pre-wrap break-words">

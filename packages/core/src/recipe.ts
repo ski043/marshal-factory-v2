@@ -35,8 +35,10 @@ const version = z
 export const CHECKS = ["test", "lint", "typecheck", "build"] as const;
 export type CheckName = (typeof CHECKS)[number];
 
+export const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
 export const envVarSchema = z.object({
-  name: z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/, "Name an env var with letters, digits and underscores."),
+  name: z.string().regex(ENV_NAME, "Name an env var with letters, digits and underscores."),
   purpose: z.string().trim().max(300),
   required: z.boolean(),
 });
@@ -122,6 +124,38 @@ export const requiredEnv = (recipe: Recipe | undefined) => (recipe?.env ?? []).f
 /** The required env names no secret has been saved for yet. */
 export const missingEnv = (recipe: Recipe | undefined, set: readonly string[]) => requiredEnv(recipe).filter((name) => !set.includes(name));
 
+/**
+ * The saved secrets a recipe's setup receives: the ones its `env` names, or every saved one when it names none, so a
+ * repo can use secrets before its recipe lists them.
+ */
+export function setupSecretNames(recipe: Recipe | undefined, saved: readonly string[]): string[] {
+  const listed = recipe?.env ?? [];
+  return listed.length === 0 ? [...saved] : saved.filter((name) => listed.some((e) => e.name === name));
+}
+
+export function missingSecretsStep(missing: readonly string[]): string {
+  const step = `required secrets are not saved: ${missing.join(", ")}`;
+  return step.length <= 200 ? step : `${step.slice(0, 199)}…`;
+}
+
+/** Values shorter than this are neither redacted from logs nor looked for on disk: too many innocent strings match them. */
+export const SECRET_MIN_LENGTH = 8;
+
+export const SecretName = z.string().max(128).regex(ENV_NAME);
+
+/** One line, because the leak scan and the redaction match a value line by line, and setup's environment holds no NUL. */
+export const SecretValue = z
+  .string()
+  .min(1)
+  .max(16_384)
+  .refine((value) => !/[\r\n\0]/.test(value));
+
+/** Replaces each secret value in the text, longest first, so a value that contains another leaves no part behind. */
+export function redactSecrets(text: string, secrets: readonly string[]): string {
+  const values = [...new Set(secrets.filter((s) => s.length >= SECRET_MIN_LENGTH))].sort((a, b) => b.length - a.length);
+  return values.reduce((out, value) => out.split(value).join("[redacted]"), text);
+}
+
 // btoa takes Latin-1, so UTF-8 bytes go through as char codes; core avoids Node's Buffer to run anywhere.
 const b64 = (text: string) => btoa(Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join(""));
 const run = (text: string) => `bash -c "$(echo ${b64(text)} | base64 -d)"`;
@@ -206,11 +240,36 @@ const APT_OVER_HTTPS = String.raw`for src in /etc/apt/sources.list /etc/apt/sour
 const USER_NAME = /^[a-z_][a-z0-9_-]{0,31}$/;
 const q = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
 
-/** runuser keeps root's environment, so HOME is set to the agent's: caches a setup command writes there are the agent's to use. */
-function agentShell(user: string): string[] {
-  if (!USER_NAME.test(user)) throw new Error(`${JSON.stringify(user)} is not a user name`);
-  return [`agent_home=$(getent passwd ${user} | cut -d: -f6)`, `as_agent() { runuser -u ${user} -- env HOME="$agent_home" USER=${user} LOGNAME=${user} "$@"; }`];
+export interface SetupSecrets {
+  file: string;
+  names: readonly string[];
 }
+
+/** The shell variable a secret is held in while the script runs, so a secret named PATH or IFS cannot change root's shell. */
+const secretVar = (name: string) => `factory_secret_${name}`;
+
+function envName(name: string): string {
+  if (!ENV_NAME.test(name)) throw new Error(`${JSON.stringify(name)} is not an env name`);
+  return name;
+}
+
+/**
+ * runuser keeps root's environment, so HOME is set to the agent's: caches a setup command writes there are the agent's to
+ * use. Secrets are unexported shell variables, so root's own steps never see them; each setup command gets the named
+ * ones, and only those, in its environment.
+ */
+function commandShell(user: string | null, secrets: SetupSecrets | null): string[] {
+  if (user !== null && !USER_NAME.test(user)) throw new Error(`${JSON.stringify(user)} is not a user name`);
+  const lines = user ? [`agent_home=$(getent passwd ${user} | cut -d: -f6)`] : [];
+  if (secrets) lines.push(`if [ -e ${q(secrets.file)} ]; then . ${q(secrets.file)}; rm -f ${q(secrets.file)}; fi`);
+  const passed = (secrets?.names ?? []).map(envName).map((name) => `\${${secretVar(name)}+"${name}=$${secretVar(name)}"}`);
+  const env = [...(user ? [`HOME="$agent_home"`, `USER=${user}`, `LOGNAME=${user}`] : []), ...passed].join(" ");
+  if (user) lines.push(`as_agent() { runuser -u ${user} -- env ${env} "$@"; }`);
+  else if (env) lines.push(`as_agent() { env ${env} "$@"; }`);
+  return lines;
+}
+
+export const secretsFile = (secrets: readonly { name: string; value: string }[]) => secrets.map(({ name, value }) => `${secretVar(envName(name))}=${q(value)}\n`).join("");
 
 /**
  * The script a build sandbox runs in the repo: system packages, missing runtimes, then each setup
@@ -219,10 +278,11 @@ function agentShell(user: string): string[] {
  * encoded, so no quoting in them can break the script. It runs as root; with a `user`, the setup and
  * check commands run as that user, so what they install in the checkout belongs to the agent.
  */
-export function buildScript(recipe: Recipe, repoDir: string, { checks, user }: { checks: boolean; user: string | null }) {
+export function buildScript(recipe: Recipe, repoDir: string, { checks, user, secrets = null }: { checks: boolean; user: string | null; secrets?: SetupSecrets | null }) {
   const lines = ["#!/bin/bash", "set -uo pipefail", "export DEBIAN_FRONTEND=noninteractive", `cd ${q(repoDir)} || exit 20`];
-  if (user) lines.push(...agentShell(user));
-  const as = user ? "as_agent " : "";
+  const shell = commandShell(user, secrets);
+  lines.push(...shell);
+  const as = shell.some((line) => line.startsWith("as_agent()")) ? "as_agent " : "";
   if (recipe.system?.length || recipe.runtimes?.node) lines.push(APT_OVER_HTTPS);
   if (recipe.system?.length) lines.push(`apt-get update && apt-get install -y --no-install-recommends ${recipe.system.join(" ")} || exit 10`);
   lines.push(...runtimeSteps(recipe.runtimes));
@@ -262,13 +322,16 @@ export function scrubCredentials(text: string, envNames: readonly string[] = [])
 
 export const SETUP_EXCERPT_MAX = 4_000;
 
-/** The scrubbed end of a failed setup's log, for the owner: the recipe's env names are redacted wherever they are set. */
 /** NUL and lone surrogates, which Postgres jsonb refuses. */
 const UNSTORABLE = /\u0000|\p{Cs}/gu;
 
-/** The log's tail, storable in an event. The unstorable characters go before the scrub, so one placed inside a secret cannot split it past the redaction. */
-export function setupExcerpt(log: string, recipe: Recipe): string {
-  const tail = logExcerpt(log.replace(UNSTORABLE, ""), (recipe.env ?? []).map((e) => e.name)).slice(-SETUP_EXCERPT_MAX);
+/**
+ * The scrubbed end of a failed setup's log, for the owner, storable in an event: every secret value setup was given is redacted,
+ * and so are the recipe's env names wherever they are set. The unstorable characters go first, so one placed inside a secret
+ * cannot split it past the redaction.
+ */
+export function setupExcerpt(log: string, recipe: Recipe, secrets: readonly string[] = []): string {
+  const tail = logExcerpt(redactSecrets(log.replace(UNSTORABLE, ""), secrets), (recipe.env ?? []).map((e) => e.name)).slice(-SETUP_EXCERPT_MAX);
   return /^[\udc00-\udfff]/.test(tail) ? tail.slice(1) : tail;
 }
 

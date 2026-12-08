@@ -1,5 +1,5 @@
 import { actorOf, AttemptNumber, attemptBranch, type HarnessId, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { append, appendTurnLines, claimJob, saveConnection, seedRepo, unsealConnection, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, moveStage, readStream, revivePr, schema, sealingKeysFrom, turnHead, turnIdOf } from "@factory/db";
+import { append, appendTurnLines, claimJob, saveConnection, seedRepo, unsealConnection, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, moveStage, readStream, revivePr, schema, sealingKeysFrom, turnHead, turnIdOf, unsealRepoSecrets } from "@factory/db";
 import { type StageReport, turnDispatched, turnRequested } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
@@ -99,6 +99,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       },
       llm: { baseUrl: "https://factory.test/api/llm", tokenFor: (turn) => llmTurnToken(LLM_KEY, turn), openCallWaitMs: 0 },
       connections: connectionStore(pg.db, LLM_KEY),
+      repoSecrets: (repo) => unsealRepoSecrets(pg.db, LLM_KEY, repo),
       driver: { bundle, root: `${api.root}/factory`, credsRoot: `${api.root}/factory/creds` },
       workspace: { rootInSandbox: `${api.root}/workspace`, user: null },
       source: { mode: "clone", access: async () => ({ kind: "granted" }), mint: async () => ({ cloneUrl: credentialFree(from.cloneUrl), token: from.token, revoke: async () => {} }) },

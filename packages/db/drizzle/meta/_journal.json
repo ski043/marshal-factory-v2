@@ -253,6 +253,13 @@
       "when": 1796668550874,
       "tag": "0035_repo_recipes",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796669743633,
+      "tag": "0036_repo_secrets",
+      "breakpoints": true
     }
   ]
 }

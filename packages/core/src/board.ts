@@ -77,7 +77,7 @@ export interface BoardRow {
 
 export interface SetupFailure {
   step: string;
-  exitCode: number;
+  exitCode: number | null;
 }
 
 export type CardQuestion = Pick<Question, "id" | "text" | "options">;

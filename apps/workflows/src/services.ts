@@ -10,6 +10,7 @@ import {
   type SealingKeys,
   sealingKeysFrom,
   unsealConnection,
+  unsealRepoSecrets,
   writeBackLogin,
 } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
@@ -130,6 +131,7 @@ async function turnDepsOf(db: Db, sandboxes: SandboxClient, tasks: TaskStarter, 
     sandboxEnv: {},
     llm: { baseUrl, tokenFor: (turn) => llmTurnToken(sealingKeys, turn), openCallWaitMs: LLM_SETTLE_MS },
     connections: connectionStore(db, sealingKeys),
+    repoSecrets: (repo) => unsealRepoSecrets(db, sealingKeys, repo),
     driver: {},
     workspace: { rootInSandbox: "/workspace", user: "runner" },
     source: workspace === "clone" ? cloneSource(db, env) : { mode: "scratch" },
