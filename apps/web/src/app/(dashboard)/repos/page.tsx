@@ -16,7 +16,6 @@ import { RepoPolicyForm } from "@/components/repos/repo-policy-form";
 import { requireCan } from "../../../principal";
 import { db } from "../../../services";
 import { addRepository, deleteSecret, rebuildWarmSnapshot, refreshRecipe, saveSecret, setRepositoryEnabled } from "./actions";
-import { OnboardingRetry } from "./onboarding-retry";
 import { type Reach, reachableRepos, sameRepo } from "./reach";
 import { noticeOf } from "./result";
 
@@ -271,6 +270,9 @@ function Onboarding({ repo, read, job }: { repo: RepoFullName; read: RepoRecipe 
     case "writing":
       line = <>The factory is writing the recipe. {jobLink(state.job)}.</>;
       break;
+    case "needs_answer":
+      line = <>The onboarding job needs your answer. {jobLink(state.job)}.</>;
+      break;
     case "pr_open":
       line = (
         <>
@@ -287,15 +289,18 @@ function Onboarding({ repo, read, job }: { repo: RepoFullName; read: RepoRecipe 
       break;
     case "failed":
       tone = "text-destructive";
-      line = <>Onboarding failed{state.canRetry ? "" : `, and its ${state.attempt} attempts are used up`}. {jobLink(state.job)}.</>;
+      line = (
+        <>
+          Onboarding failed. {jobLink(state.job)} to retry it, or commit <span className="font-mono">{RECIPE_PATH}</span> by hand.
+        </>
+      );
       break;
     default:
       state satisfies never;
   }
   return (
-    <section aria-label={`Onboarding of ${repo}`} data-onboarding={state.kind} className="flex flex-wrap items-center justify-between gap-2">
-      <p className={`min-w-0 flex-1 text-xs ${tone}`}>{line}</p>
-      {state.kind === "failed" && state.canRetry ? <OnboardingRetry repo={repo} job={state.job} attempt={state.attempt} /> : null}
+    <section aria-label={`Onboarding of ${repo}`} data-onboarding={state.kind}>
+      <p className={`text-xs ${tone}`}>{line}</p>
     </section>
   );
 }

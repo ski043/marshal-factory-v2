@@ -1,6 +1,5 @@
 import { jobId, type JobId, type RepoFullName, sourceOf } from "./ids";
 import { CHECKS, DEFAULT_WARM_KEY, parseRecipe, type Recipe, RECIPE_PATH, type RecipeHash } from "./recipe";
-import { MAX_ATTEMPTS } from "./retry";
 import type { Stage } from "./stages";
 
 export type JobPurpose = "work" | "onboarding";
@@ -106,9 +105,10 @@ export type OnboardingState =
   | { kind: "invalid"; error: string; kept: RecipeHash | null }
   | { kind: "needs_recipe" }
   | { kind: "writing"; job: JobId }
+  | { kind: "needs_answer"; job: JobId }
   | { kind: "pr_open"; job: JobId; pr: { number: number; url: string } }
   | { kind: "landing"; job: JobId }
-  | { kind: "failed"; job: JobId; attempt: number; canRetry: boolean };
+  | { kind: "failed"; job: JobId };
 
 export function onboardingStateOf(read: RecipeReadView | null, job: OnboardingJobView | null): OnboardingState {
   if (!read) return { kind: "unread" };
@@ -116,6 +116,7 @@ export function onboardingStateOf(read: RecipeReadView | null, job: OnboardingJo
   if (read.hash !== null) return { kind: "ready", hash: read.hash };
   if (!job) return { kind: "needs_recipe" };
   if (job.stage === "merged") return resolvedBeforeMerge(read.readAt, job.stageAt) ? { kind: "landing", job: job.id } : { kind: "needs_recipe" };
-  if (job.stage === "failed") return { kind: "failed", job: job.id, attempt: job.attempt, canRetry: job.attempt < MAX_ATTEMPTS };
+  if (job.stage === "failed") return { kind: "failed", job: job.id };
+  if (job.stage === "waiting") return { kind: "needs_answer", job: job.id };
   return job.pr ? { kind: "pr_open", job: job.id, pr: job.pr } : { kind: "writing", job: job.id };
 }

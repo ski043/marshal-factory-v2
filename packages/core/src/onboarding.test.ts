@@ -105,12 +105,12 @@ describe("onboardingStateOf", () => {
     ["an invalid recipe on main is the owner's to fix", { hash, error: "bad", readAt }, null, { kind: "invalid", error: "bad", kept: hash }],
     ["no recipe and no job", none, null, { kind: "needs_recipe" }],
     ["the job is working", none, job(), { kind: "writing", job: id }],
-    ["the job waits on a question before any PR", none, job({ stage: "waiting" }), { kind: "writing", job: id }],
+    ["the job waits on the owner's answer", none, job({ stage: "waiting" }), { kind: "needs_answer", job: id }],
+    ["the job waits on the owner after its PR was refused, even with a PR open", none, job({ stage: "waiting", pr }), { kind: "needs_answer", job: id }],
     ["the recipe PR is open", none, job({ stage: "pr", pr }), { kind: "pr_open", job: id, pr }],
     ["merged after main was last read", none, job({ stage: "merged", stageAt: new Date("2026-12-08T10:05:00Z"), pr }), { kind: "landing", job: id }],
     ["merged, then main was read without a recipe", none, job({ stage: "merged", pr }), { kind: "needs_recipe" }],
-    ["failed, with attempts left", none, job({ stage: "failed", attempt: 2 }), { kind: "failed", job: id, attempt: 2, canRetry: true }],
-    ["failed on the last attempt", none, job({ stage: "failed", attempt: 5 }), { kind: "failed", job: id, attempt: 5, canRetry: false }],
+    ["failed", none, job({ stage: "failed", attempt: 2 }), { kind: "failed", job: id }],
   ])("%s", (_name, read, onboarding, expected) => {
     expect(onboardingStateOf(read, onboarding)).toEqual(expected);
   });

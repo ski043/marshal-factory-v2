@@ -59,16 +59,20 @@ try {
   await page.getByRole("button", { name: "Stop job" }).click();
   await page.getByRole("alertdialog", { name: "Stop this job?" }).getByRole("button", { name: "Stop job" }).click();
   await reloadUntil(page, state, "failed");
-  await state.getByText("Onboarding failed.").waitFor();
+  await state.getByText("Onboarding failed. Open the job to retry it, or commit .factory/setup.json by hand.").waitFor();
+  check((await state.getByRole("link", { name: "Open the job" }).getAttribute("href")) === jobPath(job), "the failed line links the job, which holds the Retry");
+  check((await state.getByRole("button").count()) === 0, "the failed line carries no retry form of its own");
   await capture("02-failed", "main");
   note({ step: "a stopped onboarding job reads failed", jobs: await onboardingJobs() });
 
-  await state.getByRole("button", { name: `Retry onboarding of ${repo}` }).click();
-  await state.getByText("Attempt 2 starts from main.").waitFor();
+  await state.getByRole("link", { name: "Open the job" }).click();
+  await page.waitForURL((url) => url.pathname === jobPath(job));
+  const retry = page.getByRole("region", { name: "Retry job" });
+  await retry.getByRole("button", { name: "Retry job" }).click();
   await reloadUntil(page, state, "writing");
   check((await onboardingJobs()).endsWith("|2"), `the retry did not open attempt 2: ${await onboardingJobs()}`);
   await capture("03-retried", "main");
-  note({ step: "Retry opened attempt 2 of the same job", jobs: await onboardingJobs() });
+  note({ step: "Retry on the job page opened attempt 2, and /repos reads writing again", jobs: await onboardingJobs() });
 
   await page.getByRole("button", { name: `Disable ${repo}` }).click();
   console.log(JSON.stringify({ ok: true, evidence: dashboard.evidence }));
