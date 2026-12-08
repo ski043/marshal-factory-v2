@@ -1,4 +1,4 @@
-import { FACTORY_ACTOR, githubActor, jobIdOf, POLL_EVERY_MINUTES, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
+import { DEFAULT_SETTINGS, FACTORY_ACTOR, githubActor, jobIdOf, POLL_EVERY_MINUTES, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
 import { appendTurnLines, claimJob, createDatabase, loadTurnProgress, moveStage, readStream, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
 import type { ParsedLine } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
@@ -34,7 +34,7 @@ async function setup() {
   const deps = (budget: PollBudget = POLL): IngestSourceDeps => ({
     db: pg.db,
     tasks: async () => recordingTasks(),
-    maxRunning: 1_000,
+    settings: { ...DEFAULT_SETTINGS, maxRunning: 1_000 },
     links: { github: githubLink(prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch), pg.db, budget) },
     log: (msg, fields) => void logs.push({ msg, fields }),
   });

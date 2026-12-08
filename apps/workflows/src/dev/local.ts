@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { maxRunningJobs, SandboxGroupId, TurnId } from "@factory/core";
-import { baseSnapshotStore, beginTaskAttempt, createDatabase, llmTurnToken, revivePr, reviveTurn, sealingKeysFrom, unsealRepoSecrets } from "@factory/db";
+import { SandboxGroupId, TurnId } from "@factory/core";
+import { baseSnapshotStore, beginTaskAttempt, createDatabase, llmTurnToken, loadSettings, revivePr, reviveTurn, sealingKeysFrom, unsealRepoSecrets } from "@factory/db";
 import { loadDriverBundle } from "@factory/driver/host";
 import { baseProvision, renderTasks, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { FAKE_ACP_AGENT, LocalSandboxApi } from "@factory/testing";
@@ -50,7 +50,7 @@ async function withLocalDeps<T>(run: (deps: TurnDeps, wiring: JobWiring) => Prom
       groupId: GROUP,
       provisionHash: hash,
       tasks,
-      maxRunning: maxRunningJobs(process.env),
+      maxRunning: (await loadSettings(database.db)).maxRunning,
       networkPolicy: { type: "allow-all" },
       sandboxEnv: {
         FACTORY_AGENT_COMMAND: JSON.stringify(["bash", "-c", `FAKE_ACP_DELAY_MS=${DELAY_MS} exec bun '${FAKE_ACP_AGENT}' '${FIXTURE}'`]),
@@ -94,7 +94,7 @@ task({ name: "openPr", plan: "starter" }, (ctx, input: unknown) =>
 );
 
 task({ name: "advanceJob", plan: "starter" }, (ctx, input: unknown) =>
-  withLocalDeps((_deps, wiring) => advanceJob(jobDepsOf(wiring, ctx.metadata.taskRunId ?? `local:${randomUUID()}`, noJobCrash, process.env), AdvanceInput.parse(input))),
+  withLocalDeps(async (_deps, wiring) => advanceJob(await jobDepsOf(wiring, ctx.metadata.taskRunId ?? `local:${randomUUID()}`, noJobCrash, process.env), AdvanceInput.parse(input))),
 );
 
 task({ name: "runCommand", plan: "starter" }, (_ctx, input: unknown) => withLocalDeps((_deps, wiring) => runCommand(commandDepsOf(wiring, noCommandCrash), RunCommandInput.parse(input))));

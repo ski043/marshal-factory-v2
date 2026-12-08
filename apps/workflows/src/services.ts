@@ -1,4 +1,4 @@
-import { HARNESSES, isProviderId, JOB_LIMITS, keptSandboxMs, LLM_TOKEN_PATTERN, maxRunningJobs, type ProviderId, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
+import { HARNESSES, isProviderId, JOB_LIMITS, keptSandboxMs, LLM_TOKEN_PATTERN, type ProviderId, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
 import {
   connectionMethod,
   createDatabase,
@@ -7,6 +7,7 @@ import {
   gitHubAppCredentials,
   harnessOfTurn,
   llmTurnToken,
+  loadSettings,
   type SealingKeys,
   sealingKeysFrom,
   unsealConnection,
@@ -128,7 +129,7 @@ async function turnDepsOf(db: Db, sandboxes: SandboxClient, tasks: TaskStarter, 
     groupId: await resolveSandboxGroupId(sandboxes, env.RENDER_SANDBOX_GROUP_ID),
     provisionHash: baseProvision().hash,
     tasks,
-    maxRunning: maxRunningJobs(env),
+    maxRunning: (await loadSettings(db)).maxRunning,
     networkPolicy: jobEgress(baseUrl),
     sandboxEnv: {},
     llm: { baseUrl, tokenFor: (turn) => llmTurnToken(sealingKeys, turn), openCallWaitMs: LLM_SETTLE_MS },
@@ -198,13 +199,13 @@ export interface JobWiring extends SandboxWiring {
   publicUrl?: () => Promise<string | null>;
 }
 
-export function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCrashHook, env: Env): JobDeps {
+export async function jobDepsOf(wiring: JobWiring, runId: string, crash: JobCrashHook, env: Env): Promise<JobDeps> {
   const host = (sandboxId: Parameters<typeof driverHost>[1]) => driverHost(wiring.sandboxes, sandboxId, wiring.driver);
   return {
     db: wiring.db,
     runId,
     tasks: wiring.tasks,
-    maxRunning: maxRunningJobs(env),
+    maxRunning: (await loadSettings(wiring.db)).maxRunning,
     keptSandboxMs: keptSandboxMs(env, JOB_LIMITS.keptSandboxMs),
     llmSettleMs: LLM_SETTLE_MS,
     sandboxes: wiring.sandboxes,
@@ -251,7 +252,7 @@ export async function withJobDeps<T>(runId: string, crash: JobCrashHook, run: (d
       prReader: () => readerOf(database.db, env, REACTOR_READ_RETRY),
       publicUrl: () => (publicUrl ??= webServiceUrl(apiKey, env).catch(() => null)),
     };
-    return await run(jobDepsOf(wiring, runId, crash, env));
+    return await run(await jobDepsOf(wiring, runId, crash, env));
   } finally {
     await database.end();
   }
@@ -345,7 +346,7 @@ export async function withIngestDeps<T>(run: (deps: IngestSourceDeps) => Promise
     return await run({
       db: database.db,
       tasks: async () => renderTasks(apiKey, await workflowSlug(apiKey, env)),
-      maxRunning: maxRunningJobs(env),
+      settings: await loadSettings(database.db),
       links: { github: reader ? githubLink(reader, database.db) : null },
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "sources", msg, ...fields })),
     });
