@@ -43,9 +43,17 @@ export const repos = pgTable(
     fullName: text("full_name").$type<RepoFullName>().primaryKey(),
     enabled: boolean("enabled").notNull().default(true),
     autonomy: text("autonomy").$type<Autonomy>().notNull().default("auto"),
+    maxRunning: integer("max_running"),
+    defaultHarness: text("default_harness").$type<HarnessId>(),
+    defaultModel: text("default_model"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [check("repos_autonomy", sql`${t.autonomy} in ('off', 'trial', 'auto')`)],
+  (t) => [
+    check("repos_autonomy", sql`${t.autonomy} in ('off', 'trial', 'auto')`),
+    check("repos_max_running", sql`${t.maxRunning} > 0`),
+    check("repos_default_harness", sql`${t.defaultHarness} in (${HARNESS_LIST})`),
+    check("repos_default_model", sql`${t.defaultModel} is null or ${t.defaultHarness} is not null`),
+  ],
 );
 
 /**
