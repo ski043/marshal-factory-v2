@@ -4,7 +4,6 @@ import { principalOfGitHubUser } from "./actors";
 import type { Db, Queryable } from "./pool";
 import { accounts, identityLinks, users } from "./schema";
 
-/** What a provider proved: this user id, in this workspace. */
 export interface ExternalIdentity {
   provider: ConnectedSource;
   externalId: string;

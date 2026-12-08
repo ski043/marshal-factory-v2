@@ -1,7 +1,7 @@
 import type { ConnectedSource } from "@factory/core";
-import { type Db, linkIdentity, type LinkResult, type SealingKeys, sourceConfig, sourceInbound } from "@factory/db";
+import { type Db, linkIdentity, type SealingKeys, sourceConfig, sourceInbound } from "@factory/db";
 import { acceptState, issueState } from "../oauth-state";
-import type { LinkProvider } from "./providers";
+import type { LinkProvider, ProvedIdentity } from "./providers";
 
 export const LINK_OUTCOMES = ["linked", "relinked", "moved", "wrong_workspace", "bad_state", "not_connected", "exchange_failed"] as const;
 export type LinkOutcome = (typeof LINK_OUTCOMES)[number];
@@ -53,7 +53,7 @@ export async function finishLink(deps: LinkDeps, provider: ConnectedSource, me: 
   if (!(await acceptState(deps.db, deps.secret, stateContext(provider), me.sessionId, query.state, deps.now))) return "bad_state";
   if (!deps.client) return "not_connected";
   if (!query.code) return "exchange_failed";
-  let proved;
+  let proved: ProvedIdentity;
   try {
     proved = await deps.provider.exchange({ code: query.code, clientId: deps.client.clientId, clientSecret: deps.client.clientSecret, redirectUri: deps.redirectUri });
   } catch (error) {
@@ -61,7 +61,7 @@ export async function finishLink(deps: LinkDeps, provider: ConnectedSource, me: 
     return "exchange_failed";
   }
   if (proved.workspaceId !== deps.client.workspaceId) return "wrong_workspace";
-  const result: LinkResult = await linkIdentity(deps.db, me.userId, { provider, ...proved }, new Date(deps.now));
+  const result = await linkIdentity(deps.db, me.userId, { provider, ...proved }, new Date(deps.now));
   if (result.kind === "moved") console.warn(JSON.stringify({ level: "info", msg: "identity link moved", provider, externalId: proved.externalId, from: result.from, to: me.userId }));
   return result.kind;
 }

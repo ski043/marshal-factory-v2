@@ -1,7 +1,6 @@
 import { type ConnectedSource, localWorkflowsRequested } from "@factory/core";
 import { z } from "zod";
 
-/** What a provider proved about the person who approved: their user id there, and the workspace they signed in to. */
 export interface ProvedIdentity {
   externalId: string;
   workspaceId: string;

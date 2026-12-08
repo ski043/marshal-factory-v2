@@ -1,8 +1,7 @@
 import type { GitHubAppInfo, GitHubAppSecrets, SavedGitHubApp } from "@factory/db";
 import { type AppRegistration, GitHubError } from "@factory/github";
 
-/** The context `oauth-state.ts` binds the manifest round trip's state and nonce to. */
-export const MANIFEST_STATE = "github-app-manifest";
+export const MANIFEST_STATE_CONTEXT = "github-app-manifest";
 
 export type ManifestOutcome = SavedGitHubApp | { kind: "refused"; reason: "bad_state" | "missing_code" | "code_rejected" | "wrong_owner" };
 
