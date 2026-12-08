@@ -107,7 +107,7 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
   };
 
   const lists = new Map<RepoFullName, { numbers: ReadonlySet<number>; complete: boolean }>();
-  const failedAt = new Map(targets.failed.map((f) => [f.job, f.failedAt]));
+  const failures = new Map(targets.failed.map((f) => [f.job, f.failedAt]));
   /** `failedAt`: set for a failed job's thread, which files again only by a label added after the failure. */
   const labeled: { ref: SourceRef; issue: FiledIssue; failedAt: Date | null }[] = [];
   for (const repo of rotated([...targets.repos].sort(), tick)) {
@@ -119,8 +119,8 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
     for (const issue of issues) {
       const ref = { source: "github", repo, number: issue.number } as const;
       const job = jobIdOf(ref);
-      if (!targets.known.has(job)) labeled.push({ ref, issue, failedAt: null });
-      else if (failedAt.has(job)) labeled.push({ ref, issue, failedAt: failedAt.get(job)! });
+      const failedAt = targets.known.has(job) ? failures.get(job) : null;
+      if (failedAt !== undefined) labeled.push({ ref, issue, failedAt });
     }
   }
   const open = [...targets.open].sort(byKey((o) => o.job));
