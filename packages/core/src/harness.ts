@@ -72,6 +72,9 @@ export interface JobHarness {
 
 export const DEFAULT_JOB_HARNESS: JobHarness = { harness: "claude", model: null };
 
+/** The first layer that names a harness wins, and its model travels with it. Layers run most specific first: a label, the repo, then the workspace. */
+export const chooseHarness = (layers: readonly (JobHarness | null)[]): JobHarness => layers.find((layer) => layer !== null) ?? DEFAULT_JOB_HARNESS;
+
 export const offersModel = (harness: HarnessId, model: string | null) => model === null || HARNESSES[harness].models.some((m) => m.id === model);
 
 export const harnessLine = ({ harness, model }: JobHarness): string => {
