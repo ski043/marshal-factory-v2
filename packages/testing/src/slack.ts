@@ -40,6 +40,10 @@ export class FakeSlack {
   readonly updates: FakeSlackPost[] = [];
   readonly calls: string[] = [];
   readonly dms = new Map<string, string>();
+  readonly deleted: FakeSlackPost[] = [];
+  /** Channels the bot is in. A DM always has the bot in it. */
+  readonly joined = new Set<string>();
+  private readonly privateChannels = new Set<string>();
   private readonly rateLimited = new Map<string, number>();
   private readonly failing = new Map<string, string>();
 
@@ -133,6 +137,25 @@ export class FakeSlack {
     return this;
   }
 
+  /** A private channel. The app is in it only if `invited`; it cannot join one itself. */
+  privateChannel(id: string, invited: boolean): this {
+    this.privateChannels.add(id);
+    if (invited) this.joined.add(id);
+    else this.joined.delete(id);
+    return this;
+  }
+
+  /** Puts a message straight into a channel, as another poster or a run that died before it stored the ts. */
+  inject(channel: string, metadata: FakeSlackPost["metadata"] = null, text = "someone else"): FakeSlackPost {
+    const post = { channel, ts: nextTs(), text, blocks: [], metadata };
+    this.posts.push(post);
+    return post;
+  }
+
+  private member(channel: string): boolean {
+    return channel.startsWith("D") || this.joined.has(channel);
+  }
+
   shown(channel: string, ts: string): FakeSlackPost | undefined {
     return [...this.updates].reverse().find((m) => m.channel === channel && m.ts === ts) ?? this.posts.find((m) => m.channel === channel && m.ts === ts);
   }
@@ -178,8 +201,16 @@ export class FakeSlack {
         if (!this.dms.has(user)) this.dms.set(user, `D${user.slice(1)}`);
         return { channel: { id: this.dms.get(user) } };
       }
+      case "conversations.join": {
+        const channel = form.get("channel") ?? "";
+        if (this.privateChannels.has(channel)) return { ok: false, error: "method_not_supported_for_channel_type" };
+        this.joined.add(channel);
+        return { channel: { id: channel } };
+      }
       case "chat.postMessage": {
-        const posted = message(nextTs(), form.get("channel") ?? "");
+        const channel = form.get("channel") ?? "";
+        if (this.privateChannels.has(channel) && !this.member(channel)) return { ok: false, error: "channel_not_found" };
+        const posted = message(nextTs(), channel);
         this.posts.push(posted);
         return { channel: posted.channel, ts: posted.ts };
       }
@@ -190,15 +221,26 @@ export class FakeSlack {
         this.updates.push(message(ts, channel));
         return { channel, ts };
       }
+      case "chat.delete": {
+        const channel = form.get("channel") ?? "";
+        const at = this.posts.findIndex((p) => p.channel === channel && p.ts === form.get("ts"));
+        if (at < 0) return { ok: false, error: "message_not_found" };
+        this.deleted.push(...this.posts.splice(at, 1));
+        return { channel, ts: form.get("ts") };
+      }
       case "conversations.history": {
         const channel = form.get("channel") ?? "";
+        if (!this.member(channel)) return { ok: false, error: this.privateChannels.has(channel) ? "channel_not_found" : "not_in_channel" };
         const oldest = Number(form.get("oldest") ?? 0);
+        const limit = Number(form.get("limit") ?? 100);
+        const from = Number(form.get("cursor") ?? 0);
         const withMetadata = form.get("include_all_metadata") === "true";
-        const messages = this.posts
+        const all = this.posts
           .filter((p) => p.channel === channel && Number(p.ts) >= oldest)
           .reverse()
           .map((p) => ({ type: "message", ts: p.ts, text: p.text, bot_id: "B0FACTORY", ...(withMetadata && p.metadata ? { metadata: p.metadata } : {}) }));
-        return { messages, has_more: false };
+        const more = from + limit < all.length;
+        return { messages: all.slice(from, from + limit), has_more: more, ...(more ? { response_metadata: { next_cursor: String(from + limit) } } : {}) };
       }
       default:
         return { ok: false, error: "unknown_method" };
