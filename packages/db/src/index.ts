@@ -16,6 +16,7 @@ export { type JobListFilter, type JobListPage, type JobListRow, listJobs, type M
 export { spendSummary } from "./spend";
 export { claimJob, type Claimed, checksSandboxNameOf, commandIdOf, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";
 export { migrationCount } from "./migrations";
+export { lastMergedOnboarding, listOnboardingJobs } from "./onboarding";
 export { createDatabase, type Database, type Db, type Queryable, type Tx } from "./pool";
 export { checkRebuild, type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projections";
 export { admitLlmCall, closeLlmAccess, type LlmAdmission, type LlmCallEnd, type LlmCallRequest, type LlmCallResult, type LlmRefusal, llmTurnRefusal, llmTurnToken, settleLlmCall, turnOfLlmToken } from "./llm";
