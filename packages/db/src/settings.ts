@@ -9,7 +9,6 @@ import { SETTINGS_STREAM } from "./streams";
 
 const COLUMNS = { defaultHarness: settings.defaultHarness, defaultModel: settings.defaultModel, maxRunning: settings.maxRunning };
 
-/** The factory's settings, or DEFAULT_SETTINGS before the row exists. */
 export async function loadSettings(db: Queryable): Promise<WorkspaceSettings> {
   const [row] = await db.select(COLUMNS).from(settings);
   return row ? WorkspaceSettings.parse(row) : DEFAULT_SETTINGS;
@@ -30,7 +29,6 @@ const lockRow = async (tx: Tx): Promise<WorkspaceSettings> => {
   return WorkspaceSettings.parse(row);
 };
 
-/** Saves the owner's settings and records what changed as one `settings.changed`, in one transaction. A save that changes nothing writes nothing. */
 export async function changeSettings(db: Db, input: SettingsChange): Promise<SettingsResult> {
   const next = WorkspaceSettings.parse(input.next);
   const key = `settings.changed:${input.requestId}`;

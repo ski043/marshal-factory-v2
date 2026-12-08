@@ -24,7 +24,6 @@ export const turnStream = (turn: TurnId) => `turn:${turn}`;
 export const deliveryStream = (source: Source, delivery: DeliveryId) => `delivery:${source}:${delivery}`;
 export const commandStream = (job: JobId, attempt: AttemptNumber, command: CommandId) => `command:${job}#${attempt}:${command}`;
 export const memberStream = (login: string) => `member:${login}`;
-/** The factory has one settings row, so one stream records its changes. */
 export const SETTINGS_STREAM = "settings:workspace";
 
 export class InvalidStream extends Error {
