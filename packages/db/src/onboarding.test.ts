@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { claimJob } from "./jobs";
 import { migrate } from "./migrate";
-import { lastMergedOnboarding, listOnboardingJobs } from "./onboarding";
+import { newestOnboardingJob, newestOnboardingJobs } from "./onboarding";
 import { createDatabase, type Database } from "./pool";
 import { seedRepo } from "./repos";
 import { moveStageNow } from "./testing";
@@ -33,25 +33,25 @@ describeDb("onboarding reads", () => {
   };
   const merge = (job: JobId) => pg.db.transaction((tx) => moveStageNow(tx, job, { stage: "merged", eventId: `merged:${randomUUID()}` }));
 
-  test("list the newest generation per repo, and the newest merged one per repo", async () => {
-    expect(await listOnboardingJobs(pg.db)).toEqual(new Map());
-    expect(await lastMergedOnboarding(pg.db, web)).toBeNull();
+  test("read the newest generation per repo, for every repo and for one", async () => {
+    expect(await newestOnboardingJobs(pg.db)).toEqual(new Map());
+    expect(await newestOnboardingJob(pg.db, web)).toBeNull();
 
     const first = await claim(web, 1);
     await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Other work", repo: web, claimedBy: "test" }, NO_LIMIT);
-    expect([...(await listOnboardingJobs(pg.db))], "work jobs are not onboarding").toEqual([[web, expect.objectContaining({ id: first, stage: "queued", pr: null })]]);
-    expect(await lastMergedOnboarding(pg.db, web), "a live generation has not merged").toBeNull();
+    expect([...(await newestOnboardingJobs(pg.db))], "work jobs are not onboarding").toEqual([[web, expect.objectContaining({ id: first, stage: "queued", pr: null })]]);
+    expect(await newestOnboardingJob(pg.db, web)).toEqual({ id: first, stage: "queued", stageAt: expect.any(Date), attempt: 1 });
 
     await merge(first);
-    const merged = await lastMergedOnboarding(pg.db, web);
-    expect(merged).toEqual({ generation: 1, mergedAt: expect.any(Date) });
+    expect(await newestOnboardingJob(pg.db, web)).toMatchObject({ id: first, stage: "merged" });
 
-    const second = await claim(web, 2);
+    const tenth = await claim(web, 10);
+    await claim(web, 2);
     const apiFirst = await claim(api, 1);
-    const listed = await listOnboardingJobs(pg.db);
-    expect(listed.get(web)).toMatchObject({ id: second, stage: "queued", attempt: 1 });
+    const listed = await newestOnboardingJobs(pg.db);
+    expect(listed.get(web), "generation 10 is newer than 2, whatever the text order").toMatchObject({ id: tenth, stage: "queued", attempt: 1 });
     expect(listed.get(api)).toMatchObject({ id: apiFirst });
-    expect(await lastMergedOnboarding(pg.db, web), "the live second generation leaves the first as the last merged").toEqual(merged);
-    expect(await lastMergedOnboarding(pg.db, api)).toBeNull();
+    expect(await newestOnboardingJob(pg.db, web)).toMatchObject({ id: tenth });
+    expect(await newestOnboardingJob(pg.db, api)).toMatchObject({ id: apiFirst });
   });
 });

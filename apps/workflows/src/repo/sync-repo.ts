@@ -1,5 +1,5 @@
 import { FACTORY_ACTOR, type JobId, onboardingDraft, type Recipe, RECIPE_PATH, type RecipeRead, recipeRead, RepoFullName, truncatedWarmFiles, warmFileLines } from "@factory/core";
-import { BASE_BRANCH, type Db, isRegisteredRepo, lastMergedOnboarding, loadRepoRecipe, loadWarmTarget, recordRecipeRead, warmFilesDigest } from "@factory/db";
+import { BASE_BRANCH, type Db, isRegisteredRepo, loadRepoRecipe, newestOnboardingJob, loadWarmTarget, recordRecipeRead, warmFilesDigest } from "@factory/db";
 import type { PrReader } from "@factory/github";
 import { intake } from "@factory/sources";
 import { z } from "zod";
@@ -40,7 +40,7 @@ export async function syncRepo(deps: SyncRepoDeps, { repo }: SyncRepoInput): Pro
 }
 
 async function startOnboarding(deps: SyncRepoDeps, repo: RepoFullName, readAt: Date): Promise<JobId | null> {
-  const draft = onboardingDraft(repo, await lastMergedOnboarding(deps.db, repo), readAt);
+  const draft = onboardingDraft(repo, await newestOnboardingJob(deps.db, repo), readAt);
   if (!draft) return null;
   const result = await intake({ db: deps.db, tasks: async () => deps.tasks, maxRunning: deps.maxRunning }, { source: "onboarding", ...draft, repo, by: FACTORY_ACTOR });
   return result.kind === "claimed" ? result.claimed.job : null;

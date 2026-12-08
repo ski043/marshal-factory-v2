@@ -3,6 +3,7 @@ import { JobId, jobId, RepoFullName } from "./ids";
 import { generationOf, ONBOARDING_EXAMPLE, ONBOARDING_TASK_MAX, onboardingDraft, onboardingJobId, onboardingStateOf, onboardingTask, type OnboardingJobView, purposeOf, type RecipeReadView, recipeChangeProblem } from "./onboarding";
 import { ORIGIN_TASK_MAX } from "./prompts";
 import { parseRecipe, RECIPE_PATH, RecipeHash, recipeSchema } from "./recipe";
+import type { Stage } from "./stages";
 
 const repo = RepoFullName.parse("acme/web");
 const b64 = (text: string) => btoa(Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join(""));
@@ -22,17 +23,22 @@ describe("the onboarding job id", () => {
     expect(generationOf(onboardingJobId(repo, 12))).toBe(12);
   });
 
-  test("a read with nothing merged asks for generation 1, every time", () => {
-    const at = new Date("2026-12-08T10:00:00Z");
+  const at = new Date("2026-12-08T10:00:00Z");
+  const newest = (stage: Stage, generation = 1, stageAt = at) => ({ id: onboardingJobId(repo, generation), stage, stageAt, attempt: 1 });
+
+  test("a read with no onboarding job asks for generation 1", () => {
     expect(onboardingDraft(repo, null, at)?.externalId).toBe("acme/web");
-    expect(onboardingDraft(repo, null, new Date(at.getTime() + 60_000))?.externalId).toBe("acme/web");
+  });
+
+  test("a read while the newest job is live, waiting, taken over or failed asks for none", () => {
+    for (const stage of ["queued", "implementing", "pr", "waiting", "failed"] as const) expect(onboardingDraft(repo, newest(stage), new Date(at.getTime() + 60_000)), stage).toBeNull();
   });
 
   test("after a merge, a read that resolved main later asks for the next generation, and an older read asks for none", () => {
-    const merged = { generation: 1, mergedAt: new Date("2026-12-08T10:00:00Z") };
-    expect(onboardingDraft(repo, merged, new Date("2026-12-08T09:59:00Z")), "the read predates the merge").toBeNull();
-    expect(onboardingDraft(repo, merged, merged.mergedAt)).toBeNull();
-    expect(onboardingDraft(repo, merged, new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#2");
+    expect(onboardingDraft(repo, newest("merged"), new Date("2026-12-08T09:59:00Z")), "the read predates the merge").toBeNull();
+    expect(onboardingDraft(repo, newest("merged"), at)).toBeNull();
+    expect(onboardingDraft(repo, newest("merged"), new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#2");
+    expect(onboardingDraft(repo, newest("merged", 2), new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#3");
   });
 });
 

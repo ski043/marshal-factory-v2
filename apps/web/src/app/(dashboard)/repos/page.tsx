@@ -1,5 +1,5 @@
 import { jobPath, missingEnv, type OnboardingJobView, onboardingStateOf, type Recipe, RECIPE_PATH, type RepoFullName, SECRET_MIN_LENGTH } from "@factory/core";
-import { listOnboardingJobs, listRepoRecipes, listRepos, listRepoSecrets, newestBaseSnapshotOverview, type RepoRecipe, type RepoRow, type RepoSecretInfo, type WarmSnapshotOverview, warmSnapshotOverviews } from "@factory/db";
+import { newestOnboardingJobs, listRepoRecipes, listRepos, listRepoSecrets, newestBaseSnapshotOverview, type RepoRecipe, type RepoRow, type RepoSecretInfo, type WarmSnapshotOverview, warmSnapshotOverviews } from "@factory/db";
 import type { ReachableRepo } from "@factory/github";
 import { PlugIcon } from "lucide-react";
 import Link from "next/link";
@@ -33,7 +33,7 @@ export default async function RepositoriesPage({ searchParams }: { searchParams:
     listRepoSecrets(db().db),
     warmOnCurrentBase(),
     reachableRepos(),
-    listOnboardingJobs(db().db),
+    newestOnboardingJobs(db().db),
   ]);
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-8">

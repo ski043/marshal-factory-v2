@@ -1,11 +1,12 @@
-import { type JobId, onboardingJobId, ProvisionHash, RECIPE_PATH, RepoFullName, SandboxGroupId, type TaskName, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, lastMergedOnboarding, loadRepoRecipe, loadWarmTarget, recipeHashOf, schema, seedRepo, setRepoEnabled, warmKeyFor } from "@factory/db";
+import { actorOf, type JobId, onboardingJobId, ProvisionHash, RECIPE_PATH, RepoFullName, SandboxGroupId, settleMoveId, type TaskName, type TaskStarter } from "@factory/core";
+import { createDatabase, type Database, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, recipeHashOf, recordIntent, schema, seedRepo, setRepoEnabled, warmKeyFor } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { moveStageNow } from "@factory/db/testing";
+import { moveStageNow, retryFailedJob, seatMember } from "@factory/db/testing";
 import { prReader } from "@factory/github";
-import { describeDb, FakeGitHub, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
 import { syncRepo, type SyncRepoDeps } from "./sync-repo";
 
@@ -150,6 +151,11 @@ describeDb("syncRepo", () => {
   });
 
   const onboardingJobs = () => pg.db.select({ id: schema.jobs.id, task: schema.jobs.task }).from(schema.jobs).where(eq(schema.jobs.repo, repo));
+  const mergedAtOf = async (job: JobId) => {
+    const newest = await newestOnboardingJob(pg.db, repo);
+    if (newest?.id !== job || newest.stage !== "merged") throw new Error(`${job} did not merge`);
+    return newest.stageAt;
+  };
   const merge = (job: JobId) => pg.db.transaction((tx) => moveStageNow(tx, job, { stage: "merged", eventId: `merged:${job}` }));
 
   test("a read that finds no recipe files one onboarding job, and a second read converges on it", async () => {
@@ -158,7 +164,7 @@ describeDb("syncRepo", () => {
     const first = onboardingJobId(repo, 1);
     expect(await syncRepo(deps, { repo })).toMatchObject({ read: "none", onboarding: first });
     tick();
-    expect(await syncRepo(deps, { repo })).toMatchObject({ read: "none", onboarding: first });
+    expect(await syncRepo(deps, { repo }), "the job exists, so the read files nothing").toMatchObject({ read: "none", onboarding: null });
     const filed = await onboardingJobs();
     expect(filed.map((j) => j.id)).toEqual([first]);
     expect(filed[0]?.task?.split("\n")[0]).toBe(`Add the factory recipe to ${repo}`);
@@ -179,19 +185,41 @@ describeDb("syncRepo", () => {
     expect(await onboardingJobs()).toEqual([]);
   });
 
+  test("a read while a person has taken the job over, after a Retry opened attempt 2, or after the job failed files nothing", async () => {
+    github.seedRepo(repo, { "README.md": "no recipe" });
+    await seedRepo(pg.db, repo);
+    const job = onboardingJobId(repo, 1);
+    deps.maxRunning = NO_LIMIT;
+    await syncRepo(deps, { repo });
+    const alice = actorOf("alice");
+    await seatMember(pg.db, alice);
+    expect(await recordIntent(pg.db, { actor: alice, role: "member" }, job, { kind: "take_over", displaces: null, requestId: randomUUID() })).toMatchObject({ ok: true });
+    const kicks = starts.length;
+
+    tick();
+    expect(await syncRepo(deps, { repo }), "taken over").toMatchObject({ read: "none", onboarding: null });
+    await pg.db.transaction((tx) => moveStageNow(tx, job, { stage: "failed", eventId: settleMoveId("stop", job, 1) }));
+    tick();
+    expect(await syncRepo(deps, { repo }), "failed").toMatchObject({ read: "none", onboarding: null });
+    await retryFailedJob(pg.db, job);
+    tick();
+    expect(await syncRepo(deps, { repo }), "attempt 2").toMatchObject({ read: "none", onboarding: null });
+    expect(starts.length, "no read revived or kicked the job").toBe(kicks);
+    expect((await onboardingJobs()).map((j) => j.id)).toEqual([job]);
+  });
+
   test("a read that resolved main before the recipe PR merged files nothing; one after a later deletion files generation 2", async () => {
     github.seedRepo(repo, { "README.md": "no recipe" });
     await seedRepo(pg.db, repo);
     await syncRepo(deps, { repo });
     await merge(onboardingJobId(repo, 1));
-    const merged = await lastMergedOnboarding(pg.db, repo);
-    if (!merged) throw new Error("generation 1 did not merge");
+    const mergedAt = await mergedAtOf(onboardingJobId(repo, 1));
 
-    now = new Date(merged.mergedAt.getTime() - 1_000);
+    now = new Date(mergedAt.getTime() - 1_000);
     await pg.db.delete(schema.repoRecipes).where(eq(schema.repoRecipes.repo, repo));
     expect(await syncRepo(deps, { repo }), "a stale read of the recipe-less main").toMatchObject({ read: "none", recorded: true, onboarding: null });
 
-    now = new Date(merged.mergedAt.getTime() + 60_000);
+    now = new Date(mergedAt.getTime() + 60_000);
     expect(await syncRepo(deps, { repo })).toMatchObject({ read: "none", onboarding: onboardingJobId(repo, 2) });
     expect((await onboardingJobs()).map((j) => j.id).sort()).toEqual([onboardingJobId(repo, 1), onboardingJobId(repo, 2)].sort());
   });
@@ -201,7 +229,7 @@ describeDb("syncRepo", () => {
     await seedRepo(pg.db, repo);
     await syncRepo(deps, { repo });
     await merge(onboardingJobId(repo, 1));
-    now = new Date(Date.now() + 60_000);
+    now = new Date((await mergedAtOf(onboardingJobId(repo, 1))).getTime() + 60_000);
     const main = github.pushAsHuman(repo, "main", { [RECIPE_PATH]: JSON.stringify(recipe) });
     expect(await syncRepo(deps, { repo })).toEqual({ read: "ok", mainSha: main, recorded: true, warm: "started", onboarding: null });
     expect(builds().map((s) => s.args)).toEqual([[{ repo }]]);

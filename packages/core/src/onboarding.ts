@@ -23,9 +23,15 @@ export interface OnboardingDraft {
   task: string;
 }
 
-export function onboardingDraft(repo: RepoFullName, lastMerged: { generation: number; mergedAt: Date } | null, readAt: Date): OnboardingDraft | null {
-  if (lastMerged && readAt.getTime() <= lastMerged.mergedAt.getTime()) return null;
-  return { externalId: externalIdOf(repo, lastMerged ? lastMerged.generation + 1 : 1), task: onboardingTask(repo) };
+export type NewestOnboarding = Pick<OnboardingJobView, "id" | "stage" | "stageAt" | "attempt">;
+
+const resolvedBeforeMerge = (readAt: Date, mergedAt: Date) => readAt.getTime() <= mergedAt.getTime();
+
+/** The job a read that found no recipe files: generation 1, or the next one once the newest merged before main was read. */
+export function onboardingDraft(repo: RepoFullName, newest: NewestOnboarding | null, readAt: Date): OnboardingDraft | null {
+  if (!newest) return { externalId: externalIdOf(repo, 1), task: onboardingTask(repo) };
+  if (newest.stage !== "merged" || resolvedBeforeMerge(readAt, newest.stageAt)) return null;
+  return { externalId: externalIdOf(repo, generationOf(newest.id) + 1), task: onboardingTask(repo) };
 }
 
 export const ONBOARDING_EXAMPLE: Recipe = {
@@ -107,7 +113,7 @@ export function onboardingStateOf(read: RecipeReadView | null, job: OnboardingJo
   if (read.error !== null) return { kind: "invalid", error: read.error, kept: read.hash };
   if (read.hash !== null) return { kind: "ready", hash: read.hash };
   if (!job) return { kind: "needs_recipe" };
-  if (job.stage === "merged") return read.readAt.getTime() <= job.stageAt.getTime() ? { kind: "landing", job: job.id } : { kind: "needs_recipe" };
+  if (job.stage === "merged") return resolvedBeforeMerge(read.readAt, job.stageAt) ? { kind: "landing", job: job.id } : { kind: "needs_recipe" };
   if (job.stage === "failed") return { kind: "failed", job: job.id, attempt: job.attempt, canRetry: job.attempt < MAX_ATTEMPTS };
   return job.pr ? { kind: "pr_open", job: job.id, pr: job.pr } : { kind: "writing", job: job.id };
 }

@@ -1,30 +1,36 @@
-import { generationOf, JobId, type OnboardingJobView, RepoFullName } from "@factory/core";
+import { generationOf, JobId, type NewestOnboarding, type OnboardingJobView, RepoFullName } from "@factory/core";
 import { and, eq } from "drizzle-orm";
 import type { Queryable } from "./pool";
 import { jobs } from "./schema";
 
-const COLUMNS = { id: jobs.id, repo: jobs.repo, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt, prNumber: jobs.prNumber, prUrl: jobs.prUrl };
-type Row = { id: string; repo: string; stage: OnboardingJobView["stage"]; stageAt: Date; attempt: number; prNumber: number | null; prUrl: string | null };
+const isOnboarding = eq(jobs.source, "onboarding");
 
-const viewOf = (row: Row): OnboardingJobView => ({
-  id: JobId.parse(row.id),
-  stage: row.stage,
-  stageAt: row.stageAt,
-  attempt: row.attempt,
-  pr: row.prNumber !== null && row.prUrl !== null ? { number: row.prNumber, url: row.prUrl } : null,
-});
-
-const generationOfRow = (row: Row) => generationOf(JobId.parse(row.id));
-const newest = (rows: Row[]): Row | null => rows.toSorted((a, b) => generationOfRow(b) - generationOfRow(a))[0] ?? null;
-
-export async function listOnboardingJobs(db: Queryable): Promise<Map<RepoFullName, OnboardingJobView>> {
-  const rows = await db.select(COLUMNS).from(jobs).where(eq(jobs.source, "onboarding"));
-  const repos = new Set(rows.map((row) => RepoFullName.parse(row.repo)));
-  return new Map([...repos].map((repo) => [repo, viewOf(newest(rows.filter((row) => row.repo === repo))!)]));
+function newestByRepo<R extends { id: string; repo: string }>(rows: readonly R[]): Map<RepoFullName, R & { id: JobId }> {
+  const newest = new Map<RepoFullName, R & { id: JobId }>();
+  for (const row of rows) {
+    const id = JobId.parse(row.id);
+    const repo = RepoFullName.parse(row.repo);
+    const kept = newest.get(repo);
+    if (!kept || generationOf(id) > generationOf(kept.id)) newest.set(repo, { ...row, id });
+  }
+  return newest;
 }
 
-export async function lastMergedOnboarding(db: Queryable, repo: RepoFullName): Promise<{ generation: number; mergedAt: Date } | null> {
-  const rows = await db.select(COLUMNS).from(jobs).where(and(eq(jobs.source, "onboarding"), eq(jobs.repo, repo), eq(jobs.stage, "merged")));
-  const row = newest(rows);
-  return row ? { generation: generationOfRow(row), mergedAt: row.stageAt } : null;
+export async function newestOnboardingJobs(db: Queryable): Promise<Map<RepoFullName, OnboardingJobView>> {
+  const rows = await db
+    .select({ id: jobs.id, repo: jobs.repo, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt, prNumber: jobs.prNumber, prUrl: jobs.prUrl })
+    .from(jobs)
+    .where(isOnboarding);
+  const views = new Map<RepoFullName, OnboardingJobView>();
+  for (const [repo, row] of newestByRepo(rows)) {
+    const pr = row.prNumber !== null && row.prUrl !== null ? { number: row.prNumber, url: row.prUrl } : null;
+    views.set(repo, { id: row.id, stage: row.stage, stageAt: row.stageAt, attempt: row.attempt, pr });
+  }
+  return views;
+}
+
+export async function newestOnboardingJob(db: Queryable, repo: RepoFullName): Promise<NewestOnboarding | null> {
+  const rows = await db.select({ id: jobs.id, repo: jobs.repo, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt }).from(jobs).where(and(isOnboarding, eq(jobs.repo, repo)));
+  const row = newestByRepo(rows).get(repo);
+  return row ? { id: row.id, stage: row.stage, stageAt: row.stageAt, attempt: row.attempt } : null;
 }
