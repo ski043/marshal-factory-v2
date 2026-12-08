@@ -1,4 +1,4 @@
-import { HARNESSES, isProviderId, JOB_LIMITS, keptSandboxMs, LLM_TOKEN_PATTERN, type ProviderId, retentionPolicy, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
+import { HARNESSES, isProviderId, JOB_LIMITS, keptSandboxMs, LLM_TOKEN_PATTERN, type ProviderId, retentionPolicy, type RepoFullName, SandboxGroupId, type TaskStarter, type TurnId } from "@factory/core";
 import {
   connectionMethod,
   createDatabase,
@@ -330,6 +330,7 @@ export async function withReconcileDeps<T>(run: (deps: ReconcileDeps) => Promise
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
       sandboxes,
       baseTarget: baseTargetOf(sandboxes, env),
+      factoryGroup: env.RENDER_SANDBOX_GROUP_ID ? SandboxGroupId.parse(env.RENDER_SANDBOX_GROUP_ID) : "default",
       clock: () => new Date(),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reconcile", msg, ...fields })),
     });

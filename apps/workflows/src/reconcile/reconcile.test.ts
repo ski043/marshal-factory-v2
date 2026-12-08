@@ -73,7 +73,7 @@ describeDb("reconcile against Postgres", () => {
     const job: JobDeps = { db: pg.db, runId: "trn-test", tasks, maxRunning, keptSandboxMs: keptMs, llmSettleMs: 0, sandboxes: { terminate: async (id) => void terminated.push(id) }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, publicUrl: async () => null, prReader: async () => null, crash: noJobCrash, clock, sleep: async () => {}, log: () => {} };
     const sandboxes = new SandboxClient(api, { pollMs: 0 });
     const target = { provisionHash: ProvisionHash.parse(randomBytes(32).toString("hex")), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP) };
-    const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, baseTarget: async () => target, clock, log: () => {} };
+    const deps: ReconcileDeps = { db: pg.db, tasks, sandboxes, baseTarget: async () => target, factoryGroup: "default", clock, log: () => {} };
     return { deps, starts, runs, terminated, api, sandboxes, target };
   }
 
@@ -360,7 +360,7 @@ describeDb("reconcile against Postgres", () => {
     expect((await reconcile(w.deps, { at: new Date(tenth.getTime() + 60_000).toISOString() })).sweep).toBe("not_this_minute");
     expect(w.api.sandboxes.get(orphan)?.status).toBe("running");
 
-    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 5, inGroup: 3, limit: 10, swept: { orphan: 1, build_settled: 1 } });
+    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 5, group: { state: "counted", inGroup: 3, limit: 10 }, swept: { orphan: 1, build_settled: 1 } });
     const status = (id: string) => w.api.sandboxes.get(id)?.status;
     expect([orphan, settled].map(status)).toEqual(["terminated", "terminated"]);
     expect([young, owned, foreign].map(status)).toEqual(["running", "running", "running"]);
@@ -381,7 +381,7 @@ describeDb("reconcile against Postgres", () => {
     const old = SWEEP.unownedGraceMs + 60_000;
     const ids = { live: await make(live!, old), done: await make(done!, old), unnamed: await make(unnamed!, old), stale: await make(stale!, SWEEP.checksKeepMs + 60_000) };
     const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 600_000);
-    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 4, inGroup: 2, limit: 10, swept: { checks_over: 2 } });
+    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 4, group: { state: "counted", inGroup: 2, limit: 10 }, swept: { checks_over: 2 } });
     const status = (id: string) => w.api.sandboxes.get(id)?.status;
     expect({ live: status(ids.live), done: status(ids.done), unnamed: status(ids.unnamed), stale: status(ids.stale) }).toEqual({ live: "running", done: "terminated", unnamed: "running", stale: "terminated" });
   });
@@ -394,7 +394,7 @@ describeDb("reconcile against Postgres", () => {
     const created = await w.sandboxes.create({ name: sandboxNameOf(c.job, c.attempt), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
     w.api.sandboxes.get(created.id)!.createdAt = new Date(Date.now() - SWEEP.unownedGraceMs - 60_000);
     const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 600_000);
-    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 1, inGroup: 0, limit: 10, swept: { unrecorded: 1 } });
+    expect((await reconcile(w.deps, { at: tenth.toISOString() })).sweep).toEqual({ listed: 1, group: { state: "counted", inGroup: 0, limit: 10 }, swept: { unrecorded: 1 } });
     expect(w.api.sandboxes.get(created.id)?.status).toBe("terminated");
   });
 
@@ -412,7 +412,7 @@ describeDb("reconcile against Postgres", () => {
     await reconcile(w.deps, { at: off.toISOString() });
 
     const beats = await readHeartbeats(pg.db);
-    expect(beats.sweep, "the sweep's reading stays until the next sweep").toEqual({ at: tenth, reading: { listed: 3, inGroup: 2, limit: 4, swept: {} } });
+    expect(beats.sweep, "the sweep's reading stays until the next sweep").toEqual({ at: tenth, reading: { listed: 3, group: { state: "counted", inGroup: 2, limit: 4 }, swept: {} } });
     expect(beats.tick?.at).toEqual(off);
     expect(beats.tick?.steps.map((step) => `${step.name}:${step.state}`)).toEqual(["kicks:ran", "builds:ran", "recipes:ran", "warm:ran", "sweep:skipped", "prune:skipped", "poll:skipped"]);
   });
@@ -425,9 +425,48 @@ describeDb("reconcile against Postgres", () => {
     await pg.db.execute(sql`insert into task_attempts (run_id, started_at, last_at) values ('trn-reconcile-expired', now() - interval '400 days', now() - interval '400 days')`);
     const hour = new Date(Math.floor(Date.now() / 3_600_000) * 3_600_000);
     const tick = await reconcile(w.deps, { at: hour.toISOString() });
-    expect(tick.sweep).toEqual({ error: "Render 500" });
+    expect(tick.sweep).toEqual({ kind: "Error", error: "Render 500" });
     expect(tick.prune).toEqual({ deleted: 1 });
     expect(tick.kicks).toMatchObject({ due: 1, kicked: 1 });
     expect((await reconcile(w.deps, { at: new Date(hour.getTime() + 60_000).toISOString() })).prune, "the prune runs hourly").toBe("not_this_minute");
+  });
+
+  test("a sweep reads Render's groups once, and a failed group lookup after the terminations still records the reading", async () => {
+    await pg.db.delete(schema.heartbeats);
+    const w = world(() => new Date());
+    const orphan = await w.sandboxes.create({ name: "fx-222222222222222222222222", groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });
+    w.api.sandboxes.get(orphan.id)!.createdAt = new Date(Date.now() - SWEEP.unownedGraceMs - 60_000);
+    w.api.failNext("listGroups", Object.assign(new Error("Render 500"), { statusCode: 500 }));
+    const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 1_800_000);
+
+    const tick = await reconcile(w.deps, { at: tenth.toISOString() });
+
+    expect(tick.sweep).toEqual({ listed: 1, group: { state: "list_failed" }, swept: { orphan: 1 } });
+    expect(w.api.sandboxes.get(orphan.id)?.status).toBe("terminated");
+    expect((await readHeartbeats(pg.db)).sweep?.reading.group).toEqual({ state: "list_failed" });
+    expect(w.api.calls.filter((call) => call === "listGroups")).toHaveLength(1);
+  });
+
+  test("a configured group the workspace does not have records as missing, not as a group with no limit", async () => {
+    const w = world(() => new Date());
+    const tenth = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 2_400_000);
+    const tick = await reconcile({ ...w.deps, factoryGroup: SandboxGroupId.parse("sbg-gone") }, { at: tenth.toISOString() });
+    expect(tick.sweep).toEqual({ listed: 0, group: { state: "not_listed" }, swept: {} });
+  });
+
+  test("a step that fails again on its next run keeps the time of its first failure, and stores a short message", async () => {
+    await pg.db.delete(schema.heartbeats);
+    const w = world(() => new Date());
+    const first = new Date(Math.floor(Date.now() / 600_000) * 600_000 + 3_000_000);
+    const queryError = () => Object.assign(new Error("Failed query: select name from sandboxes\nparams: fx-secret"), { name: "DrizzleQueryError", statusCode: 500 });
+    w.api.failNext("list", queryError());
+    await reconcile(w.deps, { at: first.toISOString() });
+    await reconcile(w.deps, { at: new Date(first.getTime() + 60_000).toISOString() });
+    w.api.failNext("list", queryError());
+    const second = new Date(first.getTime() + 600_000);
+    await reconcile(w.deps, { at: second.toISOString() });
+
+    const sweep = (await readHeartbeats(pg.db)).tick?.steps.find((step) => step.name === "sweep");
+    expect(sweep).toEqual({ name: "sweep", state: "failed", kind: "DrizzleQueryError", message: "Failed query: select name from sandboxes", failingSince: first.toISOString() });
   });
 });

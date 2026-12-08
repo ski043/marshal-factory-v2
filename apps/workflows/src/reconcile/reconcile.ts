@@ -1,6 +1,24 @@
-import { baseBuildKey, POLL_EVERY_MINUTES, pollSourcesKey, retentionKey, snapshotBuildState, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReading, syncRepoKey, type TaskStarter, tickSteps, wakeKick } from "@factory/core";
-import { abandonStaleBaseSnapshotBuilds, abandonStaleWarmSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, recordHeartbeat, sandboxOwners, undeletedWarmSnapshots, unreadRecipeRepos, warmTargets } from "@factory/db";
-import { BUILD_LEASE, SANDBOX_STATUSES, type SandboxClient, terminateBuilder } from "@factory/sandbox";
+import {
+  baseBuildKey,
+  POLL_EVERY_MINUTES,
+  pollSourcesKey,
+  retentionKey,
+  snapshotBuildState,
+  type ProvisionHash,
+  type SandboxGroupId,
+  type SandboxOwner,
+  type StepFailure,
+  stepFailure,
+  sweepDecision,
+  type SweepGroup,
+  type SweepReading,
+  syncRepoKey,
+  type TaskStarter,
+  tickSteps,
+  wakeKick,
+} from "@factory/core";
+import { abandonStaleBaseSnapshotBuilds, abandonStaleWarmSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, readHeartbeats, recordHeartbeat, sandboxOwners, undeletedWarmSnapshots, unreadRecipeRepos, warmTargets } from "@factory/db";
+import { BUILD_LEASE, factoryGroupIn, SANDBOX_STATUSES, type SandboxClient, type SandboxInfo, terminateBuilder } from "@factory/sandbox";
 import { z } from "zod";
 import { deleteWarmSnapshots, ensureWarmBuild, type WarmStart } from "../warm/build-warm-snapshot";
 
@@ -17,11 +35,12 @@ export interface ReconcileDeps {
   tasks: TaskStarter;
   sandboxes: Pick<SandboxClient, "listAll" | "listFirstPage" | "terminate" | "deleteSnapshot" | "groups">;
   baseTarget: () => Promise<{ provisionHash: ProvisionHash; groupId: SandboxGroupId }>;
+  factoryGroup: SandboxGroupId | "default";
   clock: () => Date;
   log: (msg: string, fields?: Record<string, unknown>) => void;
 }
 
-type Step<T> = T | { error: string };
+type Step<T> = T | StepFailure;
 type Scheduled<T> = Step<T> | "not_this_minute";
 
 export interface ReconcileTick {
@@ -39,7 +58,7 @@ async function isolated<T>(run: () => Promise<T>): Promise<Step<T>> {
   try {
     return await run();
   } catch (error) {
-    return { error: error instanceof Error ? error.message : String(error) };
+    return stepFailure(error);
   }
 }
 
@@ -114,12 +133,23 @@ async function sweepAndCount(deps: ReconcileDeps, at: Date): Promise<SweepReadin
     deps.log("reconcile swept a sandbox", { sandboxId: sandbox.id, name: sandbox.name, reason: decision.reason });
     swept[decision.reason] = (swept[decision.reason] ?? 0) + 1;
   }
-  const { groupId } = await deps.baseTarget();
-  const limit = (await deps.sandboxes.groups()).find((group) => group.id === groupId)?.concurrencyLimit ?? null;
-  const inGroup = listed.filter((sandbox) => sandbox.groupId === groupId && !terminated.has(sandbox.id)).length;
-  const reading: SweepReading = { listed: listed.length, inGroup, limit, swept };
+  const live = listed.filter((sandbox) => !terminated.has(sandbox.id));
+  const reading: SweepReading = { listed: listed.length, group: await countFactoryGroup(deps, live), swept };
   await recordHeartbeat(deps.db, { name: "sweep", detail: reading }, at);
   return reading;
+}
+
+async function countFactoryGroup(deps: ReconcileDeps, live: readonly SandboxInfo[]): Promise<SweepGroup> {
+  let groups;
+  try {
+    groups = await deps.sandboxes.groups();
+  } catch (error) {
+    deps.log("reconcile could not read the sandbox groups", stepFailure(error));
+    return { state: "list_failed" };
+  }
+  const group = factoryGroupIn(groups, deps.factoryGroup);
+  if (!group) return { state: "not_listed" };
+  return { state: "counted", inGroup: live.filter((sandbox) => sandbox.groupId === group.id).length, limit: group.concurrencyLimit };
 }
 
 export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Promise<ReconcileTick> {
@@ -135,6 +165,7 @@ export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Pro
     retention: every(at, 60, RECONCILE.retentionMinute) ? await isolated(() => deps.tasks.start("retention", [{ at: input.at }], retentionKey(at))) : "not_this_minute",
   };
   deps.log("reconcile tick", { at: input.at, ...tick });
-  await recordHeartbeat(deps.db, { name: "reconcile", detail: tickSteps({ ...tick }) }, at);
+  const previous = (await readHeartbeats(deps.db)).tick?.steps ?? [];
+  await recordHeartbeat(deps.db, { name: "reconcile", detail: tickSteps({ ...tick }, previous, at) }, at);
   return tick;
 }
