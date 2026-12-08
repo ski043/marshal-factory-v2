@@ -1,13 +1,14 @@
 import { baseSnapshotPhase, type HealthReadings, type HookReading, loginStateAt, type SourceReading } from "@factory/core";
-import { deliveriesBySource, latestLogins, listConnections, newestBaseSnapshotOverview, readHeartbeats, warmSnapshotOverviews } from "@factory/db";
+import { deliveriesBySource, latestLogins, listConnections, listRepos, newestBaseSnapshotOverview, readHeartbeats, warmSnapshotOverviews } from "@factory/db";
 import { authConfig } from "./auth";
 import { storedApp } from "./github/app";
 import { readHookState } from "./github/hook-state";
 import { db } from "./services";
 
 const SOURCES_WITH_RECEIVER = ["github"] as const;
+const HOOK_WAIT_MS = 3_000;
 
-async function hookReading(): Promise<HookReading> {
+async function askHook(): Promise<HookReading> {
   try {
     const app = await storedApp();
     if (!app) return "no_app";
@@ -17,17 +18,31 @@ async function hookReading(): Promise<HookReading> {
   }
 }
 
+async function hookReading(): Promise<HookReading> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<HookReading>((resolve) => {
+    timer = setTimeout(() => resolve("unknown"), HOOK_WAIT_MS);
+  });
+  try {
+    return await Promise.race([askHook(), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function healthReadings(now: Date, { askGitHub }: { askGitHub: boolean }): Promise<HealthReadings> {
   const q = db().db;
-  const [deliveries, connections, logins, beats, base, hook] = await Promise.all([
+  const [deliveries, connections, logins, beats, base, repos, hook] = await Promise.all([
     deliveriesBySource(q, now),
     listConnections(q),
     latestLogins(q),
     readHeartbeats(q),
     newestBaseSnapshotOverview(q),
+    listRepos(q),
     askGitHub ? hookReading() : ("not_asked" as const),
   ]);
-  const warm = await warmSnapshotOverviews(q, base?.newest ?? null);
+  const registered = new Set<string>(repos.map((repo) => repo.fullName));
+  const warm = (await warmSnapshotOverviews(q, base?.newest ?? null)).filter((overview) => registered.has(overview.repo));
   const delivered: SourceReading[] = deliveries.map(({ source, last, lastDay }) => ({ source, last: { at: last.at, event: last.event, verdict: last.verdict }, lastDay }));
   const quiet: SourceReading[] = SOURCES_WITH_RECEIVER.filter((source) => !delivered.some((d) => d.source === source)).map((source) => ({ source, last: null, lastDay: 0 }));
   const loginOf = new Map(logins.map((login) => [login.provider, loginStateAt(login, now)]));

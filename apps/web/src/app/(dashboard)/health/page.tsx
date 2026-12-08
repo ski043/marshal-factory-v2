@@ -1,4 +1,4 @@
-import { can, HARNESSES, type HealthLevel, type HealthReadings, type HealthSection, healthOf, type HookReading, type SectionHealth, type Source, worstLevel } from "@factory/core";
+import { can, HARNESSES, type HealthLevel, type HealthReadings, type HealthSection, healthOf, type HookReading, type SectionHealth, type Source, type SweepGroup, type TickStep, worstLevel } from "@factory/core";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
@@ -117,13 +117,21 @@ function Connections({ r, now }: { r: HealthReadings; now: Date }) {
   );
 }
 
+function groupLine(group: SweepGroup): string {
+  if (group.state === "not_listed") return "Not found in the Render workspace";
+  if (group.state === "list_failed") return "Unknown, Render's group list could not be read";
+  return group.limit === null ? `${group.inGroup} live. Render reported no limit for the group.` : `${group.inGroup} of ${group.limit} live`;
+}
+
 function Sandboxes({ r, now }: { r: HealthReadings; now: Date }) {
   if (!r.sweep) return <p className="text-muted-foreground">Reconcile records the count every 10 minutes.</p>;
-  const { listed, inGroup, limit } = r.sweep.reading;
+  const { listed, group } = r.sweep.reading;
   return (
     <Rows>
       <dt>Factory group</dt>
-      <dd data-in-group={inGroup} data-limit={limit ?? "none"}>{limit === null ? `${inGroup} live. Render reported no limit for the group.` : `${inGroup} of ${limit} live`}</dd>
+      <dd data-group={group.state} {...(group.state === "counted" ? { "data-in-group": group.inGroup, "data-limit": group.limit ?? "none" } : {})}>
+        {groupLine(group)}
+      </dd>
       <dt>Workspace</dt>
       <dd>{listed} live</dd>
       <dt>Counted</dt>
@@ -136,7 +144,12 @@ function Sandboxes({ r, now }: { r: HealthReadings; now: Date }) {
 
 const STEP = { ran: "ran", skipped: "not this minute", failed: "failed" } as const;
 
-function Reconcile({ r, now }: { r: HealthReadings; now: Date }) {
+function stepLine(step: TickStep, owner: boolean): string {
+  if (step.state !== "failed") return STEP[step.state];
+  return owner && step.message ? `failed, ${step.kind}: ${step.message}` : `failed, ${step.kind}`;
+}
+
+function Reconcile({ r, now, owner }: { r: HealthReadings; now: Date; owner: boolean }) {
   const swept = r.sweep ? Object.entries(r.sweep.reading.swept).map(([reason, n]) => `${n} ${reason.replaceAll("_", " ")}`) : [];
   return (
     <Rows>
@@ -145,7 +158,7 @@ function Reconcile({ r, now }: { r: HealthReadings; now: Date }) {
       {r.tick?.steps.map((step) => (
         <div key={step.name} className="contents" data-step={step.name} data-state={step.state}>
           <dt className="pl-3">{step.name}</dt>
-          <dd>{step.state === "failed" ? `failed: ${step.error}` : STEP[step.state]}</dd>
+          <dd>{stepLine(step, owner)}</dd>
         </div>
       ))}
       <dt>Last sweep</dt>
@@ -205,7 +218,7 @@ export default async function HealthPage() {
         <Sandboxes r={r} now={now} />
       </Section>
       <Section id="reconcile" title="Reconcile" description="The once-a-minute task that kicks due jobs, builds snapshots and sweeps sandboxes." health={health.reconcile} fix={null}>
-        <Reconcile r={r} now={now} />
+        <Reconcile r={r} now={now} owner={owner} />
       </Section>
       <Section id="snapshots" title="Snapshots" description="The base image every sandbox starts from, and each repo's warm snapshot." health={health.snapshots} fix={fix("/repos", "Open Repositories")}>
         <Snapshots r={r} />
