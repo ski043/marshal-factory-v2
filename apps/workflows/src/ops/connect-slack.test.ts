@@ -55,6 +55,7 @@ describeDb("connectSlack", () => {
 
   test("a check started for an older save leaves the newer one alone", async () => {
     const { updatedAt: older } = await save("xoxb-not-the-right-token");
+    await Bun.sleep(2);
     await save(slack.botToken);
     expect(await connectSlack(deps(), { savedAt: older.toISOString() })).toEqual({ kind: "superseded" });
     expect((await sourceConfig(pg.db, "slack"))?.state).toBe("connecting");
