@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { z } from "zod";
 import { requireCan } from "../../../principal";
 import { db, sealingKey, tasks } from "../../../services";
+import { forgetSigningSecret } from "../../../slack/signing-secret";
 
 const SLACK_SETUP_PATH = "/setup/slack";
 
@@ -45,6 +46,7 @@ export async function saveSlack(form: FormData): Promise<void> {
     },
     me.actor,
   );
+  forgetSigningSecret();
   let result = "connecting";
   try {
     await (await tasks()).start("connectSlack", [{ savedAt: updatedAt.toISOString() }], connectSlackKey(updatedAt));

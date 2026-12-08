@@ -79,7 +79,7 @@ export default async function SlackSetup({ searchParams }: { searchParams: Promi
           <CardTitle>2. Paste the app&apos;s credentials</CardTitle>
           <CardDescription>
             The bot token is on <em>OAuth & Permissions</em>. The rest is on <em>Basic Information</em> under <em>App Credentials</em>. They are encrypted at rest, and only the workflow service reads
-            the bot token.
+            the bot token. If <code>/factory</code> answers <code>dispatch_failed</code> in Slack, the signing secret is wrong: paste it again.
           </CardDescription>
         </CardHeader>
         <CardContent>
