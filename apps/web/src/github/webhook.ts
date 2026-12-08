@@ -14,7 +14,7 @@ export interface WebhookDeps {
 
 const log = (msg: string, fields: Record<string, unknown>) => console.error(JSON.stringify({ level: "info", component: "webhook", msg, ...fields }));
 
-async function readCapped(request: Request): Promise<Uint8Array | null> {
+export async function readCapped(request: Request): Promise<Uint8Array | null> {
   if (Number(request.headers.get("content-length") ?? 0) > WEBHOOK_MAX_BYTES) return null;
   if (!request.body) return new Uint8Array();
   const reader = request.body.getReader();
@@ -85,7 +85,7 @@ const VERDICTS = {
   answer: { admitted: "answering", refused: "no open question on" },
 } as const satisfies Record<Exclude<SourceEvent["kind"], "ignore">, { admitted: string; refused: string }>;
 
-function verdictOf(event: SourceEvent, admitted: boolean): string {
+export function verdictOf(event: SourceEvent, admitted: boolean): string {
   if (event.kind === "ignore") return `ignored: ${event.why.replaceAll("_", " ")}`;
   return `${VERDICTS[event.kind][admitted ? "admitted" : "refused"]} ${externalIdOf(event.ref)}`;
 }
