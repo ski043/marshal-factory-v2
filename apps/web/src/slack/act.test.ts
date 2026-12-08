@@ -12,16 +12,19 @@ import {
   removeMember,
   saveSourceConnection,
   schema,
+  slackMessageById,
   sealingKeysFrom,
   seedRepo,
 } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
-import { inboxActionId, slackNoticeOf, slackRowId, uuidOf } from "@factory/sources";
-import { describeDb, FakeSlack, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
+import { inboxActionId, pressRequestId, slackNoticeOf, slackRowId } from "@factory/sources";
+import { describeDb, FakeSlack, freshDatabase, NO_LIMIT, started, type TestDatabase, triggerId } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { handleSlack, type SlackDeps } from "./handler";
+import type { SlackDeps } from "./context";
+import { refusalText } from "./act";
+import { handleSlack } from "./handler";
 
 const REPO = RepoFullName.parse("acme/web");
 const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "a".repeat(32) });
@@ -67,7 +70,7 @@ describeDb("acting on slack notifications", () => {
     slack.responses.length = 0;
   });
 
-  async function press(user: string, rowId: string, action: InboxAction, input: { option?: number; text?: string } = {}, trigger?: string) {
+  async function press(user: string, rowId: string, action: InboxAction, input: { option?: number; text?: string } = {}, trigger = triggerId()) {
     const tasks = recordingTasks();
     const deferred: Promise<void>[] = [];
     const deps: SlackDeps = { db: pg.db, tasks: async () => tasks, signingSecret: async () => slack.signingSecret, baseUrl: "https://factory.example", afterResponse: (work) => void deferred.push(work()), fetch: (url, init) => slack.fetch(url, init), log: () => {} };
@@ -76,11 +79,11 @@ describeDb("acting on slack notifications", () => {
       user,
       { action_id: inboxActionId(action, input.option), block_id: typed ? `${rowId}:${action}` : rowId, ...(typed ? { value: input.text } : {}) },
       {},
-      { container: { type: "message", message_ts: "1.2", channel_id: "D0OWNER" }, ...(trigger ? { trigger } : {}) },
+      { container: { type: "message", message_ts: "1.2", channel_id: "D0OWNER" }, trigger },
     );
     const response = await handleSlack(request, "interactions", deps);
     await Promise.all(deferred);
-    return { status: response.status, tasks, reply: slack.responses.at(-1)?.body };
+    return { status: response.status, tasks, reply: slack.responses.at(-1)?.body, requestId: pressRequestId(trigger) };
   }
 
   async function notified(job: JobId): Promise<{ rowId: string; key: string }> {
@@ -89,7 +92,7 @@ describeDb("acting on slack notifications", () => {
     const notice = slackNoticeOf(item)!;
     const id = slackRowId(item.key);
     await claimSlackMessage(pg.db, { id, itemKey: item.key, kind: notice.kind, job, channel: "D0OWNER", fingerprint: notice.fingerprint }, "sync", now, 120_000);
-    await openSlackMessage(pg.db, id, "1700000000.000100", notice.fingerprint, now);
+    await openSlackMessage(pg.db, id, "sync", "1700000000.000100", notice.fingerprint, now);
     return { rowId: id, key: item.key };
   }
 
@@ -105,10 +108,10 @@ describeDb("acting on slack notifications", () => {
   }
 
   test("an option button answers as the linked person, once for a double press, and shows who answered at once", async () => {
-    const { rowId, key } = await question();
+    const { rowId } = await question();
     const first = await press(MONA, rowId, "answer", { option: 1 });
-    await press(MONA, rowId, "answer", { option: 1 });
-    expect(await recorded(uuidOf("slack", key, "answer"))).toEqual(["answer.recorded by user:mona1"]);
+    const second = await press(MONA, rowId, "answer", { option: 1 });
+    expect([...(await recorded(first.requestId)), ...(await recorded(second.requestId))]).toEqual(["answer.recorded by user:mona1"]);
     expect(first.reply).toMatchObject({ replace_original: true });
     expect(JSON.stringify(first.reply)).toContain("Answered by @monalisa");
     expect(JSON.stringify(first.reply), "the pending message has no buttons left").not.toContain("inbox:");
@@ -116,9 +119,9 @@ describeDb("acting on slack notifications", () => {
   });
 
   test("a typed answer in the message's input answers with that text", async () => {
-    const { rowId, key } = await question();
-    await press(OWNER, rowId, "answer", { text: "Go left, it is closer" });
-    const [event] = await pg.db.select({ payload: schema.events.payload }).from(schema.events).where(sql`${schema.events.payload}->>'request_id' = ${uuidOf("slack", key, "answer")}`);
+    const { rowId } = await question();
+    const { requestId } = await press(OWNER, rowId, "answer", { text: "Go left, it is closer" });
+    const [event] = await pg.db.select({ payload: schema.events.payload }).from(schema.events).where(sql`${schema.events.payload}->>'request_id' = ${requestId}`);
     expect(event?.payload).toMatchObject({ option: null, text: "Go left, it is closer", by: actorOf("owner1") });
   });
 
@@ -126,14 +129,14 @@ describeDb("acting on slack notifications", () => {
     const approve = await claim("Review me");
     await setJob(approve.job, { stage: "pr", prState: "open", prNumber: 4, prUrl: "https://github.com/acme/web/pull/4", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, decision: { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] } });
     const a = await notified(approve.job);
-    await press(OWNER, a.rowId, "approve_merge");
-    expect(await recorded(uuidOf("slack", a.key, "approve_merge"))).toEqual(["merge.approved by user:owner1"]);
+    const approved = await press(OWNER, a.rowId, "approve_merge");
+    expect(await recorded(approved.requestId)).toEqual(["merge.approved by user:owner1"]);
 
     const change = await claim("Change me");
     await setJob(change.job, { stage: "pr", prState: "open", prNumber: 5, prUrl: "https://github.com/acme/web/pull/5", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, decision: { headSha: "c".repeat(40), outcome: "handover", blockers: ["needs a human"], reasons: [] } });
     const c = await notified(change.job);
     const changed = await press(MONA, c.rowId, "request_changes", { text: "Rename the flag" });
-    expect(await recorded(uuidOf("slack", c.key, "request_changes")), JSON.stringify(changed.reply)).toEqual([expect.stringMatching(/ by user:mona1$/)]);
+    expect(await recorded(changed.requestId), JSON.stringify(changed.reply)).toEqual([expect.stringMatching(/ by user:mona1$/)]);
   });
 
   test("retry and dismiss on a failed job, and retry revert on a failed revert", async () => {
@@ -142,38 +145,66 @@ describeDb("acting on slack notifications", () => {
     await pg.db.update(schema.turns).set({ state: "failed", outcome: "failed_agent" }).where(eq(schema.turns.id, failed.turn));
     const f = await notified(failed.job);
     const retried = await press(OWNER, f.rowId, "retry_job");
-    expect(await recorded(uuidOf("slack", f.key, "retry_job")), JSON.stringify(retried.reply)).toEqual(["attempt.retry_requested by user:owner1"]);
+    expect(await recorded(retried.requestId), JSON.stringify(retried.reply)).toEqual(["attempt.retry_requested by user:owner1"]);
 
     const other = await claim("Dismiss me");
     await setJob(other.job, { stage: "failed", stageAt: new Date(), stageEventId: `turn_failed:${other.turn}` });
     await pg.db.update(schema.turns).set({ state: "failed", outcome: "failed_agent" }).where(eq(schema.turns.id, other.turn));
     const d = await notified(other.job);
     const dismissed = await press(MONA, d.rowId, "dismiss");
-    expect(await recorded(uuidOf("slack", d.key, "dismiss")), JSON.stringify(dismissed.reply)).toEqual(["attention.dismissed by user:mona1"]);
+    expect(await recorded(dismissed.requestId), JSON.stringify(dismissed.reply)).toEqual(["attention.dismissed by user:mona1"]);
 
     const merged = await claim("Revert me");
     await setJob(merged.job, { stage: "merged", stageAt: new Date() });
     await pg.db.insert(schema.merges).values({ job: merged.job, attempt: 1, number: 9, sha: "d".repeat(40), via: "factory", at: new Date(), watchState: "revert_failed", watchDetail: "conflict" });
     const r = await notified(merged.job);
     const reverted = await press(OWNER, r.rowId, "retry_revert");
-    expect(await recorded(uuidOf("slack", r.key, "retry_revert")), JSON.stringify(reverted.reply)).toEqual(["revert.retry_requested by user:owner1"]);
+    expect(await recorded(reverted.requestId), JSON.stringify(reverted.reply)).toEqual(["revert.retry_requested by user:owner1"]);
   });
 
   test("a press on a message whose item moved on records nothing and says so", async () => {
-    const { rowId, key, job } = await question();
+    const { rowId, job } = await question();
     await setJob(job, { stage: "implementing", question: null });
     const stale = await press(OWNER, rowId, "answer", { option: 0 });
-    expect(await recorded(uuidOf("slack", key, "answer"))).toEqual([]);
+    expect(await recorded(stale.requestId)).toEqual([]);
     expect(stale.reply).toMatchObject({ response_type: "ephemeral", text: expect.stringContaining("moved on") });
   });
 
   test("an unlinked user gets the link prompt and records nothing; a removed member's link stops acting", async () => {
-    const { rowId, key } = await question();
+    const { rowId } = await question();
     const stranger = await press("U0STRANGER", rowId, "answer", { option: 0 });
     expect(JSON.stringify(stranger.reply)).toContain("Link your account");
     await removeMember(pg.db, { login: "monalisa", by: actorOf("owner1"), requestId: randomUUID(), now: new Date() });
     const removed = await press(MONA, rowId, "answer", { option: 0 });
     expect(JSON.stringify(removed.reply)).toContain("Link your account");
-    expect(await recorded(uuidOf("slack", key, "answer"))).toEqual([]);
+    expect([...(await recorded(stranger.requestId)), ...(await recorded(removed.requestId))]).toEqual([]);
+  });
+
+  test("each press is its own request: a second change request records again, and so does Approve shown again", async () => {
+    const { job } = await claim("Press twice");
+    await setJob(job, { stage: "pr", prState: "open", prNumber: 6, prUrl: "https://github.com/acme/web/pull/6", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, decision: { headSha: "e".repeat(40), outcome: "would_merge", blockers: [], reasons: [] } });
+    const { rowId } = await notified(job);
+    const first = await press(OWNER, rowId, "request_changes", { text: "Rename the flag" });
+    const second = await press(OWNER, rowId, "request_changes", { text: "And the test" });
+    expect([...(await recorded(first.requestId)), ...(await recorded(second.requestId))]).toHaveLength(2);
+    const approve = await press(OWNER, rowId, "approve_merge");
+    await setJob(job, { merging: null });
+    const again = await press(OWNER, rowId, "approve_merge");
+    expect([...(await recorded(approve.requestId)), ...(await recorded(again.requestId))]).toEqual(["merge.approved by user:owner1", "merge.approved by user:owner1"]);
+  });
+
+  test("a press records the pending line on the row, and a press on a message that resolved meanwhile leaves the message alone", async () => {
+    const { rowId } = await question();
+    await press(OWNER, rowId, "answer", { option: 0 });
+    expect(await slackMessageById(pg.db, rowId)).toMatchObject({ pending: "✅ Answered by @octocat" });
+
+    const other = await question();
+    await pg.db.update(schema.slackMessages).set({ state: "resolved" }).where(eq(schema.slackMessages.id, other.rowId));
+    const late = await press(OWNER, other.rowId, "answer", { option: 0 });
+    expect(late.reply).toMatchObject({ response_type: "ephemeral", text: expect.stringContaining("already settled") });
+  });
+
+  test("a merge refused because the PR changed says so", () => {
+    expect(refusalText({ action: "approve_merge", option: null, text: null }, { refusal: "not_allowed", merge: "head_moved" })).toContain("pull request changed");
   });
 });

@@ -1,8 +1,7 @@
-import { can, jobId, jobPath, type Principal, RepoFullName, type TaskStarter } from "@factory/core";
+import { can, jobId, jobPath, type Principal, RepoFullName } from "@factory/core";
 import { type Db, jobTitle, loadSettings, listRepos, principalOfExternal, recordSourceDelivery, sourceConfig } from "@factory/db";
 import { clip, TASK_MAX } from "@factory/events";
 import {
-  ACTION_RIGHT,
   commandExternalId,
   composer,
   ephemeral,
@@ -19,29 +18,12 @@ import {
   hasFreshSignatureHeaders,
   SLACK_REQUEST_MAX_BYTES,
   type SlackReply,
-  type SlackRequest,
   USAGE,
   verifySlackSignature,
 } from "@factory/sources";
 import { readCapped } from "../lib/read-capped";
 import { actOnNotice } from "./act";
-
-export type SlackRoute = "commands" | "interactions";
-
-export interface SlackDeps {
-  db: Db;
-  tasks: () => Promise<TaskStarter>;
-  signingSecret: () => Promise<string | null>;
-  baseUrl: string;
-  afterResponse: (work: () => Promise<void>) => void;
-  fetch?: (url: string, init: RequestInit) => Promise<Response>;
-  clock?: () => Date;
-  log?: (msg: string, fields: Record<string, unknown>) => void;
-}
-
-export type Acting = Exclude<SlackRequest, { kind: "ignore" }>;
-
-export const log = (msg: string, fields: Record<string, unknown>) => console.error(JSON.stringify({ level: "info", component: "slack", msg, ...fields }));
+import { type Acting, log, type SlackDeps, type SlackRoute } from "./context";
 
 const ack = () => new Response(null, { status: 200 });
 
@@ -67,8 +49,7 @@ export async function handleSlack(request: Request, route: SlackRoute, deps: Sla
   }
   const me = await principalOfExternal(deps.db, "slack", parsed.who.user, parsed.who.team);
   if (!me) return reply(deps, parsed, linkPrompt(new URL("/account#linked-accounts", deps.baseUrl).href));
-  const right = parsed.kind === "act" ? ACTION_RIGHT[parsed.press.action] : "file";
-  if (!can(me.role, right)) return reply(deps, parsed, ephemeral("Your factory role does not allow that."));
+  if (parsed.kind !== "act" && !can(me.role, "file")) return reply(deps, parsed, ephemeral("Your factory role cannot file jobs."));
   const recorded = await recordSourceDelivery(deps.db, "slack", parsed.triggerId, { event: `slack.${parsed.kind}`, verdict: verdictOf(parsed) });
   say("request recorded", { kind: parsed.kind, duplicate: recorded.duplicate });
   if (recorded.duplicate) return ack();

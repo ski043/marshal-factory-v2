@@ -30,7 +30,7 @@ const WEB_WRITES =
 const WEB_CREDENTIALS =
   "apps/web never unseals a credential that writes: unsealConnection, unsealRepoSecrets, sourceOutbound and unseal belong to the Workflow side. The Connect screen reads only listConnections, /repos only listRepoSecrets, and account linking only sourceInbound.";
 const WEB_SLACK_MESSAGES =
-  "apps/web never writes slack_messages: slackSync claims, posts, edits and resolves notifications, so one writer keeps each message and its row in step. The web app reads slackMessageById, slackDestination and slackDeliveryHealth.";
+  "apps/web writes slack_messages only through pressSlackMessage, which records who pressed: slackSync claims, posts, edits and resolves notifications, so one writer keeps each message and its row in step.";
 const WEB_SANDBOX =
   "apps/web reads a sandbox only through createLens (@factory/driver/lens): three typed reads and no upload. SandboxClient and driverHost can exec and write, which belongs to Workflow tasks.";
 const WEB_RAW_API = "apps/web/src/services.ts is the one place that holds the raw sandbox API, to build the Lens from it.";

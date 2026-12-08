@@ -5,7 +5,8 @@ import { describeDb, FakeSlack, freshDatabase, type TestDatabase } from "@factor
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { and, eq, like, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
-import { handleSlack, type SlackDeps, type SlackRoute } from "./handler";
+import type { SlackDeps, SlackRoute } from "./context";
+import { handleSlack } from "./handler";
 
 const REPO = "acme/web";
 const BASE = "https://factory.example";
