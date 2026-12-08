@@ -22,6 +22,7 @@ export * from "./prompts";
 export * from "./questions";
 export * from "./recipe";
 export * from "./repo-policy";
+export * from "./retention";
 export * from "./retry";
 export * from "./sanitize";
 export * from "./screenshots";

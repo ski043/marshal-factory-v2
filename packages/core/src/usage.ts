@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { runLifetimeMs } from "./dispatch";
 
 export interface TurnTokens {
@@ -120,6 +121,11 @@ export const awakeSeconds = (windows: readonly AwakeWindow[], now: number, since
 export const computeSeconds = (clock: SandboxClock, now: number): number => awakeSeconds(awakeWindows(clock), now);
 
 export const jobAwake = (attempts: readonly SandboxClock[]): AwakeWindow[] => attempts.flatMap(awakeWindows);
+
+export const SettledWindow = z.object({ from: z.number(), to: z.number() });
+export type SettledWindow = z.infer<typeof SettledWindow>;
+
+export const settledAwake = (windows: readonly AwakeWindow[]): readonly SettledWindow[] | null => (windows.every((w): w is SettledWindow => w.to !== null) ? windows : null);
 
 export const computeUsd = (seconds: number): number => (seconds / 3600) * SANDBOX_USD_PER_HOUR;
 
