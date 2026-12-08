@@ -31,6 +31,17 @@ const section = (text: string): SlackBlock => ({ type: "section", text: { type: 
 
 export const escapeMrkdwn = (text: string) => text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 
+/** Escapes, then clips to `max` characters of mrkdwn without cutting an entity or a surrogate pair, since escaping can grow text fivefold. */
+export function escapeClip(text: string, max: number): string {
+  const escaped = escapeMrkdwn(text);
+  if (escaped.length <= max) return escaped;
+  const cut = escaped
+    .slice(0, max - 1)
+    .replace(/&[a-z]{0,3}$/, "")
+    .replace(/[\ud800-\udbff]$/, "");
+  return `${cut}…`;
+}
+
 const decodeEntities = (text: string) => text.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
 
 export function fromMrkdwn(text: string): string {

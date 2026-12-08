@@ -17,6 +17,16 @@ export class SlackRateLimited extends Error {
   }
 }
 
+const TOKEN_PROBLEMS: Record<string, string> = {
+  invalid_auth: "Slack refused the bot token. Paste the Bot User OAuth Token, which starts with xoxb-, from the app's OAuth & Permissions page.",
+  not_authed: "Slack received no bot token. Paste the Bot User OAuth Token again.",
+  account_inactive: "The bot token belongs to an app that was uninstalled or deleted. Install the app again and paste its new token.",
+  token_revoked: "The bot token was revoked. Install the app again and paste its new token.",
+};
+
+/** What the owner does about an error that means the bot token no longer works, or null for any other error. */
+export const tokenProblem = (code: string): string | null => TOKEN_PROBLEMS[code] ?? null;
+
 export type SlackFetch = (url: URL, init: RequestInit) => Promise<Response>;
 
 export interface SlackApiOptions {
