@@ -2,7 +2,8 @@ import { saveGitHubApp, storedGitHubApp } from "@factory/db";
 import { convertManifest, SETUP_PATH } from "@factory/github";
 import { type NextRequest, NextResponse } from "next/server";
 import { authConfig } from "../../../../auth";
-import { completeManifest, consumeStateNonce, manifestStateNonce } from "../../../../github-app";
+import { completeManifest, MANIFEST_STATE } from "../../../../github-app";
+import { acceptState } from "../../../../oauth-state";
 import { requireCan } from "../../../../principal";
 import { db, sealingKey } from "../../../../services";
 
@@ -13,9 +14,7 @@ export async function GET(request: NextRequest) {
   const config = authConfig(process.env);
   const params = request.nextUrl.searchParams;
   const database = db().db;
-  const now = Date.now();
-  const nonce = manifestStateNonce(config.secret, owner.sessionId, params.get("state"), now);
-  const stateValid = nonce !== null && (await consumeStateNonce(database, nonce, now));
+  const stateValid = await acceptState(database, config.secret, MANIFEST_STATE, owner.sessionId, params.get("state"), Date.now());
   const outcome = await completeManifest(
     {
       stored: () => storedGitHubApp(database),
