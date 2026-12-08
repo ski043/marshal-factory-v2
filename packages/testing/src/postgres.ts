@@ -109,3 +109,19 @@ export async function freshDatabase({ setup }: { setup?: (url: string) => Promis
   }
   return database;
 }
+
+/** Resolves once a statement on the database at `url` waits on a lock, so a test can order a commit after it. */
+export async function untilWaitingOnLock(url: string): Promise<void> {
+  const client = new pg.Client({ connectionString: url });
+  await client.connect();
+  try {
+    for (let tries = 0; tries < 500; tries++) {
+      const { rows } = await client.query("select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'");
+      if (rows.length > 0) return;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    throw new Error("no statement waited on a lock within 5 s");
+  } finally {
+    await client.end();
+  }
+}

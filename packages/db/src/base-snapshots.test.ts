@@ -1,5 +1,5 @@
 import { BaseSnapshotBuildId, ProvisionHash, SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { describeDb, freshDatabase, type TestDatabase, untilWaitingOnLock } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
@@ -211,6 +211,35 @@ describeDb("base snapshot builds on Postgres", () => {
     expect(await getBaseSnapshotBuild(pg.db, fresh.id)).toMatchObject({ status: "building", leaseOwner: fresh.owner });
     expect(await abandonStaleBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, STALE_MS), "nothing left to abandon").toBeNull();
     expect(await claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID())).toMatchObject({ kind: "claimed" });
+  });
+
+  test("a claim made while the holder commits its build to ready settles on the ready build instead of starting a second", async () => {
+    const provisionHash = hash();
+    const holder = await reserve(provisionHash);
+    const racing = createDatabase(database.url, 2);
+    try {
+      let commit = () => {};
+      const committing = new Promise<void>((resolve) => (commit = resolve));
+      let markedReady = () => {};
+      const marked = new Promise<void>((resolve) => (markedReady = resolve));
+      const holderCommit = racing.db.transaction(async (tx) => {
+        await markBaseSnapshotReady(tx, holder, snapshot(1));
+        markedReady();
+        await committing;
+      });
+      await marked;
+
+      const claim = claimBaseSnapshotBuild(pg.db, provisionHash, sandbox.groupId, randomUUID());
+      await untilWaitingOnLock(database.url);
+      commit();
+      await holderCommit;
+
+      expect(await claim).toEqual({ kind: "settled" });
+      const rows = await pg.db.select({ status: baseSnapshots.status }).from(baseSnapshots).where(eq(baseSnapshots.provisionHash, provisionHash));
+      expect(rows.map((row) => row.status)).toEqual(["ready"]);
+    } finally {
+      await racing.end();
+    }
   });
 
   test("the table refuses a building row without a lease, and a second building row for one hash and group", async () => {
