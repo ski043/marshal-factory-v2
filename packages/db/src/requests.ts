@@ -67,13 +67,17 @@ export async function jobsAhead(db: Queryable, job: JobId): Promise<number> {
   return (await otherLiveJobs(db, job)) + Math.max(0, order.indexOf(job));
 }
 
-/** A job that is not waiting for a slot asks between turns of its attempt, so it ranks as a follow-up, ahead of every waiter. */
+/**
+ * The asking job's own live turn never counts against it. A job that is not waiting for a slot asks between turns of its
+ * attempt, so it ranks as a follow-up, ahead of every waiter.
+ */
 export async function slotOf(db: Queryable, job: JobId, max: number): Promise<"free" | "full"> {
   const queue = await slotQueue(db, max);
+  const live = queue.live.filter((holder) => holder.job !== job);
   const [row] = await db.select({ repo: jobs.repo, since: jobs.stageAt }).from(jobs).where(eq(jobs.id, job));
   if (!row) throw new Error(`job ${job} was never claimed`);
   const waiting = queue.waiting.some((w) => w.job === job) ? queue.waiting : [...queue.waiting, { job, repo: RepoFullName.parse(row.repo), rank: "follow_up" as const, since: row.since }];
-  return admit({ ...queue, waiting }).includes(job) ? "free" : "full";
+  return admit({ ...queue, live, waiting }).includes(job) ? "free" : "full";
 }
 
 export async function jobsWaitingForSlot(db: Queryable, max: number): Promise<JobId[]> {

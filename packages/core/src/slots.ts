@@ -34,14 +34,13 @@ const bySlotOrder = (a: SlotWaiter, b: SlotWaiter) =>
  * skipped, never queued behind, so it holds back no job of another repo.
  */
 export function admit(queue: SlotQueue): JobId[] {
-  const waiting = new Set(queue.waiting.map((w) => w.job));
   const running = new Map<RepoFullName, number>();
   let used = 0;
   const take = (repo: RepoFullName) => {
     used += 1;
     running.set(repo, (running.get(repo) ?? 0) + 1);
   };
-  for (const holder of queue.live) if (!waiting.has(holder.job)) take(holder.repo);
+  for (const holder of queue.live) take(holder.repo);
   const admitted: JobId[] = [];
   for (const waiter of [...queue.waiting].sort(bySlotOrder)) {
     if (used >= queue.max) break;

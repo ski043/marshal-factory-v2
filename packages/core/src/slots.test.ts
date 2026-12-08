@@ -34,8 +34,9 @@ describe("admit", () => {
     expect(admit({ live: [], waiting, max: 1, caps: none })).toEqual([job("follow")]);
   });
 
-  test("a waiter that still shows a live turn counts once, as a waiter", () => {
-    expect(admit({ live: [live("w1")], waiting: [waiter("w1", A, 1)], max: 1, caps: none })).toEqual([job("w1")]);
+  test("a live turn holds its slot even when its job also waits for a new attempt", () => {
+    expect(admit({ live: [live("w1")], waiting: [waiter("w1", A, 1)], max: 1, caps: none })).toEqual([]);
+    expect(admit({ live: [live("w1")], waiting: [waiter("w0", B, 0), waiter("w1", A, 1)], max: 2, caps: none })).toEqual([job("w0")]);
   });
 
   test("equal times fall back to the job id, so every caller orders ties the same way", () => {
