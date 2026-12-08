@@ -1,7 +1,7 @@
 import { SandboxGroupId, SnapshotId } from "@factory/core";
 import { FAKE_DEFAULT_GROUP, FakeSandboxApi } from "@factory/testing";
 import { expect, test } from "bun:test";
-import { CallTimedOut, ExecFailed, SandboxClient } from "./client";
+import { CallTimedOut, ExecFailed, factoryGroupIn, SandboxClient } from "./client";
 
 const setup = () => {
   const api = new FakeSandboxApi();
@@ -59,6 +59,31 @@ test("defaultGroupId is the workspace's default group, and none being default is
 
   for (const group of api.groups) group.isDefault = false;
   await expect(client.defaultGroupId()).rejects.toThrow("none of the workspace's 2 sandbox groups is the default");
+});
+
+test("a group whose concurrencyLimit is missing or malformed reads as no limit, and the default group still resolves", async () => {
+  const { api, client } = setup();
+  const odd = [{ concurrencyLimit: 0 }, { concurrencyLimit: "many" }, {}];
+  const list = api.listGroups.bind(api);
+  api.listGroups = async () => [
+    ...(await list()),
+    ...odd.map((extra, i) => ({ sandboxGroup: { id: `sbg-odd${i}`, isDefault: false, ...extra }, cursor: `sbg-odd${i}` })),
+  ] as Awaited<ReturnType<typeof list>>;
+
+  expect(await client.defaultGroupId()).toBe(groupId);
+  expect((await client.groups()).map((group) => group.concurrencyLimit)).toEqual([10, null, null, null]);
+});
+
+test("factoryGroupIn picks the configured group, or the default group, and null when neither is there", () => {
+  const other = SandboxGroupId.parse("sbg-other");
+  const groups = [
+    { id: groupId, isDefault: true, concurrencyLimit: 10 },
+    { id: other, isDefault: false, concurrencyLimit: 4 },
+  ];
+  expect(factoryGroupIn(groups, "default")?.id).toBe(groupId);
+  expect(factoryGroupIn(groups, other)?.id).toBe(other);
+  expect(factoryGroupIn(groups, SandboxGroupId.parse("sbg-gone"))).toBeNull();
+  expect(factoryGroupIn([{ ...groups[1]! }], "default")).toBeNull();
 });
 
 test("getSnapshot is null only for a 404; other errors surface", async () => {

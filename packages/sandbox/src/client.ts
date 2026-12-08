@@ -50,8 +50,14 @@ export type SandboxInfo = z.output<typeof SandboxRecord>;
 const SandboxList = z.array(z.object({ sandbox: SandboxRecord, cursor: z.string() }));
 const LIST_PAGE = 100;
 
-const GroupList = z.array(z.object({ sandboxGroup: z.object({ id: SandboxGroupId, isDefault: z.boolean(), concurrencyLimit: z.number().int().positive() }) }));
-export type SandboxGroup = z.output<typeof GroupList>[number]["sandboxGroup"];
+const SandboxGroupRecord = z
+  .object({ id: SandboxGroupId, isDefault: z.boolean(), concurrencyLimit: z.number().int().positive().nullish().catch(null) })
+  .transform((g) => ({ id: g.id, isDefault: g.isDefault, concurrencyLimit: g.concurrencyLimit ?? null }));
+const GroupList = z.array(z.object({ sandboxGroup: SandboxGroupRecord }));
+export type SandboxGroup = z.output<typeof SandboxGroupRecord>;
+
+export const factoryGroupIn = (groups: readonly SandboxGroup[], wanted: SandboxGroupId | "default"): SandboxGroup | null =>
+  groups.find((group) => (wanted === "default" ? group.isDefault : group.id === wanted)) ?? null;
 
 const SnapshotRecord = z
   .object({
@@ -171,7 +177,7 @@ export class SandboxClient {
 
   async defaultGroupId(): Promise<SandboxGroupId> {
     const groups = await this.groups();
-    const preset = groups.find((group) => group.isDefault);
+    const preset = factoryGroupIn(groups, "default");
     if (!preset) throw new Error(`none of the workspace's ${groups.length} sandbox groups is the default`);
     return preset.id;
   }
