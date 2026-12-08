@@ -431,6 +431,16 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
+    "an onboarding change set past its limits keeps the truncated refusal, which names the real problem",
+    async () => {
+      const { input, github, prDeps } = await openPrInputAfterTurn(`${writeRecipe(validRecipe)}; mkdir many; for i in $(seq 2001); do : > many/f$i; done`, seededGitHub(), "Add the recipe", origin, onboarding);
+      expect(await openPr(prDeps(), input, attempt)).toMatchObject({ kind: "failed", reason: "truncated" });
+      expect(github.calls).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
     "a work change that writes an invalid recipe is refused too",
     async () => {
       const { input, github, prDeps } = await openPrInputAfterTurn(`printf 'HELLO\\n' > README.md; ${writeRecipe("{ nope")}`);

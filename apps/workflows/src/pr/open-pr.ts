@@ -86,7 +86,7 @@ async function attemptPr(deps: PrDeps, handoff: PrHandoff): Promise<PrResult> {
     return { kind: "failed", reason: "base_not_merged", detail: `the checkout's HEAD does not contain main at ${handoff.base.sha.slice(0, 12)}, which the factory fetched` };
   }
   if (changes.files.length === 0 && !changes.truncated) return { kind: "empty" };
-  const recipeProblem = recipeChangeProblem(changes.files, purposeOf(handoff.job));
+  const recipeProblem = changes.truncated ? null : recipeChangeProblem(changes.files, purposeOf(handoff.job));
   if (recipeProblem) return { kind: "failed", reason: "invalid_recipe", detail: recipeProblem };
 
   const inputs = await Promise.all(handoff.attemptTurns.map((turn) => host.input(turn)));
