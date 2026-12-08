@@ -1,4 +1,4 @@
-import { type BoardCard, JobId, RepoFullName } from "@factory/core";
+import { type BoardCard, JobId, NO_JOB_SPEND, RepoFullName } from "@factory/core";
 import { expect, test } from "bun:test";
 import { BOARD_TIMING, type BoardFrame, boardStream, streamBoard } from "./board-stream";
 
@@ -15,7 +15,7 @@ const card = (n: number, over: Partial<BoardCard> = {}): BoardCard => ({
   dismissedItem: null,
   driver: null,
   attempt: 1,
-  costUsd: null,
+  spend: NO_JOB_SPEND,
   pr: null,
   live: null,
   attention: null,

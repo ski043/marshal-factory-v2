@@ -1,4 +1,4 @@
-import { ActorId, BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, type BoardCard, decideMerge, inboxItemOf, JobId, type MergeInput, RepoFullName } from "@factory/core";
+import { ActorId, BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, type BoardCard, decideMerge, inboxItemOf, JobId, type MergeInput, NO_JOB_SPEND, RepoFullName } from "@factory/core";
 import { describe, expect, test } from "bun:test";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -52,7 +52,7 @@ describe("the owner's Merge while a required Bugbot has not reviewed", () => {
       dismissedItem: null,
       driver: null,
       attempt: 1,
-      costUsd: null,
+      spend: NO_JOB_SPEND,
       pr: { number: 7, url: "https://github.com/acme/web/pull/7" },
       live: null,
       attention: { kind: "handover", reason: reasons[0] ?? "", headSha: HEAD },

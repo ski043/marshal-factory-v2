@@ -1,5 +1,5 @@
-import { AttemptNumber, boardCard, CommandId, INBOX_FAILED_MAX_AGE_MS, inboxOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
-import { commandEnded, commandRequested, prDispatched, prFailed, turnRequested } from "@factory/events";
+import { AttemptNumber, boardCard, CommandId, SandboxId, SnapshotId, INBOX_FAILED_MAX_AGE_MS, inboxOf, QuestionId, RepoFullName, TurnId } from "@factory/core";
+import { commandEnded, commandRequested, type ParsedLine, prDispatched, prFailed, turnRequested } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
@@ -14,6 +14,8 @@ import { jobs, merges, turns } from "./schema";
 import { streamHead } from "./read";
 import { insertEvents, type NewEvent } from "./store";
 import { attemptStream } from "./streams";
+import { appendTurnLines } from "./turn-log";
+import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
 
 describeDb("the board read", () => {
   let database: TestDatabase;
@@ -41,9 +43,36 @@ describeDb("the board read", () => {
     const board = await listBoard(pg.db);
     expect(board.map((row) => row.id).sort()).toEqual([a.job, b.job].sort());
     const rowA = board.find((row) => row.id === a.job)!;
-    expect(rowA.costUsd).toBeCloseTo(0.4, 10);
+    expect(rowA.spend.model.usd).toBeCloseTo(0.4, 10);
     expect(rowA.turn, "the latest turn of the current attempt").toMatchObject({ kind: "steer", state: "running", outcome: null });
-    expect(board.find((row) => row.id === b.job), "a turn with no cost yet sums to null").toMatchObject({ costUsd: null, stage: "queued", pr: null, turn: { kind: "start", state: "pending" } });
+    expect(board.find((row) => row.id === b.job), "a turn with no cost yet sums to null").toMatchObject({ spend: { model: { usd: null, tokens: null, unmeteredTurns: 0 }, computeSeconds: 0 }, stage: "queued", pr: null, turn: { kind: "start", state: "pending" } });
+  });
+
+  test("listBoard shows an unpriced turn's tokens, counts a silent one as not metered, and estimates the sandbox's awake time from its facts", async () => {
+    const run = async (job: Awaited<ReturnType<typeof claim>>, lines: readonly ParsedLine[]) => {
+      const facts: TurnFact[] = [
+        { kind: "sandbox_attached", name: `fx-${job.turn.slice(-6)}`, sandboxId: SandboxId.parse("sbx-board1"), snapshotId: SnapshotId.parse("snp-board1") },
+        { kind: "turn_started", runId: "trn-board", sandboxId: SandboxId.parse("sbx-board1"), deadline: new Date(Date.now() + 3_600_000) },
+      ];
+      for (const fact of facts) await recordTurnFact(pg.db, await loadTurnProgress(pg.db, job.turn), fact);
+      await pg.db.transaction((tx) => appendTurnLines(tx, { job: job.job, turn: job.turn }, lines));
+      await recordTurnFact(pg.db, await loadTurnProgress(pg.db, job.turn), { kind: "turn_ended", outcome: "done", lastSeq: lines.length, costUsd: null });
+    };
+    const finished = (input: number, output: number): ParsedLine => ({ kind: "event", seq: 1, event: { type: "driver.finished", payload: { stop: "end_turn", stopped_by: null, tokens: { input, output, cache_read: 0, cache_write: 0 }, error: null } } });
+    const tokened = await claim("Count the tokens");
+    const silent = await claim("Say nothing");
+    await run(tokened, [finished(1200, 40)]);
+    await run(silent, [finished(0, 0)]);
+
+    const later = new Date(Date.now() + 3_600_000);
+    const board = await listBoard(pg.db, undefined, later);
+    const spendOf = (job: string) => board.find((row) => row.id === job)!.spend;
+    expect(spendOf(tokened.job).model).toEqual({ usd: null, tokens: { input: 1200, output: 40, cacheRead: 0, cacheWrite: 0 }, unmeteredTurns: 0 });
+    expect(spendOf(silent.job).model).toEqual({ usd: null, tokens: null, unmeteredTurns: 1 });
+    const seconds = spendOf(tokened.job).computeSeconds;
+    expect(seconds, "attach to turn end, plus the 15 minute idle tail").toBeGreaterThanOrEqual(900);
+    expect(seconds).toBeLessThan(960);
+    expect((await listBoard(pg.db, undefined, new Date())).find((row) => row.id === tokened.job)!.spend.computeSeconds, "the tail stops at now").toBeLessThan(60);
   });
 
   test("listBoard carries the latest turn's PR failure until a later openPr run of that turn is dispatched", async () => {

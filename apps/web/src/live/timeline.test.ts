@@ -1,10 +1,10 @@
-import { ActorId, AttemptNumber, CommandId, controlIdOf, EffectId, jobActions, QuestionId, RepoFullName, TurnId } from "@factory/core";
+import { ActorId, AttemptNumber, CommandId, NO_SANDBOX_CLOCK, controlIdOf, EffectId, jobActions, QuestionId, RepoFullName, TurnId } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { actsOf, attemptsOf, canInterrupt, EMPTY_VIEW, foldFeed, isStopping, jobCost, jobTotal, latestTurn, messageRoute, MESSAGE_TEXT_MAX, type OlderRows, openQuestion, retriablePrTurn, retryAnswered, withOlder } from "./timeline";
+import { actsOf, attemptsOf, canInterrupt, EMPTY_VIEW, foldFeed, isStopping, attemptModel, jobComputeSeconds, jobModel, latestTurn, messageRoute, MESSAGE_TEXT_MAX, type OlderRows, openQuestion, retriablePrTurn, retryAnswered, withOlder } from "./timeline";
 
 const TURN = TurnId.parse("turn_a");
 const FIXTURE = fileURLToPath(new URL("../../../../packages/testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
@@ -19,6 +19,40 @@ const claimed = () => [
   at({ type: "turn.requested", payload: { turn_id: TURN, n: 1, kind: "start", prompt: "Create hello.txt\nwith a greeting", model: null } }, "attempt"),
 ];
 const part = (id: string, n: number, text: string) => at({ type: "agent.message", payload: { message_id: id, part: n, role: "assistant", text } });
+
+describe("spend", () => {
+  const T0 = 1_800_000_000_000;
+  const MIN = 60_000;
+  const when = (event: FeedEvent["event"], stream: FeedEvent["stream"], ms: number): FeedEvent => ({ ...at(event, stream), at: new Date(T0 + ms).toISOString() });
+  const finished = (input: number, output: number) => when({ type: "driver.finished", payload: { stop: "end_turn", stopped_by: null, tokens: { input, output, cache_read: 0, cache_write: 0 }, error: null } }, "turn", 5 * MIN);
+  const run = (tokens: [number, number] | null) => [
+    ...claimed(),
+    when({ type: "sandbox.attached", payload: { name: "fx-a", sandbox_id: "sbx-a" as never, snapshot_id: "snp-a" as never } }, "attempt", 0),
+    when({ type: "turn.started", payload: { turn_id: TURN, run_id: "trn-1", sandbox_id: "sbx-a" as never, deadline: new Date(T0).toISOString() } }, "attempt", MIN),
+    ...(tokens ? [finished(...tokens)] : []),
+    when({ type: "turn.ended", payload: { turn_id: TURN, outcome: "done", last_seq: 1, cost_usd: null } }, "attempt", 5 * MIN),
+  ];
+  const endedMark = (view: ReturnType<typeof foldFeed>) => view.items.find((i) => i.kind === "turn" && i.mark.phase === "ended");
+
+  test("a turn with tokens and no price shows its tokens, on the turn and in the attempt's spend", () => {
+    const view = foldFeed(EMPTY_VIEW, run([1200, 40]));
+    const tokens = { input: 1200, output: 40, cacheRead: 0, cacheWrite: 0 };
+    expect(attemptModel(view)).toEqual({ usd: null, tokens, unmeteredTurns: 0 });
+    expect(endedMark(view)).toMatchObject({ mark: { metering: { kind: "tokens", tokens } } });
+  });
+
+  test("a turn that ran and reported zero tokens and no price is not metered", () => {
+    const view = foldFeed(EMPTY_VIEW, run([0, 0]));
+    expect(attemptModel(view)).toEqual({ usd: null, tokens: null, unmeteredTurns: 1 });
+    expect(endedMark(view)).toMatchObject({ mark: { metering: { kind: "not_metered" } } });
+  });
+
+  test("compute runs from the attach to the turn's end plus the idle tail, never past now", () => {
+    const view = foldFeed(EMPTY_VIEW, run(null));
+    expect(jobComputeSeconds(view, T0 + 60 * MIN)).toBe(20 * 60);
+    expect(jobComputeSeconds(view, T0 + 2 * MIN)).toBe(2 * 60);
+  });
+});
 
 test("job.claimed gives the view the job's harness and model, and a view before it reads Claude on its default", () => {
   expect(EMPTY_VIEW.harness).toEqual({ harness: "claude", model: null });
@@ -102,7 +136,7 @@ describe("foldTimeline", () => {
     expect(kinds.filter((k) => k === "pr")).toHaveLength(1);
     expect(view.items.map((i) => i.key)).toEqual([...new Set(view.items.map((i) => i.key))]);
     expect(latestTurn(view)).toMatchObject({ state: "done", outcome: "done", costUsd: 0.25 });
-    expect(jobCost(view)).toBe(0.25);
+    expect(attemptModel(view).usd).toBe(0.25);
     expect(view.events).toBe(events.length);
     expect(view.prompt).toBe("Create hello.txt\nwith a greeting");
   });
@@ -177,7 +211,7 @@ describe("foldTimeline", () => {
     const events = [...claimed(), part("m2", 0, "a"), at({ type: "agent.usage", payload: { session_cost_usd: 0.1, context_used: 1, context_size: 2 } }), part("m2", 1, "b")];
     const split = foldFeed(foldFeed(EMPTY_VIEW, events.slice(0, 3)), events.slice(2));
     expect(split).toEqual(foldFeed(EMPTY_VIEW, events));
-    expect(jobCost(split)).toBe(0.1);
+    expect(attemptModel(split).usd).toBe(0.1);
   });
 
   test("a live turn of a resumed session costs its share of the session's report, and a new session starts from 0", () => {
@@ -190,9 +224,9 @@ describe("foldTimeline", () => {
     const ended = (turn: TurnId, usd: number) => at({ type: "turn.ended", payload: { turn_id: turn, outcome: "done", last_seq: 3, cost_usd: usd } }, "attempt");
     const first = foldFeed(EMPTY_VIEW, [...claimed(), ready(TURN, "sess-a"), usage(TURN, 0.2), usage(TURN, 0.5), ended(TURN, 0.5)]);
     const resumed = foldFeed(first, [requested(second, 2), ready(second, "sess-a"), usage(second, 0.8)]);
-    expect(jobCost(resumed)).toBeCloseTo(0.8, 10);
+    expect(attemptModel(resumed).usd).toBeCloseTo(0.8, 10);
     const fresh = foldFeed(resumed, [ended(second, 0.3), requested(third, 3), ready(third, "sess-b"), usage(third, 0.25)]);
-    expect(jobCost(fresh)).toBeCloseTo(1.05, 10);
+    expect(attemptModel(fresh).usd).toBeCloseTo(1.05, 10);
   });
 
   test("a message stops growing at its cap and says so", () => {
@@ -375,11 +409,27 @@ describe("attempts", () => {
     const view = foldFeed(foldFeed(EMPTY_VIEW, attempt1Failed()), retried());
     const late = foldFeed(view, [{ ...at({ type: "turn.ended", payload: { turn_id: TURN2, outcome: "done", last_seq: 0, cost_usd: 0.25 } }), turn: TURN2 }]);
     expect(attemptsOf(late)).toEqual([
-      { n: 1, cause: "stop", outcome: "cancelled", pr: { number: 12, url: "https://github.com/acme/web/pull/12", closedBy: "factory" }, costUsd: 0.4, keepSandboxUntil: "2026-12-03T02:00:00.000Z" },
-      { n: 2, cause: null, outcome: null, pr: null, costUsd: 0.25, keepSandboxUntil: null },
+      { n: 1, cause: "stop", outcome: "cancelled", pr: { number: 12, url: "https://github.com/acme/web/pull/12", closedBy: "factory" }, model: { usd: 0.4, tokens: null, unmeteredTurns: 0 }, clock: NO_SANDBOX_CLOCK, keepSandboxUntil: "2026-12-03T02:00:00.000Z" },
+      { n: 2, cause: null, outcome: null, pr: null, model: { usd: 0.25, tokens: null, unmeteredTurns: 0 }, clock: NO_SANDBOX_CLOCK, keepSandboxUntil: null },
     ]);
-    expect(jobCost(late), "the current attempt").toBe(0.25);
-    expect(jobTotal(late), "every attempt").toBe(0.65);
+    expect(attemptModel(late).usd, "the current attempt").toBe(0.25);
+    expect(jobModel(late).usd, "every attempt").toBe(0.65);
+  });
+
+  test("the Attempts list keeps each earlier attempt's sandbox clock, and a late release of it still cuts its tail", () => {
+    const T0 = 1_800_000_000_000;
+    const MIN = 60_000;
+    const when = (event: FeedEvent["event"], stream: FeedEvent["stream"], ms: number): FeedEvent => ({ ...at(event, stream), at: new Date(T0 + ms).toISOString() });
+    const attempt1 = [
+      ...claimed(),
+      when({ type: "turn.started", payload: { turn_id: TURN, run_id: "trn-1", sandbox_id: "sbx-a" as never, deadline: new Date(T0).toISOString() } }, "attempt", 0),
+      when({ type: "turn.ended", payload: { turn_id: TURN, outcome: "cancelled", last_seq: 0, cost_usd: 0.4 } }, "attempt", 5 * MIN),
+    ];
+    const view = foldFeed(foldFeed(EMPTY_VIEW, attempt1), retried());
+    expect(attemptsOf(view)[0]!.model.usd).toBe(0.4);
+    expect(jobComputeSeconds(view, T0 + 60 * MIN), "five minutes of work and the idle tail").toBe(20 * 60);
+    const released = foldFeed(view, [when({ type: "sandbox.released", payload: { attempt: ONE, sandbox_id: "sbx-a" as never } }, "job", 6 * MIN)]);
+    expect(jobComputeSeconds(released, T0 + 60 * MIN)).toBe(6 * 60);
   });
 
   test("a retry request shows until the attempt starts, and a refusal shows GitHub's message and frees Retry again", () => {

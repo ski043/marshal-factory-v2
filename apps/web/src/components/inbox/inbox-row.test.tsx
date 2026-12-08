@@ -1,4 +1,4 @@
-import { type Actor, ActorId, type BoardCard, DRIVER_IDLE_MS, inboxItemOf, JobId, RepoFullName, TurnId } from "@factory/core";
+import { type Actor, ActorId, type BoardCard, DRIVER_IDLE_MS, inboxItemOf, JobId, NO_JOB_SPEND, RepoFullName, TurnId } from "@factory/core";
 import { describe, expect, test } from "bun:test";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -25,7 +25,7 @@ const card = (over: Partial<BoardCard> = {}): BoardCard => ({
   dismissedItem: null,
   driver: null,
   attempt: 1,
-  costUsd: null,
+  spend: NO_JOB_SPEND,
   pr: null,
   live: null,
   attention: null,

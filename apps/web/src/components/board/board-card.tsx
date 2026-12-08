@@ -10,7 +10,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { jobPath } from "@factory/core";
 import { PR_FAILURE_HINTS, StoredPrFailure } from "@factory/events";
-import { costText, formatElapsed, formatUsd, outcomeText } from "../../live/format";
+import { formatElapsed, outcomeText } from "../../live/format";
+import { Spend } from "../spend";
 
 /** How long a card that just changed stage stays highlighted. */
 const ARRIVAL_MS = 2_400;
@@ -198,9 +199,7 @@ export function BoardCard({ card, now, movedAt }: { card: Card; now: number | nu
           {now === null ? "" : formatElapsed(now - card.stageAt.getTime())}
         </span>
         <span className="ms-auto flex shrink-0 items-center gap-2">
-          <span className="tabular-nums" title={card.attempt > 1 ? "Every attempt's turns" : undefined}>
-            {card.costUsd === null ? costText(null, card.harness) : `${formatUsd(card.costUsd)}${card.attempt > 1 ? " total" : ""}`}
-          </span>
+          <Spend model={card.spend.model} computeSeconds={card.spend.computeSeconds} suffix={card.attempt > 1 && card.spend.model.usd !== null ? " total" : undefined} />
           {card.pr ? (
             <a
               href={card.pr.url}

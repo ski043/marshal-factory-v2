@@ -35,13 +35,22 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { PR_FAILURE_HINTS, PR_FAILURE_TEXT } from "@factory/events";
-import { FAILURE_TEXT, formatUsd, outcomeText } from "../../../../live/format";
-import type { ControlPhase, TimelineItem } from "../../../../live/timeline";
+import { FAILURE_TEXT, meteringText, outcomeText } from "../../../../live/format";
+import type { ControlPhase, TimelineItem, TurnMark } from "../../../../live/timeline";
 import { useNow } from "../../../../live/use-now";
 
 type Of<K extends TimelineItem["kind"]> = Extract<TimelineItem, { kind: K }>;
 
 const CAUSE_TEXT: Record<string, string> = { report: "reported by the agent", turn_failed: "the turn failed", pr_result: "set by the PR result", retry: "a new attempt" };
+
+function TurnSpend({ metering }: { metering: Extract<TurnMark, { phase: "ended" }>["metering"] }) {
+  const { text, title } = meteringText(metering);
+  return (
+    <span className="text-muted-foreground tabular-nums" title={title ?? undefined}>
+      {` · ${text}`}
+    </span>
+  );
+}
 
 function Row({ icon: Icon, tone, at, children }: { icon: LucideIcon; tone?: "muted" | "success" | "warning" | "destructive" | undefined; at: string; children: ReactNode }) {
   return (
@@ -247,7 +256,7 @@ function Turn({ item }: { item: Of<"turn"> }) {
         <Row icon={ok ? CheckCircle2Icon : halted ? SquareIcon : XCircleIcon} tone={ok ? "success" : halted ? "muted" : "destructive"} at={item.at}>
           <span>
             Turn {item.n} ended: {mark.text}
-            {mark.costUsd !== null ? <span className="text-muted-foreground tabular-nums"> · {formatUsd(mark.costUsd)}</span> : null}
+            <TurnSpend metering={mark.metering} />
           </span>
         </Row>
       );

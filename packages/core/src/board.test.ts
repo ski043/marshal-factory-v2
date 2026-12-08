@@ -22,7 +22,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   stageCause: null,
   stageEventId: null,
   attempt: 1,
-  costUsd: 0.12,
+  spend: { model: { usd: 0.12, tokens: null, unmeteredTurns: 0 }, computeSeconds: 0 },
   pr: null,
   turn: null,
   prFailure: null,
@@ -99,7 +99,7 @@ describe("the board", () => {
   });
 
   test("the card carries no turn row, only live, attention, CI, evidence and the state jobActions reads", () => {
-    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "costUsd", "evidence", "id", "key", "live", "dismissedItem", "driver", "harness", "pr", "repo", "stage", "stageAt", "stageCause", "stageEventId", "title"].sort());
+    expect(Object.keys(boardCard(row())).sort()).toEqual(["acts", "attempt", "attention", "ci", "evidence", "id", "key", "live", "dismissedItem", "driver", "harness", "pr", "repo", "spend", "stage", "stageAt", "stageCause", "stageEventId", "title"].sort());
   });
 
   test("the card words the recipe's checks against the PR head, and shows nothing before any ran", () => {
@@ -221,9 +221,10 @@ describe("the board", () => {
   });
 
   test("the card of a retried job shows attempt 2 and the job total, and carries the state jobActions reads", () => {
-    const card = boardCard(row({ stage: "queued", attempt: 2, costUsd: 1.75, stopRequested: true, retry: null, turn: null }));
+    const spend = { model: { usd: 1.75, tokens: null, unmeteredTurns: 0 }, computeSeconds: 1200 };
+    const card = boardCard(row({ stage: "queued", attempt: 2, spend, stopRequested: true, retry: null, turn: null }));
     expect(card.attempt).toBe(2);
-    expect(card.costUsd, "the cost of every attempt's turns").toBe(1.75);
+    expect(card.spend, "the spend of every attempt").toEqual(spend);
     expect(card.acts).toEqual({ stage: "queued", attempt: 2, stopRequested: true, prState: null, decision: null, merging: null, watch: null, retryOpen: false, dismissible: null, turns: 1, live: false, pushing: false, question: false, driver: null, commandOpen: false, commandsUnpushed: 0, sandbox: "attached" });
     const open = boardCard(row({ stage: "failed", retry: { requestId: crypto.randomUUID(), from: 1, note: "use the v2 API", by: "user:owner" } }));
     expect(open.acts.retryOpen).toBe(true);
