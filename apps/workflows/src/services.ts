@@ -296,7 +296,7 @@ export async function withSyncRepoDeps<T>(run: (deps: SyncRepoDeps) => Promise<T
   const sandboxes = new SandboxClient(renderSandboxApi(apiKey, await resolveWorkspaceId(apiKey, env.RENDER_WORKSPACE_ID)));
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
   try {
-    return await run({ db: database.db, prReader: () => readerOf(database.db, env), clock: () => new Date(), tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)), baseTarget: baseTargetOf(sandboxes, env), maxRunning: maxRunningJobs(env) });
+    return await run({ db: database.db, prReader: () => readerOf(database.db, env), clock: () => new Date(), tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)), baseTarget: baseTargetOf(sandboxes, env) });
   } finally {
     await database.end();
   }

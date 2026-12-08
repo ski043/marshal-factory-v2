@@ -1,5 +1,5 @@
 import { AS_FACTORY, FACTORY_ACTOR, type JobId, onboardingStepOf, type Recipe, RECIPE_PATH, type RecipeRead, recipeRead, RepoFullName, truncatedWarmFiles, warmFileLines } from "@factory/core";
-import { BASE_BRANCH, type Db, isRegisteredRepo, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, recordRecipeRead, submitIntent, warmFilesDigest } from "@factory/db";
+import { BASE_BRANCH, type Db, isRegisteredRepo, loadSettings, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, recordRecipeRead, submitIntent, warmFilesDigest } from "@factory/db";
 import type { PrReader } from "@factory/github";
 import { intake, uuidOf } from "@factory/sources";
 import { z } from "zod";
@@ -13,7 +13,6 @@ export interface SyncRepoDeps extends WarmStartDeps {
   db: Db;
   prReader: () => Promise<PrReader | null>;
   clock: () => Date;
-  maxRunning: number;
 }
 
 export type SyncRepoResult = { read: RecipeRead["kind"]; mainSha: string; recorded: boolean; warm: WarmStart | null; onboarding: JobId | null };
@@ -49,7 +48,7 @@ async function advanceOnboarding(deps: SyncRepoDeps, repo: RepoFullName, read: R
     await submitIntent(deps.db, tasks, AS_FACTORY, step.job, { kind: "stop", requestId: uuidOf("recipe_landed", step.job, step.attempt), reason: "recipe_landed" });
     return null;
   }
-  const result = await intake({ db: deps.db, tasks, maxRunning: deps.maxRunning }, { source: "onboarding", ...step.draft, repo, by: FACTORY_ACTOR });
+  const result = await intake({ db: deps.db, tasks, settings: await loadSettings(deps.db) }, { source: "onboarding", ...step.draft, repo, by: FACTORY_ACTOR });
   return result.kind === "claimed" ? result.claimed.job : null;
 }
 

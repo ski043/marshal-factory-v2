@@ -1,9 +1,9 @@
-import { actorOf, FACTORY_ACTOR, type JobId, onboardingJobId, ProvisionHash, RECIPE_PATH, RepoFullName, SandboxGroupId, settleMoveId, type TaskName, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, jobStream, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, readStream, recipeHashOf, recordIntent, schema, seedRepo, setRepoEnabled, warmKeyFor } from "@factory/db";
+import { actorOf, DEFAULT_SETTINGS, FACTORY_ACTOR, type JobId, onboardingJobId, ProvisionHash, RECIPE_PATH, RepoFullName, SandboxGroupId, settleMoveId, type TaskName, type TaskStarter } from "@factory/core";
+import { createDatabase, type Database, jobStream, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, readStream, recipeHashOf, recordIntent, schema, seedRepo, seedSettings, setRepoEnabled, warmKeyFor } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { moveStageNow, retryFailedJob, seatMember } from "@factory/db/testing";
 import { prReader } from "@factory/github";
-import { describeDb, FakeGitHub, freshDatabase, NO_LIMIT, type TestDatabase } from "@factory/testing";
+import { describeDb, FakeGitHub, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
@@ -47,7 +47,7 @@ describeDb("syncRepo", () => {
       status: async () => "running",
       cancel: async () => "canceled",
     };
-    deps = { db: pg.db, prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch), clock: () => now, tasks, baseTarget: async () => base, maxRunning: 2 };
+    deps = { db: pg.db, prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch), clock: () => now, tasks, baseTarget: async () => base };
   });
 
   const tick = () => (now = new Date(now.getTime() + 60_000));
@@ -150,6 +150,10 @@ describeDb("syncRepo", () => {
     expect(builds()).toEqual([]);
   });
 
+  const roomToRun = async () => {
+    await seedSettings(pg.db, DEFAULT_SETTINGS);
+    await pg.db.update(schema.settings).set({ maxRunning: 50 });
+  };
   const onboardingJobs = () => pg.db.select({ id: schema.jobs.id, task: schema.jobs.task }).from(schema.jobs).where(eq(schema.jobs.repo, repo));
   const mergedAtOf = async (job: JobId) => {
     const newest = await newestOnboardingJob(pg.db, repo);
@@ -168,7 +172,7 @@ describeDb("syncRepo", () => {
     const filed = await onboardingJobs();
     expect(filed.map((j) => j.id)).toEqual([first]);
     expect(filed[0]?.task?.split("\n")[0]).toBe(`Add the factory recipe to ${repo}`);
-    expect(starts.filter((s) => s.task === "advanceJob").length, "intake kicked the job").toBeGreaterThan(0);
+    expect(starts.filter((s) => s.task === "advanceJob" || s.task === "runTurn").length, "intake dispatched the job").toBeGreaterThan(0);
   });
 
   test("a valid or an invalid recipe on main files no onboarding job, and neither does a disabled repo", async () => {
@@ -180,7 +184,7 @@ describeDb("syncRepo", () => {
     expect(await syncRepo(deps, { repo })).toMatchObject({ read: "invalid", onboarding: null });
     tick();
     github.seedRepo(repo, { "README.md": "no recipe" });
-    await setRepoEnabled(pg.db, repo, false);
+    await setRepoEnabled(pg.db, { repo, by: actorOf("owner1"), requestId: randomUUID() }, false);
     expect(await syncRepo(deps, { repo })).toMatchObject({ read: "none", onboarding: null });
     expect(await onboardingJobs()).toEqual([]);
   });
@@ -189,7 +193,7 @@ describeDb("syncRepo", () => {
     github.seedRepo(repo, { "README.md": "no recipe" });
     await seedRepo(pg.db, repo);
     const job = onboardingJobId(repo, 1);
-    deps.maxRunning = NO_LIMIT;
+    await roomToRun();
     await syncRepo(deps, { repo });
     const alice = actorOf("alice");
     await seatMember(pg.db, alice);
@@ -212,7 +216,7 @@ describeDb("syncRepo", () => {
     github.seedRepo(repo, { "README.md": "no recipe" });
     await seedRepo(pg.db, repo);
     const job = onboardingJobId(repo, 1);
-    deps.maxRunning = NO_LIMIT;
+    await roomToRun();
     await syncRepo(deps, { repo });
     const stops = async () => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "control.requested").map((e) => e.payload);
 

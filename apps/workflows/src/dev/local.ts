@@ -107,7 +107,7 @@ task({ name: "runChecks", plan: "starter" }, (ctx, input: unknown) =>
 /** Reads GitHub through FACTORY_LOCAL_GITHUB_API_URL, where the verify harness serves its fake GitHub. */
 task({ name: "syncRepo", plan: "starter" }, (_ctx, input: unknown) =>
   withLocalDeps((deps) =>
-    syncRepo({ db: deps.db, prReader: () => readerOf(deps.db, process.env), clock: deps.clock, tasks: deps.tasks, baseTarget: async () => ({ provisionHash: deps.provisionHash, groupId: deps.groupId }), maxRunning: maxRunningJobs(process.env) }, SyncRepoInput.parse(input)),
+    syncRepo({ db: deps.db, prReader: () => readerOf(deps.db, process.env), clock: deps.clock, tasks: deps.tasks, baseTarget: async () => ({ provisionHash: deps.provisionHash, groupId: deps.groupId }) }, SyncRepoInput.parse(input)),
   ),
 );
 
