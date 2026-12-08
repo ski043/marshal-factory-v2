@@ -6,7 +6,7 @@ import { BUILD_SCRIPT } from "../../scripts/build";
 
 const IMAGE = "node:24-bookworm-slim";
 const DIST = "/srv/factory/driver/test";
-/** Not 1000 (the image's node user), 1001 (the CI runner), 4242 or 4243 (the other contained tests): RLIMIT_NPROC counts a uid across the whole kernel. */
+/** Not 1000 (the image's node user), 1001 (the CI runner), 4243 (lens-contained.test.ts) or the uids above 100000 (contained.test.ts): RLIMIT_NPROC counts a uid across the whole kernel. */
 const RUNNER_UID = 4244;
 let calls = 0;
 const freshId = () => `cmd_${"abcdefghijklmnopqrstuvwxyz234567"[calls++ % 32]!.repeat(24)}`;
