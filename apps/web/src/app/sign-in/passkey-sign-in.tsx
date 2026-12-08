@@ -12,7 +12,7 @@ const KNOWN_FAILURES = new Map([
 
 const knownFailure = (code: string | null): string | undefined => (code === null ? undefined : KNOWN_FAILURES.get(code));
 
-export function PasskeySignIn() {
+export function PasskeySignIn({ next }: { next: string | null }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -21,7 +21,7 @@ export function PasskeySignIn() {
     setPending(true);
     setError(null);
     const { error } = await authClient.signIn.passkey();
-    if (!error) return router.replace("/");
+    if (!error) return router.replace(next ?? "/");
     setPending(false);
     const code = errorCodeOf(error);
     // A 403 is the session gate's refusal, whose code is a sign-in refusal reason the error page explains.

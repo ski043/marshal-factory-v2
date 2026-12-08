@@ -9,9 +9,12 @@ const failures: string[] = [];
 try {
   for (const path of PAGES) {
     await page.goto(path);
-    const landed = new URL(page.url()).pathname;
-    note({ kind: "page", path, landed });
+    const landedUrl = new URL(page.url());
+    const landed = landedUrl.pathname;
+    const next = landedUrl.searchParams.get("next");
+    note({ kind: "page", path, landed, next });
     if (landed !== "/sign-in") failures.push(`${path} landed on ${landed}`);
+    if (next !== (path === "/" ? null : path)) failures.push(`${path} would return to ${next} after sign-in`);
   }
   await capture("sign-in");
   for (const path of STREAMS) {
