@@ -796,6 +796,8 @@ describe("decideRetry", () => {
     const withNote = (state: EffectView["state"]): Over => ({ ...noPr, effects: new Map([[note.id, { effect: note, startedAt: stageAt, state }]]) });
     const inFlight = withNote({ state: "in_flight", attempt: 1, runId: "run-other", leaseUntil: after(600_000) });
     expect(decideRetry(stopped(inFlight), read(open), now), "its run may still write the thread").toMatchObject({ kind: "wait", on: "effect" });
+    const abandoned = withNote({ state: "in_flight", attempt: 1, runId: "run-other", leaseUntil: after(60_000) });
+    expect(decideRetry(stopped(abandoned), read(open), now), "past its lease the run is gone").toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
     const backingOff = withNote({ state: "retry", attempt: 1, nextAt: after(600_000), error: "GitHub 502" });
     expect(decideRetry(stopped(backingOff), read(open), now)).toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
   });
