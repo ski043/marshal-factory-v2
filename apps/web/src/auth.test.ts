@@ -1,6 +1,6 @@
 import { actorOf } from "@factory/core";
 import { migrate } from "@factory/db/migrate";
-import { createDatabase, type Database, hashInviteToken, inviteMember, removeMember, schema, seatFor } from "@factory/db";
+import { createDatabase, type Database, hashInviteToken, inviteMember, linkIdentity, removeMember, schema, seatFor } from "@factory/db";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
@@ -338,6 +338,20 @@ describeDb("the session gate", () => {
     await expect((await auth.$context).internalAdapter.createSession(STRAY)).rejects.toMatchObject({ statusCode: 403, body: { code: "not_invited" } });
     expect(await sessionsOf(STRAY)).toEqual([]);
     expect(await auth.admitUser(STRAY)).toEqual({ kind: "refused", refusal: { reason: "not_invited", githubLogin: "stray" } });
+  });
+
+  test("a linked Slack or Linear account admits no one: its user gets no session, and no provider callback serves a sign-in", async () => {
+    const auth = createAuth(CONFIG, pg.db);
+    await insertStray(pg);
+    await linkIdentity(pg.db, STRAY, { provider: "slack", externalId: "U-STRAY", workspaceId: "T1", displayName: "Stray" });
+    await linkIdentity(pg.db, STRAY, { provider: "linear", externalId: "lin-stray", workspaceId: "org-1", displayName: "Stray" });
+    await expect((await auth.$context).internalAdapter.createSession(STRAY)).rejects.toMatchObject({ statusCode: 403, body: { code: "not_invited" } });
+    expect(await auth.admitUser(STRAY)).toEqual({ kind: "refused", refusal: { reason: "not_invited", githubLogin: "stray" } });
+    for (const provider of ["slack", "linear"]) {
+      const response = await auth.handler(new Request(`${BASE}/api/auth/callback/${provider}?code=c&state=s`));
+      expect(response.status).toBe(404);
+    }
+    expect(await sessionsOf(STRAY)).toEqual([]);
   });
 
   test("admits a new session for the owner outside the OAuth callback", async () => {
