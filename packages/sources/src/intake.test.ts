@@ -1,9 +1,9 @@
-import { ActorId, externalIdOf, jobIdOf, RepoFullName, type RunStatus, type SourceRef, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, schema, seedRepo } from "@factory/db";
+import { ActorId, actorOf, DEFAULT_SETTINGS, externalIdOf, jobIdOf, RepoFullName, type RunStatus, type SourceRef, type TaskStarter } from "@factory/core";
+import { changeSettings, createDatabase, type Database, loadSettings, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { intake, type IntakeRequest } from "./intake";
 
 function recordingTasks(): TaskStarter & { keys: string[] } {
@@ -19,6 +19,7 @@ function recordingTasks(): TaskStarter & { keys: string[] } {
   };
 }
 
+const NO_CAP = { ...DEFAULT_SETTINGS, maxRunning: 1_000 };
 const repo = RepoFullName.parse("acme/web");
 const disabled = RepoFullName.parse("acme/archived");
 const by = ActorId.parse("user:owner1");
@@ -46,7 +47,7 @@ describeDb("intake", () => {
   test("a source job is claimed on the claude harness with no model, as the actor who filed it, and its first run starts", async () => {
     const tasks = recordingTasks();
     const ref = issue(1);
-    const result = await intake({ db: pg.db, tasks: async () => tasks, maxRunning: 1_000 }, fromIssue(ref));
+    const result = await intake({ db: pg.db, tasks: async () => tasks, settings: NO_CAP }, fromIssue(ref));
     if (result.kind !== "claimed") throw new Error(`refused: ${result.reason}`);
     expect(result.claimed.job).toBe(jobIdOf(ref));
     expect(await jobRow(result.claimed.job)).toMatchObject({ source: "github", repo, title: "Fix the login bug", harness: "claude", model: null });
@@ -60,7 +61,7 @@ describeDb("intake", () => {
   ])("a repo that is %s is refused, and nothing is claimed or started", async (_, target) => {
     const tasks = recordingTasks();
     const ref: SourceRef = { source: "github", repo: target, number: 7 };
-    expect(await intake({ db: pg.db, tasks: async () => tasks, maxRunning: 1_000 }, fromIssue(ref))).toEqual({ kind: "refused", reason: "repo_unavailable" });
+    expect(await intake({ db: pg.db, tasks: async () => tasks, settings: NO_CAP }, fromIssue(ref))).toEqual({ kind: "refused", reason: "repo_unavailable" });
     expect(await jobRow(jobIdOf(ref))).toBeUndefined();
     expect(await pg.db.select().from(schema.events).where(eq(schema.events.job, jobIdOf(ref)))).toEqual([]);
     expect(tasks.keys).toEqual([]);
@@ -68,7 +69,7 @@ describeDb("intake", () => {
 
   test("the same request twice converges on one job and one run", async () => {
     const tasks = recordingTasks();
-    const deps = { db: pg.db, tasks: async () => tasks, maxRunning: 1_000 };
+    const deps = { db: pg.db, tasks: async () => tasks, settings: NO_CAP };
     const ref = issue(2);
     const [first, second] = await Promise.all([intake(deps, fromIssue(ref)), intake(deps, fromIssue(ref))]);
     expect(second).toEqual(first);
@@ -84,12 +85,38 @@ describeDb("intake", () => {
     const logged: { msg: string; fields: Record<string, unknown> }[] = [];
     const ref = issue(3);
     const result = await intake(
-      { db: pg.db, tasks: async () => Promise.reject(new Error("Render API 503")), maxRunning: 1_000, log: (msg, fields) => logged.push({ msg, fields }) },
+      { db: pg.db, tasks: async () => Promise.reject(new Error("Render API 503")), settings: NO_CAP, log: (msg, fields) => logged.push({ msg, fields }) },
       fromIssue(ref),
     );
     if (result.kind !== "claimed" || !result.claimed.turn) throw new Error("expected a claimed turn");
     expect(logged).toEqual([{ msg: "the first run did not start; the reconcile cron dispatches it", fields: { job: jobIdOf(ref), error: "Error: Render API 503" } }]);
     const [turn] = await pg.db.select().from(schema.turns).where(eq(schema.turns.id, result.claimed.turn));
     expect(turn?.state).toBe("pending");
+  });
+
+  test("an issue that names no harness takes the workspace default harness and model from the settings row", async () => {
+    await changeSettings(pg.db, { next: { defaultHarness: "codex", defaultModel: "gpt-6.2-sol", maxRunning: 50 }, by: actorOf("owner1"), requestId: crypto.randomUUID() });
+    const ref = issue(4);
+    const result = await intake({ db: pg.db, tasks: async () => recordingTasks(), settings: await loadSettings(pg.db) }, fromIssue(ref));
+    if (result.kind !== "claimed") throw new Error(`refused: ${result.reason}`);
+    expect(await jobRow(result.claimed.job)).toMatchObject({ harness: "codex", model: "gpt-6.2-sol" });
+
+    const named = await intake({ db: pg.db, tasks: async () => recordingTasks(), settings: await loadSettings(pg.db) }, fromIssue(issue(5), { harness: "claude" }));
+    if (named.kind !== "claimed") throw new Error("refused");
+    expect(await jobRow(named.claimed.job), "a named harness keeps its own model, not the workspace's").toMatchObject({ harness: "claude", model: null });
+  });
+
+  test("a max running lowered on the settings row holds the next job back", async () => {
+    const live = (await pg.db.select().from(schema.turns).where(inArray(schema.turns.state, ["pending", "running"]))).length;
+    const at = { defaultHarness: "claude", defaultModel: null, maxRunning: live + 1 } as const;
+    await changeSettings(pg.db, { next: at, by: actorOf("owner1"), requestId: crypto.randomUUID() });
+    const deps = async () => ({ db: pg.db, tasks: async () => recordingTasks(), settings: await loadSettings(pg.db) });
+    const first = await intake(await deps(), fromIssue(issue(6)));
+    if (first.kind !== "claimed") throw new Error("refused");
+    expect(first.claimed.turn).not.toBeNull();
+    const held = await intake(await deps(), fromIssue(issue(7)));
+    if (held.kind !== "claimed") throw new Error("refused");
+    expect(held.claimed.turn, "the row's cap, not an env var, holds it at queued").toBeNull();
+    expect((await jobRow(held.claimed.job))?.stage).toBe("queued");
   });
 });

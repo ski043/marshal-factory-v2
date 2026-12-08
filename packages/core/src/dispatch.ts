@@ -124,8 +124,9 @@ export function wakeKick(wakeAt: Date, now: Date): KickReason {
 /** A local `render workflows dev` server, and the verify harness's fake GitHub, are reached only off Render, where Render's own `RENDER` variable is unset. */
 export const localWorkflowsRequested = (env: Record<string, string | undefined>): boolean => !env.RENDER && env.RENDER_USE_LOCAL_DEV === "true";
 
-const MAX_RUNNING_SETTING ="FACTORY_MAX_RUNNING_JOBS";
+const MAX_RUNNING_SETTING = "FACTORY_MAX_RUNNING_JOBS";
 export const DEFAULT_MAX_RUNNING = 3;
+export const MAX_RUNNING_LIMIT = 50;
 
 const KEPT_SANDBOX_SETTING = "FACTORY_KEPT_SANDBOX_MS";
 
@@ -136,5 +137,5 @@ export function keptSandboxMs(env: Record<string, string | undefined>, fallback:
 
 export function maxRunningJobs(env: Record<string, string | undefined>): number {
   const value = Number(env[MAX_RUNNING_SETTING]);
-  return Number.isSafeInteger(value) && value > 0 ? value : DEFAULT_MAX_RUNNING;
+  return Number.isSafeInteger(value) && value > 0 ? Math.min(value, MAX_RUNNING_LIMIT) : DEFAULT_MAX_RUNNING;
 }

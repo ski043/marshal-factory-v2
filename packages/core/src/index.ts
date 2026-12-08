@@ -24,6 +24,7 @@ export * from "./retry";
 export * from "./sanitize";
 export * from "./screenshots";
 export * from "./seats";
+export * from "./settings";
 export * from "./sign-in";
 export * from "./source-ref";
 export * from "./stages";

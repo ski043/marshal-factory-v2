@@ -9,7 +9,7 @@ const RUN_DIR = realpathSync(process.env.VERIFY_RUN_DIR ?? join(REPO_ROOT, ".ver
 const db = join(import.meta.dir, "../scripts/db.sh");
 const signInScript = join(import.meta.dir, "../scripts/sign-in.ts");
 const task = `verify members ${new Date().toISOString()}`;
-const OWNER_ONLY = ["/connect", "/setup/github-app", "/members", "/repos"];
+const OWNER_ONLY = ["/connect", "/setup/github-app", "/members", "/repos", "/settings"];
 
 /** Runs sign-in.ts with only the run's env, as up.sh does, and returns where GitHub's callback sent the browser. */
 async function signIn(who: string, out: string, invite?: string): Promise<{ ok: boolean; output: string }> {
@@ -74,7 +74,7 @@ try {
   const { page } = member;
   await page.goto("/");
   const header = page.getByRole("banner");
-  const ownerLinks = await Promise.all(["Connect", "GitHub App", "Members"].map((name) => header.getByRole("link", { name }).count()));
+  const ownerLinks = await Promise.all(["Connect", "GitHub App", "Members", "Settings"].map((name) => header.getByRole("link", { name }).count()));
   expect(ownerLinks.every((count) => count === 0), "hubot's header shows no owner links", { ownerLinks });
   expect((await header.innerText()).includes("hubot"), "the header names hubot");
   await page.getByRole("textbox", { name: "Task" }).fill(task);

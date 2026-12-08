@@ -13,6 +13,7 @@ import {
   MessageSquareIcon,
   PauseIcon,
   RotateCcwIcon,
+  SlidersHorizontalIcon,
   TerminalIcon,
   UserCheckIcon,
   UserMinusIcon,
@@ -44,6 +45,7 @@ const ACTION: Record<ActivityAction, { verb: string; icon: LucideIcon }> = {
   revoked_invite: { verb: "revoked the invite of", icon: UserXIcon },
   joined: { verb: "joined the team", icon: UserCheckIcon },
   removed: { verb: "removed", icon: UserMinusIcon },
+  changed_settings: { verb: "changed the", icon: SlidersHorizontalIcon },
 };
 
 /** A job page's own activity has no subject: every row is about that job. */
@@ -53,6 +55,7 @@ function Subject({ entry }: { entry: ActivityEntry }) {
   const { subject } = entry;
   if (subject === undefined) return "this job";
   if (subject.kind === "member") return entry.action === "joined" ? null : <span className="font-medium text-foreground">{subject.login}</span>;
+  if (subject.kind === "settings") return <span className="font-medium text-foreground">settings</span>;
   return (
     <Link href={jobPath(subject.job)} className="font-medium text-foreground underline-offset-4 hover:underline">
       {subject.title ?? subject.job}

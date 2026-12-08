@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { ActorId, GITHUB_LOGIN, HARNESS_IDS, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt, RecipeHash, SETUP_EXCERPT_MAX, evidenceShape, checksError } from "@factory/core";
+import { ActorId, GITHUB_LOGIN, HARNESS_IDS, MaxRunning, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt, RecipeHash, SETUP_EXCERPT_MAX, evidenceShape, checksError } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, MODEL_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -438,3 +438,23 @@ export const memberJoined = defineEvent("member", "member.joined", 1, z.strictOb
 
 /** The owner revokes an invite (`was: "invited"`) or removes a member (`was: "member"`). Key `member.removed:<login>:<request_id>`. */
 export const memberRemoved = defineEvent("member", "member.removed", 1, z.strictObject({ login: seatLogin, by: ActorId, request_id: z.uuid(), was: z.enum(["invited", "member"]) }));
+
+const change = <T extends z.ZodType>(value: T) => z.strictObject({ from: value, to: value }).optional();
+
+/** The owner saves /settings, on the one `settings:workspace` stream. Only the settings that changed appear. Key `settings.changed:<request_id>`. */
+export const settingsChanged = defineEvent(
+  "settings",
+  "settings.changed",
+  1,
+  z.strictObject({
+    by: ActorId,
+    request_id: z.uuid(),
+    changes: z
+      .strictObject({
+        default_harness: change(z.enum(HARNESS_IDS)),
+        default_model: change(z.string().min(1).max(MODEL_MAX).nullable()),
+        max_running: change(MaxRunning),
+      })
+      .refine((changes) => Object.keys(changes).length > 0, "a settings change names at least one setting"),
+  }),
+);

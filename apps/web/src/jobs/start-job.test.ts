@@ -1,4 +1,4 @@
-import { DEFAULT_MAX_RUNNING, maxRunningJobs, type Principal, principalOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
+import { DEFAULT_MAX_RUNNING, DEFAULT_SETTINGS, maxRunningJobs, type Principal, principalOf, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
 import { claimJob, createDatabase, type Database, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { TASK_MAX } from "@factory/events";
@@ -58,7 +58,7 @@ describeDb("starting a job from the New job form", () => {
   ])("a double submit with the same submissionId, %s, claims one job and starts one run", async (_, twice) => {
     const tasks = renderLike();
     const form = NewJobForm.parse({ repo, submissionId: randomUUID(), task: "  Create hello.txt  " });
-    const deps = { db: pg.db, tasks: async () => tasks, maxRunning: 1_000 };
+    const deps = { db: pg.db, tasks: async () => tasks, settings: { ...DEFAULT_SETTINGS, maxRunning: 1_000 } };
     let claimed: Awaited<ReturnType<typeof startJob>> | undefined;
     await twice(async () => {
       claimed = await startJob(deps, owner, form);
@@ -73,7 +73,7 @@ describeDb("starting a job from the New job form", () => {
 
   test("Back to a spent form with a new task starts a second job, and a resubmit of that task still claims it once", async () => {
     const tasks = renderLike();
-    const deps = { db: pg.db, tasks: async () => tasks, maxRunning: 1_000 };
+    const deps = { db: pg.db, tasks: async () => tasks, settings: { ...DEFAULT_SETTINGS, maxRunning: 1_000 } };
     const submissionId = randomUUID();
     const first = await startJob(deps, owner, NewJobForm.parse({ repo, submissionId, task: "Add a health check" }));
     const second = NewJobForm.parse({ repo, submissionId, task: "Update the README" });
@@ -92,6 +92,7 @@ describeDb("starting a job from the New job form", () => {
     expect(DEFAULT_MAX_RUNNING).toBe(3);
     expect(maxRunningJobs({})).toBe(3);
     expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: "8" })).toBe(8);
+    expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: "500" })).toBe(50);
     for (const bad of ["0", "-1", "2.5", "lots", ""]) expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: bad })).toBe(3);
   });
 
@@ -121,7 +122,7 @@ describeDb("a job at the running-jobs limit, in a database no other test shares"
 
   test("a new job at the limit is claimed with no turn and kicks the reactor; a resubmit claims it once; a freed slot goes to it before a newer job", async () => {
     const tasks = renderLike();
-    const deps = { db: pg.db, tasks: async () => tasks, maxRunning: 2 };
+    const deps = { db: pg.db, tasks: async () => tasks, settings: { ...DEFAULT_SETTINGS, maxRunning: 2 } };
     const a = await startJob(deps, owner, NewJobForm.parse({ repo, submissionId: randomUUID(), task: "one" }));
     await startJob(deps, owner, NewJobForm.parse({ repo, submissionId: randomUUID(), task: "two" }));
 
@@ -154,10 +155,10 @@ describeDb("a lost kick to the oldest waiting job", () => {
 
   test("a new job refused for an older waiter kicks that waiter, so one lost kick cannot stall the queue", async () => {
     const tasks = renderLike();
-    const deps = { db: pg.db, tasks: async () => tasks, maxRunning: 1 };
+    const deps = { db: pg.db, tasks: async () => tasks, settings: { ...DEFAULT_SETTINGS, maxRunning: 1 } };
     const owner = principalOf({ id: "owner1", githubLogin: "octocat" }, "owner");
     const a = await startJob(deps, owner, NewJobForm.parse({ repo, submissionId: randomUUID(), task: "A" }));
-    const b = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "B", repo, claimedBy: "octocat" }, deps.maxRunning);
+    const b = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "B", repo, claimedBy: "octocat" }, deps.settings.maxRunning);
     expect(b.turn).toBeNull();
     expect(await pg.db.select({ job: schema.jobWakes.job }).from(schema.jobWakes).where(eq(schema.jobWakes.job, b.job)), "the cron can find a job that got no slot").toEqual([{ job: b.job }]);
 

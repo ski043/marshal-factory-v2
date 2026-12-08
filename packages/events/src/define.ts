@@ -1,7 +1,7 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
 import type { z } from "zod";
 
-export type StreamKind = "job" | "attempt" | "turn" | "delivery" | "command" | "member";
+export type StreamKind = "job" | "attempt" | "turn" | "delivery" | "command" | "member" | "settings";
 
 export interface EventSpec<T extends string = string, S extends z.ZodType = z.ZodType, K extends StreamKind = StreamKind> {
   readonly type: T;

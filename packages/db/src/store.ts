@@ -22,6 +22,7 @@ import {
   memberInvited,
   memberJoined,
   memberRemoved,
+  settingsChanged,
   mergeApproved,
   prDispatched,
   prFailed,
@@ -109,6 +110,7 @@ export const OWNERS: ReadonlyMap<string, string> = new Map([
   [memberInvited.type, "inviteMember"],
   [memberJoined.type, "joinMember"],
   [memberRemoved.type, "removeMember"],
+  [settingsChanged.type, "changeSettings"],
 ]);
 
 /**

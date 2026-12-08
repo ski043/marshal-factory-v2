@@ -7,7 +7,7 @@ import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { HARNESS_IDS, HARNESSES, type HarnessId, isProviderId, type ProviderId } from "@factory/core";
+import { HARNESS_IDS, HARNESSES, type HarnessId, isProviderId, type JobHarness, type ProviderId } from "@factory/core";
 import { TASK_MAX } from "@factory/events";
 import { type ActionState, createJob } from "../../jobs/actions";
 
@@ -16,9 +16,9 @@ const spent = new Set<string>();
 
 const usable = (harness: HarnessId, connected: readonly ProviderId[]) => !isProviderId(harness) || connected.includes(harness);
 
-export function NewJobForm({ submissionId: rendered, repos, connected }: { submissionId: string; repos: readonly string[]; connected: readonly ProviderId[] }) {
+export function NewJobForm({ submissionId: rendered, repos, connected, preset }: { submissionId: string; repos: readonly string[]; connected: readonly ProviderId[]; preset: JobHarness }) {
   const [submissionId, setSubmissionId] = useState(() => (spent.has(rendered) ? crypto.randomUUID() : rendered));
-  const [harness, setHarness] = useState<HarnessId>("claude");
+  const [harness, setHarness] = useState<HarnessId>(preset.harness);
   const [state, action, pending] = useActionState((previous: ActionState, form: FormData) => {
     spent.add(String(form.get("submissionId")));
     return createJob(previous, form);
@@ -85,7 +85,7 @@ export function NewJobForm({ submissionId: rendered, repos, connected }: { submi
               </Field>
               <Field>
                 <FieldLabel htmlFor="model">Model</FieldLabel>
-                <NativeSelect key={harness} id="model" name="model" className="w-full" defaultValue="">
+                <NativeSelect key={harness} id="model" name="model" className="w-full" defaultValue={harness === preset.harness ? (preset.model ?? "") : ""}>
                   <NativeSelectOption value="">Default</NativeSelectOption>
                   {HARNESSES[harness].models.map((model) => (
                     <NativeSelectOption key={model.id} value={model.id}>

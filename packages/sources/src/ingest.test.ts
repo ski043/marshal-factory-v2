@@ -1,4 +1,4 @@
-import { actorOf, agentQuestionId, controlKindOf, githubActor, jobIdOf, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
+import { actorOf, agentQuestionId, DEFAULT_SETTINGS, controlKindOf, githubActor, jobIdOf, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
 import { appendTurnLines, claimJob, createDatabase, type Database, loadTurnProgress, moveStage, readStream, recordIntent, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
 import type { ParsedLine } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
@@ -57,7 +57,7 @@ describeDb("ingest a GitHub issue", () => {
   const deps = (tasks = recordingTasks()): IngestDeps & { tasks: () => Promise<typeof tasks> } => ({
     db: pg.db,
     tasks: async () => tasks,
-    maxRunning: 1_000,
+    settings: { ...DEFAULT_SETTINGS, maxRunning: 1_000 },
     links: { github: githubLink(prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch), pg.db) },
   });
 

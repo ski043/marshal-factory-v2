@@ -1,4 +1,4 @@
-import { RepoFullName } from "@factory/core";
+import { DEFAULT_SETTINGS, maxRunningJobs, RepoFullName } from "@factory/core";
 import { resealConnections } from "./connections";
 import { resealGitHubApp } from "./github-app";
 import { resealRepoSecrets } from "./repo-secrets";
@@ -6,6 +6,7 @@ import { migrate } from "./migrate";
 import { createDatabase } from "./pool";
 import { checkRebuild, rebuild } from "./projections";
 import { seedRepo } from "./repos";
+import { seedSettings } from "./settings";
 import { sealingKeysFrom } from "./sealed";
 
 const url = process.env.DATABASE_URL;
@@ -16,15 +17,17 @@ switch (command) {
   case "migrate": {
     await migrate(url);
     console.log("migrations applied");
-    const seed = process.env.FACTORY_DEMO_REPO;
-    if (seed) {
-      const database = createDatabase(url, 1);
-      try {
+    const database = createDatabase(url, 1);
+    try {
+      const initial = { ...DEFAULT_SETTINGS, maxRunning: maxRunningJobs(process.env) };
+      if (await seedSettings(database.db, initial)) console.log(`settings created with ${initial.maxRunning} running jobs`);
+      const seed = process.env.FACTORY_DEMO_REPO;
+      if (seed) {
         await seedRepo(database.db, RepoFullName.parse(seed));
         console.log(`repo ${seed} registered`);
-      } finally {
-        await database.end();
       }
+    } finally {
+      await database.end();
     }
     break;
   }

@@ -1,6 +1,6 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
 import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
-import { SEAT_STATES } from "@factory/core";
+import { HARNESS_IDS, SEAT_STATES } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
@@ -10,6 +10,7 @@ import { bigint, bigserial, boolean, check, customType, doublePrecision, index, 
 export const HUMAN_TYPE_LIST = sql.raw(HUMAN_TYPES.map((type) => `'${type}'`).join(", "));
 
 const SEAT_STATE_LIST = sql.raw(SEAT_STATES.map((state) => `'${state}'`).join(", "));
+const HARNESS_LIST = sql.raw(HARNESS_IDS.map((harness) => `'${harness}'`).join(", "));
 
 /** A transaction id. Text in TypeScript, so no precision is lost past 2^53. */
 const xid8 = customType<{ data: string; driverData: string }>({ dataType: () => "xid8" });
@@ -45,6 +46,27 @@ export const repos = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [check("repos_autonomy", sql`${t.autonomy} in ('off', 'trial', 'auto')`)],
+);
+
+/**
+ * Primary data, not a projection: the one row of factory-wide settings. `settings.changed` records each change on the
+ * `settings:workspace` stream, but a seeded row has no fact, so db:rebuild leaves the row alone.
+ */
+export const settings = pgTable(
+  "settings",
+  {
+    id: text("id").primaryKey().default("workspace"),
+    defaultHarness: text("default_harness").$type<HarnessId>().notNull(),
+    defaultModel: text("default_model"),
+    maxRunning: integer("max_running").notNull(),
+    updatedBy: text("updated_by").$type<ActorId>(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    check("settings_one_row", sql`${t.id} = 'workspace'`),
+    check("settings_default_harness", sql`${t.defaultHarness} in (${HARNESS_LIST})`),
+    check("settings_max_running", sql`${t.maxRunning} > 0`),
+  ],
 );
 
 /** Primary data: each recipe a repo's main has held, named by the sha256 of its canonical text. A row never changes. */

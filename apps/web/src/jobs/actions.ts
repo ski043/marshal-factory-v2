@@ -1,7 +1,7 @@
 "use server";
 
-import { ActorId, ANSWER_TEXT_MAX, type Answer, AttemptNumber, COMMAND_LIMITS, ControlRequest, ItemKey, JobId, maxRunningJobs, MESSAGE_TEXT_MAX, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
-import { controlIntent, type IntentRefusal, resolveActors, submitIntent } from "@factory/db";
+import { ActorId, ANSWER_TEXT_MAX, type Answer, AttemptNumber, COMMAND_LIMITS, ControlRequest, ItemKey, JobId, MESSAGE_TEXT_MAX, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
+import { controlIntent, type IntentRefusal, loadSettings, resolveActors, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { jobPath } from "@factory/core";
@@ -21,7 +21,7 @@ export async function createJob(_previous: ActionState, form: FormData): Promise
   if (!draft.success) return { error: draft.error.issues[0]?.message ?? "The form is incomplete." };
   const refused = await notConnected(db().db, draft.data);
   if (refused) return { error: refused };
-  const started = await startJob({ db: db().db, tasks, maxRunning: maxRunningJobs(process.env), log }, me, draft.data);
+  const started = await startJob({ db: db().db, tasks, settings: await loadSettings(db().db), log }, me, draft.data);
   if (started.kind === "refused") return { error: `${draft.data.repo} is not a registered, enabled repository. Pick one from the list.` };
   redirect(jobPath(started.claimed.job));
 }

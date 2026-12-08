@@ -37,5 +37,6 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Members and invites](./members.md) covers inviting by GitHub login, joining through the link, what a member may do, revoking, removing and the seat rows in the activity log.
 - [Connections](./connections.md) covers the Connect page for harness credentials.
 - [Repositories](./repositories.md) covers adding, disabling and enabling repositories, the recipe read from each repository's main, and the webhook that disables a repository the GitHub App lost.
+- [Workspace settings](./settings.md) covers the `/settings` page, the `settings` row and its `settings.changed` facts, the New job form's preset and the member's 404.
 - [Base snapshot](./base-snapshot.md) covers the dashboard card for the base sandbox snapshot and its `Build again` button.
 - [Setup checklist](./setup.md) covers the `/setup` page, its step states, the header link and the home page line.
