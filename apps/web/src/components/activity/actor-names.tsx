@@ -1,6 +1,6 @@
 "use client";
 
-import { parseActor } from "@factory/core";
+import { externalName, parseActor } from "@factory/core";
 import { createContext, type ReactNode, use } from "react";
 
 const ActorNames = createContext<Readonly<Record<string, string>>>({});
@@ -16,8 +16,7 @@ export function useActorName(actor: string): string {
   if (name) return name;
   const ref = parseActor(actor);
   if (ref.kind === "legacy") return ref.login;
-  if (ref.kind === "github") return `@${ref.login}`;
-  return ref.kind === "factory" ? "The factory" : "Someone";
+  return externalName(ref) ?? (ref.kind === "factory" ? "The factory" : "Someone");
 }
 
 export function Who({ actor, className }: { actor: string; className?: string }) {
