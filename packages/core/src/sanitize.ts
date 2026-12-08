@@ -28,7 +28,7 @@ export function sanitizeDisplay(text: string): string {
 
 const PEM_BLOCK = /-----BEGIN [A-Z0-9 ]+-----[\s\S]*?(?:-----END [A-Z0-9 ]+-----|$)/g;
 const PEM_CLOSED = /-----END [A-Z0-9 ]+-----$/;
-const SHAPES = [TOKEN_FRAGMENT, /\bsk-ant-[A-Za-z0-9_-]+/g, PEM_BLOCK];
+const SHAPES = [TOKEN_FRAGMENT, /\bsk-ant-[A-Za-z0-9_-]+/g, /\bxox[abposr]-[A-Za-z0-9-]+/g, /\bxapp-[A-Za-z0-9-]+/g, /\blin_(?:api|oauth)_[A-Za-z0-9]+/g, PEM_BLOCK];
 const ASSIGNMENT = /\b([A-Z][A-Z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s"']+)/g;
 
 type Span = { from: number; to: number };

@@ -42,6 +42,10 @@ describe("scrubText", () => {
     expect(scrubText('DATABASE_URL=postgres://u:p@h/db API_TOKEN="two words" export GITHUB_SECRET=abc')).toBe("DATABASE_URL=[redacted] API_TOKEN=[redacted] export GITHUB_SECRET=[redacted]");
   });
 
+  test("Slack and Linear tokens are redacted", () => {
+    expect(scrubText(`bot xoxb-1234-5678-${"a".repeat(24)} app xapp-1-A0-${"b".repeat(20)} linear lin_api_${"c".repeat(40)}`)).toBe("bot [redacted] app [redacted] linear [redacted]");
+  });
+
   test("scrubLines redacts a PEM block across lines and returns one line for each line it was given", () => {
     const lines = ['key = "-----BEGIN RSA PRIVATE KEY-----', "MIIEow", "", '-----END RSA PRIVATE KEY-----"', "\u001b[31mafter\u001b[0m"];
     expect(scrubLines(lines)).toEqual(['key = "[redacted]', "[redacted]", "", '[redacted]"', "after"]);

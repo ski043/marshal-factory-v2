@@ -4,7 +4,7 @@ import { NO_COMMANDS } from "./commands";
 import { DRIVER_IDLE_MS } from "./takeover";
 import { type Attention, boardCard, type BoardCard, type BoardRow, jobActions } from "./board";
 import { EXTERNAL_ID_MAX, JobId, RepoFullName, TurnId } from "./ids";
-import { INBOX_ACTIONS, INBOX_FAILED_MAX_AGE_MS, INBOX_RANK, inboxItemOf, inboxOf, type InboxKind, ItemKey } from "./inbox";
+import { INBOX_ACTIONS, INBOX_FAILED_MAX_AGE_MS, INBOX_RANK, inboxItemOf, inboxOf, type InboxKind, ItemKey, itemKeyParts } from "./inbox";
 import { agentQuestionId } from "./questions";
 import { MAX_ATTEMPTS } from "./retry";
 import { factoryEventId, FACTORY_CAUSES, reportMoveId } from "./stages";
@@ -89,6 +89,11 @@ describe("the inbox", () => {
     expect(item?.key).toBe(ItemKey.parse(`failed:${JOB}#1:stop:${JOB}#1`));
     expect(jobActions(stopped.acts, OWNER).retryJob).toBe(true);
     expect(jobActions(stopped.acts, OWNER).dismiss).toBe(item!.key);
+  });
+
+  test("an item key's attempt and instance read back, though the job id holds colons", () => {
+    expect(itemKeyParts(ItemKey.parse("question:slack:C0/1700000000.000100/1.2.ab#3:q:turn_abc:1"))).toEqual({ attempt: 3, instance: "q:turn_abc:1" });
+    expect(itemKeyParts(ItemKey.parse("nonsense"))).toBeNull();
   });
 
   test("a question item's key holds the question id and its only action is answer", () => {
