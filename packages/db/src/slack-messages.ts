@@ -28,9 +28,9 @@ export async function slackMessageRows(db: Queryable, keys: readonly ItemKey[]):
     .where(keys.length > 0 ? or(ne(t.state, "resolved"), inArray(t.itemKey, [...keys])) : ne(t.state, "resolved"));
 }
 
-export async function slackMessageById(db: Queryable, id: string): Promise<(SlackMessageRow & { resolution: string | null }) | null> {
+export async function slackMessageById(db: Queryable, id: string): Promise<(SlackMessageRow & { resolution: string | null; pending: string | null }) | null> {
   const [row] = await db
-    .select({ ...ROW, resolution: t.resolution })
+    .select({ ...ROW, resolution: t.resolution, pending: t.pending })
     .from(t)
     .where(eq(t.id, id));
   return row ?? null;
@@ -65,7 +65,7 @@ export async function claimSlackMessage(db: Queryable, request: SlackClaimReques
 export async function reopenSlackMessage(db: Queryable, id: string, by: string, now: Date): Promise<boolean> {
   const reopened = await db
     .update(t)
-    .set({ state: "posting", resolution: null, claimedAt: now, claimedBy: by, updatedAt: now })
+    .set({ state: "posting", resolution: null, pending: null, claimedAt: now, claimedBy: by, updatedAt: now })
     .where(and(eq(t.id, id), eq(t.state, "resolved")))
     .returning({ id: t.id });
   return reopened.length > 0;
@@ -90,8 +90,18 @@ export async function editSlackMessage(db: Queryable, id: string, ts: string, fi
 export async function resolveSlackMessage(db: Queryable, id: string, resolution: string, now: Date, ts: string | null = null): Promise<void> {
   await db
     .update(t)
-    .set({ state: "resolved", resolution, failures: 0, lastError: null, updatedAt: now, ...(ts ? { ts } : {}) })
+    .set({ state: "resolved", resolution, pending: null, failures: 0, lastError: null, updatedAt: now, ...(ts ? { ts } : {}) })
     .where(and(eq(t.id, id), ne(t.state, "resolved")));
+}
+
+/** Records a press from Slack on an open message, so a sync that edits it keeps the pending line instead of the controls. False once the message resolved. */
+export async function pressSlackMessage(db: Queryable, id: string, pending: string, now: Date): Promise<boolean> {
+  const pressed = await db
+    .update(t)
+    .set({ pending, updatedAt: now })
+    .where(and(eq(t.id, id), eq(t.state, "open")))
+    .returning({ id: t.id });
+  return pressed.length > 0;
 }
 
 export async function failSlackMessage(db: Queryable, id: string, error: string, now: Date): Promise<void> {
