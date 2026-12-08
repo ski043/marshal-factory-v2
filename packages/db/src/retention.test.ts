@@ -9,9 +9,10 @@ import { listBoard } from "./board";
 import { type JobListFilter, listJobs, NO_JOB_FILTER } from "./job-list";
 import { recordDelivery } from "./deliveries";
 import { recordIntent } from "./intents";
+import { loadJobProgress, recordJobFact } from "./job-progress";
 import { claimJob, type JobDraft } from "./jobs";
 import { migrate } from "./migrate";
-import { createDatabase, type Database } from "./pool";
+import { createDatabase, type Database, type Db } from "./pool";
 import { checkRebuild } from "./projections";
 import { readStream } from "./read";
 import { seedRepo } from "./repos";
@@ -195,11 +196,51 @@ describeDb("retention on Postgres", () => {
     await expectReplayMatches();
   });
 
+  test("a prune that commits while the spend page reads counts the job once", async () => {
+    const c = await failedJob({ model: "claude-race" });
+    const period: Period = { from: new Date(Date.now() - 3_600_000), to: new Date(Date.now() + 3_600_000) };
+    expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("archived");
+    const before = await spendSummary(pg.db, period, period.to);
+
+    const { during } = await pg.db.transaction(async (tx) => {
+      await tx.execute(sql`lock table pruned_turns in access exclusive mode`);
+      const reading = spendSummary(pg.db, period, period.to);
+      const waitingOnPrunedTurns = async () => {
+        const { rows } = await pg.db.execute<{ query: string }>(sql`select query from pg_stat_activity where wait_event_type = 'Lock'`);
+        return rows.some((r) => r.query.includes("pruned_turns"));
+      };
+      while (!(await waitingOnPrunedTurns())) await Bun.sleep(5);
+      expect(await retainJob(tx as unknown as Db, c.job, later(99), policy), "the prune commits after the live reads and before the pruned ones").toBe("pruned");
+      return { during: reading };
+    });
+    expect(await during).toEqual(before);
+    expect(await spendSummary(pg.db, period, period.to)).toEqual(before);
+  });
+
   test("an archived job whose sandbox clock never closed is kept, so its compute is never cut short", async () => {
     const c = await failedJob({ turnEnds: false });
     expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("archived");
     expect(await retainJob(pg.db, c.job, later(99), policy)).toBe("kept");
     expect(await isPruned(pg.db, c.job)).toBe(false);
+  });
+
+  test("a span with no end fact, closed only by a release after the clock read's reach, counts on the spend page only once the job is pruned", async () => {
+    const c = await failedJob({ model: "claude-orphan", turnEnds: false });
+    expect(await recordJobFact(pg.db, await loadJobProgress(pg.db, c.job, NO_LIMIT), { kind: "sandbox_released", sandboxId })).toBe("recorded");
+    await pg.db.execute(sql`update events set created_at = now() - interval '5 days' where job = ${c.job} and type <> 'sandbox.released'`);
+    await pg.db.execute(sql`update events set created_at = now() - interval '1 day' where job = ${c.job} and type = 'sandbox.released'`);
+    await settle(c.job);
+    const period: Period = { from: new Date(Date.now() - 3 * DAY), to: new Date() };
+    const computeOf = async () => (await spendSummary(pg.db, period, period.to)).byModel.find((g) => g.model === "claude-orphan")?.line.computeSeconds ?? 0;
+    const inPeriod = (awake: Parameters<typeof awakeSeconds>[0]) => awakeSeconds(awake, period.to.getTime(), period.from.getTime());
+
+    const live = (await jobSpends(pg.db, [{ id: c.job, attempt: c.attempt }])).get(c.job)!;
+    expect(inPeriod(live.awake), "the job page counts the span from the turn's start to the release").toBeCloseTo(2 * DAY / 1000, -1);
+    expect(await computeOf(), "the spend page's clock read starts after the turn began, so it sees only the release").toBe(0);
+
+    expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("archived");
+    expect(await retainJob(pg.db, c.job, later(99), policy)).toBe("pruned");
+    expect(await computeOf(), "the stored windows count it, as the job page did").toBe(inPeriod(live.awake));
   });
 
   test("the jobs list shows an archived job under the archived group only, and leaves a pruned job out", async () => {
@@ -270,7 +311,7 @@ describeDb("retention on Postgres", () => {
   test("pruneJob deletes from every table that holds a job's or a turn's rows", async () => {
     const { rows } = await pg.db.execute<{ table_name: string }>(sql`
       select distinct table_name from information_schema.columns
-      where table_schema = 'public' and column_name in ('job', 'turn_id') and table_name not like 'pruned_%' order by table_name`);
+      where table_schema = 'public' and column_name ~ '^(job|turn)(_id)?$' and table_name not like 'pruned_%' order by table_name`);
     expect(rows.map((r) => r.table_name), "a new job- or turn-keyed table needs a delete in pruneJob, then a place in this list").toEqual(["attempts", "events", "job_wakes", "llm_calls", "llm_closed_turns", "merges", "turns"]);
   });
 });
