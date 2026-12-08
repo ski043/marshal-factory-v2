@@ -92,6 +92,7 @@ describeDb("starting a job from the New job form", () => {
     expect(DEFAULT_MAX_RUNNING).toBe(3);
     expect(maxRunningJobs({})).toBe(3);
     expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: "8" })).toBe(8);
+    expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: "500" })).toBe(50);
     for (const bad of ["0", "-1", "2.5", "lots", ""]) expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: bad })).toBe(3);
   });
 

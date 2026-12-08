@@ -1,8 +1,7 @@
 import { z } from "zod";
-import { DEFAULT_MAX_RUNNING } from "./dispatch";
+import { DEFAULT_MAX_RUNNING, MAX_RUNNING_LIMIT } from "./dispatch";
 import { DEFAULT_JOB_HARNESS, HARNESS_IDS, HARNESSES, type JobHarness, offersModel } from "./harness";
 
-export const MAX_RUNNING_LIMIT = 50;
 export const MODEL_ID_MAX = 100;
 
 export const MaxRunning = z

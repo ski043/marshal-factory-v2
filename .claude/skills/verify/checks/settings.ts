@@ -57,6 +57,8 @@ try {
   expect(saved === "Saved.", "saving a new model and cap says Saved.", { saved });
   const shown = await page.getByRole("combobox", { name: "Default model" }).inputValue();
   expect(shown === "claude-sonnet-5-5", "after the save the form still shows the saved model", { shown });
+  const cap = await page.getByRole("spinbutton", { name: "Max running jobs" }).inputValue();
+  expect(cap === "2", "after the save the form still shows the saved cap", { cap });
   await owner.capture("02-settings-saved", "main");
   expect((await settingsRow()) === "claude|claude-sonnet-5-5|2", "the row holds the new model and cap", { row: await settingsRow() });
   const fact = await rows("select payload->'changes' from events where stream = 'settings:workspace' order by seq desc limit 1");
