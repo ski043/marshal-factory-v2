@@ -23,9 +23,7 @@ export interface SlackMessageRow {
   ts: string | null;
   state: SlackMessageState;
   fingerprint: string;
-  /** When the first run claimed the row. A lost message was posted after it, so recovery searches history from here. */
   firstClaimedAt: Date;
-  /** The lease clock: when the current run claimed the row. */
   claimedAt: Date;
   failures: number;
 }
@@ -36,21 +34,19 @@ export type SlackOp =
   | { op: "reopen"; row: SlackMessageRow; notice: SlackNotice }
   | { op: "resolve"; row: SlackMessageRow };
 
-/** A row that failed `maxFailures` times in a row is left alone until the owner saves Slack again, so a broken message cannot start a run every minute. */
 export const SLACK_SYNC = { leaseMs: 2 * 60_000, opsPerRun: 20, maxFailures: 5 } as const;
 
 const stale = (row: SlackMessageRow, now: Date) => now.getTime() - row.claimedAt.getTime() > SLACK_SYNC.leaseMs;
 export const isStuck = (row: Pick<SlackMessageRow, "failures">) => row.failures >= SLACK_SYNC.maxFailures;
 
-/** `from`: when notifications started. An item already waiting then is not posted, so connecting does not flood the destination with the backlog. */
-export function planSlack(notices: readonly SlackNotice[], rows: readonly SlackMessageRow[], now: Date, from: Date): SlackOp[] {
+export function planSlack(notices: readonly SlackNotice[], rows: readonly SlackMessageRow[], now: Date, notifyFrom: Date): SlackOp[] {
   const byKey = new Map(rows.map((row) => [row.itemKey, row]));
   const live = new Set(notices.map((notice) => notice.key));
   const ops: SlackOp[] = [];
   for (const notice of notices) {
     const row = byKey.get(notice.key);
     if (!row) {
-      if (notice.item.since.getTime() >= from.getTime()) ops.push({ op: "post", notice });
+      if (notice.item.since.getTime() >= notifyFrom.getTime()) ops.push({ op: "post", notice });
       continue;
     }
     if (isStuck(row)) continue;

@@ -24,7 +24,6 @@ const TOKEN_PROBLEMS: Record<string, string> = {
   token_revoked: "The bot token was revoked. Install the app again and paste its new token.",
 };
 
-/** What the owner does about an error that means the bot token no longer works, or null for any other error. */
 export const tokenProblem = (code: string): string | null => TOKEN_PROBLEMS[code] ?? null;
 
 export type SlackFetch = (url: URL, init: RequestInit) => Promise<Response>;

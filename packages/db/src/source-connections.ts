@@ -23,9 +23,7 @@ const CONFIG = {
     botUserId: id.nullable(),
     oauthClientId: id.nullable(),
     notify: NotifyTarget,
-    /** When the first connect succeeded. Items waiting before then are not notified. */
     notifyFrom: z.iso.datetime({ offset: true }).nullable().default(null),
-    /** Why the destination cannot take notifications, until the owner saves a destination again. */
     notifyProblem: z.string().nullable().default(null),
   }),
 } as const;
@@ -108,13 +106,12 @@ export async function setSourceState(db: Queryable, source: ConnectedSource, sta
 
 export type SourceConfigPatch<S extends ConnectedSource> = Partial<Omit<SourceConfig[S], "oauthClientId">>;
 
-/** `when` sees the config under the row lock; the patch applies only if it holds, so a writer cannot overwrite a change it did not see. */
-export async function updateSourceConfig<S extends ConnectedSource>(db: Queryable, source: S, patch: SourceConfigPatch<S>, when: (config: SourceConfig[S]) => boolean = () => true): Promise<SourceConfig[S]> {
+export async function updateSourceConfig<S extends ConnectedSource>(db: Queryable, source: S, patch: SourceConfigPatch<S>, onlyIf: (config: SourceConfig[S]) => boolean = () => true): Promise<SourceConfig[S]> {
   return db.transaction(async (tx) => {
     const [row] = await tx.select({ config: sourceConnections.config }).from(sourceConnections).where(eq(sourceConnections.source, source)).for("update");
     if (!row) throw new Error(`no ${source} connection to update`);
     const current = CONFIG[source].parse(row.config) as SourceConfig[S];
-    if (!when(current)) return current;
+    if (!onlyIf(current)) return current;
     const { oauthClientId } = current;
     const config = CONFIG[source].parse({ ...(row.config as object), ...patch, oauthClientId }) as SourceConfig[S];
     await tx.update(sourceConnections).set({ config, updatedAt: new Date() }).where(eq(sourceConnections.source, source));

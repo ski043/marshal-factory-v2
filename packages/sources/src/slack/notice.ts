@@ -52,7 +52,6 @@ function reasonOf(card: BoardCard): string {
 
 const button = (text: string, action_id: string, url: string): SlackElement => ({ type: "button", text: { type: "plain_text", text }, action_id, url });
 
-/** Titles and reasons come from agents and issue authors, so they are cleaned like any displayed text, then escaped for mrkdwn. */
 export function renderNotice(item: InboxItem, facts: NoticeFacts, status: NoticeStatus = null): SlackMessage {
   const kind = item.kind as SlackKind;
   const { card } = item;
@@ -87,18 +86,16 @@ export const NO_LONGER_NEEDED = "No longer needs you";
 
 export interface ResolutionFacts {
   card: BoardCard | null;
-  /** The question the item asked has a recorded answer. */
-  answered: boolean;
+  questionAnswered: boolean;
 }
 
-/** Names what happened only when the job shows it. A stop, a takeover or an item that just went away reads as no longer needing anyone. */
-export function resolutionOf(kind: SlackKind, key: ItemKey, { card, answered }: ResolutionFacts): string {
+export function resolutionOf(kind: SlackKind, key: ItemKey, { card, questionAnswered }: ResolutionFacts): string {
   if (!card) return NO_LONGER_NEEDED;
   if (card.dismissedItem === key) return "Dismissed";
   const failed = card.stage === "failed" && card.stageCause !== "stop";
   switch (kind) {
     case "question":
-      if (answered) return "✅ Answered";
+      if (questionAnswered) return "✅ Answered";
       return failed ? "❌ Failed" : NO_LONGER_NEEDED;
     case "review":
       if (card.stage === "merged") return "✅ Merged";

@@ -41,7 +41,6 @@ export class FakeSlack {
   readonly calls: string[] = [];
   readonly dms = new Map<string, string>();
   readonly deleted: FakeSlackPost[] = [];
-  /** Channels the bot is in. A DM always has the bot in it. */
   readonly joined = new Set<string>();
   private readonly privateChannels = new Set<string>();
   private readonly rateLimited = new Map<string, number>();
@@ -137,7 +136,6 @@ export class FakeSlack {
     return this;
   }
 
-  /** A private channel. The app is in it only if `invited`; it cannot join one itself. */
   privateChannel(id: string, invited: boolean): this {
     this.privateChannels.add(id);
     if (invited) this.joined.add(id);
@@ -145,8 +143,7 @@ export class FakeSlack {
     return this;
   }
 
-  /** Puts a message straight into a channel, as another poster or a run that died before it stored the ts. */
-  inject(channel: string, metadata: FakeSlackPost["metadata"] = null, text = "someone else"): FakeSlackPost {
+  postAsOther(channel: string, metadata: FakeSlackPost["metadata"] = null, text = "someone else"): FakeSlackPost {
     const post = { channel, ts: nextTs(), text, blocks: [], metadata };
     this.posts.push(post);
     return post;

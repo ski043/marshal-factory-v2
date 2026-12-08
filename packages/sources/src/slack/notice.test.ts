@@ -104,10 +104,10 @@ describe("resolutionOf", () => {
     ["a failed job that left the inbox in the same attempt", "failed", FAILED_KEY, card({ stage: "failed", attention: null, stageCause: "stop" }), false, NO_LONGER_NEEDED],
     ["a failed revert being retried", "revert_failed", KEY, card({ stage: "merged", attention: { kind: "reverting" } }), false, "🔁 Retrying the revert"],
   ] as const)("%s reads as %#", (_, kind, key, now, answered, expected) => {
-    expect(resolutionOf(kind, key, { card: now, answered })).toBe(expected);
+    expect(resolutionOf(kind, key, { card: now, questionAnswered: answered })).toBe(expected);
   });
 
   test("a job that is gone no longer needs anyone", () => {
-    expect(resolutionOf("question", KEY, { card: null, answered: false })).toBe(NO_LONGER_NEEDED);
+    expect(resolutionOf("question", KEY, { card: null, questionAnswered: false })).toBe(NO_LONGER_NEEDED);
   });
 });

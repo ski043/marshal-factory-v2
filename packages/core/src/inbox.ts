@@ -69,7 +69,6 @@ function itemOf(card: ItemSource, now: Date): { key: ItemKey; kind: InboxKind } 
   return key === card.dismissedItem ? null : { key, kind: subject.kind };
 }
 
-/** Reads back the attempt and instance of an item key. Instances never hold `#`, so the last one ends the job id. */
 export function itemKeyParts(key: ItemKey): { attempt: number; instance: string } | null {
   const match = /#(\d+):([^#]*)$/.exec(key);
   return match ? { attempt: Number(match[1]), instance: match[2] ?? "" } : null;

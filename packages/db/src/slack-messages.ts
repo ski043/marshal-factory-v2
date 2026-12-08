@@ -45,9 +45,8 @@ export interface SlackClaimRequest {
   fingerprint: string;
 }
 
-export type SlackClaim = { kind: "fresh"; channel: string } | { kind: "reclaimed"; channel: string; since: Date } | { kind: "held" };
+export type SlackClaim = { kind: "fresh"; channel: string } | { kind: "reclaimed"; channel: string; firstClaimedAt: Date } | { kind: "held" };
 
-/** A reclaim moves only the lease clock. `since` is the first claim, which no lost message predates however many runs died. */
 export async function claimSlackMessage(db: Queryable, request: SlackClaimRequest, by: string, now: Date, leaseMs: number): Promise<SlackClaim> {
   const inserted = await db
     .insert(t)
@@ -59,11 +58,10 @@ export async function claimSlackMessage(db: Queryable, request: SlackClaimReques
     .update(t)
     .set({ claimedAt: now, claimedBy: by, updatedAt: now })
     .where(and(eq(t.itemKey, request.itemKey), eq(t.state, "posting"), lt(t.claimedAt, new Date(now.getTime() - leaseMs))))
-    .returning({ channel: t.channel, since: t.firstClaimedAt });
-  return row ? { kind: "reclaimed", channel: row.channel, since: row.since } : { kind: "held" };
+    .returning({ channel: t.channel, firstClaimedAt: t.firstClaimedAt });
+  return row ? { kind: "reclaimed", channel: row.channel, firstClaimedAt: row.firstClaimedAt } : { kind: "held" };
 }
 
-/** Claims a resolved row whose item is back in the inbox, so one run reopens it. */
 export async function reopenSlackMessage(db: Queryable, id: string, by: string, now: Date): Promise<boolean> {
   const reopened = await db
     .update(t)
@@ -73,7 +71,6 @@ export async function reopenSlackMessage(db: Queryable, id: string, by: string, 
   return reopened.length > 0;
 }
 
-/** False when another run reclaimed the row since `by` claimed it. */
 export async function openSlackMessage(db: Queryable, id: string, by: string, ts: string, fingerprint: string, now: Date): Promise<boolean> {
   const opened = await db
     .update(t)
@@ -104,7 +101,6 @@ export async function failSlackMessage(db: Queryable, id: string, error: string,
     .where(eq(t.id, id));
 }
 
-/** A new save on /setup/slack gives every stuck message another round of tries. */
 export async function retryStuckSlackMessages(db: Queryable): Promise<number> {
   const retried = await db.update(t).set({ failures: 0 }).where(gt(t.failures, 0)).returning({ id: t.id });
   return retried.length;
@@ -133,7 +129,6 @@ export async function slackDeliveryHealth(db: Queryable): Promise<SlackDeliveryH
 
 export type SlackDestination = { kind: "channel"; channel: string } | { kind: "owner_dm"; user: string } | { kind: "blocked"; why: string };
 
-/** Where notifications go now, or why they cannot go anywhere. The owner's DM needs the owner's Slack account linked in the connected workspace. */
 export async function slackDestination(db: Queryable, config: SourceConfig["slack"]): Promise<SlackDestination> {
   if (config.notifyProblem) return { kind: "blocked", why: config.notifyProblem };
   if (config.notify.kind === "channel") return { kind: "channel", channel: config.notify.id };

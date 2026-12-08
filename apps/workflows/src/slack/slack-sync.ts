@@ -46,7 +46,6 @@ export interface SlackPlan {
 
 const NOTHING: SlackPlan = { items: [], notices: [], ops: [], destination: null };
 
-/** Reads only the database, so reconcile can ask it every minute. A destination that cannot take a message plans nothing. */
 export async function slackPlan(db: Db, now: Date): Promise<SlackPlan> {
   const connection = await sourceConfig(db, "slack");
   if (connection?.state !== "connected" || !connection.config.notifyFrom) return NOTHING;
@@ -65,7 +64,6 @@ const RECOVERY_MARGIN_S = 60;
 const GONE = new Set(["message_not_found", "cant_update_message"]);
 const NOT_REACHABLE = new Set(["channel_not_found", "not_in_channel", "is_archived"]);
 
-/** The destination channel refused the app. Only the owner can fix it, so syncing stops until the destination is saved again. */
 class DestinationProblem extends Error {
   constructor(
     readonly channel: string,
@@ -180,7 +178,6 @@ function slackRun(deps: SlackSyncDeps, api: SlackApi, destination: Exclude<Slack
     return z.object({ ts: z.string() }).parse(await call(channel, "chat.postMessage", { ...messageParams(message), metadata })).ts;
   }
 
-  /** Brings the message at `ts` up to date, or posts it again if someone deleted it. */
   async function deliver(channel: string, rowId: string, ts: string, notice: SlackNotice, message: SlackMessage): Promise<string> {
     try {
       await call(channel, "chat.update", { ts, ...messageParams(message) });
@@ -191,8 +188,7 @@ function slackRun(deps: SlackSyncDeps, api: SlackApi, destination: Exclude<Slack
     }
   }
 
-  /** Stores the message as open, unless another run reclaimed the row meanwhile. Then a message this run posted on its own is deleted, so the item keeps one. */
-  async function settle(rowId: string, channel: string, ts: string, fingerprint: string, postedNow: boolean): Promise<boolean> {
+  async function openOrDeleteDuplicate(rowId: string, channel: string, ts: string, fingerprint: string, postedNow: boolean): Promise<boolean> {
     if (await openSlackMessage(deps.db, rowId, deps.runId, ts, fingerprint, deps.clock())) return true;
     const row = await slackMessageById(deps.db, rowId);
     const duplicate = postedNow && row?.state !== "posting" && row?.ts !== ts;
@@ -212,9 +208,9 @@ function slackRun(deps: SlackSyncDeps, api: SlackApi, destination: Exclude<Slack
     );
     if (claim.kind === "held") return false;
     const message = renderNotice(notice.item, facts);
-    const found = claim.kind === "reclaimed" ? await findPosted(claim.channel, id, claim.since) : null;
+    const found = claim.kind === "reclaimed" ? await findPosted(claim.channel, id, claim.firstClaimedAt) : null;
     const ts = found ? await deliver(claim.channel, id, found, notice, message) : await postNew(claim.channel, id, notice, message);
-    return settle(id, claim.channel, ts, notice.fingerprint, ts !== found);
+    return openOrDeleteDuplicate(id, claim.channel, ts, notice.fingerprint, ts !== found);
   }
 
   async function edit(row: SlackMessageRow & { ts: string }, notice: SlackNotice): Promise<boolean> {
@@ -229,7 +225,7 @@ function slackRun(deps: SlackSyncDeps, api: SlackApi, destination: Exclude<Slack
     if (!(await reopenSlackMessage(deps.db, row.id, deps.runId, deps.clock()))) return false;
     const message = renderNotice(notice.item, facts);
     const ts = row.ts ? await deliver(row.channel, row.id, row.ts, notice, message) : await postNew(row.channel, row.id, notice, message);
-    return settle(row.id, row.channel, ts, notice.fingerprint, ts !== row.ts);
+    return openOrDeleteDuplicate(row.id, row.channel, ts, notice.fingerprint, ts !== row.ts);
   }
 
   async function resolve(row: SlackMessageRow): Promise<boolean> {
@@ -238,7 +234,7 @@ function slackRun(deps: SlackSyncDeps, api: SlackApi, destination: Exclude<Slack
     const card = found && boardCard(found, now);
     const question = row.kind === "question" ? itemKeyParts(row.itemKey)?.instance : undefined;
     const answered = question !== undefined && (await questionAnswered(deps.db, row.job, question));
-    const resolution = resolutionOf(row.kind, row.itemKey, { card, answered });
+    const resolution = resolutionOf(row.kind, row.itemKey, { card, questionAnswered: answered });
     const ts = row.ts ?? (await findPosted(row.channel, row.id, row.firstClaimedAt));
     if (ts) {
       try {

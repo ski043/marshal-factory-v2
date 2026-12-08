@@ -96,7 +96,7 @@ describeDb("slackSync", () => {
     const notice = (await slackPlan(pg.db, clock)).notices.find((n) => n.item.card.id === job)!;
     const id = slackRowId(notice.key);
     expect((await claimSlackMessage(pg.db, { id, itemKey: notice.key, kind: notice.kind, job, channel, fingerprint: notice.fingerprint }, "dead-run", clock, LEASE)).kind).toBe("fresh");
-    slack.inject(channel, { event_type: NOTICE_EVENT, event_payload: { row: id } }, "lost");
+    slack.postAsOther(channel, { event_type: NOTICE_EVENT, event_payload: { row: id } }, "lost");
     return id;
   }
 
@@ -173,7 +173,7 @@ describeDb("slackSync", () => {
   test("recovery reads past the first page of history", async () => {
     const { job } = await ask("the busy channel");
     await crashedPost(job, "D0OWNER");
-    for (let i = 0; i < 250; i++) slack.inject("D0OWNER");
+    for (let i = 0; i < 250; i++) slack.postAsOther("D0OWNER");
     later(LEASE + 1_000);
     await sync();
     expect(slack.posts.filter((p) => p.metadata?.event_type === NOTICE_EVENT)).toHaveLength(1);
