@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 
 export const TEST_CONTAINER_LABEL = "software-factory-test";
 const OWNER_LABEL = `${TEST_CONTAINER_LABEL}.owner`;
@@ -70,8 +70,9 @@ export function sweepAbandonedTestContainers(): string[] {
 export function runTestContainer(args: string[], unavailable?: string): string {
   const ownedBy = ownThisProcess();
   const id = docker(["run", "-d", "--rm", "--label", `${TEST_CONTAINER_LABEL}=1`, "--label", `${OWNER_LABEL}=${ownedBy}`, ...args], unavailable);
-  // bun test emits no exit event, so a detached reaper removes the container once this process is gone.
-  spawn("sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f -v ${id}`], { detached: true, stdio: "ignore" }).unref();
+  // bun test emits no exit event, so a reaper removes the container once this process is gone. It is forked twice because
+  // bun kills every process a file spawned when one of its tests times out, and a tree kill follows parent pids.
+  spawnSync("sh", ["-c", `(trap '' INT HUP; while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f -v ${id}) </dev/null >/dev/null 2>&1 &`], { stdio: "ignore" });
   return id;
 }
 
