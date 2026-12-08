@@ -78,6 +78,7 @@ bun .claude/skills/verify/checks/warm-snapshot.ts # recipe read records warm_fil
 bun .claude/skills/verify/checks/setup.ts      # fresh run only: each setup step turns done from its row or the owner's first job; home line goes away
 bun .claude/skills/verify/checks/members.ts    # owner invites hubot → hubot joins through the link → member rights and 404s → remove hands back and refuses → revoke → activity
 bun .claude/skills/verify/checks/settings.ts   # save model and cap → row and one settings.changed → no-op and refused saves write nothing → New job preset → activity → member 404 → defaults put back
+bun .claude/skills/verify/checks/repo-policy.ts  # add a repo → save autonomy, cap and default harness → row and one repo.policy_changed → no-op save → New job preset → activity → member 404 and refused action → defaults put back, repo disabled
 bun .claude/skills/verify/checks/passkey.ts    # virtual authenticator → add passkey on /account → sign out → passkey sign-in as octocat → remove → passkey refused
 ```
 

@@ -697,6 +697,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "member.joined":
     case "member.removed":
     case "settings.changed":
+    case "repo.policy_changed":
       return;
     case "base.refreshed":
       return add({ key, at, kind: "notice", turn: event.payload.turn_id, level: "info", text: `Fetched main at ${event.payload.base_sha.slice(0, 7)} so the agent can merge it.` });

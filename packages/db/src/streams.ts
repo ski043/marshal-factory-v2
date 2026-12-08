@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/threads/index.ts@21ce196
-import { AttemptNumber, CommandId, GITHUB_LOGIN, JobId, Source, TurnId } from "@factory/core";
+import { AttemptNumber, CommandId, GITHUB_LOGIN, JobId, RepoFullName, Source, TurnId } from "@factory/core";
 import { z } from "zod";
 
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}$/;
@@ -16,7 +16,8 @@ export type StreamKey =
   | { kind: "delivery"; source: Source; delivery: DeliveryId }
   | { kind: "command"; job: JobId; attempt: AttemptNumber; command: CommandId }
   | { kind: "member"; login: string }
-  | { kind: "settings" };
+  | { kind: "settings" }
+  | { kind: "repo"; repo: RepoFullName };
 
 export const jobStream = (job: JobId) => `job:${job}`;
 export const attemptStream = (job: JobId, attempt: AttemptNumber) => `attempt:${job}#${attempt}`;
@@ -25,11 +26,12 @@ export const deliveryStream = (source: Source, delivery: DeliveryId) => `deliver
 export const commandStream = (job: JobId, attempt: AttemptNumber, command: CommandId) => `command:${job}#${attempt}:${command}`;
 export const memberStream = (login: string) => `member:${login}`;
 export const SETTINGS_STREAM = "settings:workspace";
+export const repoStream = (repo: RepoFullName) => `repo:${repo}`;
 
 export class InvalidStream extends Error {
   override readonly name = "InvalidStream";
   constructor(readonly stream: string) {
-    super(`${JSON.stringify(stream.slice(0, 200))} is not a job, attempt, turn, delivery, command, member or settings stream`);
+    super(`${JSON.stringify(stream.slice(0, 200))} is not a job, attempt, turn, delivery, command, member, settings or repo stream`);
   }
 }
 
@@ -73,6 +75,11 @@ export function parseStream(stream: string): StreamKey {
     case "settings":
       if (stream === SETTINGS_STREAM) return { kind: "settings" };
       break;
+    case "repo": {
+      const repo = RepoFullName.safeParse(rest);
+      if (repo.success) return { kind: "repo", repo: repo.data };
+      break;
+    }
   }
   throw new InvalidStream(stream);
 }

@@ -89,7 +89,7 @@ import type { Db, Queryable } from "./pool";
 import { questionOf } from "./question";
 import { readStream, streamHead } from "./read";
 import { loadPinnedRecipe } from "./recipes";
-import { jobsAhead } from "./requests";
+import { slotOf } from "./requests";
 import { events, jobs, jobWakes, repos, turns as turnRows } from "./schema";
 import { moveStage } from "./stage";
 import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
@@ -361,7 +361,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
           controls: all.filter((c) => c.kind !== "stop"),
           stop: all.find((c) => c.kind === "stop") ?? null,
         },
-        capacity: { ahead: await jobsAhead(tx, job), max: maxRunning },
+        capacity: await slotOf(tx, job, maxRunning),
         spend: { usd: Number(spent?.usd ?? 0), jobUsd: Number(spent?.jobUsd ?? 0) },
         pr: prNumber === null || !prHead ? null : { number: prNumber, url: prUrl, head: prHead.sha, headSeenAt, observed, assessments },
         merge,

@@ -1,26 +1,64 @@
-import type { Autonomy, RepoFullName } from "@factory/core";
+import { type ActorId, type JobId, type RepoFullName, RepoPolicy, repoPolicyChanges } from "@factory/core";
+import { repoPolicyChanged } from "@factory/events";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
-import type { Queryable } from "./pool";
-import { repos } from "./schema";
+import type { Db, Queryable } from "./pool";
+import { streamHead } from "./read";
+import { events, jobs, repos } from "./schema";
+import { insertEvents, withRetries } from "./store";
+import { repoStream } from "./streams";
 
 export interface RepoRow {
   fullName: RepoFullName;
   enabled: boolean;
-  autonomy: Autonomy;
+  policy: RepoPolicy;
 }
 
-const COLUMNS = { fullName: repos.fullName, enabled: repos.enabled, autonomy: repos.autonomy };
+const POLICY = { autonomy: repos.autonomy, maxRunning: repos.maxRunning, defaultHarness: repos.defaultHarness, defaultModel: repos.defaultModel };
 
-export function listRepos(db: Queryable): Promise<RepoRow[]> {
-  return db.select(COLUMNS).from(repos).orderBy(asc(repos.fullName));
+const rowOf = ({ fullName, enabled, ...policy }: { fullName: RepoFullName; enabled: boolean } & RepoPolicy): RepoRow => ({ fullName, enabled, policy });
+
+export async function listRepos(db: Queryable): Promise<RepoRow[]> {
+  return (await db.select({ fullName: repos.fullName, enabled: repos.enabled, ...POLICY }).from(repos).orderBy(asc(repos.fullName))).map(rowOf);
+}
+
+export async function enabledRepo(db: Queryable, name: RepoFullName): Promise<RepoRow | null> {
+  const [row] = await db
+    .select({ fullName: repos.fullName, enabled: repos.enabled, ...POLICY })
+    .from(repos)
+    .where(and(eq(repos.fullName, name), eq(repos.enabled, true)));
+  return row ? rowOf(row) : null;
 }
 
 export async function isEnabledRepo(db: Queryable, name: RepoFullName): Promise<boolean> {
-  const [row] = await db
-    .select({ fullName: repos.fullName })
-    .from(repos)
-    .where(and(eq(repos.fullName, name), eq(repos.enabled, true)));
-  return row !== undefined;
+  return (await enabledRepo(db, name)) !== null;
+}
+
+export type RepoPolicyChange = { repo: RepoFullName; next: RepoPolicy; by: ActorId; requestId: string };
+export type RepoPolicyResult = "changed" | "unchanged" | "repeated" | "not_registered";
+
+export async function setRepoPolicy(db: Db, input: RepoPolicyChange): Promise<RepoPolicyResult> {
+  const next = RepoPolicy.parse(input.next);
+  const key = `repo.policy_changed:${input.repo}:${input.requestId}`;
+  const stream = repoStream(input.repo);
+  return withRetries(() =>
+    db.transaction(async (tx): Promise<RepoPolicyResult> => {
+      const [current] = await tx.select(POLICY).from(repos).where(eq(repos.fullName, input.repo)).for("update");
+      if (!current) return "not_registered";
+      if ((await tx.select({ key: events.idempotencyKey }).from(events).where(eq(events.idempotencyKey, key))).length > 0) return "repeated";
+      const changes = repoPolicyChanges(current, next);
+      if (Object.keys(changes).length === 0) return "unchanged";
+      const payload = { by: input.by, request_id: input.requestId, changes };
+      await insertEvents(tx, stream, [{ type: repoPolicyChanged, source: "web", payload, idempotencyKey: key }], { expectedVersion: await streamHead(tx, stream) });
+      await tx.update(repos).set(next).where(eq(repos.fullName, input.repo));
+      return "changed";
+    }),
+  );
+}
+
+/** The repo's jobs whose pull request waits on a merge decision, which the repo's autonomy shapes. */
+export async function jobsAwaitingMerge(db: Queryable, repo: RepoFullName): Promise<JobId[]> {
+  const rows = await db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.repo, repo), eq(jobs.stage, "pr")));
+  return rows.map((row) => row.id as JobId);
 }
 
 export async function isRegisteredRepo(db: Queryable, name: RepoFullName): Promise<boolean> {

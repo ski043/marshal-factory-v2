@@ -1,4 +1,4 @@
-import type { JobId } from "@factory/core";
+import type { JobId, RepoFullName } from "@factory/core";
 import { type Activity, activityOf, type LoggedFact } from "@factory/events";
 import { type SQL, sql } from "drizzle-orm";
 import { feedEventOf } from "./feed";
@@ -7,7 +7,7 @@ import type { LogEvent } from "./read";
 import { HUMAN_TYPE_LIST } from "./schema";
 import { parseStream, SETTINGS_STREAM, type StreamKey } from "./streams";
 
-export type ActivitySubject = { kind: "job"; job: JobId; title: string | null } | { kind: "member"; login: string } | { kind: "settings" };
+export type ActivitySubject = { kind: "job"; job: JobId; title: string | null } | { kind: "member"; login: string } | { kind: "settings" } | { kind: "repo"; repo: RepoFullName };
 
 export type ActivityEntry = Activity & { subject: ActivitySubject };
 
@@ -18,7 +18,7 @@ export interface ActivityPage {
 }
 
 /** ACTIVITY's row for control.requested returns null for the factory's stop of a closed PR, so the page never counts one. */
-const HUMAN = sql`e.type in (${HUMAN_TYPE_LIST}) and (e.job is not null or e.stream like 'member:%' or e.stream = ${SETTINGS_STREAM}) and not (e.type = 'control.requested' and e.payload->>'reason' = 'pr_closed')`;
+const HUMAN = sql`e.type in (${HUMAN_TYPE_LIST}) and (e.job is not null or e.stream like 'member:%' or e.stream = ${SETTINGS_STREAM} or e.stream like 'repo:%') and not (e.type = 'control.requested' and e.payload->>'reason' = 'pr_closed')`;
 
 export const activityQuery = ({ before, limit }: { before?: number | undefined; limit: number }): SQL => sql`
   select e.seq, e.tx::text as tx, e.stream, e.stream_version as "streamVersion", e.job, e.type, e.version, e.source,
@@ -36,6 +36,7 @@ export async function newestActivity(db: Queryable): Promise<number> {
 function subjectOf(key: StreamKey, job: JobId, title: string | null): ActivitySubject {
   if (key.kind === "member") return { kind: "member", login: key.login };
   if (key.kind === "settings") return { kind: "settings" };
+  if (key.kind === "repo") return { kind: "repo", repo: key.repo };
   return { kind: "job", job, title };
 }
 

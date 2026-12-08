@@ -18,14 +18,14 @@ export { createDatabase, type Database, type Db, type Queryable, type Tx } from 
 export { type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projections";
 export { admitLlmCall, closeLlmAccess, type LlmAdmission, type LlmCallEnd, type LlmCallRequest, type LlmCallResult, type LlmRefusal, llmTurnRefusal, llmTurnToken, settleLlmCall, turnOfLlmToken } from "./llm";
 export { type LogEvent, readJob, readStream, streamHead } from "./read";
-export { addRepo, disableRepos, isEnabledRepo, isRegisteredRepo, listRepos, type RepoRow, seedRepo, setRepoEnabled } from "./repos";
+export { addRepo, disableRepos, enabledRepo, isEnabledRepo, isRegisteredRepo, jobsAwaitingMerge, listRepos, type RepoPolicyChange, type RepoPolicyResult, type RepoRow, seedRepo, setRepoEnabled, setRepoPolicy } from "./repos";
 export { listRepoRecipes, loadPinnedRecipe, loadRepoRecipe, recipeHashOf, recordRecipeRead, type RepoRecipe, unreadRecipeRepos } from "./recipes";
 export { deleteRepoSecret, listRepoSecrets, type RepoSecret, type RepoSecretInfo, resealRepoSecrets, saveRepoSecret, unsealRepoSecrets } from "./repo-secrets";
 export { loadSetupFacts } from "./setup";
 export { changeSettings, loadSettings, seedSettings, type SettingsChange, type SettingsResult } from "./settings";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
-export { type AttemptAt, jobsAhead, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";
+export { type AttemptAt, jobsAhead, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, requestTurn, slotQueue, type TurnRequest, type TurnRequestResult } from "./requests";
 export { endLostTurn, endPendingTurn, endTurnUnlessDecided, harnessOfTurn, loadTurnProgress, recordTurnFact, type SetupResult, turnCostUsd, type TurnFact, turnHome, UnknownTurn } from "./turns";
 export * as schema from "./schema";
 export * from "./streams";

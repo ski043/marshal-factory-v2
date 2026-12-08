@@ -12,6 +12,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { LocalTime } from "@/components/local-time";
+import { RepoPolicyForm } from "@/components/repos/repo-policy-form";
 import { requireCan } from "../../../principal";
 import { db } from "../../../services";
 import { addRepository, deleteSecret, rebuildWarmSnapshot, refreshRecipe, saveSecret, setRepositoryEnabled } from "./actions";
@@ -85,6 +86,7 @@ function Registered({ repos, recipes, secrets, warm, reach }: { repos: RepoRow[]
                 </div>
                 <RecipeState read={recipes.find((r) => r.repo === repo.fullName) ?? null} />
                 <WarmState repo={repo.fullName} hasRecipe={Boolean(recipes.find((r) => r.repo === repo.fullName)?.recipe)} overview={warm.find((w) => w.repo === repo.fullName) ?? null} />
+                <RepoPolicyForm repo={repo.fullName} policy={repo.policy} />
                 <Secrets
                   repo={repo.fullName}
                   recipe={recipes.find((r) => r.repo === repo.fullName)?.recipe?.recipe ?? null}

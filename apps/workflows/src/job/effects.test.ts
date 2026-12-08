@@ -1,5 +1,5 @@
-import { actorOf, type Autonomy, commentEffectId, decideMerge, JOB_LIMITS, type Effect, type MergeAssessment, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
-import { type Claimed, claimJob, createDatabase, type Database, loadJobProgress, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, seedRepo, type TurnFact } from "@factory/db";
+import { actorOf, type Autonomy, commentEffectId, DEFAULT_REPO_POLICY, decideMerge, JOB_LIMITS, type Effect, type MergeAssessment, mergeEffectId, mergeInputOf, NO_CI, RepoFullName, SandboxId, SnapshotId } from "@factory/core";
+import { type Claimed, claimJob, createDatabase, type Database, loadJobProgress, loadPrHandoff, loadTurnProgress, readStream, recordIntent, recordPrResult, recordTurnFact, schema, seedRepo, setRepoPolicy, type TurnFact } from "@factory/db";
 import { seatMember } from "@factory/db/testing";
 import { migrate } from "@factory/db/migrate";
 import { jobCommentMarker, prReader, revertMarker } from "@factory/github";
@@ -110,8 +110,8 @@ describeDb("the merge, revert and comment effects", () => {
     expect(github.comments.filter((cm) => cm.body.includes(jobCommentMarker(c.job))), "one status comment, edited to the merge").toMatchObject([{ body: expect.stringContaining("Merged at") }]);
   });
 
-  test("the job's repo sets the autonomy: off adds its reason to the recorded decision, and trial turns auto's merge into would_merge", async () => {
-    const setAutonomy = (autonomy: Autonomy) => pg.db.update(schema.repos).set({ autonomy }).where(eq(schema.repos.fullName, repo));
+  test("the autonomy the owner sets on the repo: off adds its reason to the recorded decision, and trial turns auto's merge into would_merge", async () => {
+    const setAutonomy = (autonomy: Autonomy) => setRepoPolicy(pg.db, { repo, next: { ...DEFAULT_REPO_POLICY, autonomy }, by: actorOf("owner"), requestId: randomUUID() });
     try {
       const { c, deps, reader } = await withGreenPr();
       await setAutonomy("off");

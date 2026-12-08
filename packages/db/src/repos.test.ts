@@ -1,13 +1,17 @@
-import { RepoFullName } from "@factory/core";
+import { actorOf, DEFAULT_REPO_POLICY, RepoFullName, type RepoPolicy } from "@factory/core";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { listActivity } from "./activity";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
-import { addRepo, disableRepos, isEnabledRepo, listRepos, seedRepo, setRepoEnabled } from "./repos";
-import { repos } from "./schema";
+import { addRepo, disableRepos, isEnabledRepo, listRepos, seedRepo, setRepoEnabled, setRepoPolicy } from "./repos";
+import { events, repos } from "./schema";
+import { repoStream } from "./streams";
 
 const CLI = fileURLToPath(new URL("./cli.ts", import.meta.url));
 const run = promisify(execFile);
@@ -27,10 +31,10 @@ describeDb("the repo registry on Postgres", () => {
   test("seedRepo registers a repo enabled at auto, and a second seed leaves a changed row as it is", async () => {
     const repo = RepoFullName.parse("acme/seeded");
     await seedRepo(pg.db, repo);
-    expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, autonomy: "auto" }]);
+    expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, policy: { ...DEFAULT_REPO_POLICY, autonomy: "auto" } }]);
     await pg.db.update(repos).set({ enabled: false, autonomy: "off" });
     await seedRepo(pg.db, repo);
-    expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: false, autonomy: "off" }]);
+    expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: false, policy: { ...DEFAULT_REPO_POLICY, autonomy: "off" } }]);
     await pg.db.delete(repos);
   });
 
@@ -49,10 +53,10 @@ describeDb("the repo registry on Postgres", () => {
     const repo = RepoFullName.parse("acme/added");
     await addRepo(pg.db, repo);
     await addRepo(pg.db, repo);
-    expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, autonomy: "auto" }]);
+    expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, policy: { ...DEFAULT_REPO_POLICY, autonomy: "auto" } }]);
     await pg.db.update(repos).set({ enabled: false, autonomy: "trial" });
     await addRepo(pg.db, repo);
-    expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, autonomy: "trial" }]);
+    expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, policy: { ...DEFAULT_REPO_POLICY, autonomy: "trial" } }]);
     await pg.db.delete(repos);
   });
 
@@ -64,7 +68,7 @@ describeDb("the repo registry on Postgres", () => {
     expect(await setRepoEnabled(pg.db, repo, true)).toBe(true);
     expect(await isEnabledRepo(pg.db, repo)).toBe(true);
     expect(await setRepoEnabled(pg.db, RepoFullName.parse("acme/unknown"), true)).toBe(false);
-    expect(await listRepos(pg.db), "an unknown repo is not registered by enabling it").toEqual([{ fullName: repo, enabled: true, autonomy: "auto" }]);
+    expect(await listRepos(pg.db), "an unknown repo is not registered by enabling it").toEqual([{ fullName: repo, enabled: true, policy: { ...DEFAULT_REPO_POLICY, autonomy: "auto" } }]);
     await pg.db.delete(repos);
   });
 
@@ -87,10 +91,48 @@ describeDb("the repo registry on Postgres", () => {
     const env = { ...process.env, DATABASE_URL: database.url, FACTORY_DEMO_REPO: "acme/deployed" };
     await run("bun", [CLI, "migrate"], { env });
     await run("bun", [CLI, "migrate"], { env });
-    expect(await listRepos(pg.db)).toEqual([{ fullName: RepoFullName.parse("acme/deployed"), enabled: true, autonomy: "auto" }]);
+    expect(await listRepos(pg.db)).toEqual([{ fullName: RepoFullName.parse("acme/deployed"), enabled: true, policy: { ...DEFAULT_REPO_POLICY, autonomy: "auto" } }]);
 
     const { FACTORY_DEMO_REPO: _, ...unset } = env;
     expect((await run("bun", [CLI, "migrate"], { env: unset })).stdout).toBe("migrations applied\n");
+    await pg.db.delete(repos);
+  });
+
+  const OWNER = actorOf("owner1");
+  const facts = (repo: RepoFullName) => pg.db.select({ payload: events.payload, key: events.idempotencyKey, version: events.streamVersion }).from(events).where(eq(events.stream, repoStream(repo))).orderBy(events.seq);
+
+  test("setRepoPolicy writes the row and one repo.policy_changed naming only what changed, in the activity log under the repo", async () => {
+    const repo = RepoFullName.parse("acme/policy");
+    await addRepo(pg.db, repo);
+    const next: RepoPolicy = { autonomy: "trial", maxRunning: 2, defaultHarness: "codex", defaultModel: "gpt-6.2-sol" };
+    const requestId = randomUUID();
+    expect(await setRepoPolicy(pg.db, { repo, next, by: OWNER, requestId })).toBe("changed");
+    expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, policy: next }]);
+    expect(await facts(repo)).toEqual([
+      {
+        key: `repo.policy_changed:${repo}:${requestId}`,
+        version: 1,
+        payload: { by: OWNER, request_id: requestId, changes: { autonomy: { from: "auto", to: "trial" }, max_running: { from: null, to: 2 }, default_harness: { from: null, to: "codex" }, default_model: { from: null, to: "gpt-6.2-sol" } } },
+      },
+    ]);
+    const [entry] = (await listActivity(pg.db, { limit: 1 })).entries;
+    expect(entry).toMatchObject({ subject: { kind: "repo", repo }, action: "changed_repo_policy", actor: OWNER, detail: "Autonomy: Auto → Trial; Max running jobs: No repo cap → 2; Default harness: Workspace default → Codex; Default model: Harness default → GPT-6.2 Sol" });
+    await pg.db.delete(repos);
+  });
+
+  test("setRepoPolicy writes nothing for a repeated request, a policy that matches the row, an unregistered repo or a model the harness lacks", async () => {
+    const repo = RepoFullName.parse("acme/repeat");
+    await addRepo(pg.db, repo);
+    const requestId = randomUUID();
+    const set = (next: RepoPolicy, id = randomUUID()) => setRepoPolicy(pg.db, { repo, next, by: OWNER, requestId: id });
+    expect(await set({ ...DEFAULT_REPO_POLICY, maxRunning: 1 }, requestId)).toBe("changed");
+    expect(await set({ ...DEFAULT_REPO_POLICY, maxRunning: 3 })).toBe("changed");
+    expect(await set({ ...DEFAULT_REPO_POLICY, maxRunning: 1 }, requestId), "the same request id again").toBe("repeated");
+    expect(await set({ ...DEFAULT_REPO_POLICY, maxRunning: 3 })).toBe("unchanged");
+    expect(await setRepoPolicy(pg.db, { repo: RepoFullName.parse("acme/unknown"), next: DEFAULT_REPO_POLICY, by: OWNER, requestId: randomUUID() })).toBe("not_registered");
+    await expect(set({ ...DEFAULT_REPO_POLICY, defaultHarness: "claude", defaultModel: "gpt-6.2-sol" })).rejects.toThrow();
+    expect((await listRepos(pg.db))[0]?.policy.maxRunning).toBe(3);
+    expect((await facts(repo)).map((f) => f.version)).toEqual([1, 2]);
     await pg.db.delete(repos);
   });
 });

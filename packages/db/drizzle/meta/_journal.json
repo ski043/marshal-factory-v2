@@ -281,6 +281,13 @@
       "when": 1796715363978,
       "tag": "0039_even_vulture",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796718741558,
+      "tag": "0040_puzzling_sentry",
+      "breakpoints": true
     }
   ]
 }

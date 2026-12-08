@@ -1,4 +1,4 @@
-import { type AttemptNumber, attemptOfMergeId, describeSettingsChanges, sanitizeDisplay } from "@factory/core";
+import { type AttemptNumber, attemptOfMergeId, describeRepoPolicyChanges, describeSettingsChanges, sanitizeDisplay } from "@factory/core";
 import { attemptOf } from "./factory";
 import { clip } from "./limits";
 import type { StoredEvent } from "./registry";
@@ -23,6 +23,7 @@ export const ACTIVITY_ACTIONS = [
   "joined",
   "removed",
   "changed_settings",
+  "changed_repo_policy",
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -65,6 +66,7 @@ export const ACTIVITY = {
   "member.joined": (p) => ({ actor: p.github_login, action: "joined", attempt: null, detail: "" }),
   "member.removed": (p) => ({ actor: p.by, action: p.was === "invited" ? "revoked_invite" : "removed", attempt: null, detail: "" }),
   "settings.changed": (p) => ({ actor: p.by, action: "changed_settings", attempt: null, detail: describeSettingsChanges(p.changes) }),
+  "repo.policy_changed": (p) => ({ actor: p.by, action: "changed_repo_policy", attempt: null, detail: describeRepoPolicyChanges(p.changes) }),
 } satisfies { [T in StoredEvent["type"]]?: (payload: PayloadOf<T>, source: string) => Described | null };
 
 export type HumanType = keyof typeof ACTIVITY;

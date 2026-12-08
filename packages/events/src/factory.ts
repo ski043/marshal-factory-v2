@@ -458,3 +458,22 @@ export const settingsChanged = defineEvent(
       .refine((changes) => Object.keys(changes).length > 0, "a settings change names at least one setting"),
   }),
 );
+
+/** The owner saves a repo's policy on /repos, on the repo's `repo:<full name>` stream. Only the fields that changed appear. Key `repo.policy_changed:<request_id>`. */
+export const repoPolicyChanged = defineEvent(
+  "repo",
+  "repo.policy_changed",
+  1,
+  z.strictObject({
+    by: ActorId,
+    request_id: z.uuid(),
+    changes: z
+      .strictObject({
+        autonomy: change(z.enum(AUTONOMY_LEVELS)),
+        max_running: change(MaxRunning.nullable()),
+        default_harness: change(z.enum(HARNESS_IDS).nullable()),
+        default_model: change(z.string().min(1).max(MODEL_MAX).nullable()),
+      })
+      .refine((changes) => Object.keys(changes).length > 0, "a policy change names at least one field"),
+  }),
+);

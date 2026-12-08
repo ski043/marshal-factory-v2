@@ -191,7 +191,8 @@ export interface JobProgress {
     controls: readonly ControlState[];
     stop: ControlState | null;
   };
-  capacity: { ahead: number; max: number };
+  /** Whether this job would get a slot for a new turn now, from `admit` over every live and waiting job. */
+  capacity: "free" | "full";
   spend: { usd: number; jobUsd: number };
   pr: PrView | null;
   merge: MergeView | null;
@@ -415,7 +416,7 @@ const turnOrigin = (p: JobProgress): TurnOrigin => ({ task: p.job.task, branch: 
 
 export function decideStart(p: JobProgress, _reads: RunMemory, now: Date): JobStep | null {
   if (p.job.stage !== "queued" || p.attempt.turns.length > 0) return null;
-  if (p.capacity.ahead >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
+  if (p.capacity === "full") return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
   return { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: composeStartPrompt(p.job, attemptBriefOf(p)), move: null };
 }
 
@@ -424,7 +425,7 @@ export function decideQuestion(p: JobProgress, _reads: RunMemory, now: Date): Jo
   if (!question || hasStartedTurn(p)) return null;
   const answer = p.intents.answers.get(question.id);
   if (!answer) return wait(null, "answer");
-  if (p.capacity.ahead >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
+  if (p.capacity === "full") return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
   return {
     kind: "request_turn",
     kindOf: "answer",
@@ -515,7 +516,7 @@ export function decideControl(p: JobProgress, _reads: RunMemory, now: Date): Job
     if (isTerminal(p)) return { kind: "record", fact: { kind: "control_settled", control: control.id, result: "no_turn" } };
     const latest = p.attempt.turns.at(-1);
     if (!latest || p.job.stage === "waiting" || (latest.state === "done" && (latest.pr === "none" || latest.pr === "dispatched"))) return null;
-    if (p.capacity.ahead >= p.capacity.max) return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
+    if (p.capacity === "full") return wait(new Date(now.getTime() + JOB_LIMITS.slotPollMs), "slot");
     const prompt = composeTurnPrompt({ kind: "steer", message: control.text ?? "", job: turnOrigin(p) });
     return p.job.stage === "pr"
       ? { kind: "request_turn", kindOf: "changes", cause: { kind: "changes", from: "owner", control: control.id }, prompt, move: { stage: "implementing", eventId: factoryEventId("changes", "owner", control.id) } }
@@ -876,7 +877,7 @@ interface LoopPlan {
 }
 
 function requestWithEvidence(p: JobProgress, reads: RunMemory, now: Date, plan: LoopPlan): JobStep {
-  if (p.capacity.ahead >= p.capacity.max) return wait(later(now, JOB_LIMITS.slotPollMs), "slot");
+  if (p.capacity === "full") return wait(later(now, JOB_LIMITS.slotPollMs), "slot");
   const got = reads.evidence?.key === plan.need.key ? reads.evidence : null;
   if (!got) return { kind: "collect_evidence", need: plan.need };
   if ("failed" in got && got.failed === "outage") return wait(later(now, JOB_LIMITS.busyPrPollMs), "pr");
@@ -908,7 +909,7 @@ function decideConflict(p: JobProgress, read: PrObservation, now: Date): JobStep
   if (read.mergeable !== "conflicting") return null;
   const head = read.headSha;
   if (hadRoundAt(p, "conflict", head) || loopLimitOf(p, "conflict")) return null;
-  if (p.capacity.ahead >= p.capacity.max) return wait(later(now, JOB_LIMITS.slotPollMs), "slot");
+  if (p.capacity === "full") return wait(later(now, JOB_LIMITS.slotPollMs), "slot");
   const round = roundsOf(p.attempt.turns, "conflict") + 1;
   return {
     kind: "request_turn",

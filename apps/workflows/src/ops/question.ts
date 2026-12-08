@@ -1,6 +1,6 @@
-import { ANSWER_TEXT_MAX, AttemptNumber, type ControlState, ControlRequest, controlOf, JobId, QuestionId, steerApplied, type TaskStarter, TurnId, type TurnView } from "@factory/core";
+import { ANSWER_TEXT_MAX, AttemptNumber, type ControlState, ControlRequest, controlOf, JobId, type JobProgress, QuestionId, steerApplied, type TaskStarter, TurnId, type TurnView } from "@factory/core";
 import { controlReceived, driverFinished, promptSent, sessionReady } from "@factory/events";
-import { attemptStream, controlIntent, type Db, loadJobProgress, otherLiveJobs, ownerPrincipal, prStateOf, questionOf, readStream, schema, submitIntent, turnHome } from "@factory/db";
+import { attemptStream, controlIntent, type Db, loadJobProgress, ownerPrincipal, prStateOf, questionOf, readStream, schema, slotQueue, submitIntent, turnHome } from "@factory/db";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -51,6 +51,12 @@ function controlTimes(control: ControlState, turns: readonly TurnView[], lines: 
     steerApplied: control.kind === "steer" ? steerApplied(control, turns) : null,
     settled: control.settled,
   };
+}
+
+async function slotsOf(db: Db, progress: JobProgress, max: number) {
+  const queue = await slotQueue(db, max);
+  const repo = progress.job.repo;
+  return { running: queue.live.length, max, repoRunning: queue.live.filter((l) => l.repo === repo).length, repoCap: queue.caps.get(repo) ?? null, forThisJob: progress.capacity };
 }
 
 export async function jobState(db: Db, input: z.infer<typeof JobStateInput>, maxRunning: number) {
@@ -108,7 +114,7 @@ export async function jobState(db: Db, input: z.infer<typeof JobStateInput>, max
   return {
     ...state,
     controls: all.map((c) => controlTimes(c, progress.attempt.turns, lines, requestedTurns)),
-    slots: { running: await otherLiveJobs(db, null), max: maxRunning, aheadOfThisJob: progress.capacity.ahead },
+    slots: await slotsOf(db, progress, maxRunning),
   };
 }
 

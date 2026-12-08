@@ -46,6 +46,7 @@ const ACTION: Record<ActivityAction, { verb: string; icon: LucideIcon }> = {
   joined: { verb: "joined the team", icon: UserCheckIcon },
   removed: { verb: "removed", icon: UserMinusIcon },
   changed_settings: { verb: "changed the", icon: SlidersHorizontalIcon },
+  changed_repo_policy: { verb: "changed the policy of", icon: SlidersHorizontalIcon },
 };
 
 /** A job page's own activity has no subject: every row is about that job. */
@@ -56,6 +57,7 @@ function Subject({ entry }: { entry: ActivityEntry }) {
   if (subject === undefined) return "this job";
   if (subject.kind === "member") return entry.action === "joined" ? null : <span className="font-medium text-foreground">{subject.login}</span>;
   if (subject.kind === "settings") return <span className="font-medium text-foreground">settings</span>;
+  if (subject.kind === "repo") return <span className="font-mono font-medium text-foreground">{subject.repo}</span>;
   return (
     <Link href={jobPath(subject.job)} className="font-medium text-foreground underline-offset-4 hover:underline">
       {subject.title ?? subject.job}
