@@ -3,14 +3,17 @@ import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, mock, test } from "bun:test";
 import { redirect } from "next/navigation";
+import type { LinkClient } from "../../../identity-links/link-flow";
+import { linkProviders } from "../../../identity-links/providers";
 import * as services from "../../../services";
 
 let signedIn = false;
 const deleted: { id: string }[] = [];
 let database: Database | undefined;
+let client: LinkClient | null = null;
 
 mock.module("../../../principal", () => ({
-  requirePrincipal: async () => (signedIn ? { id: "user-1" } : redirect("/sign-in")),
+  requirePrincipal: async () => (signedIn ? { id: "user-1", sessionId: "session-1" } : redirect("/sign-in")),
 }));
 mock.module("../../../auth", () => ({
   auth: () => ({ api: { deletePasskey: async ({ body }: { body: { id: string } }) => void deleted.push(body) } }),
@@ -22,10 +25,20 @@ mock.module("../../../services", () => ({
     return database;
   },
 }));
+mock.module("../../../identity-links/deps", () => ({
+  linkDeps: async (provider: "slack" | "linear") => ({
+    db: database!.db,
+    secret: "better-auth-secret-for-tests-0123456789",
+    provider: linkProviders({ fetch, at: (url) => new URL(url) })[provider],
+    client,
+    redirectUri: `http://factory.test/account/link/${provider}/callback`,
+    now: Date.now(),
+  }),
+}));
 mock.module("next/headers", () => ({ headers: async () => new Headers() }));
 mock.module("next/cache", () => ({ revalidatePath: () => {} }));
 
-const { disconnectIdentity, removePasskey } = await import("./actions");
+const { disconnectIdentity, removePasskey, startLinking } = await import("./actions");
 
 const formOf = (fields: Record<string, string>) => {
   const form = new FormData();
@@ -42,6 +55,7 @@ const thrownBy = (run: Promise<unknown>) =>
 beforeEach(() => {
   signedIn = false;
   deleted.length = 0;
+  client = null;
 });
 
 test("a signed-out request is sent to sign-in and removes nothing", async () => {
@@ -86,5 +100,36 @@ describeDb("disconnecting a linked account", () => {
     expect(await providers("user-2")).toEqual(["slack"]);
     expect(await thrownBy(disconnectIdentity(formOf({ provider: "github" }))), "only Slack and Linear links exist").not.toBeNull();
     expect(await providers("user-1")).toEqual(["linear"]);
+  });
+});
+
+describeDb("starting a link", () => {
+  let fresh: TestDatabase;
+  const states = async () => (await database!.db.select({ identifier: schema.verifications.identifier }).from(schema.verifications)).map((v) => v.identifier);
+
+  beforeAll(async () => {
+    fresh = await freshDatabase({ setup: migrate });
+    database = createDatabase(fresh.url, 2);
+  });
+  afterAll(async () => {
+    await database?.end();
+    database = undefined;
+    await fresh?.drop();
+  });
+
+  test("sends a signed-in person to the provider with a fresh state, and issues nothing for a signed-out one or an unconnected source", async () => {
+    expect((await thrownBy(startLinking(formOf({ provider: "slack" }))))?.digest).toStartWith("NEXT_REDIRECT;replace;/sign-in;");
+    signedIn = true;
+    expect((await thrownBy(startLinking(formOf({ provider: "slack" }))))?.digest).toStartWith("NEXT_REDIRECT;replace;/account?link=not_connected&provider=slack;");
+    expect(await states()).toEqual([]);
+
+    client = { clientId: "slack-client", clientSecret: "slack-secret", workspaceId: "T1" };
+    const digest = (await thrownBy(startLinking(formOf({ provider: "slack" }))))?.digest ?? "";
+    const authorize = new URL(digest.split(";")[2]!);
+    expect(authorize.origin + authorize.pathname).toBe("https://slack.com/openid/connect/authorize");
+    expect(authorize.searchParams.get("team")).toBe("T1");
+    expect(await states()).toHaveLength(1);
+    expect((await states())[0]).toStartWith("link:slack:");
+    expect(await thrownBy(startLinking(formOf({ provider: "github" }))), "only Slack and Linear links exist").not.toHaveProperty("digest");
   });
 });

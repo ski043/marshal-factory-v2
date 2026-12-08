@@ -1,9 +1,11 @@
 import { actorOf, type ConnectedSource } from "@factory/core";
-import { createDatabase, type Database, identitiesOf, principalOfExternal, saveSourceConnection, schema, sealingKeysFrom } from "@factory/db";
+import { createDatabase, type Database, identitiesOf, linkIdentity, principalOfExternal, saveSourceConnection, schema, sealingKeysFrom } from "@factory/db";
+import { eq, sql } from "drizzle-orm";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, FakeIdentityProvider, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { finishLink, type LinkDeps, linkClient, startLink } from "./link-flow";
+import { linkRows } from "./link-rows";
 import { linkProviders } from "./providers";
 
 const secret = "better-auth-secret-for-tests-0123456789";
@@ -56,11 +58,11 @@ describeDb("linking a Slack or Linear account", () => {
   }
 
   async function roundTrip(provider: ConnectedSource, starter: typeof OWNER, finisher = starter) {
-    const authorize = await startLink(await deps(provider), provider, starter);
+    const authorize = await startLink(await deps(provider), starter);
     if (!authorize) throw new Error("the start route refused");
     const back = fake.authorize(authorize);
     const query = { state: back.searchParams.get("state"), code: back.searchParams.get("code") };
-    return { authorize, query, outcome: await finishLink(await deps(provider), provider, finisher, query) };
+    return { authorize, query, outcome: await finishLink(await deps(provider), finisher, query) };
   }
 
   test("a Slack round trip binds the account the provider proved, in the connected team, and acts as the owner", async () => {
@@ -73,7 +75,7 @@ describeDb("linking a Slack or Linear account", () => {
     expect(Object.fromEntries(authorize.searchParams)).toMatchObject({ client_id: "slack-client", team: "T1", scope: "openid profile", redirect_uri: redirectUri("slack") });
     expect(outcome).toBe("linked");
     expect(await identitiesOf(pg.db, "owner1")).toMatchObject([{ provider: "slack", externalId: "U-OCTO", workspaceId: "T1", displayName: "Octo Cat" }]);
-    expect(await principalOfExternal(pg.db, "slack", "U-OCTO")).toMatchObject({ id: "owner1", role: "owner" });
+    expect(await principalOfExternal(pg.db, "slack", "U-OCTO", "T1")).toMatchObject({ id: "owner1", role: "owner" });
   });
 
   test("a Linear round trip reads the viewer, binds it, and revokes the token so the factory holds nothing that acts as the person", async () => {
@@ -88,20 +90,20 @@ describeDb("linking a Slack or Linear account", () => {
 
   test("a tampered, replayed or another session's state is refused before any code is exchanged", async () => {
     fake.signInAs("slack", { userId: "U-OCTO", workspaceId: "T1", name: "Octo Cat" });
-    const authorize = await startLink(await deps("slack"), "slack", OWNER);
+    const authorize = await startLink(await deps("slack"), OWNER);
     const back = fake.authorize(authorize!);
     const state = back.searchParams.get("state")!;
     const code = back.searchParams.get("code");
-    expect(await finishLink(await deps("slack"), "slack", OWNER, { state: `${state}x`, code })).toBe("bad_state");
-    expect(await finishLink(await deps("slack"), "slack", MONA, { state, code }), "another session").toBe("bad_state");
-    expect(await finishLink(await deps("linear"), "linear", OWNER, { state, code }), "another provider's flow").toBe("bad_state");
-    expect(await finishLink(await deps("slack"), "slack", OWNER, { state: null, code })).toBe("bad_state");
+    expect(await finishLink(await deps("slack"), OWNER, { state: `${state}x`, code })).toBe("bad_state");
+    expect(await finishLink(await deps("slack"), MONA, { state, code }), "another session").toBe("bad_state");
+    expect(await finishLink(await deps("linear"), OWNER, { state, code }), "another provider's flow").toBe("bad_state");
+    expect(await finishLink(await deps("slack"), OWNER, { state: null, code })).toBe("bad_state");
     expect(fake.live.size, "no code was exchanged").toBe(0);
-    expect(await finishLink(await deps("slack"), "slack", OWNER, { state, code })).toBe("linked");
-    expect(await finishLink(await deps("slack"), "slack", OWNER, { state, code }), "a replay").toBe("bad_state");
-    const late = fake.authorize((await startLink(await deps("slack"), "slack", OWNER))!);
+    expect(await finishLink(await deps("slack"), OWNER, { state, code })).toBe("linked");
+    expect(await finishLink(await deps("slack"), OWNER, { state, code }), "a replay").toBe("bad_state");
+    const late = fake.authorize((await startLink(await deps("slack"), OWNER))!);
     const lateQuery = { state: late.searchParams.get("state"), code: late.searchParams.get("code") };
-    expect(await finishLink(await deps("slack", Date.now() + 61 * 60_000), "slack", OWNER, lateQuery), "an hour later").toBe("bad_state");
+    expect(await finishLink(await deps("slack", Date.now() + 11 * 60_000), OWNER, lateQuery), "eleven minutes later").toBe("bad_state");
   });
 
   test("an account in another workspace than the connected one is refused and links nothing", async () => {
@@ -133,12 +135,68 @@ describeDb("linking a Slack or Linear account", () => {
     await saveSourceConnection(pg.db, keys, "slack", slackConnection(null), actorOf("owner1"));
     try {
       expect(await linkClient(pg.db, keys, "slack")).toBeNull();
-      expect(await startLink(await deps("slack"), "slack", OWNER)).toBeNull();
+      expect(await startLink(await deps("slack"), OWNER)).toBeNull();
       const linking = await deps("linear");
-      const state = new URL((await startLink(linking, "linear", OWNER))!).searchParams.get("state");
-      expect(await finishLink({ ...linking, client: null }, "linear", OWNER, { state, code: "any" })).toBe("not_connected");
+      const state = new URL((await startLink(linking, OWNER))!).searchParams.get("state");
+      expect(await finishLink({ ...linking, client: null }, OWNER, { state, code: "any" })).toBe("not_connected");
     } finally {
       await saveSourceConnection(pg.db, keys, "slack", slackConnection("slack-client"), actorOf("owner1"));
+    }
+  });
+
+  test("the /account rows come from config alone, so a sealed column the page cannot open still offers the link", async () => {
+    await pg.db.update(schema.sourceConnections).set({ inbound: "not-a-sealed-value" }).where(eq(schema.sourceConnections.source, "slack"));
+    try {
+      expect(await linkRows(pg.db, "owner1")).toEqual([
+        { provider: "linear", connection: "linkable", link: null },
+        { provider: "slack", connection: "linkable", link: null },
+      ]);
+      await expect(linkClient(pg.db, keys, "slack"), "starting the link does unseal").rejects.toThrow();
+    } finally {
+      await saveSourceConnection(pg.db, keys, "slack", slackConnection("slack-client"), actorOf("owner1"));
+    }
+  });
+
+  test("a connection that cannot be read makes only its own row unavailable", async () => {
+    await linkIdentity(pg.db, "owner1", { provider: "slack", externalId: "U-OCTO", workspaceId: "T1", displayName: "Octo Cat" });
+    await pg.db.update(schema.sourceConnections).set({ config: sql`'{"teamId": 5}'::jsonb` }).where(eq(schema.sourceConnections.source, "slack"));
+    try {
+      expect(await linkRows(pg.db, "owner1")).toEqual([
+        { provider: "linear", connection: "linkable", link: null },
+        { provider: "slack", connection: "unavailable", link: { displayName: "Octo Cat", inConnectedWorkspace: false } },
+      ]);
+    } finally {
+      await saveSourceConnection(pg.db, keys, "slack", slackConnection("slack-client"), actorOf("owner1"));
+    }
+  });
+
+  test("a link proved in another workspace than the connected one shows as such and acts as no one", async () => {
+    await linkIdentity(pg.db, "owner1", { provider: "slack", externalId: "U-OCTO", workspaceId: "T-BEFORE", displayName: "Octo Cat" });
+    expect((await linkRows(pg.db, "owner1")).find((row) => row.provider === "slack")).toEqual({ provider: "slack", connection: "linkable", link: { displayName: "Octo Cat", inConnectedWorkspace: false } });
+    expect(await principalOfExternal(pg.db, "slack", "U-OCTO", "T1")).toBeNull();
+    fake.signInAs("slack", { userId: "U-OCTO", workspaceId: "T1", name: "Octo Cat" });
+    expect((await roundTrip("slack", OWNER)).outcome, "reconnecting in the connected team").toBe("relinked");
+    expect((await linkRows(pg.db, "owner1")).find((row) => row.provider === "slack")?.link).toEqual({ displayName: "Octo Cat", inConnectedWorkspace: true });
+    expect(await principalOfExternal(pg.db, "slack", "U-OCTO", "T1")).toMatchObject({ id: "owner1" });
+  });
+
+  test("a connection whose workspace the connect task has not read yet offers no link", async () => {
+    const pending = slackConnection("slack-client");
+    await saveSourceConnection(pg.db, keys, "slack", { ...pending, config: { ...pending.config, teamId: null } }, actorOf("owner1"));
+    try {
+      expect((await linkRows(pg.db, "owner1")).find((row) => row.provider === "slack")?.connection).toBe("ask_owner");
+      expect(await linkClient(pg.db, keys, "slack")).toBeNull();
+    } finally {
+      await saveSourceConnection(pg.db, keys, "slack", slackConnection("slack-client"), actorOf("owner1"));
+    }
+  });
+
+  test("a user with no link sees no row for a source nobody connected", async () => {
+    await pg.db.delete(schema.sourceConnections).where(eq(schema.sourceConnections.source, "linear"));
+    try {
+      expect((await linkRows(pg.db, "mona1")).map((row) => row.provider)).toEqual(["slack"]);
+    } finally {
+      await saveSourceConnection(pg.db, keys, "linear", linearConnection, actorOf("owner1"));
     }
   });
 });

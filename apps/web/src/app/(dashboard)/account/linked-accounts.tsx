@@ -1,16 +1,11 @@
 import type { ConnectedSource } from "@factory/core";
-import type { IdentityLink } from "@factory/db";
-import { Button, buttonVariants } from "@/components/ui/button";
+import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { disconnectIdentity } from "./actions";
-import { linkPath, type LinkOutcome } from "../../../identity-links/link-flow";
+import type { LinkOutcome } from "../../../identity-links/link-flow";
+import type { LinkRow } from "../../../identity-links/link-rows";
+import { disconnectIdentity, startLinking } from "./actions";
 
-export interface LinkRow {
-  provider: ConnectedSource;
-  label: string;
-  link: IdentityLink | null;
-  linkable: boolean;
-}
+const LABELS: Record<ConnectedSource, string> = { linear: "Linear", slack: "Slack" };
 
 const NOTICES: Record<LinkOutcome, (label: string) => string> = {
   linked: (label) => `Your ${label} account is linked.`,
@@ -22,11 +17,29 @@ const NOTICES: Record<LinkOutcome, (label: string) => string> = {
   exchange_failed: (label) => `${label} did not confirm your account. Try again.`,
 };
 
-export const noticeOf = (outcome: LinkOutcome, label: string): string => NOTICES[outcome](label);
+export const noticeOf = (outcome: LinkOutcome, provider: ConnectedSource): string => NOTICES[outcome](LABELS[provider]);
+
+function statusOf({ provider, connection, link }: LinkRow): string {
+  const label = LABELS[provider];
+  if (connection === "unavailable") return `The ${label} connection could not be read. Try again later.`;
+  if (link) return link.inConnectedWorkspace ? `Linked as ${link.displayName}` : "Linked to another workspace";
+  return connection === "linkable" ? "Not linked" : `Ask the owner to connect ${label}.`;
+}
+
+function ProviderForm({ action, provider, label, children }: { action: (form: FormData) => Promise<void>; provider: ConnectedSource; label: string; children: string }) {
+  return (
+    <form action={action}>
+      <input type="hidden" name="provider" value={provider} />
+      <Button type="submit" variant="outline" size="sm" aria-label={label}>
+        {children}
+      </Button>
+    </form>
+  );
+}
 
 export function LinkedAccounts({ rows, notice }: { rows: LinkRow[]; notice: string | null }) {
   return (
-    <Card>
+    <Card id="linked-accounts">
       <CardHeader>
         <CardTitle>Linked accounts</CardTitle>
         <CardDescription>A linked account acts as you when you file, answer or act from that tool. It never signs you in to the factory.</CardDescription>
@@ -38,29 +51,30 @@ export function LinkedAccounts({ rows, notice }: { rows: LinkRow[]; notice: stri
           </p>
         )}
         <ul aria-label="Linked accounts" className="flex flex-col divide-y rounded-lg border">
-          {rows.map((row) => (
-            <li key={row.provider} data-provider={row.provider} className="flex items-center justify-between gap-3 px-3 py-2">
-              <div className="flex min-w-0 flex-col">
-                <span className="text-sm font-medium">{row.label}</span>
-                <span className="truncate text-xs text-muted-foreground">
-                  {row.link ? `Linked as ${row.link.displayName}` : row.linkable ? "Not linked" : `Ask the owner to connect ${row.label}.`}
-                </span>
-              </div>
-              {row.link ? (
-                <form action={disconnectIdentity}>
-                  <input type="hidden" name="provider" value={row.provider} />
-                  <Button type="submit" variant="outline" size="sm" aria-label={`Disconnect ${row.label}`}>
-                    Disconnect
-                  </Button>
-                </form>
-              ) : row.linkable ? (
-                // A plain link, not next/link: prefetching the start route would issue a state for nothing.
-                <a href={linkPath(row.provider)} className={buttonVariants({ variant: "outline", size: "sm" })}>
-                  Connect {row.label}
-                </a>
-              ) : null}
-            </li>
-          ))}
+          {rows.map((row) => {
+            const label = LABELS[row.provider];
+            const offerLink = row.connection === "linkable" && !row.link?.inConnectedWorkspace;
+            return (
+              <li key={row.provider} data-provider={row.provider} className="flex items-center justify-between gap-3 px-3 py-2">
+                <div className="flex min-w-0 flex-col">
+                  <span className="text-sm font-medium">{label}</span>
+                  <span className="truncate text-xs text-muted-foreground">{statusOf(row)}</span>
+                </div>
+                <div className="flex gap-2">
+                  {offerLink && (
+                    <ProviderForm action={startLinking} provider={row.provider} label={`${row.link ? "Reconnect" : "Connect"} ${label}`}>
+                      {row.link ? "Reconnect" : `Connect ${label}`}
+                    </ProviderForm>
+                  )}
+                  {row.link && (
+                    <ProviderForm action={disconnectIdentity} provider={row.provider} label={`Disconnect ${label}`}>
+                      Disconnect
+                    </ProviderForm>
+                  )}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       </CardContent>
     </Card>

@@ -12,6 +12,7 @@ export function contentSecurityPolicy(nonce: string, dev: boolean): string {
     "frame-ancestors 'none'",
     "base-uri 'self'",
     "object-src 'none'",
-    "form-action 'self' https://github.com",
+    // Chrome checks form-action against redirects too: a link form posts here and is redirected to Slack or Linear.
+    "form-action 'self' https://github.com https://slack.com https://linear.app",
   ].join("; ");
 }

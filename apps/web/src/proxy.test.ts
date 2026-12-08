@@ -30,7 +30,7 @@ test("a signed-out API request, such as the live feed, gets a 401 instead of a r
   expect([response.status, response.headers.get("location")]).toEqual([401, null]);
 });
 
-test("the page policy runs only nonced scripts, cannot be framed, and posts forms only to itself and GitHub", () => {
+test("the page policy runs only nonced scripts, cannot be framed, and posts forms only to itself, GitHub, and the link providers a link form redirects to", () => {
   const directives = Object.fromEntries(
     contentSecurityPolicy("abc123", false)
       .split("; ")
@@ -41,7 +41,7 @@ test("the page policy runs only nonced scripts, cannot be framed, and posts form
     "frame-ancestors": "'none'",
     "base-uri": "'self'",
     "object-src": "'none'",
-    "form-action": "'self' https://github.com",
+    "form-action": "'self' https://github.com https://slack.com https://linear.app",
     "connect-src": "'self'",
   });
   expect(contentSecurityPolicy("abc123", true)).toContain("'unsafe-eval'");

@@ -16,7 +16,7 @@ export interface CodeExchange {
 
 /** One provider's half of the link round trip. The access token lives only inside `exchange` and is never returned or stored. */
 export interface LinkProvider {
-  readonly label: string;
+  readonly source: ConnectedSource;
   authorizeUrl(input: { clientId: string; redirectUri: string; state: string; workspaceId: string }): URL;
   exchange(input: CodeExchange): Promise<ProvedIdentity>;
 }
@@ -50,7 +50,7 @@ const SlackUserInfo = z.object({ ok: z.literal(true), "https://slack.com/user_id
 /** Sign in with Slack (OpenID Connect). The user info call proves the user and team with the token, so the id token needs no verification here. */
 export function slackProvider(http: ProviderHttp): LinkProvider {
   return {
-    label: "Slack",
+    source: "slack",
     authorizeUrl({ clientId, redirectUri, state, workspaceId }) {
       const url = http.at("https://slack.com/openid/connect/authorize");
       url.search = new URLSearchParams({ response_type: "code", scope: "openid profile", client_id: clientId, redirect_uri: redirectUri, state, team: workspaceId }).toString();
@@ -71,7 +71,7 @@ const VIEWER = "query { viewer { id name displayName organization { id } } }";
 /** Linear OAuth with the read scope: one viewer query, then the token is revoked, so the factory holds nothing that acts as the person. */
 export function linearProvider(http: ProviderHttp, log: (msg: string) => void = (msg) => console.warn(JSON.stringify({ level: "warn", msg }))): LinkProvider {
   return {
-    label: "Linear",
+    source: "linear",
     authorizeUrl({ clientId, redirectUri, state }) {
       const url = http.at("https://linear.app/oauth/authorize");
       url.search = new URLSearchParams({ response_type: "code", scope: "read", client_id: clientId, redirect_uri: redirectUri, state, prompt: "consent" }).toString();
