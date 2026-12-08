@@ -195,8 +195,17 @@ export function noteBody(note: SourceNote, jobUrl: string | null): string {
       const ask = options.length > 0 ? "Reply with an option number, or write your answer." : "Reply with your answer.";
       return ["**Marshal Factory** has a question:", quoted(note.text), ...(options.length > 0 ? [options.join("\n")] : []), ask].join("\n\n");
     }
+    case "retried":
+      return `**Marshal Factory** is trying this issue again: attempt ${note.attempt}, on a new branch.${jobUrl ? ` Follow the job at ${jobUrl}.` : ""}`;
     case "failed":
-      return `**Marshal Factory** could not finish this issue because ${note.text}.${jobUrl ? ` The owner can retry it at ${jobUrl}.` : ""}`;
+      return [
+        `**Marshal Factory** could not finish this issue because ${note.text}.`,
+        `Add the \`factory\` label again to retry it${jobUrl ? `, or retry it from ${jobUrl}` : ""}.`,
+      ].join("\n\n");
+    case "stopped":
+      return [`**Marshal Factory** stopped working on this issue: the job was stopped${jobUrl ? ` at ${jobUrl}` : ""}.`, "Add the `factory` label again to start a new attempt."].join("\n\n");
+    case "merged":
+      return `**Marshal Factory** merged ${note.url} for this issue.`;
   }
 }
 
