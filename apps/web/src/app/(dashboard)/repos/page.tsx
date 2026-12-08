@@ -1,5 +1,5 @@
-import { missingEnv, type Recipe, RECIPE_PATH, type RepoFullName, SECRET_MIN_LENGTH } from "@factory/core";
-import { listRepoRecipes, listRepos, listRepoSecrets, newestBaseSnapshotOverview, type RepoRecipe, type RepoRow, type RepoSecretInfo, type WarmSnapshotOverview, warmSnapshotOverviews } from "@factory/db";
+import { jobPath, missingEnv, type OnboardingJobView, onboardingStateOf, type Recipe, RECIPE_PATH, type RepoFullName, SECRET_MIN_LENGTH } from "@factory/core";
+import { listOnboardingJobs, listRepoRecipes, listRepos, listRepoSecrets, newestBaseSnapshotOverview, type RepoRecipe, type RepoRow, type RepoSecretInfo, type WarmSnapshotOverview, warmSnapshotOverviews } from "@factory/db";
 import type { ReachableRepo } from "@factory/github";
 import { PlugIcon } from "lucide-react";
 import Link from "next/link";
@@ -16,6 +16,7 @@ import { RepoPolicyForm } from "@/components/repos/repo-policy-form";
 import { requireCan } from "../../../principal";
 import { db } from "../../../services";
 import { addRepository, deleteSecret, rebuildWarmSnapshot, refreshRecipe, saveSecret, setRepositoryEnabled } from "./actions";
+import { OnboardingRetry } from "./onboarding-retry";
 import { type Reach, reachableRepos, sameRepo } from "./reach";
 import { noticeOf } from "./result";
 
@@ -26,7 +27,14 @@ export default async function RepositoriesPage({ searchParams }: { searchParams:
   const { result, repo, name } = await searchParams;
   const notice = noticeOf(result, repo, name);
   const warmOnCurrentBase = async () => warmSnapshotOverviews(db().db, (await newestBaseSnapshotOverview(db().db))?.newest ?? null);
-  const [registered, recipes, secrets, warm, reach] = await Promise.all([listRepos(db().db), listRepoRecipes(db().db), listRepoSecrets(db().db), warmOnCurrentBase(), reachableRepos()]);
+  const [registered, recipes, secrets, warm, reach, onboarding] = await Promise.all([
+    listRepos(db().db),
+    listRepoRecipes(db().db),
+    listRepoSecrets(db().db),
+    warmOnCurrentBase(),
+    reachableRepos(),
+    listOnboardingJobs(db().db),
+  ]);
   return (
     <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 py-8">
       <header className="flex flex-col gap-1">
@@ -38,13 +46,27 @@ export default async function RepositoriesPage({ searchParams }: { searchParams:
           {notice}
         </p>
       ) : null}
-      <Registered repos={registered} recipes={recipes} secrets={secrets} warm={warm} reach={reach} />
+      <Registered repos={registered} recipes={recipes} secrets={secrets} warm={warm} reach={reach} onboarding={onboarding} />
       <Available repos={registered} reach={reach} />
     </main>
   );
 }
 
-function Registered({ repos, recipes, secrets, warm, reach }: { repos: RepoRow[]; recipes: RepoRecipe[]; secrets: RepoSecretInfo[]; warm: WarmSnapshotOverview[]; reach: Reach }) {
+function Registered({
+  repos,
+  recipes,
+  secrets,
+  warm,
+  reach,
+  onboarding,
+}: {
+  repos: RepoRow[];
+  recipes: RepoRecipe[];
+  secrets: RepoSecretInfo[];
+  warm: WarmSnapshotOverview[];
+  reach: Reach;
+  onboarding: Map<RepoFullName, OnboardingJobView>;
+}) {
   const lost = (repo: RepoRow) => reach.kind === "listed" && !reach.repos.some((r) => sameRepo(r.fullName, repo.fullName));
   return (
     <Card>
@@ -85,7 +107,7 @@ function Registered({ repos, recipes, secrets, warm, reach }: { repos: RepoRow[]
                     </form>
                   </div>
                 </div>
-                <RecipeState read={recipes.find((r) => r.repo === repo.fullName) ?? null} />
+                <Onboarding repo={repo.fullName} read={recipes.find((r) => r.repo === repo.fullName) ?? null} job={onboarding.get(repo.fullName) ?? null} />
                 <WarmState repo={repo.fullName} hasRecipe={Boolean(recipes.find((r) => r.repo === repo.fullName)?.recipe)} overview={warm.find((w) => w.repo === repo.fullName) ?? null} />
                 <RepoPolicyForm repo={repo.fullName} policy={repo.policy} />
                 <Secrets
@@ -199,38 +221,83 @@ function SecretForm({ repo, name }: { repo: RepoFullName; name: string | null })
 
 const shortHash = (hash: string) => hash.slice(0, 12);
 
-/** What the latest read of RECIPE_PATH on main found; null when the repo was never read. */
-function RecipeState({ read }: { read: RepoRecipe | null }) {
-  const line = (children: ReactNode, tone = "text-muted-foreground") => (
-    <p className={`text-xs ${tone}`}>
-      {children}
-    </p>
-  );
-  if (!read) return line("Recipe not read yet.");
-  const at = (
+const jobLink = (job: string, label = "Open the job") => (
+  <Link href={jobPath(job)} className="underline underline-offset-4">
+    {label}
+  </Link>
+);
+
+/** How far the repo is from a valid recipe on main, with what the latest read of main found; read is null when main was never read. */
+function Onboarding({ repo, read, job }: { repo: RepoFullName; read: RepoRecipe | null; job: OnboardingJobView | null }) {
+  const state = onboardingStateOf(read && { hash: read.recipe?.hash ?? null, error: read.error, readAt: read.readAt }, job);
+  const at = read ? (
     <>
       Read <LocalTime iso={read.readAt.toISOString()} /> at main <span className="font-mono">{read.mainSha.slice(0, 7)}</span>.
     </>
-  );
-  if (read.error) {
-    return line(
-      <>
-        Recipe invalid: {read.error}{" "}
-        {read.recipe ? (
-          <>
-            Last good recipe kept (<span className="font-mono">{shortHash(read.recipe.hash)}</span>).{" "}
-          </>
-        ) : null}
-        {at}
-      </>,
-      "text-destructive",
-    );
+  ) : null;
+  let tone = "text-muted-foreground";
+  let line: ReactNode;
+  switch (state.kind) {
+    case "unread":
+      line = "Recipe not read yet.";
+      break;
+    case "ready":
+      line = (
+        <>
+          Ready. Recipe <span className="font-mono">{shortHash(state.hash)}</span>. {at}
+        </>
+      );
+      break;
+    case "invalid":
+      tone = "text-destructive";
+      line = (
+        <>
+          Recipe invalid: {state.error}{" "}
+          {state.kept ? (
+            <>
+              Last good recipe kept (<span className="font-mono">{shortHash(state.kept)}</span>).{" "}
+            </>
+          ) : null}
+          {at}
+        </>
+      );
+      break;
+    case "needs_recipe":
+      line = (
+        <>
+          Needs a recipe: main has no {RECIPE_PATH}. {at}
+        </>
+      );
+      break;
+    case "writing":
+      line = <>The factory is writing the recipe. {jobLink(state.job)}.</>;
+      break;
+    case "pr_open":
+      line = (
+        <>
+          Recipe{" "}
+          <a href={state.pr.url} className="underline underline-offset-4">
+            PR #{state.pr.number}
+          </a>{" "}
+          open for your review. {jobLink(state.job)}.
+        </>
+      );
+      break;
+    case "landing":
+      line = <>Recipe PR merged; reading main. {jobLink(state.job)}.</>;
+      break;
+    case "failed":
+      tone = "text-destructive";
+      line = <>Onboarding failed{state.canRetry ? "" : `, and its ${state.attempt} attempts are used up`}. {jobLink(state.job)}.</>;
+      break;
+    default:
+      state satisfies never;
   }
-  if (!read.recipe) return line(<>No recipe: main has no {RECIPE_PATH}. {at}</>);
-  return line(
-    <>
-      Recipe <span className="font-mono">{shortHash(read.recipe.hash)}</span>. {at}
-    </>,
+  return (
+    <section aria-label={`Onboarding of ${repo}`} data-onboarding={state.kind} className="flex flex-wrap items-center justify-between gap-2">
+      <p className={`min-w-0 flex-1 text-xs ${tone}`}>{line}</p>
+      {state.kind === "failed" && state.canRetry ? <OnboardingRetry repo={repo} job={state.job} attempt={state.attempt} /> : null}
+    </section>
   );
 }
 
