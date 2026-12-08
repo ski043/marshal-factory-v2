@@ -29,6 +29,10 @@ import {
   memberRemoved,
   settingsChanged,
   repoPolicyChanged,
+  repoAdded,
+  repoEnabledChanged,
+  repoSecretSaved,
+  repoSecretRemoved,
   commandRequested,
   commandStarted,
   checksFinished,
@@ -134,6 +138,10 @@ export const FACTORY_SPECS = [
   memberRemoved,
   settingsChanged,
   repoPolicyChanged,
+  repoAdded,
+  repoEnabledChanged,
+  repoSecretSaved,
+  repoSecretRemoved,
 ] as const;
 
 export const EVENT_SPECS = [...TURN_SPECS, ...FACTORY_SPECS] as const;

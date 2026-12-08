@@ -1,0 +1,2 @@
+DROP INDEX "events_activity";--> statement-breakpoint
+CREATE INDEX "events_activity" ON "events" USING btree ("seq") WHERE "events"."type" in ('job.claimed', 'answer.recorded', 'control.requested', 'merge.approved', 'pr_retry.requested', 'revert.retry_requested', 'attempt.retry_requested', 'driver.changed', 'attention.dismissed', 'command.requested', 'member.invited', 'member.joined', 'member.removed', 'settings.changed', 'repo.policy_changed', 'repo.added', 'repo.enabled_changed', 'repo.secret_saved', 'repo.secret_removed');
