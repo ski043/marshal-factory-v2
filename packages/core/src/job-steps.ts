@@ -86,11 +86,14 @@ export interface TurnView {
   outcome: TurnOutcome | null;
 }
 
-/** `source`: a person stopped the job from its source thread, by removing the label or closing the issue. */
-export type ControlReason = "owner" | "pr_closed" | "source";
+/**
+ * `source`: a person stopped the job from its source thread, by removing the label or closing the issue. `recipe_landed`:
+ * main got a recipe by other means while the onboarding job that writes one was live.
+ */
+export type ControlReason = "owner" | "pr_closed" | "source" | "recipe_landed";
 
 /** A person's stop (dashboard or source thread) cancels and settles as a stop; a PR closed on GitHub interrupts and settles as closed. */
-export const STOP_CAUSE: Readonly<Record<ControlReason, "stop" | "closed">> = { owner: "stop", source: "stop", pr_closed: "closed" };
+export const STOP_CAUSE: Readonly<Record<ControlReason, "stop" | "closed">> = { owner: "stop", source: "stop", recipe_landed: "stop", pr_closed: "closed" };
 export const stoppedTurnOutcome = (reason: ControlReason) => (STOP_CAUSE[reason] === "stop" ? "cancelled" : "interrupted");
 
 export interface ControlState {

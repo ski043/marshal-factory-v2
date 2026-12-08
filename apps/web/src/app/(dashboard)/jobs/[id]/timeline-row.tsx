@@ -117,6 +117,8 @@ function Control({ item }: { item: Of<"control"> }) {
   const who =
     control.reason === "pr_closed" ? (
       "The PR was closed on GitHub, so the factory stopped the job"
+    ) : control.reason === "recipe_landed" ? (
+      "Main has a recipe now, so the factory stopped the onboarding job"
     ) : (
       <>
         <Who actor={control.by} className="text-muted-foreground" /> {CONTROL_TEXT[control.kind]}

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { JobId, jobId, RepoFullName } from "./ids";
-import { generationOf, ONBOARDING_EXAMPLE, ONBOARDING_TASK_MAX, onboardingDraft, onboardingJobId, onboardingStateOf, onboardingTask, type OnboardingJobView, purposeOf, type RecipeReadView, recipeChangeProblem } from "./onboarding";
+import { generationOf, ONBOARDING_EXAMPLE, ONBOARDING_TASK_MAX, onboardingDraft, onboardingJobId, onboardingStateOf, onboardingStepOf, onboardingTask, type OnboardingJobView, purposeOf, type RecipeReadView, recipeChangeProblem } from "./onboarding";
 import { ORIGIN_TASK_MAX } from "./prompts";
 import { parseRecipe, RECIPE_PATH, RecipeHash, recipeSchema } from "./recipe";
 import type { Stage } from "./stages";
@@ -39,6 +39,26 @@ describe("the onboarding job id", () => {
     expect(onboardingDraft(repo, newest("merged"), at)).toBeNull();
     expect(onboardingDraft(repo, newest("merged"), new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#2");
     expect(onboardingDraft(repo, newest("merged", 2), new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#3");
+  });
+});
+
+describe("onboardingStepOf", () => {
+  const at = new Date("2026-12-08T10:00:00Z");
+  const later = new Date("2026-12-08T10:01:00Z");
+  const newest = (stage: Stage, attempt = 1) => ({ id: onboardingJobId(repo, 1), stage, stageAt: at, attempt });
+
+  test("a read with no recipe files the draft, or nothing while a job exists", () => {
+    expect(onboardingStepOf(repo, "none", null, later)).toMatchObject({ kind: "file", draft: { externalId: "acme/web" } });
+    expect(onboardingStepOf(repo, "none", newest("implementing"), later)).toBeNull();
+  });
+
+  test("a valid or invalid recipe on main stops a live job at its attempt, and leaves a merged or failed one alone", () => {
+    for (const read of ["ok", "invalid"] as const) {
+      expect(onboardingStepOf(repo, read, newest("waiting", 2), later), read).toEqual({ kind: "stop", job: onboardingJobId(repo, 1), attempt: 2 });
+      expect(onboardingStepOf(repo, read, newest("merged"), later), read).toBeNull();
+      expect(onboardingStepOf(repo, read, newest("failed"), later), read).toBeNull();
+      expect(onboardingStepOf(repo, read, null, later), read).toBeNull();
+    }
   });
 });
 

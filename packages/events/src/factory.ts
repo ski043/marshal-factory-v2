@@ -225,10 +225,14 @@ export const prRetryRequested = defineEvent("job", "pr_retry.requested", 1, z.st
 
 export const sandboxReleased = defineEvent("job", "sandbox.released", 1, z.strictObject({ attempt: AttemptNumber, sandbox_id: SandboxId }));
 
+export const CONTROL_REASONS = ["owner", "pr_closed", "source", "recipe_landed"] as const;
+/** Stops the factory makes on its own, which no person caused, so they are not activity. */
+export const FACTORY_CONTROL_REASONS: readonly (typeof CONTROL_REASONS)[number][] = ["pr_closed", "recipe_landed"];
+
 /**
- * An owner's steer, interrupt or stop, or the reactor's own stop for a PR closed on GitHub. Keys: steer and interrupt
- * `control:<job>:<request_id>`, stop `stopKey(job, attempt)` (one stop per attempt). A PR-closed stop carries an interrupt
- * id, because the driver takes a cancel only from an interrupt id and that turn must end interrupted, not cancelled.
+ * An owner's steer, interrupt or stop, the reactor's own stop for a PR closed on GitHub, or syncRepo's stop of an onboarding
+ * job once main has a recipe (`recipe_landed`). Keys: steer and interrupt `control:<job>:<request_id>`, stop
+ * `stopKey(job, attempt)` (one stop per attempt). A PR-closed stop carries an interrupt id, because the driver takes a cancel only from an interrupt id and that turn must end interrupted, not cancelled.
  */
 export const controlRequested = defineEvent(
   "job",
@@ -238,7 +242,7 @@ export const controlRequested = defineEvent(
     control_id: ControlId,
     kind: z.enum(CONTROL_KINDS),
     text: z.string().min(1).max(MESSAGE_TEXT_MAX).nullable(),
-    reason: z.enum(["owner", "pr_closed", "source"]),
+    reason: z.enum(CONTROL_REASONS),
     by: name,
     request_id: z.uuid().nullable(),
     attempt: AttemptNumber.optional(),

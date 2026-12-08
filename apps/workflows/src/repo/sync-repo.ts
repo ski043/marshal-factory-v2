@@ -1,7 +1,7 @@
-import { FACTORY_ACTOR, type JobId, onboardingDraft, type Recipe, RECIPE_PATH, type RecipeRead, recipeRead, RepoFullName, truncatedWarmFiles, warmFileLines } from "@factory/core";
-import { BASE_BRANCH, type Db, isRegisteredRepo, loadRepoRecipe, newestOnboardingJob, loadWarmTarget, recordRecipeRead, warmFilesDigest } from "@factory/db";
+import { AS_FACTORY, FACTORY_ACTOR, type JobId, onboardingStepOf, type Recipe, RECIPE_PATH, type RecipeRead, recipeRead, RepoFullName, truncatedWarmFiles, warmFileLines } from "@factory/core";
+import { BASE_BRANCH, type Db, isRegisteredRepo, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, recordRecipeRead, submitIntent, warmFilesDigest } from "@factory/db";
 import type { PrReader } from "@factory/github";
-import { intake } from "@factory/sources";
+import { intake, uuidOf } from "@factory/sources";
 import { z } from "zod";
 import { Refused } from "../failure";
 import { ensureWarmBuild, type WarmStart, type WarmStartDeps } from "../warm/build-warm-snapshot";
@@ -20,8 +20,9 @@ export type SyncRepoResult = { read: RecipeRead["kind"]; mainSha: string; record
 
 /**
  * Reads RECIPE_PATH and the warm key's files at the sha main points at now, records what it found, and starts a warm
- * snapshot build when main's warm key has none, or the onboarding job that writes the recipe when main has none. It reads
- * main, not the sha a push named, so runs that finish out of order still settle on the newest main.
+ * snapshot build when main's warm key has none, or the onboarding job that writes the recipe when main has none. A recipe
+ * that lands on main by other means stops a live onboarding job. It reads main, not the sha a push named, so runs that
+ * finish out of order still settle on the newest main.
  */
 export async function syncRepo(deps: SyncRepoDeps, { repo }: SyncRepoInput): Promise<SyncRepoResult> {
   if (!(await isRegisteredRepo(deps.db, repo))) throw new Refused(`${repo} is not registered`);
@@ -35,14 +36,20 @@ export async function syncRepo(deps: SyncRepoDeps, { repo }: SyncRepoInput): Pro
   const { recorded } = await recordRecipeRead(deps.db, repo, mainSha, read, resolvedAt, warmFiles);
   const target = recorded ? await loadWarmTarget(deps.db, repo) : null;
   const warm = target ? await ensureWarmBuild(deps, target, resolvedAt) : null;
-  const onboarding = recorded && read.kind === "none" ? await startOnboarding(deps, repo, resolvedAt) : null;
+  const onboarding = recorded ? await advanceOnboarding(deps, repo, read.kind, resolvedAt) : null;
   return { read: read.kind, mainSha, recorded, warm, onboarding };
 }
 
-async function startOnboarding(deps: SyncRepoDeps, repo: RepoFullName, readAt: Date): Promise<JobId | null> {
-  const draft = onboardingDraft(repo, await newestOnboardingJob(deps.db, repo), readAt);
-  if (!draft) return null;
-  const result = await intake({ db: deps.db, tasks: async () => deps.tasks, maxRunning: deps.maxRunning }, { source: "onboarding", ...draft, repo, by: FACTORY_ACTOR });
+/** Returns the onboarding job this read filed. A stop goes through the intent path, keyed by the attempt, so a repeat read converges. */
+async function advanceOnboarding(deps: SyncRepoDeps, repo: RepoFullName, read: RecipeRead["kind"], readAt: Date): Promise<JobId | null> {
+  const step = onboardingStepOf(repo, read, await newestOnboardingJob(deps.db, repo), readAt);
+  if (!step) return null;
+  const tasks = async () => deps.tasks;
+  if (step.kind === "stop") {
+    await submitIntent(deps.db, tasks, AS_FACTORY, step.job, { kind: "stop", requestId: uuidOf("recipe_landed", step.job, step.attempt), reason: "recipe_landed" });
+    return null;
+  }
+  const result = await intake({ db: deps.db, tasks, maxRunning: deps.maxRunning }, { source: "onboarding", ...step.draft, repo, by: FACTORY_ACTOR });
   return result.kind === "claimed" ? result.claimed.job : null;
 }
 

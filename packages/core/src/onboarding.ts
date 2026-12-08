@@ -1,5 +1,5 @@
 import { jobId, type JobId, type RepoFullName, sourceOf } from "./ids";
-import { CHECKS, DEFAULT_WARM_KEY, parseRecipe, type Recipe, RECIPE_PATH, type RecipeHash } from "./recipe";
+import { CHECKS, DEFAULT_WARM_KEY, parseRecipe, type Recipe, RECIPE_PATH, type RecipeHash, type RecipeRead } from "./recipe";
 import type { Stage } from "./stages";
 
 export type JobPurpose = "work" | "onboarding";
@@ -31,6 +31,17 @@ export function onboardingDraft(repo: RepoFullName, newest: NewestOnboarding | n
   if (!newest) return { externalId: externalIdOf(repo, 1), task: onboardingTask(repo) };
   if (newest.stage !== "merged" || resolvedBeforeMerge(readAt, newest.stageAt)) return null;
   return { externalId: externalIdOf(repo, generationOf(newest.id) + 1), task: onboardingTask(repo) };
+}
+
+export type OnboardingStep = { kind: "file"; draft: OnboardingDraft } | { kind: "stop"; job: JobId; attempt: number };
+
+const isLive = (job: NewestOnboarding) => job.stage !== "merged" && job.stage !== "failed";
+
+/** A recorded read of main files the next onboarding job when main has no recipe, and stops a live one once main has a file. */
+export function onboardingStepOf(repo: RepoFullName, read: RecipeRead["kind"], newest: NewestOnboarding | null, readAt: Date): OnboardingStep | null {
+  if (read !== "none") return newest && isLive(newest) ? { kind: "stop", job: newest.id, attempt: newest.attempt } : null;
+  const draft = onboardingDraft(repo, newest, readAt);
+  return draft ? { kind: "file", draft } : null;
 }
 
 export const ONBOARDING_EXAMPLE: Recipe = {

@@ -1,5 +1,5 @@
 import type { JobId, RepoFullName } from "@factory/core";
-import { type Activity, activityOf, type LoggedFact } from "@factory/events";
+import { type Activity, activityOf, FACTORY_CONTROL_REASONS, type LoggedFact } from "@factory/events";
 import { type SQL, sql } from "drizzle-orm";
 import { feedEventOf } from "./feed";
 import type { Queryable } from "./pool";
@@ -17,8 +17,10 @@ export interface ActivityPage {
   next: number | null;
 }
 
-/** ACTIVITY's row for control.requested returns null for the factory's stop of a closed PR, so the page never counts one. */
-const HUMAN = sql`e.type in (${HUMAN_TYPE_LIST}) and (e.job is not null or e.stream like 'member:%' or e.stream = ${SETTINGS_STREAM} or e.stream like 'repo:%') and not (e.type = 'control.requested' and e.payload->>'reason' = 'pr_closed')`;
+const FACTORY_CONTROL_LIST = sql.raw(FACTORY_CONTROL_REASONS.map((reason) => `'${reason}'`).join(", "));
+
+/** ACTIVITY's row for control.requested returns null for the factory's own stops, so the page never counts one. */
+const HUMAN = sql`e.type in (${HUMAN_TYPE_LIST}) and (e.job is not null or e.stream like 'member:%' or e.stream = ${SETTINGS_STREAM} or e.stream like 'repo:%') and not (e.type = 'control.requested' and e.payload->>'reason' in (${FACTORY_CONTROL_LIST}))`;
 
 export const activityQuery = ({ before, limit }: { before?: number | undefined; limit: number }): SQL => sql`
   select e.seq, e.tx::text as tx, e.stream, e.stream_version as "streamVersion", e.job, e.type, e.version, e.source,

@@ -1,5 +1,5 @@
-import { actorOf, type JobId, onboardingJobId, ProvisionHash, RECIPE_PATH, RepoFullName, SandboxGroupId, settleMoveId, type TaskName, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, recipeHashOf, recordIntent, schema, seedRepo, setRepoEnabled, warmKeyFor } from "@factory/db";
+import { actorOf, FACTORY_ACTOR, type JobId, onboardingJobId, ProvisionHash, RECIPE_PATH, RepoFullName, SandboxGroupId, settleMoveId, type TaskName, type TaskStarter } from "@factory/core";
+import { createDatabase, type Database, jobStream, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, readStream, recipeHashOf, recordIntent, schema, seedRepo, setRepoEnabled, warmKeyFor } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { moveStageNow, retryFailedJob, seatMember } from "@factory/db/testing";
 import { prReader } from "@factory/github";
@@ -206,6 +206,23 @@ describeDb("syncRepo", () => {
     expect(await syncRepo(deps, { repo }), "attempt 2").toMatchObject({ read: "none", onboarding: null });
     expect(starts.length, "no read revived or kicked the job").toBe(kicks);
     expect((await onboardingJobs()).map((j) => j.id)).toEqual([job]);
+  });
+
+  test("a recipe pushed to main while the onboarding job is live stops it once, and a repeat read stops nothing more", async () => {
+    github.seedRepo(repo, { "README.md": "no recipe" });
+    await seedRepo(pg.db, repo);
+    const job = onboardingJobId(repo, 1);
+    deps.maxRunning = NO_LIMIT;
+    await syncRepo(deps, { repo });
+    const stops = async () => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "control.requested").map((e) => e.payload);
+
+    tick();
+    github.pushAsHuman(repo, "main", { [RECIPE_PATH]: JSON.stringify(recipe) });
+    expect(await syncRepo(deps, { repo })).toMatchObject({ read: "ok", onboarding: null });
+    expect(await stops()).toEqual([expect.objectContaining({ kind: "stop", reason: "recipe_landed", by: FACTORY_ACTOR })]);
+    tick();
+    await syncRepo(deps, { repo });
+    expect(await stops(), "the stop is keyed by the attempt").toHaveLength(1);
   });
 
   test("a read that resolved main before the recipe PR merged files nothing; one after a later deletion files generation 2", async () => {
