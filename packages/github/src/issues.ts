@@ -23,6 +23,44 @@ export async function readIssue(call: GrantCall, repo: RepoFullName, number: num
   return { open: issue.state === "open", labels: issue.labels.map((l) => l.name), title: issue.title, body: issue.body ?? "" };
 }
 
+const Labels = z.array(z.object({ name: z.string() }));
+
+export async function addLabels(call: GrantCall, repo: RepoFullName, number: number, labels: string[]): Promise<void> {
+  await call(repo, "issueWrite", { method: "POST", path: `/issues/${number}/labels`, body: { labels } }, Labels);
+}
+
+/** GitHub answers 404 for a label the issue does not carry, which is the state this asks for. */
+export async function removeLabel(call: GrantCall, repo: RepoFullName, number: number, label: string): Promise<void> {
+  try {
+    await call(repo, "issueWrite", { method: "DELETE", path: `/issues/${number}/labels/${encodeURIComponent(label)}` }, Labels);
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 404) return;
+    throw error;
+  }
+}
+
+export interface LabelSpec {
+  name: string;
+  /** Six hex digits, no `#`. */
+  color: string;
+  description: string;
+}
+
+/** GitHub answers 422 `already_exists` for a name the repo has, which is the state this asks for. */
+export async function createLabel(call: GrantCall, repo: RepoFullName, label: LabelSpec): Promise<void> {
+  try {
+    await call(repo, "issueWrite", { method: "POST", path: "/labels", body: label }, z.object({ name: z.string() }));
+  } catch (error) {
+    if (error instanceof GitHubError && error.status === 422 && error.message.includes("already_exists")) return;
+    throw error;
+  }
+}
+
+export async function setIssueState(call: GrantCall, repo: RepoFullName, number: number, state: "open" | "closed"): Promise<void> {
+  const body = state === "closed" ? { state, state_reason: "completed" } : { state };
+  await call(repo, "issueWrite", { method: "PATCH", path: `/issues/${number}`, body }, z.object({ state: z.enum(["open", "closed"]) }));
+}
+
 export const REPO_ROLES = ["admin", "maintain", "write", "triage", "read", "none"] as const;
 export type RepoRole = (typeof REPO_ROLES)[number];
 

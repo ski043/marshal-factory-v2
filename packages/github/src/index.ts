@@ -4,7 +4,7 @@ export type { CloseAnswer, CloseHooks } from "./close";
 export { jobCommentMarker, revertMarker, supersededMarker } from "./comments";
 export * from "./config";
 export { type Fetch, GITHUB_API, GitHubError, gitHubFetch, GitSha, GraphQLRefused, RATE_LIMIT_RETRY, type RetryPolicy, UnexpectedBody } from "./http";
-export { type FiledIssue, type IssueComment, type IssueRead, type LabelTimeline, type Paged, REPO_ROLES, type RepoRole } from "./issues";
+export { type FiledIssue, type IssueComment, type IssueRead, type LabelSpec, type LabelTimeline, type Paged, REPO_ROLES, type RepoRole } from "./issues";
 export * from "./manifest";
 export type { MergeAnswer, MergePin } from "./merge";
 export { type BranchHeads, DIGEST_TRAILER, FactoryBranch, type PushRefusal, type Secret } from "./push";

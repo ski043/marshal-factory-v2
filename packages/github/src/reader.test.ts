@@ -202,3 +202,32 @@ test("a timeline past its last read page names no labeler, since a later label m
   expect(replies).toMatchObject({ pages: 2, complete: true });
   expect(replies.items).toHaveLength(150);
 });
+
+test("labels add, remove and create with issues write; a label already gone or already there is success, not an error", async () => {
+  github.seedIssue(repo, 46, { labels: ["factory", "bug"] });
+  const read = reader();
+  await read.addLabels(repo, 46, ["factory-failed"]);
+  const before = read.reads();
+  await read.removeLabel(repo, 46, "factory");
+  await read.removeLabel(repo, 46, "factory");
+  const label = { name: "factory-blocked", color: "d73a4a", description: "first" };
+  await read.createLabel(repo, label);
+  await read.createLabel(repo, { ...label, description: "second" });
+  await read.createLabel(repo, { name: "bug", color: "000000", description: "a label an issue carries exists" });
+  expect(read.reads(), "a write is no read").toEqual({ gets: before.gets, posts: before.posts + 3, requests: before.requests + 5 });
+
+  expect(await read.issue(repo, 46)).toMatchObject({ labels: ["bug", "factory-failed"] });
+  expect(github.minted.map((t) => t.permissions)).toContainEqual({ issues: "write", metadata: "read" });
+  expect(github.repoLabels.get(repo)?.find((l) => l.name === label.name), "the first create stands").toEqual(label);
+
+  github.installationPermissions.set(INSTALLATION, { contents: "write", pull_requests: "write", issues: "read", metadata: "read" });
+  await expect(reader().createLabel(repo, { ...label, name: "other" }), "a refused grant is still an error").rejects.toThrow("not granted");
+});
+
+test("an issue closes as completed and reopens", async () => {
+  const issue = github.seedIssue(repo, 47);
+  await reader().setIssueState(repo, 47, "closed");
+  expect(issue).toMatchObject({ state: "closed", stateReason: "completed" });
+  await reader().setIssueState(repo, 47, "open");
+  expect(issue).toMatchObject({ state: "open", stateReason: "reopened" });
+});

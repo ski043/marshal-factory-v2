@@ -23,11 +23,13 @@ export type FakePull = {
 };
 type Pull = FakePull;
 /** `pr`: a pull request, which GitHub lists among the issues. */
-export type FakeIssue = { repo: string; number: number; title: string; body: string | null; state: "open" | "closed"; labels: string[]; pr?: boolean };
+export type FakeIssue = { repo: string; number: number; title: string; body: string | null; state: "open" | "closed"; labels: string[]; pr?: boolean; stateReason?: string };
 export type FakeUser = { id: number; login: string };
 /** `author` absent: the App's bot for a Bot comment, `a-reviewer` otherwise. */
 export type FakeComment = { id: number; number: number; body: string; type: "User" | "Bot"; updatedAt?: Date; createdAt?: Date; author?: FakeUser & { association: string } };
-export type FakeLabelEvent = { repo: string; number: number; label: string; actor: FakeUser; at: Date };
+/** `bot`: the App added the label itself. */
+export type FakeLabelEvent = { repo: string; number: number; label: string; actor: FakeUser; at: Date; bot?: boolean };
+export type FakeLabel = { name: string; color: string; description: string };
 export type FakeRepoRole = "admin" | "maintain" | "write" | "triage" | "read";
 const BASE_PERMISSION: Readonly<Record<FakeRepoRole, string>> = { admin: "admin", maintain: "write", write: "write", triage: "read", read: "read" };
 export type FakeCheckRun = {
@@ -144,6 +146,8 @@ export class FakeGitHub {
   readonly labelEvents: FakeLabelEvent[] = [];
   /** Shares its numbers with `pulls`, as GitHub does: seed an issue under a number no pull holds. */
   readonly issues: FakeIssue[] = [];
+  /** Labels created through the API, by repo. A label some seeded issue carries exists too. */
+  readonly repoLabels = new Map<string, FakeLabel[]>();
   /** `<repo>#<login>` to the repository role GitHub answers for that user. Anyone else reads as a non-collaborator. */
   readonly collaborators = new Map<string, FakeRepoRole>();
   /** Like GitHub on a repo past 100,000 entries, a recursive tree listing stops after this many and says `truncated`. */
@@ -378,6 +382,10 @@ export class FakeGitHub {
       this.authorize(authorization, repo, "issues", "read");
       return [200, this.timeline(repo, Number(timeline[1]), url.searchParams)];
     }
+    if (method !== "GET" && (issue || rest === "labels" || /^issues\/\d+\/labels/.test(rest))) {
+      this.authorize(authorization, repo, "issues", "write");
+      return this.issueWrite(method, repo, rest, body);
+    }
     if (rest.startsWith("issues/")) return this.commentsRoute(method, repo, rest, url.searchParams, body, authorization);
     if (method === "GET") return this.reads(repo, rest, url.searchParams, authorization);
     throw new Refusal(404, `no route for ${method} ${url.pathname}`);
@@ -453,12 +461,53 @@ export class FakeGitHub {
   private timeline(repo: string, number: number, query: URLSearchParams) {
     const labeled = this.labelEvents
       .filter((e) => e.repo === repo && e.number === number)
-      .map((e) => ({ at: e.at.getTime(), item: { event: "labeled", created_at: e.at.toISOString(), actor: { ...e.actor, type: "User" }, label: { name: e.label } } }));
+      .map((e) => ({ at: e.at.getTime(), item: { event: "labeled", created_at: e.at.toISOString(), actor: { ...e.actor, type: e.bot ? "Bot" : "User" }, label: { name: e.label } } }));
     const commented = this.comments.filter((c) => c.number === number).map((c) => ({ at: (c.createdAt ?? c.updatedAt ?? new Date(0)).getTime(), item: { event: "commented", ...this.commentJson(c) } }));
     return [...labeled, ...commented]
       .sort((a, b) => a.at - b.at)
       .slice(...pageOf(query))
       .map((e) => e.item);
+  }
+
+  private labelExists(repo: string, name: string) {
+    return (this.repoLabels.get(repo) ?? []).some((l) => l.name === name) || this.issues.some((i) => i.repo === repo && i.labels.includes(name));
+  }
+
+  /** GitHub creates a label it does not know when one is added to an issue. The App's own adds show on the timeline as its bot. */
+  private issueWrite(method: string, repo: string, rest: string, body: Record<string, unknown>): [number, unknown] {
+    const created = (label: FakeLabel) => this.repoLabels.set(repo, [...(this.repoLabels.get(repo) ?? []), label]);
+    if (method === "POST" && rest === "labels") {
+      const label: FakeLabel = { name: String(body.name), color: String(body.color), description: String(body.description ?? "") };
+      if (this.labelExists(repo, label.name)) throw new Refusal(422, "Validation Failed", [{ resource: "Label", code: "already_exists", field: "name" }]);
+      created(label);
+      return [201, label];
+    }
+    const [, number = "", name] = rest.match(/^issues\/(\d+)(?:\/labels(?:\/(.+))?)?$/) ?? [];
+    const issue = this.issues.find((i) => i.repo === repo && i.number === Number(number));
+    if (!issue) throw new Refusal(404, "Not Found");
+    const labels = (): [number, unknown] => [200, issue.labels.map((l) => ({ name: l }))];
+    if (method === "POST" && rest.endsWith("/labels")) {
+      for (const label of (body.labels ?? []) as string[]) {
+        if (issue.labels.includes(label)) continue;
+        if (!this.labelExists(repo, label)) created({ name: label, color: "ededed", description: "" });
+        issue.labels.push(label);
+        this.labelEvents.push({ repo, number: issue.number, label, actor: { id: 9000001, login: this.bot.name }, at: new Date(this.now()), bot: true });
+      }
+      return labels();
+    }
+    if (method === "DELETE" && name !== undefined) {
+      if (!issue.labels.includes(name)) throw new Refusal(404, "Label does not exist");
+      issue.labels = issue.labels.filter((l) => l !== name);
+      return labels();
+    }
+    if (method === "PATCH" && rest === `issues/${number}`) {
+      if (body.state === "open" || body.state === "closed") {
+        issue.state = body.state;
+        issue.stateReason = body.state === "closed" ? String(body.state_reason ?? "completed") : "reopened";
+      }
+      return [200, this.issueJson(issue)];
+    }
+    throw new Refusal(404, `no route for ${method} ${rest}`);
   }
 
   /** GitHub takes issues permission on an issue's conversation and pull_requests on a pull request's. */
