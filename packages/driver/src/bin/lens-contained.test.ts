@@ -9,7 +9,7 @@ import type { InspectLimits } from "./lens";
 
 const IMAGE = "node:24-bookworm-slim";
 const DIST = "/srv/lens";
-/** Not 1000 (the image's node user), 1001 (the CI runner) or 4242 (contained.test.ts): RLIMIT_NPROC counts a uid across the whole kernel. */
+/** Not 1000 (the image's node user), 1001 (the CI runner) or the uids above 100000 (contained.test.ts): RLIMIT_NPROC counts a uid across the whole kernel. */
 const RUNNER_UID = 4243;
 const LIMITS: InspectLimits = { files: 200, diffBytes: 512 * 1_024, fileDiffBytes: 64 * 1_024, fileBytes: 256 * 1_024, treeEntries: 5_000 };
 const ORIGINAL = "ROOT ONLY ORIGINAL";

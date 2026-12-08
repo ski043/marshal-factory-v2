@@ -16,8 +16,12 @@ const IMAGE = "node:24-bookworm-slim";
 const ROOT = "/srv/factory";
 const BUNDLE = `${ROOT}/driver/test`;
 const FIXTURES = "/fixtures";
-/** Not 1000 (the image's node user) nor 1001 (the CI runner): RLIMIT_NPROC counts a uid across the whole kernel. */
-const RUNNER_UID = 4242;
+/**
+ * RLIMIT_NPROC counts a uid across the whole kernel, and Docker Desktop runs every container on one kernel. A uid per
+ * run keeps a concurrent run's fork bomb from spending this run's agent tasks. The range clears 1000 (the image's node
+ * user), 1001 (the CI runner) and 4243 and 4244 (the other contained tests).
+ */
+const RUNNER_UID = 100_000 + process.pid;
 
 let container = "";
 let dist = "";
