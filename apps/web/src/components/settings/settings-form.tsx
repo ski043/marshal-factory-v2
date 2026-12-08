@@ -39,7 +39,7 @@ export function SettingsForm({ settings, connected }: { settings: WorkspaceSetti
               </Field>
               <Field>
                 <FieldLabel htmlFor="defaultModel">Default model</FieldLabel>
-                <NativeSelect key={harness} id="defaultModel" name="defaultModel" className="w-full" defaultValue={harness === settings.defaultHarness ? (settings.defaultModel ?? "") : ""}>
+                <NativeSelect key={`${harness}:${settings.defaultModel}`} id="defaultModel" name="defaultModel" className="w-full" defaultValue={harness === settings.defaultHarness ? (settings.defaultModel ?? "") : ""}>
                   <NativeSelectOption value="">Harness default</NativeSelectOption>
                   {HARNESSES[harness].models.map((model) => (
                     <NativeSelectOption key={model.id} value={model.id}>

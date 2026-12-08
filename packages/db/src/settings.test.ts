@@ -86,6 +86,6 @@ describeDb("workspace settings on Postgres", () => {
   test("the change shows in the activity log under settings, with what changed", async () => {
     await changeSettings(pg.db, { next: { ...DEFAULT_SETTINGS, maxRunning: 1 }, by: OWNER, requestId: randomUUID() });
     const [entry] = (await listActivity(pg.db, { limit: 1 })).entries;
-    expect(entry).toMatchObject({ subject: { kind: "settings" }, action: "changed_settings", actor: OWNER, detail: "max running jobs 3 → 1" });
+    expect(entry).toMatchObject({ subject: { kind: "settings" }, action: "changed_settings", actor: OWNER, detail: "Max running jobs: 3 → 1" });
   });
 });

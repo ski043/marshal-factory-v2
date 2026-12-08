@@ -31,7 +31,7 @@ describe("workspace settings", () => {
     expect(settingsChanges(DEFAULT_SETTINGS, DEFAULT_SETTINGS)).toEqual({});
     const next = { defaultHarness: "codex", defaultModel: "gpt-6.2-sol", maxRunning: 3 } as const;
     expect(settingsChanges(DEFAULT_SETTINGS, next)).toEqual({ default_harness: { from: "claude", to: "codex" }, default_model: { from: null, to: "gpt-6.2-sol" } });
-    expect(describeSettingsChanges(settingsChanges(DEFAULT_SETTINGS, { ...DEFAULT_SETTINGS, maxRunning: 1 }))).toBe("max running jobs 3 → 1");
-    expect(describeSettingsChanges(settingsChanges(DEFAULT_SETTINGS, next))).toBe("default harness Claude Code → Codex, default model harness default → gpt-6.2-sol");
+    expect(describeSettingsChanges(settingsChanges(DEFAULT_SETTINGS, { ...DEFAULT_SETTINGS, maxRunning: 1 }))).toBe("Max running jobs: 3 → 1");
+    expect(describeSettingsChanges(settingsChanges(DEFAULT_SETTINGS, next))).toBe("Default harness: Claude Code → Codex; Default model: Harness default → GPT-6.2 Sol");
   });
 });

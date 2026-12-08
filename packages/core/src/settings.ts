@@ -38,17 +38,17 @@ export function settingsChanges(from: WorkspaceSettings, to: WorkspaceSettings):
   return changes as SettingsChanges;
 }
 
-const LABEL: Record<SettingName, string> = { default_harness: "default harness", default_model: "default model", max_running: "max running jobs" };
+const LABEL: Record<SettingName, string> = { default_harness: "Default harness", default_model: "Default model", max_running: "Max running jobs" };
 
 const shown = (name: SettingName, value: string | number | null): string => {
   if (name === "default_harness") return HARNESSES[value as keyof typeof HARNESSES]?.label ?? String(value);
-  if (name === "default_model") return value === null ? "harness default" : String(value);
+  if (name === "default_model") return value === null ? "Harness default" : (Object.values(HARNESSES).flatMap((h) => h.models).find((m) => m.id === value)?.label ?? String(value));
   return String(value);
 };
 
-/** One line for the activity log, such as `max running jobs 3 → 1`. */
+/** One line for the activity log, such as `Max running jobs: 3 → 1`. */
 export const describeSettingsChanges = (changes: SettingsChanges): string =>
   SETTING_NAMES.flatMap((name) => {
     const change = changes[name];
-    return change ? [`${LABEL[name]} ${shown(name, change.from)} → ${shown(name, change.to)}`] : [];
-  }).join(", ");
+    return change ? [`${LABEL[name]}: ${shown(name, change.from)} → ${shown(name, change.to)}`] : [];
+  }).join("; ");
