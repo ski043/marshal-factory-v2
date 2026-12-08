@@ -39,7 +39,6 @@ export async function syncRepo(deps: SyncRepoDeps, { repo }: SyncRepoInput): Pro
   return { read: read.kind, mainSha, recorded, warm, onboarding };
 }
 
-/** Claims the current generation's job, so every read of a recipe-less main converges on one job; a disabled repo gets none. */
 async function startOnboarding(deps: SyncRepoDeps, repo: RepoFullName, readAt: Date): Promise<JobId | null> {
   const draft = onboardingDraft(repo, await lastMergedOnboarding(deps.db, repo), readAt);
   if (!draft) return null;

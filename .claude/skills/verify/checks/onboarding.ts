@@ -16,7 +16,6 @@ const check = (ok: boolean, message: string) => {
   if (!ok) throw new Error(message);
 };
 
-/** syncRepo and the job run on the local workflow server after the action redirects, so the page shows them on a later load. */
 async function reloadUntil(page: Page, state: Locator, kind: string, timeoutMs = 90_000) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {

@@ -3,14 +3,12 @@ import { CHECKS, DEFAULT_WARM_KEY, parseRecipe, type Recipe, RECIPE_PATH, type R
 import { MAX_ATTEMPTS } from "./retry";
 import type { Stage } from "./stages";
 
-/** An onboarding job writes a repo's first recipe; every other job is work. */
 export type JobPurpose = "work" | "onboarding";
 
 export const purposeOf = (job: JobId): JobPurpose => (sourceOf(job) === "onboarding" ? "onboarding" : "work");
 
 const GENERATION = /#(\d+)$/;
 
-/** Generation 1's external id is `<repo>`, a later one's `<repo>#<g>`. */
 const externalIdOf = (repo: RepoFullName, generation: number) => (generation === 1 ? repo : `${repo}#${generation}`);
 
 export function generationOf(job: JobId): number {
@@ -25,18 +23,11 @@ export interface OnboardingDraft {
   task: string;
 }
 
-/**
- * The onboarding job a read that found no recipe asks for. Every read converges on the current generation's id, so a
- * retried read claims the same job. A new generation starts only once the previous one merged, and only for a read that
- * resolved main after that merge was recorded: an older read still sees main from before the recipe landed. Null for
- * such a stale read.
- */
 export function onboardingDraft(repo: RepoFullName, lastMerged: { generation: number; mergedAt: Date } | null, readAt: Date): OnboardingDraft | null {
   if (lastMerged && readAt.getTime() <= lastMerged.mergedAt.getTime()) return null;
   return { externalId: externalIdOf(repo, lastMerged ? lastMerged.generation + 1 : 1), task: onboardingTask(repo) };
 }
 
-/** Typed as a Recipe, so a schema change that breaks the prompt's example fails typecheck. */
 export const ONBOARDING_EXAMPLE: Recipe = {
   runtimes: { node: "22" },
   system: ["libpq-dev"],
@@ -75,10 +66,6 @@ type ChangedFile = { path: string; contentBase64: string } | { path: string; del
 
 const decoded = (base64: string) => new TextDecoder().decode(Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)));
 
-/**
- * Why the factory refuses to open a pull request from this change set, or null. Any change that writes RECIPE_PATH must
- * write a valid recipe. An onboarding change must write RECIPE_PATH and nothing else.
- */
 export function recipeChangeProblem(files: readonly ChangedFile[], purpose: JobPurpose): string | null {
   const recipe = files.find((file) => file.path === RECIPE_PATH);
   if (purpose === "onboarding") {
@@ -91,14 +78,12 @@ export function recipeChangeProblem(files: readonly ChangedFile[], purpose: JobP
   return parsed.ok ? null : parsed.error;
 }
 
-/** The latest read of a repo's recipe on main, as the /repos page holds it. */
 export interface RecipeReadView {
   hash: RecipeHash | null;
   error: string | null;
   readAt: Date;
 }
 
-/** The repo's newest onboarding job. */
 export interface OnboardingJobView {
   id: JobId;
   stage: Stage;
@@ -117,10 +102,6 @@ export type OnboardingState =
   | { kind: "landing"; job: JobId }
   | { kind: "failed"; job: JobId; attempt: number; canRetry: boolean };
 
-/**
- * Main's recipe wins over any job: a valid one is ready and an invalid one is the owner's to fix. With no recipe, the
- * newest onboarding job tells how far it got. A merged job is landing until main is read again after the merge.
- */
 export function onboardingStateOf(read: RecipeReadView | null, job: OnboardingJobView | null): OnboardingState {
   if (!read) return { kind: "unread" };
   if (read.error !== null) return { kind: "invalid", error: read.error, kept: read.hash };

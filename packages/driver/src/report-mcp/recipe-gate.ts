@@ -11,11 +11,6 @@ const readOrNull = (read: () => string) => {
   }
 };
 
-/**
- * Why request_pr should refuse this checkout, or null: the agent changed RECIPE_PATH into something that is not a recipe.
- * A broken recipe the agent left as main has it does not block unrelated work. The factory checks the change set again
- * before it pushes; this only lets the agent fix the file in the same turn.
- */
 export function checkoutRecipeIssue(checkout: string | undefined): string | null {
   if (!checkout) return null;
   const text = readOrNull(() => readFileSync(join(checkout, RECIPE_PATH), "utf8"));

@@ -227,7 +227,6 @@ const jobLink = (job: string, label = "Open the job") => (
   </Link>
 );
 
-/** How far the repo is from a valid recipe on main, with what the latest read of main found; read is null when main was never read. */
 function Onboarding({ repo, read, job }: { repo: RepoFullName; read: RepoRecipe | null; job: OnboardingJobView | null }) {
   const state = onboardingStateOf(read && { hash: read.recipe?.hash ?? null, error: read.error, readAt: read.readAt }, job);
   const at = read ? (

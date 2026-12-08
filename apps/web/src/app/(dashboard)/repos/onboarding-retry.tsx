@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { type RetryJobState, retryJob } from "../../../jobs/actions";
 
-/** The failed onboarding job's Retry job intent, as the job page records it. */
 export function OnboardingRetry({ repo, job, attempt }: { repo: string; job: string; attempt: number }) {
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [state, action, pending] = useActionState(async (previous: RetryJobState, form: FormData) => {

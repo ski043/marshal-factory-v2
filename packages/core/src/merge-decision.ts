@@ -37,7 +37,6 @@ const bugbotFailed = (conclusion: string) => `Bugbot's run ended ${conclusion}, 
 
 export const refusedReason = (detail: string) => `The factory's merge was refused: ${detail}`;
 
-/** An onboarding PR adds the first recipe, which no check trusted yet, and openPr limits it to that one file. */
 const TRUSTED: Record<JobPurpose, readonly string[]> = { work: [".github/**", RECIPE_PATH], onboarding: [".github/**"] };
 
 export interface MergeInput {
