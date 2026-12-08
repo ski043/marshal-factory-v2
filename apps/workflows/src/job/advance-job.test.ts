@@ -41,6 +41,8 @@ describeDb("advanceJob against Postgres", () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
     await seedRepo(pg.db, RepoFullName.parse("acme/web"));
+    const foreign = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Left waiting by another test", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, 0);
+    expect(foreign.turn, "every test here shares the queue with an older job it did not create").toBeNull();
   });
   afterAll(async () => {
     await pg?.end();
