@@ -25,13 +25,13 @@ describeDb("heartbeats and delivery summaries on Postgres", () => {
   });
 
   const t = (iso: string) => new Date(`2026-12-08T${iso}Z`);
-  const reading = (inGroup: number) => ({ listed: inGroup + 1, inGroup, limit: 10, swept: { orphan: 1 } });
+  const reading = (inGroup: number) => ({ listed: inGroup + 1, group: { state: "counted" as const, inGroup, limit: 10 }, swept: { orphan: 1 } });
 
   test("each name keeps its newest reading, and a retried older write does not move it back", async () => {
     await recordHeartbeat(pg.db, { name: "sweep", detail: reading(2) }, t("12:00:00"));
     await recordHeartbeat(pg.db, { name: "sweep", detail: reading(4) }, t("12:10:00"));
     await recordHeartbeat(pg.db, { name: "sweep", detail: reading(2) }, t("12:00:00"));
-    const steps = [{ name: "kicks", state: "ran" }, { name: "sweep", state: "failed", error: "Render 500" }, { name: "poll", state: "skipped" }] as const satisfies TickStep[];
+    const steps = [{ name: "kicks", state: "ran" }, { name: "sweep", state: "failed", kind: "Error", message: "Render 500", failingSince: "2026-12-08T12:10:00.000Z" }, { name: "poll", state: "skipped" }] as const satisfies TickStep[];
     await recordHeartbeat(pg.db, { name: "reconcile", detail: [...steps] }, t("12:11:00"));
 
     expect(await readHeartbeats(pg.db), "a tick keeps its step order").toEqual({
@@ -54,15 +54,19 @@ describeDb("heartbeats and delivery summaries on Postgres", () => {
       await pg.db.execute(sql`update events set created_at = ${new Date(now.getTime() - hoursAgo * 3_600_000).toISOString()}::timestamptz where stream = ${deliveryStream(source, id)}`);
       return id;
     };
+    const linear = await record("linear", "Issue.update", 48);
     await record("github", "push", 30);
     await record("github", "issues.labeled", 2);
     const newest = await record("github", "check_run.completed", 1);
-    const linear = await record("linear", "Issue.update", 48);
 
     const summary = await deliveriesBySource(pg.db, now);
     expect(summary.map(({ source, lastDay, last }) => ({ source, lastDay, id: last.id, event: last.event }))).toEqual([
       { source: "github", lastDay: 2, id: newest, event: "check_run.completed" },
       { source: "linear", lastDay: 0, id: linear, event: "Issue.update" },
     ]);
+
+    await pg.db.execute(sql`update events set payload = '{"event": 42}'::jsonb where stream = ${deliveryStream("github", newest)}`);
+    const [github] = await deliveriesBySource(pg.db, now);
+    expect(github, "a payload that no longer parses still shows as the newest delivery").toMatchObject({ source: "github", lastDay: 2, last: { id: newest, event: "unreadable", jobs: 0 } });
   });
 });

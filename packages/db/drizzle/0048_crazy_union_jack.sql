@@ -1,0 +1,1 @@
+CREATE INDEX "events_deliveries_by_source" ON "events" USING btree (split_part("stream", ':', 2),"seq") WHERE "events"."type" = 'delivery.recorded';
