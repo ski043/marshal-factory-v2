@@ -35,6 +35,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Inbox and activity](./inbox-and-activity.md) covers the Inbox items and the activity log of what people did.
 - [Sign-in and the owner gate](./auth.md) covers signed-out redirects, 401s on streams, the owner binding, refused accounts and passkeys.
 - [Linked accounts](./account-links.md) covers linking a Slack or Linear account on `/account`, the fake identity provider, and what a link never does.
+- [Linear connection](./linear.md) covers connecting Linear on `/setup/linear`, the optional setup step, and the Linear webhook route against a fake Linear.
 - [Members and invites](./members.md) covers inviting by GitHub login, joining through the link, what a member may do, revoking, removing and the seat rows in the activity log.
 - [Connections](./connections.md) covers the Connect page for harness credentials.
 - [Repositories](./repositories.md) covers adding, disabling and enabling repositories, each repository's policy (autonomy, cap, default harness), the recipe read from each repository's main, and the webhook that disables a repository the GitHub App lost.
