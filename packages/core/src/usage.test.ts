@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { type ClockFact, type ClockKey, clockWith, computeSeconds, meteringOf, modelSpendOf, NO_SANDBOX_CLOCK, reportedTokens, type SandboxClock, type TurnTokens } from "./usage";
+import { awakeSeconds, awakeWindows, type ClockFact, type ClockKey, clockWith, computeSeconds, meteringOf, modelSpendOf, NO_SANDBOX_CLOCK, reportedTokens, type SandboxClock, type TurnTokens } from "./usage";
 
 const tokens: TurnTokens = { input: 1200, output: 300, cacheRead: 50, cacheWrite: 0 };
 const MIN = 60_000;
@@ -35,7 +35,7 @@ describe("modelSpendOf", () => {
       { metering: { kind: "not_metered" }, ran: true },
       { metering: { kind: "not_metered" }, ran: false },
     ]);
-    expect(spend).toEqual({ usd: 0.3, tokens: { input: 2400, output: 600, cacheRead: 100, cacheWrite: 0 }, unmeteredTurns: 1 });
+    expect(spend).toEqual({ usd: 0.3, tokens: { input: 2400, output: 600, cacheRead: 100, cacheWrite: 0 }, unpricedTokens: tokens, unmeteredTurns: 1 });
   });
 
   test("no priced turn leaves the price unknown rather than zero", () => {
@@ -77,5 +77,21 @@ describe("computeSeconds", () => {
 
   test("an empty clock is zero", () => {
     expect(computeSeconds(NO_SANDBOX_CLOCK, t0)).toBe(0);
+  });
+});
+
+describe("awakeWindows", () => {
+  const t0 = Date.parse("2026-12-08T10:00:00Z");
+
+  test("a running turn is one open window that swallows later work, and only the reader's now grows its seconds", () => {
+    const windows = awakeWindows(clockOf([...turn("turn:a", t0, null), ...turn("command:c", t0 + 2 * MIN, t0 + 3 * MIN)]));
+    expect(windows).toEqual([{ from: t0, to: null }]);
+    expect([awakeSeconds(windows, t0 + 5 * MIN), awakeSeconds(windows, t0 + 6 * MIN)]).toEqual([300, 360]);
+  });
+
+  test("the tail and the release are applied to the windows, so a released attempt's seconds stop growing", () => {
+    const windows = awakeWindows(clockOf([...turn("turn:a", t0, null), { kind: "began", key: "checks:abc", at: t0 + 30 * MIN, sandbox: "checks" }, { kind: "released", at: t0 + 10 * MIN }]));
+    expect(windows, "the checks run began after the release").toEqual([{ from: t0, to: t0 + 10 * MIN }]);
+    expect(awakeSeconds(windows, t0 + 600 * MIN)).toBe(600);
   });
 });

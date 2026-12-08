@@ -35,7 +35,7 @@ test("frames keep one card per job, newest stage move first, and mark only stage
   expect(state.cards.map((c) => c.id)).toEqual([b.id, a.id]);
   expect(state.cards[0]!.stageAt).toBeInstanceOf(Date);
 
-  state = foldBoard(state, { type: "upsert", cards: [wire({ ...a, spend: { ...NO_JOB_SPEND, computeSeconds: 60 } })] }, 2);
+  state = foldBoard(state, { type: "upsert", cards: [wire({ ...a, spend: { ...NO_JOB_SPEND, awake: [{ from: 0, to: 60_000 }] } })] }, 2);
   expect(state.movedAt.size, "a spend tick is not a move").toBe(0);
 
   const moved = { ...a, stage: "triage" as const, stageAt: new Date("2026-11-26T10:05:00Z") };

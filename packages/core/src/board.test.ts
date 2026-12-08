@@ -22,7 +22,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   stageCause: null,
   stageEventId: null,
   attempt: 1,
-  spend: { model: { usd: 0.12, tokens: null, unmeteredTurns: 0 }, computeSeconds: 0 },
+  spend: { model: { usd: 0.12, tokens: null, unpricedTokens: null, unmeteredTurns: 0 }, awake: [] },
   pr: null,
   turn: null,
   prFailure: null,
@@ -221,7 +221,7 @@ describe("the board", () => {
   });
 
   test("the card of a retried job shows attempt 2 and the job total, and carries the state jobActions reads", () => {
-    const spend = { model: { usd: 1.75, tokens: null, unmeteredTurns: 0 }, computeSeconds: 1200 };
+    const spend = { model: { usd: 1.75, tokens: null, unpricedTokens: null, unmeteredTurns: 0 }, awake: [{ from: 0, to: 1_200_000 }] };
     const card = boardCard(row({ stage: "queued", attempt: 2, spend, stopRequested: true, retry: null, turn: null }));
     expect(card.attempt).toBe(2);
     expect(card.spend, "the spend of every attempt").toEqual(spend);

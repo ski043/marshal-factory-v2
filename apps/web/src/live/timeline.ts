@@ -53,7 +53,7 @@ import {
   supersededHead,
 } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
-import { type Activity, activityOf, clip, clockFactsOf, driverTokens, type StoredEvent, isRetriablePrFailure, type PrRequest, prFailureQuestion, type StageReport, type StoredPrFailure } from "@factory/events";
+import { type Activity, activityOf, clip, clockEventOf, clockFactsOf, driverTokens, isRetriablePrFailure, type PrRequest, prFailureQuestion, type StageReport, type StoredPrFailure } from "@factory/events";
 import { type RetryClose, retryRefusedText, type RetryRefusal } from "../jobs/refusals";
 import { outcomeText } from "./format";
 
@@ -347,9 +347,10 @@ const earlierOf = (record: RetryRecord, model: ModelSpend, clock: SandboxClock):
   keepSandboxUntil: record.keepSandboxUntil,
 });
 
-function tickClock(view: JobView, event: StoredEvent, at: string): void {
-  const { attempt, facts } = clockFactsOf(event, Date.parse(at), view.attempt);
-  if (facts.length === 0) return;
+function tickClock(view: JobView, feed: FeedEvent): void {
+  const event = clockEventOf(feed.event.type, feed.event.payload);
+  if (!event) return;
+  const { attempt, facts } = clockFactsOf(event, Date.parse(feed.at), feed.attempt);
   if (attempt === view.attempt) view.clock = facts.reduce(clockWith, view.clock);
   else view.earlier = view.earlier.map((row) => (row.n === attempt ? { ...row, clock: facts.reduce(clockWith, row.clock) } : row));
 }
@@ -434,7 +435,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
   const advance = (phase: "delivered" | "applied", appliedAs: ControlView["appliedAs"] = null) => (c: ControlView): ControlView =>
     c.phase === "applied" || (phase === "delivered" && c.phase !== "recorded") ? c : { ...c, phase, appliedAs };
 
-  if (event.type !== "feed.unreadable") tickClock(view, event, at);
+  tickClock(view, feed);
   switch (event.type) {
     case "job.claimed":
       view.title = event.payload.title;

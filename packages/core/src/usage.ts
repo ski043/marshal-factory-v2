@@ -20,10 +20,11 @@ export function meteringOf({ costUsd, tokens, unmetered }: { costUsd: number | n
 export interface ModelSpend {
   usd: number | null;
   tokens: TurnTokens | null;
+  unpricedTokens: TurnTokens | null;
   unmeteredTurns: number;
 }
 
-export const NO_MODEL_SPEND: ModelSpend = { usd: null, tokens: null, unmeteredTurns: 0 };
+export const NO_MODEL_SPEND: ModelSpend = { usd: null, tokens: null, unpricedTokens: null, unmeteredTurns: 0 };
 
 const addTokens = (a: TurnTokens | null, b: TurnTokens | null): TurnTokens | null =>
   a === null ? b : b === null ? a : { input: a.input + b.input, output: a.output + b.output, cacheRead: a.cacheRead + b.cacheRead, cacheWrite: a.cacheWrite + b.cacheWrite };
@@ -36,7 +37,7 @@ export function modelSpendOf(turns: readonly { metering: TurnMetering; ran: bool
       case "cost":
         return { ...spend, usd: roundUsd((spend.usd ?? 0) + metering.usd), tokens: addTokens(spend.tokens, metering.tokens) };
       case "tokens":
-        return { ...spend, tokens: addTokens(spend.tokens, metering.tokens) };
+        return { ...spend, tokens: addTokens(spend.tokens, metering.tokens), unpricedTokens: addTokens(spend.unpricedTokens, metering.tokens) };
       case "not_metered":
         return ran ? { ...spend, unmeteredTurns: spend.unmeteredTurns + 1 } : spend;
     }
@@ -44,7 +45,7 @@ export function modelSpendOf(turns: readonly { metering: TurnMetering; ran: bool
 }
 
 export function addModelSpend(a: ModelSpend, b: ModelSpend): ModelSpend {
-  return { usd: a.usd === null ? b.usd : b.usd === null ? a.usd : roundUsd(a.usd + b.usd), tokens: addTokens(a.tokens, b.tokens), unmeteredTurns: a.unmeteredTurns + b.unmeteredTurns };
+  return { usd: a.usd === null ? b.usd : b.usd === null ? a.usd : roundUsd(a.usd + b.usd), tokens: addTokens(a.tokens, b.tokens), unpricedTokens: addTokens(a.unpricedTokens, b.unpricedTokens), unmeteredTurns: a.unmeteredTurns + b.unmeteredTurns };
 }
 
 export const SANDBOX_IDLE_TAIL_MS = 900_000;
@@ -83,35 +84,39 @@ export function clockWith(clock: SandboxClock, fact: ClockFact): SandboxClock {
   }
 }
 
-export function computeSeconds(clock: SandboxClock, now: number): number {
-  const until = Math.min(now, clock.releasedAt ?? now);
-  const awake: [number, number][] = [];
-  let checksMs = 0;
-  for (const span of Object.values(clock.spans)) {
-    const end = Math.min((span.to ?? until) + (span.sandbox === "job" ? SANDBOX_IDLE_TAIL_MS : 0), until);
-    if (end <= span.from) continue;
-    if (span.sandbox === "job") awake.push([span.from, end]);
-    else checksMs += end - span.from;
-  }
-  awake.sort((a, b) => a[0] - b[0]);
-  let awakeMs = 0;
-  let open: [number, number] | null = null;
-  for (const [from, to] of awake) {
-    if (open && from <= open[1]) open[1] = Math.max(open[1], to);
-    else {
-      if (open) awakeMs += open[1] - open[0];
-      open = [from, to];
-    }
-  }
-  if (open) awakeMs += open[1] - open[0];
-  return Math.round((awakeMs + checksMs) / 1000);
+export interface AwakeWindow {
+  from: number;
+  to: number | null;
 }
+
+export function awakeWindows(clock: SandboxClock): AwakeWindow[] {
+  const released = (to: number | null) => (clock.releasedAt === null ? to : Math.min(to ?? clock.releasedAt, clock.releasedAt));
+  const job: AwakeWindow[] = [];
+  const checks: AwakeWindow[] = [];
+  for (const span of Object.values(clock.spans)) {
+    const to = released(span.to === null ? null : span.to + (span.sandbox === "job" ? SANDBOX_IDLE_TAIL_MS : 0));
+    if (to !== null && to <= span.from) continue;
+    (span.sandbox === "job" ? job : checks).push({ from: span.from, to });
+  }
+  job.sort((a, b) => a.from - b.from);
+  const merged: AwakeWindow[] = [];
+  for (const window of job) {
+    const open = merged.at(-1);
+    if (open && (open.to === null || window.from <= open.to)) open.to = open.to === null || window.to === null ? null : Math.max(open.to, window.to);
+    else merged.push({ ...window });
+  }
+  return [...merged, ...checks];
+}
+
+export const awakeSeconds = (windows: readonly AwakeWindow[], now: number): number => Math.round(windows.reduce((ms, w) => ms + Math.max(0, Math.min(w.to ?? now, now) - w.from), 0) / 1000);
+
+export const computeSeconds = (clock: SandboxClock, now: number): number => awakeSeconds(awakeWindows(clock), now);
 
 export const computeUsd = (seconds: number): number => (seconds / 3600) * SANDBOX_USD_PER_HOUR;
 
 export interface JobSpend {
   model: ModelSpend;
-  computeSeconds: number;
+  awake: AwakeWindow[];
 }
 
-export const NO_JOB_SPEND: JobSpend = { model: NO_MODEL_SPEND, computeSeconds: 0 };
+export const NO_JOB_SPEND: JobSpend = { model: NO_MODEL_SPEND, awake: [] };

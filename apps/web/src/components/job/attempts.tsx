@@ -11,8 +11,8 @@ import { useNow } from "../../live/use-now";
 
 const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
 
-function Sandbox({ until, now }: { until: string | null; now: number | null }) {
-  if (until === null || now === null) return null;
+function Sandbox({ until, now }: { until: string | null; now: number }) {
+  if (until === null) return null;
   return new Date(until).getTime() > now ? <span>Sandbox kept until {day.format(new Date(until))}</span> : <span className="text-muted-foreground/70">Sandbox expired</span>;
 }
 
@@ -22,8 +22,8 @@ function Ended({ row, repo }: { row: AttemptRow; repo: string | null }) {
   return <span className="text-destructive">{text}</span>;
 }
 
-export function Attempts({ view }: { view: JobView }) {
-  const now = useNow();
+export function Attempts({ view, readAt }: { view: JobView; readAt: number }) {
+  const now = useNow() ?? readAt;
   if (view.earlier.length === 0) return null;
   return (
     <section aria-label="Attempts" className="flex flex-col rounded-lg border text-sm">
@@ -43,7 +43,7 @@ export function Attempts({ view }: { view: JobView }) {
                 </a>
               ) : null}
               <span className="ms-auto flex items-center gap-3 text-muted-foreground tabular-nums">
-                <Spend model={row.model} computeSeconds={now === null ? null : computeSeconds(row.clock, now)} empty="No cost" />
+                <Spend model={row.model} computeSeconds={computeSeconds(row.clock, now)} empty="No cost" />
                 <Sandbox until={row.keepSandboxUntil} now={now} />
               </span>
             </li>

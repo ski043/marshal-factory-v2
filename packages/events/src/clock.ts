@@ -1,14 +1,39 @@
 import type { ClockFact } from "@factory/core";
+import { z } from "zod";
 import { checksFinished, checksStarted, commandEnded, commandStarted, sandboxAttached, sandboxReleased, turnEnded, turnStarted } from "./factory";
-import type { StoredEvent } from "./registry";
 
-export const CLOCK_TYPES = [sandboxAttached.type, turnStarted.type, turnEnded.type, commandStarted.type, commandEnded.type, checksStarted.type, checksFinished.type, sandboxReleased.type] as const;
+const CLOCK_PAYLOADS = {
+  [sandboxAttached.type]: z.object({}),
+  [turnStarted.type]: z.object({ turn_id: turnStarted.payload.shape.turn_id }),
+  [turnEnded.type]: z.object({ turn_id: turnEnded.payload.shape.turn_id }),
+  [commandStarted.type]: z.object({ id: commandStarted.payload.shape.id }),
+  [commandEnded.type]: z.object({ id: commandEnded.payload.shape.id }),
+  [checksStarted.type]: z.object({ sha: checksStarted.payload.shape.sha }),
+  [checksFinished.type]: z.object({ sha: checksFinished.payload.shape.sha }),
+  [sandboxReleased.type]: z.object({ attempt: sandboxReleased.payload.shape.attempt }),
+};
 
-export function clockFactsOf(event: StoredEvent, at: number, streamAttempt: number | null): { attempt: number | null; facts: ClockFact[] } {
+type ClockType = keyof typeof CLOCK_PAYLOADS;
+
+export const CLOCK_TYPES = Object.keys(CLOCK_PAYLOADS) as ClockType[];
+
+export const CLOCK_KEYS = [...new Set(Object.values(CLOCK_PAYLOADS).flatMap((payload) => Object.keys(payload.shape)))];
+
+export type ClockEvent = { [T in ClockType]: { type: T; payload: z.infer<(typeof CLOCK_PAYLOADS)[T]> } }[ClockType];
+
+const isClockType = (type: string): type is ClockType => Object.hasOwn(CLOCK_PAYLOADS, type);
+
+export function clockEventOf(type: string, payload: unknown): ClockEvent | null {
+  if (!isClockType(type)) return null;
+  const parsed = CLOCK_PAYLOADS[type].safeParse(payload);
+  return parsed.success ? ({ type, payload: parsed.data } as ClockEvent) : null;
+}
+
+export function clockFactsOf(event: ClockEvent, at: number, streamAttempt: number | null): { attempt: number | null; facts: ClockFact[] } {
   return { attempt: event.type === sandboxReleased.type ? event.payload.attempt : streamAttempt, facts: factsOf(event, at) };
 }
 
-function factsOf(event: StoredEvent, at: number): ClockFact[] {
+function factsOf(event: ClockEvent, at: number): ClockFact[] {
   switch (event.type) {
     case sandboxAttached.type:
       return [
@@ -29,7 +54,5 @@ function factsOf(event: StoredEvent, at: number): ClockFact[] {
       return [{ kind: "ended", key: `checks:${event.payload.sha}`, at }];
     case sandboxReleased.type:
       return [{ kind: "released", at }];
-    default:
-      return [];
   }
 }

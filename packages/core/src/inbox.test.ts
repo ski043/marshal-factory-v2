@@ -27,7 +27,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   stageCause: null,
   stageEventId: null,
   attempt: 1,
-  spend: { model: { usd: 0.12, tokens: null, unmeteredTurns: 0 }, computeSeconds: 0 },
+  spend: { model: { usd: 0.12, tokens: null, unpricedTokens: null, unmeteredTurns: 0 }, awake: [] },
   pr: null,
   turn: null,
   prFailure: null,

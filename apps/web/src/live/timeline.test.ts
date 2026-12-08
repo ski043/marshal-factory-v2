@@ -10,9 +10,9 @@ const TURN = TurnId.parse("turn_a");
 const FIXTURE = fileURLToPath(new URL("../../../../packages/testing/fixtures/acp/claude-0.110.1-turn.events.jsonl", import.meta.url));
 
 let seq = 0;
-const at = (event: FeedEvent["event"], stream: FeedEvent["stream"] = "turn"): FeedEvent => {
+const at = (event: FeedEvent["event"], stream: FeedEvent["stream"] = "turn", attempt = 1): FeedEvent => {
   seq++;
-  return { cursor: `100-${seq}`, at: new Date(1_700_000_000_000 + seq).toISOString(), stream, turn: stream === "job" ? null : TURN, streamVersion: seq, source: "web", event };
+  return { cursor: `100-${seq}`, at: new Date(1_700_000_000_000 + seq).toISOString(), stream, attempt: stream === "attempt" || stream === "command" ? attempt : null, turn: stream === "job" ? null : TURN, streamVersion: seq, source: "web", event };
 };
 const claimed = () => [
   at({ type: "job.claimed", payload: { key: "d-abc", title: "Create hello.txt", repo: RepoFullName.parse("acme/web"), harness: "claude", model: null } }, "job"),
@@ -37,13 +37,13 @@ describe("spend", () => {
   test("a turn with tokens and no price shows its tokens, on the turn and in the attempt's spend", () => {
     const view = foldFeed(EMPTY_VIEW, run([1200, 40]));
     const tokens = { input: 1200, output: 40, cacheRead: 0, cacheWrite: 0 };
-    expect(attemptModel(view)).toEqual({ usd: null, tokens, unmeteredTurns: 0 });
+    expect(attemptModel(view)).toEqual({ usd: null, tokens, unpricedTokens: tokens, unmeteredTurns: 0 });
     expect(endedMark(view)).toMatchObject({ mark: { metering: { kind: "tokens", tokens } } });
   });
 
   test("a turn that ran and reported zero tokens and no price is not metered", () => {
     const view = foldFeed(EMPTY_VIEW, run([0, 0]));
-    expect(attemptModel(view)).toEqual({ usd: null, tokens: null, unmeteredTurns: 1 });
+    expect(attemptModel(view)).toEqual({ usd: null, tokens: null, unpricedTokens: null, unmeteredTurns: 1 });
     expect(endedMark(view)).toMatchObject({ mark: { metering: { kind: "not_metered" } } });
   });
 
@@ -409,8 +409,8 @@ describe("attempts", () => {
     const view = foldFeed(foldFeed(EMPTY_VIEW, attempt1Failed()), retried());
     const late = foldFeed(view, [{ ...at({ type: "turn.ended", payload: { turn_id: TURN2, outcome: "done", last_seq: 0, cost_usd: 0.25 } }), turn: TURN2 }]);
     expect(attemptsOf(late)).toEqual([
-      { n: 1, cause: "stop", outcome: "cancelled", pr: { number: 12, url: "https://github.com/acme/web/pull/12", closedBy: "factory" }, model: { usd: 0.4, tokens: null, unmeteredTurns: 0 }, clock: NO_SANDBOX_CLOCK, keepSandboxUntil: "2026-12-03T02:00:00.000Z" },
-      { n: 2, cause: null, outcome: null, pr: null, model: { usd: 0.25, tokens: null, unmeteredTurns: 0 }, clock: NO_SANDBOX_CLOCK, keepSandboxUntil: null },
+      { n: 1, cause: "stop", outcome: "cancelled", pr: { number: 12, url: "https://github.com/acme/web/pull/12", closedBy: "factory" }, model: { usd: 0.4, tokens: null, unpricedTokens: null, unmeteredTurns: 0 }, clock: NO_SANDBOX_CLOCK, keepSandboxUntil: "2026-12-03T02:00:00.000Z" },
+      { n: 2, cause: null, outcome: null, pr: null, model: { usd: 0.25, tokens: null, unpricedTokens: null, unmeteredTurns: 0 }, clock: NO_SANDBOX_CLOCK, keepSandboxUntil: null },
     ]);
     expect(attemptModel(late).usd, "the current attempt").toBe(0.25);
     expect(jobModel(late).usd, "every attempt").toBe(0.65);
@@ -430,6 +430,19 @@ describe("attempts", () => {
     expect(jobComputeSeconds(view, T0 + 60 * MIN), "five minutes of work and the idle tail").toBe(20 * 60);
     const released = foldFeed(view, [when({ type: "sandbox.released", payload: { attempt: ONE, sandbox_id: "sbx-a" as never } }, "job", 6 * MIN)]);
     expect(jobComputeSeconds(released, T0 + 60 * MIN)).toBe(6 * 60);
+  });
+
+  test("a late checks.finished of attempt 1 after the retry ends attempt 1's checks run, not attempt 2's", () => {
+    const T0 = 1_800_000_000_000;
+    const MIN = 60_000;
+    const SHA = "c".repeat(40);
+    const when = (event: FeedEvent["event"], ms: number): FeedEvent => ({ ...at(event, "attempt", 1), at: new Date(T0 + ms).toISOString() });
+    const checks = { jobKey: "d-abc", attempt: 1, repo: RepoFullName.parse("acme/web"), sha: SHA, clean: true, producer: "runner" as const, source: "recipe" as const, checks: [], error: null };
+    const view = foldFeed(foldFeed(EMPTY_VIEW, [...attempt1Failed(), when({ type: "checks.started", payload: { sha: SHA, run_id: "trn-c" } }, 0)]), retried());
+    const late = foldFeed(view, [when({ type: "checks.finished", payload: checks }, 3 * MIN)]);
+    expect(attemptsOf(late)[0]!.clock.spans[`checks:${SHA}`], "attempt 1's run").toEqual({ from: T0, to: T0 + 3 * MIN, sandbox: "checks" });
+    expect(late.clock, "attempt 2 saw no checks").toEqual(NO_SANDBOX_CLOCK);
+    expect(jobComputeSeconds(late, T0 + 60 * MIN), "the run stops counting at its end").toBe(3 * 60);
   });
 
   test("a retry request shows until the attempt starts, and a refusal shows GitHub's message and frees Retry again", () => {

@@ -94,19 +94,24 @@ const mayNeedAPerson = (now: Date) => sql`((j.stage = 'failed' and j.stage_at >=
 
 /** The newest `limit` jobs, plus every older job with an inbox item, so the result can pass `limit`. */
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT, now = new Date()): Promise<BoardRow[]> {
-  const newest = await readRows(db, sql`true`, limit, now);
+  const newest = await readRows(db, sql`true`, limit);
   const listed = new Set(newest.map((row) => row.id));
-  const older = (await readRows(db, mayNeedAPerson(now), null, now)).filter((row) => !listed.has(row.id) && inboxItemOf(boardCard(row, now), now) !== null);
-  return [...newest, ...older];
+  const older = (await readRows(db, mayNeedAPerson(now), null)).filter((row) => !listed.has(row.id) && inboxItemOf(boardCard({ ...row, spend: NO_JOB_SPEND }, now), now) !== null);
+  return withSpend(db, [...newest, ...older]);
 }
 
 /** One job's board row. recordIntent reads it under the jobs row lock to ask jobActions, so the page and the intent agree. */
 export async function loadBoardRow(db: Queryable, job: JobId): Promise<BoardRow | null> {
-  const [row] = await readRows(db, sql`j.id = ${job}`, 1, new Date());
+  const [row] = await withSpend(db, await readRows(db, sql`j.id = ${job}`, 1));
   return row ?? null;
 }
 
-async function readRows(db: Queryable, where: SQL, limit: number | null, now: Date): Promise<BoardRow[]> {
+async function withSpend(db: Queryable, rows: Omit<BoardRow, "spend">[]): Promise<BoardRow[]> {
+  const spends = await jobSpends(db, rows);
+  return rows.map((row) => ({ ...row, spend: spends.get(row.id) ?? NO_JOB_SPEND }));
+}
+
+async function readRows(db: Queryable, where: SQL, limit: number | null): Promise<Omit<BoardRow, "spend">[]> {
   const result = await db.execute<Raw>(sql`
     select j.id, j.key, j.title, j.repo, j.stage, j.stage_at, j.stage_event_id, j.attempt, j.harness, j.pr_number, j.pr_url, j.pr_head, j.evidence, j.pr_state, j.checks, j.pr_head_owned, j.pr_mergeable, j.decision, j.merging, j.retry, j.dismissed_item, j.driver, j.driver_since, j.driver_active_at, cmd.facts as command_facts,
       (select count(*)::int from turns where job = j.id and attempt = j.attempt) as turns,
@@ -145,7 +150,6 @@ async function readRows(db: Queryable, where: SQL, limit: number | null, now: Da
     where ${where}
     order by j.stage_at desc, j.id
     limit ${limit}`);
-  const spends = await jobSpends(db, result.rows.map((r) => ({ id: r.id as JobId, attempt: r.attempt })), now);
   return result.rows.map((r) => ({
     id: r.id as JobId,
     key: r.key,
@@ -157,7 +161,6 @@ async function readRows(db: Queryable, where: SQL, limit: number | null, now: Da
     stageEventId: r.stage_event_id,
     attempt: r.attempt,
     harness: r.harness,
-    spend: spends.get(r.id as JobId) ?? NO_JOB_SPEND,
     pr: r.pr_number !== null && r.pr_url !== null ? { number: r.pr_number, url: r.pr_url } : null,
     turn: r.turn_id && r.turn_kind && r.turn_state && r.turn_since ? { id: r.turn_id, kind: r.turn_kind, state: r.turn_state, outcome: r.turn_outcome, since: new Date(r.turn_since) } : null,
     prFailure: r.pr_failure === null ? null : StoredPrFailure.parse(r.pr_failure),

@@ -13,7 +13,7 @@ const TERMINAL: ReadonlySet<Stage> = new Set(["merged", "failed"]);
 
 const queuedOldestFirst = (stage: Stage, newestFirst: Card[]) => (stage === "queued" ? [...newestFirst].reverse() : newestFirst);
 
-export function Column({ stage, cards: arrived, now, movedAt }: { stage: Stage; cards: Card[]; now: number | null; movedAt: ReadonlyMap<JobId, number> }) {
+export function Column({ stage, cards: arrived, now, movedAt }: { stage: Stage; cards: Card[]; now: number; movedAt: ReadonlyMap<JobId, number> }) {
   const [all, setAll] = useState(false);
   const cards = queuedOldestFirst(stage, arrived);
   const capped = TERMINAL.has(stage) && !all && cards.length > TERMINAL_LIMIT;

@@ -50,10 +50,10 @@ function Connection({ status }: { status: FeedStatus }) {
   );
 }
 
-function Header({ job, view, status }: { job: string; view: JobView; status: FeedStatus }) {
+function Header({ job, view, status, readAt }: { job: string; view: JobView; status: FeedStatus; readAt: number }) {
   const turn = latestTurn(view);
   const question = openQuestion(view);
-  const now = useNow();
+  const now = useNow() ?? readAt;
   const total = jobModel(view);
   const answer = jobActions(actsOf(view), useMe()).answer;
   return (
@@ -63,7 +63,7 @@ function Header({ job, view, status }: { job: string; view: JobView; status: Fee
         <StageBadge stage={view.stage} />
         {view.attempt > 1 ? <span className="font-medium text-foreground">Attempt {view.attempt}</span> : null}
         {!turn && view.stage === "queued" ? <WaitingForSlot /> : <TurnStatus turn={turn} repo={view.repo} />}
-        <Spend model={total} computeSeconds={now === null ? null : jobComputeSeconds(view, now)} suffix={view.attempt > 1 && total.usd !== null ? " in total" : undefined} />
+        <Spend model={total} computeSeconds={jobComputeSeconds(view, now)} suffix={view.attempt > 1 && total.usd !== null ? " in total" : undefined} />
         <span className="font-medium text-foreground">{harnessLine(view.harness)}</span>
         {view.repo ? (
           <Badge variant="outline" className="font-mono">
@@ -86,7 +86,7 @@ function Header({ job, view, status }: { job: string; view: JobView; status: Fee
       <ChecksPanel checks={view.checks} />
       <MergePanel job={job} view={view} />
       <RetryPanel job={job} view={view} />
-      <Attempts view={view} />
+      <Attempts view={view} readAt={readAt} />
       <JobControls job={job} view={view} />
     </header>
   );
@@ -139,14 +139,14 @@ function useTab(initial: JobTab): [JobTab, (tab: JobTab) => void] {
   return [tab, choose];
 }
 
-export function JobLive({ job, initial, initialTab }: { job: string; initial: JobView; initialTab: JobTab }) {
+export function JobLive({ job, initial, initialTab, readAt }: { job: string; initial: JobView; initialTab: JobTab; readAt: number }) {
   const { view, status, lastInitialKey, loadOlder } = useJobFeed(job, initial);
   const [tab, setTab] = useTab(initialTab);
   useFollowBottom(view.items.at(-1)?.key ?? "", tab === "timeline");
 
   return (
     <div className="flex flex-col gap-8">
-      <Header job={job} view={view} status={status} />
+      <Header job={job} view={view} status={status} readAt={readAt} />
       <JobTabs
         job={job}
         pr={view.pr}

@@ -15,7 +15,7 @@ const TURN = TurnId.parse("turn_a");
 let seq = 0;
 const at = (event: FeedEvent["event"], stream: FeedEvent["stream"] = "job"): FeedEvent => {
   seq++;
-  return { cursor: `100-${seq}`, at: new Date(1_700_000_000_000 + seq * 1000).toISOString(), stream, turn: stream === "job" ? null : TURN, streamVersion: seq, source: "web", event };
+  return { cursor: `100-${seq}`, at: new Date(1_700_000_000_000 + seq * 1000).toISOString(), stream, attempt: stream === "attempt" || stream === "command" ? 1 : null, turn: stream === "job" ? null : TURN, streamVersion: seq, source: "web", event };
 };
 const started = (): FeedEvent[] => [
   at({ type: "job.claimed", payload: { key: "d-abc", title: "Create hello.txt", repo: RepoFullName.parse("acme/web"), harness: "claude", model: null } }),

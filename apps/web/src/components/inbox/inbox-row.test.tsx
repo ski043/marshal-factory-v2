@@ -74,7 +74,7 @@ describe("the idle inbox row", () => {
 
 describe("the board card's hold chip", () => {
   test("reads Taken over by you for my hold and names another driver", () => {
-    expect(text(wrap(<Card card={heldBy(ME)} now={null} movedAt={undefined} />))).toContain("Taken over by you");
-    expect(text(wrap(<Card card={heldBy(OTHER)} now={null} movedAt={undefined} />))).toContain("Taken over by hubot");
+    expect(text(wrap(<Card card={heldBy(ME)} now={Date.now()} movedAt={undefined} />))).toContain("Taken over by you");
+    expect(text(wrap(<Card card={heldBy(OTHER)} now={Date.now()} movedAt={undefined} />))).toContain("Taken over by hubot");
   });
 });
