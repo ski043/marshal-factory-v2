@@ -24,3 +24,6 @@ export function isFactoryCommentId(id: string): boolean {
   const head = `${parts[1]}-${parts[2]}-4${parts[3]}-${parts[4]}`;
   return parts[5] === tagOf(head);
 }
+
+/** A label the factory creates, under an id a retried create collides with. */
+export const linearLabelId = (organizationId: string, name: string): string => linearCommentId(`label\n${organizationId}\n${name.toLowerCase()}`);

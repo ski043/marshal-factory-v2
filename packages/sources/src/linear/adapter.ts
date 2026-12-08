@@ -7,6 +7,9 @@ import { LinearCommentData, type LinearDelivery, LinearIssueData, type LinearPay
 /** The label that files a Linear issue with the factory, matched by name in any letter case. */
 export const LINEAR_FACTORY_LABEL = "factory";
 
+/** The label a failed job adds, so the issue shows the failure while it keeps the factory label for a retry. */
+export const LINEAR_FAILED_LABEL = "factory-failed";
+
 /** Linear state types an issue counts as finished in. */
 export const CLOSED_STATE_TYPES: ReadonlySet<string> = new Set(["completed", "canceled"]);
 

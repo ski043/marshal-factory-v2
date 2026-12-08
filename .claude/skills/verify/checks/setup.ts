@@ -34,7 +34,7 @@ function expectStates(step: string, actual: Record<string, string>, expected: Re
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`${step}: expected ${JSON.stringify(expected)}, page shows ${JSON.stringify(actual)}`);
 }
 
-const FRESH = { sign_in: "done", passkey: "todo", github_app: "todo", install_app: "todo", provider: "done", base_snapshot: "todo", repo: "done", first_job: "todo" } as const;
+const FRESH = { sign_in: "done", passkey: "todo", github_app: "todo", install_app: "todo", provider: "done", base_snapshot: "todo", repo: "done", first_job: "todo", linear: "todo" } as const;
 
 try {
   await page.goto("/");
