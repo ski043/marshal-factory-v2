@@ -1,5 +1,5 @@
-import { ActorId, actorOf, DEFAULT_SETTINGS, externalIdOf, jobIdOf, RepoFullName, type RunStatus, type SourceRef, type TaskStarter } from "@factory/core";
-import { changeSettings, createDatabase, type Database, loadSettings, schema, seedRepo } from "@factory/db";
+import { ActorId, actorOf, DEFAULT_REPO_POLICY, DEFAULT_SETTINGS, externalIdOf, jobIdOf, RepoFullName, type RunStatus, type SourceRef, type TaskStarter } from "@factory/core";
+import { addRepo, changeSettings, createDatabase, type Database, loadSettings, schema, seedRepo, setRepoPolicy } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -118,5 +118,21 @@ describeDb("intake", () => {
     if (held.kind !== "claimed") throw new Error("refused");
     expect(held.claimed.turn, "the row's cap, not an env var, holds it at queued").toBeNull();
     expect((await jobRow(held.claimed.job))?.stage).toBe("queued");
+  });
+
+  test("a repo's default harness and model beat the workspace default, and a named harness beats both", async () => {
+    const withDefault = RepoFullName.parse("acme/grok-first");
+    await addRepo(pg.db, withDefault);
+    await setRepoPolicy(pg.db, { repo: withDefault, next: { ...DEFAULT_REPO_POLICY, defaultHarness: "grok", defaultModel: "grok-4.6" }, by: actorOf("owner1"), requestId: crypto.randomUUID() });
+    const deps = { db: pg.db, tasks: async () => recordingTasks(), settings: { ...NO_CAP, defaultHarness: "codex", defaultModel: "gpt-6.2-sol" } } as const;
+    const fromRepo = await intake(deps, fromIssue({ source: "github", repo: withDefault, number: 8 }));
+    if (fromRepo.kind !== "claimed") throw new Error(`refused: ${fromRepo.reason}`);
+    expect(await jobRow(fromRepo.claimed.job)).toMatchObject({ harness: "grok", model: "grok-4.6" });
+    const named = await intake(deps, fromIssue({ source: "github", repo: withDefault, number: 9 }, { harness: "claude" }));
+    if (named.kind !== "claimed") throw new Error(`refused: ${named.reason}`);
+    expect(await jobRow(named.claimed.job)).toMatchObject({ harness: "claude", model: null });
+    const inherited = await intake(deps, fromIssue(issue(10)));
+    if (inherited.kind !== "claimed") throw new Error(`refused: ${inherited.reason}`);
+    expect(await jobRow(inherited.claimed.job), "a repo with no default inherits the workspace's").toMatchObject({ harness: "codex", model: "gpt-6.2-sol" });
   });
 });
