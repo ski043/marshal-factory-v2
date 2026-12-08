@@ -1,5 +1,5 @@
 import { type HarnessId, type JobId, type JobListCursor, type JobSpend, NO_JOB_SPEND, type Period, type RepoFullName, type Source, type Stage, STAGE_GROUPS, type StageGroup } from "@factory/core";
-import { and, desc, eq, gte, inArray, isNull, lt, type SQL, sql } from "drizzle-orm";
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
 import { jobs } from "./schema";
 import { jobSpends } from "./spend";
@@ -24,6 +24,7 @@ export interface JobListRow {
   harness: HarnessId;
   model: string | null;
   stage: Stage;
+  archivedAt: Date | null;
   claimedAt: Date;
   lastActivityAt: Date;
   spend: JobSpend;
@@ -42,7 +43,7 @@ const when = <T>(value: T | null, condition: (value: T) => SQL | undefined) => (
 
 function whereOf(filter: JobListFilter, after: JobListCursor | null): SQL | undefined {
   return and(
-    when(filter.group, (group) => inArray(jobs.stage, [...STAGE_GROUPS[group].stages])),
+    when(filter.group, (group) => and(inArray(jobs.stage, [...STAGE_GROUPS[group].stages]), STAGE_GROUPS[group].archived ? isNotNull(jobs.archivedAt) : isNull(jobs.archivedAt))),
     when(filter.repo, (repo) => eq(jobs.repo, repo)),
     when(filter.harness, (harness) => eq(jobs.harness, harness)),
     when(filter.model, (model) => (model.kind === "default" ? isNull(jobs.model) : eq(jobs.model, model.model))),
@@ -67,6 +68,7 @@ export const jobListQuery = (db: Queryable, { filter, after, limit }: JobListPag
       harness: jobs.harness,
       model: jobs.model,
       stage: jobs.stage,
+      archivedAt: jobs.archivedAt,
       attempt: jobs.attempt,
       claimedAt: jobs.claimedAt,
       claimedUs,
@@ -83,7 +85,7 @@ export async function listJobs(db: Queryable, query: JobListPageQuery): Promise<
   const spends = await jobSpends(db, page);
   const last = page.at(-1);
   return {
-    rows: page.map((r) => ({ id: r.id, title: r.title, repo: r.repo, harness: r.harness, model: r.model, stage: r.stage, claimedAt: r.claimedAt, lastActivityAt: r.lastActivityAt, spend: spends.get(r.id) ?? NO_JOB_SPEND })),
+    rows: page.map((r) => ({ id: r.id, title: r.title, repo: r.repo, harness: r.harness, model: r.model, stage: r.stage, archivedAt: r.archivedAt, claimedAt: r.claimedAt, lastActivityAt: r.lastActivityAt, spend: spends.get(r.id) ?? NO_JOB_SPEND })),
     next: found.length > query.limit && last ? { claimedUs: last.claimedUs, id: last.id } : null,
   };
 }

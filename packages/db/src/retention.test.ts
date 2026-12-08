@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { eq, sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { listBoard } from "./board";
+import { type JobListFilter, listJobs, NO_JOB_FILTER } from "./job-list";
 import { recordDelivery } from "./deliveries";
 import { recordIntent } from "./intents";
 import { claimJob, type JobDraft } from "./jobs";
@@ -199,6 +200,22 @@ describeDb("retention on Postgres", () => {
     expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("archived");
     expect(await retainJob(pg.db, c.job, later(99), policy)).toBe("kept");
     expect(await isPruned(pg.db, c.job)).toBe(false);
+  });
+
+  test("the jobs list shows an archived job under the archived group only, and leaves a pruned job out", async () => {
+    const listed = async (filter: Partial<JobListFilter>) => (await listJobs(pg.db, { filter: { ...NO_JOB_FILTER, ...filter }, after: null, limit: 500 })).rows.map((r) => r.id);
+    const c = await failedJob();
+    expect(await listed({ group: "failed" })).toContain(c.job);
+    expect(await listed({ group: "archived" })).not.toContain(c.job);
+
+    await retainJob(pg.db, c.job, later(8), policy);
+    expect(await listed({ group: "archived" })).toContain(c.job);
+    expect(await listed({ group: "failed" }), "a finished group holds the jobs still on the board").not.toContain(c.job);
+    const [row] = (await listJobs(pg.db, { filter: NO_JOB_FILTER, after: null, limit: 500 })).rows.filter((r) => r.id === c.job);
+    expect(row?.archivedAt, "any stage lists it, marked archived").toBeInstanceOf(Date);
+
+    await retainJob(pg.db, c.job, later(99), policy);
+    expect(await listed({})).not.toContain(c.job);
   });
 
   test("a pruned job's id is never claimed again", async () => {

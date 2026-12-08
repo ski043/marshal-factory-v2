@@ -3,8 +3,10 @@ import { dayPeriod, presetPeriod, STAGE_GROUPS } from "./job-list";
 import { STAGES } from "./stages";
 
 describe("STAGE_GROUPS", () => {
-  test("every stage is in exactly one group", () => {
-    expect(Object.values(STAGE_GROUPS).flatMap((g) => g.stages).sort()).toEqual([...STAGES].sort());
+  test("every stage is in exactly one group of live jobs, and the archived group holds the stages retention archives", () => {
+    const groups = Object.values(STAGE_GROUPS);
+    expect(groups.filter((g) => !g.archived).flatMap((g) => g.stages).sort()).toEqual([...STAGES].sort());
+    expect(groups.filter((g) => g.archived).flatMap((g) => g.stages)).toEqual(["merged", "failed"]);
   });
 });
 

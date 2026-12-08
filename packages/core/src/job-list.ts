@@ -3,11 +3,12 @@ import { JobId } from "./ids";
 import type { Stage } from "./stages";
 
 export const STAGE_GROUPS = {
-  active: { label: "Active", stages: ["queued", "triage", "investigating", "implementing", "verifying", "pr"] },
-  waiting: { label: "Waiting", stages: ["waiting"] },
-  merged: { label: "Merged", stages: ["merged"] },
-  failed: { label: "Failed", stages: ["failed"] },
-} as const satisfies Record<string, { label: string; stages: readonly Stage[] }>;
+  active: { label: "Active", stages: ["queued", "triage", "investigating", "implementing", "verifying", "pr"], archived: false },
+  waiting: { label: "Waiting", stages: ["waiting"], archived: false },
+  merged: { label: "Merged", stages: ["merged"], archived: false },
+  failed: { label: "Failed", stages: ["failed"], archived: false },
+  archived: { label: "Archived", stages: ["merged", "failed"], archived: true },
+} as const satisfies Record<string, { label: string; stages: readonly Stage[]; archived: boolean }>;
 
 export type StageGroup = keyof typeof STAGE_GROUPS;
 export const StageGroup = z.enum(Object.keys(STAGE_GROUPS) as [StageGroup, ...StageGroup[]]);
