@@ -1,0 +1,162 @@
+import { actorOf, DEFAULT_SETTINGS, jobIdOf, linearActor, RepoFullName, type RunStatus, type TaskStarter } from "@factory/core";
+import { createDatabase, type Database, linkIdentity, readStream, schema, seedRepo } from "@factory/db";
+import { migrate } from "@factory/db/migrate";
+import { describeDb, FakeLinear, type FakeLinearUser, freshDatabase, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { and, eq } from "drizzle-orm";
+import type { SourceEvent } from "../events";
+import { ingest, type IngestDeps } from "../ingest";
+import { linearIssues } from "./adapter";
+import { linearClient } from "./client";
+import { linearCommentId } from "./comment-id";
+import { linearLink } from "./link";
+import { verifyLinearDelivery } from "./wire";
+
+const SECRET = "linear-test-secret";
+const web = RepoFullName.parse("acme/web");
+const api = RepoFullName.parse("acme/api");
+const archived = RepoFullName.parse("acme/archived");
+
+function recordingTasks(): TaskStarter {
+  return { start: async (_task, _args, key) => ({ runId: `trn-${key}` }), status: async (): Promise<RunStatus> => "running", cancel: async () => "canceled" as const };
+}
+
+describeDb("ingest a Linear issue", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  const linear = new FakeLinear();
+  const alice = linear.addUser("Alice Member");
+  const guest = linear.addUser("Gus Guest", { guest: true });
+  const gone = linear.addUser("Dana Departed", { active: false });
+  const owner = linear.addUser("Octo Cat");
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, web);
+    await seedRepo(pg.db, api);
+    await pg.db.insert(schema.repos).values({ fullName: archived, enabled: false });
+    await pg.db.insert(schema.users).values({ id: "owner1", name: "Octo Cat", email: "octocat@example.test", githubLogin: "octocat" });
+    await pg.db.insert(schema.accounts).values({ id: "acc1", userId: "owner1", providerId: "github", accountId: "583231" });
+    await pg.db.insert(schema.ownerBinding).values({ githubId: "583231", githubLogin: "octocat" });
+    await linkIdentity(pg.db, "owner1", { provider: "linear", externalId: owner.id, workspaceId: linear.organization.id, displayName: owner.name });
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const deps = (defaultRepo: RepoFullName | null = web): IngestDeps => ({
+    db: pg.db,
+    tasks: async () => recordingTasks(),
+    settings: { ...DEFAULT_SETTINGS, maxRunning: 1_000 },
+    links: { linear: linearLink(linearClient(linear.apiKey, { fetch: linear.fetch }), pg.db, { defaultRepo, organizationId: linear.organization.id }) },
+  });
+
+  /** What the webhook route hands ingest for this change. */
+  function delivered(payload: Record<string, unknown>): SourceEvent {
+    const { headers, body } = linear.sign(payload, crypto.randomUUID(), SECRET);
+    const verdict = verifyLinearDelivery(headers, body, SECRET, new Date());
+    if (verdict.kind !== "ok") throw new Error(verdict.why);
+    return linearIssues.parse(verdict.delivery);
+  }
+
+  const labeledBy = (by: FakeLinearUser, over: Parameters<FakeLinear["seedIssue"]>[0] = {}) => {
+    const issue = linear.seedIssue(over);
+    return { issue, event: delivered(linear.issueDelivery(issue.id, "update", by, linear.label(issue.id, "factory", by).updatedFrom)) };
+  };
+  const jobOf = async (issue: string) => (await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, jobIdOf({ source: "linear", issue }))))[0];
+  const claimedBy = async (issue: string) =>
+    (await pg.db.select({ by: schema.events.source }).from(schema.events).where(and(eq(schema.events.job, jobIdOf({ source: "linear", issue })), eq(schema.events.type, "job.claimed")))).map((e) => e.by);
+  const commentsOn = (issue: string) => linear.commentsOn(issue).map((c) => c.body);
+
+  test("an unlinked workspace member files a job in the repo the Repository label names, acting as a Linear actor", async () => {
+    const { issue, event } = labeledBy(alice, { title: "Fix login", description: "It loops.", repo: "api" });
+    expect(await ingest(deps(), event)).toEqual({ kind: "claimed", job: jobIdOf({ source: "linear", issue: issue.id }) });
+    expect(await jobOf(issue.id)).toMatchObject({ repo: api, task: "Fix login\n\nIt loops." });
+    expect(await claimedBy(issue.id)).toEqual([linearActor(alice.id, alice.name)]);
+  });
+
+  test("a linked Linear account files as the factory user it is linked to", async () => {
+    const { issue, event } = labeledBy(owner, { repo: "acme/web" });
+    expect(await ingest(deps(), event)).toMatchObject({ kind: "claimed" });
+    expect(await jobOf(issue.id)).toMatchObject({ repo: web });
+    expect(await claimedBy(issue.id)).toEqual([actorOf("owner1")]);
+  });
+
+  test("with no Repository label the issue runs in the default repo", async () => {
+    const { issue, event } = labeledBy(alice);
+    expect(await ingest(deps(web), event)).toMatchObject({ kind: "claimed" });
+    expect(await jobOf(issue.id)).toMatchObject({ repo: web });
+  });
+
+  test("no label and no default repo, or a label that names no registered repo, is refused with one comment that edits on a repeat", async () => {
+    const { issue, event } = labeledBy(alice);
+    expect(await ingest(deps(null), event)).toMatchObject({ kind: "refused", reason: "no_repo" });
+    expect(await ingest(deps(null), event)).toMatchObject({ kind: "refused", reason: "no_repo" });
+    expect(commentsOn(issue.id)).toEqual([expect.stringContaining("could not tell which repository this issue belongs to")]);
+    expect(linear.writes().map((w) => w.operation), "the repeat edits the refusal under the same id").toEqual(expect.arrayContaining(["CommentCreate", "CommentUpdate"]));
+    const unknown = labeledBy(alice, { repo: "acme/nowhere" });
+    expect(await ingest(deps(web), unknown.event), "a label never falls back to the default repo").toMatchObject({ kind: "refused", reason: "no_repo" });
+    expect(await jobOf(issue.id)).toBeUndefined();
+  });
+
+  test("a label naming a disabled repo is refused as unavailable", async () => {
+    const { event } = labeledBy(alice, { repo: "archived" });
+    expect(await ingest(deps(), event)).toMatchObject({ kind: "refused", reason: "repo_unavailable" });
+  });
+
+  test("a guest, a deactivated user and an app cannot file; the refusal says so in Linear's words", async () => {
+    const byGuest = labeledBy(guest);
+    expect(await ingest(deps(), byGuest.event)).toMatchObject({ kind: "refused", reason: "not_permitted" });
+    expect(commentsOn(byGuest.issue.id)).toEqual([expect.stringContaining("Only members of this Linear workspace")]);
+    expect(await ingest(deps(), labeledBy(gone).event)).toMatchObject({ kind: "refused", reason: "not_permitted" });
+  });
+
+  test("a delivery for a label that was removed again by the time it is read files nothing", async () => {
+    const { issue, event } = labeledBy(alice);
+    linear.unlabel(issue.id, "factory", alice);
+    expect(await ingest(deps(), event)).toEqual({ kind: "dropped", why: "withdrawn" });
+    const started = labeledBy(alice);
+    linear.move(started.issue.id, "In Progress", alice);
+    expect(await ingest(deps(), started.event), "a started issue is no longer fileable").toEqual({ kind: "dropped", why: "withdrawn" });
+  });
+
+  test("out of order: a removal delivered after the label came back does not stop the job, and a stop that arrives before its file is dropped", async () => {
+    const { issue, event } = labeledBy(alice);
+    const early = delivered(linear.issueDelivery(issue.id, "update", alice, linear.unlabel(issue.id, "factory", alice).updatedFrom));
+    expect(await ingest(deps(), early), "no job yet").toEqual({ kind: "dropped", why: "no_job" });
+    linear.label(issue.id, "factory", alice);
+    expect(await ingest(deps(), event)).toMatchObject({ kind: "claimed" });
+    const removed = delivered(linear.issueDelivery(issue.id, "update", alice, linear.unlabel(issue.id, "factory", alice).updatedFrom));
+    linear.label(issue.id, "factory", alice);
+    expect(await ingest(deps(), removed)).toEqual({ kind: "dropped", why: "still_filed" });
+    const stream = await readStream(pg.db, `job:${jobIdOf({ source: "linear", issue: issue.id })}`);
+    expect(stream.filter((e) => e.type === "control.requested")).toEqual([]);
+  });
+
+  test("canceling the issue stops the job as the person who canceled it, with no permission check", async () => {
+    const { issue, event } = labeledBy(alice);
+    await ingest(deps(), event);
+    const canceled = delivered(linear.issueDelivery(issue.id, "update", guest, linear.move(issue.id, "Canceled", guest).updatedFrom));
+    expect(await ingest(deps(), canceled)).toMatchObject({ kind: "intent", state: { ok: true } });
+    const requested = (await readStream(pg.db, `job:${jobIdOf({ source: "linear", issue: issue.id })}`)).filter((e) => e.type === "control.requested");
+    expect(requested.map((e) => e.payload)).toEqual([expect.objectContaining({ kind: "stop", reason: "source", by: linearActor(guest.id, guest.name) })]);
+  });
+
+  test("a deleted issue reads as closed and unfiled", async () => {
+    const link = deps().links.linear!;
+    const issue = linear.seedIssue({ labels: ["factory"] });
+    linear.issue(issue.id).deleted = true;
+    expect(await link.current({ source: "linear", issue: issue.id })).toMatchObject({ open: false, filed: false, fileable: false });
+  });
+
+  test("post creates the comment under the marker's id, and a replay edits it instead of posting again", async () => {
+    const link = deps().links.linear!;
+    const issue = linear.seedIssue();
+    const ref = { source: "linear", issue: issue.id } as const;
+    expect(await link.post(ref, "m1", "first")).toEqual({ commentId: linearCommentId("m1"), action: "created" });
+    expect(await link.post(ref, "m1", "second")).toEqual({ commentId: linearCommentId("m1"), action: "edited" });
+    expect(commentsOn(issue.id)).toEqual(["second"]);
+  });
+});

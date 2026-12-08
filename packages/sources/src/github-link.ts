@@ -67,12 +67,12 @@ export function githubLink(client: IssueClient, db: Queryable, budget: PollBudge
 }
 
 /** Starts one row further along each tick, so reads cut short by the budget reach every row within as many ticks as there are rows. */
-function rotated<T>(rows: readonly T[], tick: number): T[] {
+export function rotated<T>(rows: readonly T[], tick: number): T[] {
   const start = rows.length === 0 ? 0 : tick % rows.length;
   return [...rows.slice(start), ...rows.slice(0, start)];
 }
 
-const byKey = <T>(key: (row: T) => string) => (a: T, b: T) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
+export const byKey = <T>(key: (row: T) => string) => (a: T, b: T) => (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0);
 
 /**
  * Stateless: it derives every event from GitHub's current state and the factory's rows, and `ingest` dedupes each one
