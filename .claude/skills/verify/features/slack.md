@@ -12,6 +12,7 @@ The owner connects a Slack app on `/setup/slack`: the page shows the app manifes
 - `slack-health` shows why notifications are off (`[data-slack-blocked]`: a refused channel or an owner with no Slack link), how many are stuck (`[data-slack-stuck]`) and the last delivery error (`[data-slack-last-error]`). Local, from seeded rows; `slackSync` is not registered locally, and its behavior against `FakeSlack` is covered by `apps/workflows/src/slack/slack-sync.test.ts`.
 - `slack-command` answers a signed `/factory` from a linked user with the composer, an unlinked user with the link prompt (no Slack id in it), and a bad signature with 401. Local, by posting signed requests to the public routes.
 - `slack-file` files the job as the linked user and replaces the composer through the `response_url`. Covered by `apps/web/src/slack/handler.test.ts`: locally the reply would go to `hooks.slack.com`, which the check does not call.
+- `slack-act` turns a press on a notification into the dashboard inbox's intent as the linked user, once per item and action, and replaces the message with a pending line. Covered by `apps/web/src/slack/act.test.ts`; the local run posts no notifications, because `slackSync` is not registered locally.
 - Real Slack (the manifest accepted, the slash command, the shortcut, Sign in with Slack) is not verifiable locally. The PR's manual check covers it.
 
 ## How to get to it (user POV)

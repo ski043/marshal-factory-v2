@@ -2,6 +2,7 @@ import { can, jobId, jobPath, type Principal, RepoFullName, type TaskStarter } f
 import { type Db, jobTitle, loadSettings, listRepos, principalOfExternal, recordSourceDelivery, sourceConfig } from "@factory/db";
 import { clip, TASK_MAX } from "@factory/events";
 import {
+  ACTION_RIGHT,
   commandExternalId,
   composer,
   ephemeral,
@@ -23,6 +24,7 @@ import {
   verifySlackSignature,
 } from "@factory/sources";
 import { readCapped } from "../lib/read-capped";
+import { actOnNotice } from "./act";
 
 export type SlackRoute = "commands" | "interactions";
 
@@ -37,9 +39,9 @@ export interface SlackDeps {
   log?: (msg: string, fields: Record<string, unknown>) => void;
 }
 
-type Acting = Exclude<SlackRequest, { kind: "ignore" }>;
+export type Acting = Exclude<SlackRequest, { kind: "ignore" }>;
 
-const log = (msg: string, fields: Record<string, unknown>) => console.error(JSON.stringify({ level: "info", component: "slack", msg, ...fields }));
+export const log = (msg: string, fields: Record<string, unknown>) => console.error(JSON.stringify({ level: "info", component: "slack", msg, ...fields }));
 
 const ack = () => new Response(null, { status: 200 });
 
@@ -65,7 +67,8 @@ export async function handleSlack(request: Request, route: SlackRoute, deps: Sla
   }
   const me = await principalOfExternal(deps.db, "slack", parsed.who.user, parsed.who.team);
   if (!me) return reply(deps, parsed, linkPrompt(new URL("/account#linked-accounts", deps.baseUrl).href));
-  if (!can(me.role, "file")) return reply(deps, parsed, ephemeral("Your factory role cannot file jobs."));
+  const right = parsed.kind === "act" ? ACTION_RIGHT[parsed.press.action] : "file";
+  if (!can(me.role, right)) return reply(deps, parsed, ephemeral("Your factory role does not allow that."));
   const recorded = await recordSourceDelivery(deps.db, "slack", parsed.triggerId, { event: `slack.${parsed.kind}`, verdict: verdictOf(parsed) });
   say("request recorded", { kind: parsed.kind, duplicate: recorded.duplicate });
   if (recorded.duplicate) return ack();
@@ -76,6 +79,9 @@ export async function handleSlack(request: Request, route: SlackRoute, deps: Sla
       return reply(deps, parsed, await shortcutReply(deps, parsed));
     case "file":
       deps.afterResponse(() => fileJob(deps, me, parsed));
+      return ack();
+    case "act":
+      deps.afterResponse(() => actOnNotice(deps, me, parsed, (message) => respond(deps, parsed.responseUrl, message)));
       return ack();
   }
 }
@@ -93,6 +99,8 @@ function verdictOf(request: Acting): string {
       return `composer for ${shortcutExternalId(request.message.channel, request.message.ts, request.triggerId)}`;
     case "file":
       return `filing ${request.externalId}`;
+    case "act":
+      return `${request.press.action} on ${request.rowId}`;
   }
 }
 
