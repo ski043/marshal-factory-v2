@@ -528,6 +528,12 @@ export const taskAttempts = pgTable(
   (t) => [index("task_attempts_last_at").on(t.lastAt)],
 );
 
+export const heartbeats = pgTable("heartbeats", {
+  name: text("name").primaryKey(),
+  at: timestamp("at", { withTimezone: true }).notNull(),
+  detail: jsonb("detail").notNull(),
+});
+
 export const jobWakes = pgTable("job_wakes", {
   job: text("job").primaryKey(),
   wakeAt: timestamp("wake_at", { withTimezone: true }),

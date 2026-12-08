@@ -1,0 +1,68 @@
+import type { TickStep } from "@factory/core";
+import { deliveryRecorded } from "@factory/events";
+import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { deliveriesBySource } from "./deliveries";
+import { readHeartbeats, recordHeartbeat } from "./heartbeats";
+import { migrate } from "./migrate";
+import { createDatabase, type Database } from "./pool";
+import { heartbeats } from "./schema";
+import { append } from "./store";
+import { DeliveryId, deliveryStream } from "./streams";
+
+describeDb("heartbeats and delivery summaries on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 2);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const t = (iso: string) => new Date(`2026-12-08T${iso}Z`);
+  const reading = (inGroup: number) => ({ listed: inGroup + 1, inGroup, limit: 10, swept: { orphan: 1 } });
+
+  test("each name keeps its newest reading, and a retried older write does not move it back", async () => {
+    await recordHeartbeat(pg.db, { name: "sweep", detail: reading(2) }, t("12:00:00"));
+    await recordHeartbeat(pg.db, { name: "sweep", detail: reading(4) }, t("12:10:00"));
+    await recordHeartbeat(pg.db, { name: "sweep", detail: reading(2) }, t("12:00:00"));
+    const steps = [{ name: "kicks", state: "ran" }, { name: "sweep", state: "failed", error: "Render 500" }, { name: "poll", state: "skipped" }] as const satisfies TickStep[];
+    await recordHeartbeat(pg.db, { name: "reconcile", detail: [...steps] }, t("12:11:00"));
+
+    expect(await readHeartbeats(pg.db), "a tick keeps its step order").toEqual({
+      tick: { at: t("12:11:00"), steps: [...steps] },
+      sweep: { at: t("12:10:00"), reading: reading(4) },
+    });
+    expect(await pg.db.$count(heartbeats), "one row per name").toBe(2);
+  });
+
+  test("a stored detail that no longer parses reads as missing", async () => {
+    await pg.db.update(heartbeats).set({ detail: { listed: "many" } }).where(sql`name = 'sweep'`);
+    expect((await readHeartbeats(pg.db)).sweep).toBeNull();
+  });
+
+  test("every source that recorded a delivery reports its newest one and its count over the last 24 hours", async () => {
+    const now = new Date();
+    const record = async (source: "github" | "linear", event: string, hoursAgo: number) => {
+      const id = DeliveryId.parse(randomUUID());
+      await pg.db.transaction((tx) => append(tx, deliveryStream(source, id), [{ type: deliveryRecorded, source, payload: { event, verdict: `${event} seen`, jobs: [] } }]));
+      await pg.db.execute(sql`update events set created_at = ${new Date(now.getTime() - hoursAgo * 3_600_000).toISOString()}::timestamptz where stream = ${deliveryStream(source, id)}`);
+      return id;
+    };
+    await record("github", "push", 30);
+    await record("github", "issues.labeled", 2);
+    const newest = await record("github", "check_run.completed", 1);
+    const linear = await record("linear", "Issue.update", 48);
+
+    const summary = await deliveriesBySource(pg.db, now);
+    expect(summary.map(({ source, lastDay, last }) => ({ source, lastDay, id: last.id, event: last.event }))).toEqual([
+      { source: "github", lastDay: 2, id: newest, event: "check_run.completed" },
+      { source: "linear", lastDay: 0, id: linear, event: "Issue.update" },
+    ]);
+  });
+});

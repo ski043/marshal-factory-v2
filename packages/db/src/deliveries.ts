@@ -1,4 +1,4 @@
-import { type JobId, WATCH } from "@factory/core";
+import { type JobId, Source, WATCH } from "@factory/core";
 import { DELIVERY_JOBS_MAX, deliveryRecorded } from "@factory/events";
 import type { Delivery, HintTargets } from "@factory/github";
 import { sql } from "drizzle-orm";
@@ -74,15 +74,36 @@ export interface RecentDelivery {
 export async function recentDeliveries(db: Queryable, limit = 10): Promise<RecentDelivery[]> {
   const { rows } = await db.execute<{ stream: string; payload: unknown; created_at: string | Date }>(sql`
     select stream, payload, created_at from events where type = ${deliveryRecorded.type} and stream like 'delivery:github:%' order by seq desc limit ${limit}`);
-  return rows.map((row) => {
-    const p = deliveryRecorded.payload.parse(row.payload);
-    return {
-      id: row.stream.slice("delivery:github:".length),
-      event: p.review_state ? `${p.event} (${p.review_state})` : p.event,
-      verdict: p.verdict,
-      jobs: p.jobs?.length ?? 0,
-      ms: p.ms ?? null,
-      at: new Date(row.created_at),
-    };
+  return rows.map((row) => deliveryOf(row, "github"));
+}
+
+function deliveryOf(row: { stream: string; payload: unknown; created_at: string | Date }, source: Source): RecentDelivery {
+  const p = deliveryRecorded.payload.parse(row.payload);
+  return {
+    id: row.stream.slice(`delivery:${source}:`.length),
+    event: p.review_state ? `${p.event} (${p.review_state})` : p.event,
+    verdict: p.verdict,
+    jobs: p.jobs?.length ?? 0,
+    ms: p.ms ?? null,
+    at: new Date(row.created_at),
+  };
+}
+
+export interface SourceDeliveries {
+  source: Source;
+  last: RecentDelivery;
+  lastDay: number;
+}
+
+export async function deliveriesBySource(db: Queryable, now: Date): Promise<SourceDeliveries[]> {
+  const since = new Date(now.getTime() - 86_400_000);
+  const { rows } = await db.execute<{ source: string; last_day: string | number; stream: string; payload: unknown; created_at: string | Date }>(sql`
+    with per_source as (
+      select split_part(stream, ':', 2) as source, max(seq) as seq, count(*) filter (where created_at > ${since.toISOString()}::timestamptz) as last_day
+      from events where type = ${deliveryRecorded.type} group by 1)
+    select p.source, p.last_day, e.stream, e.payload, e.created_at from per_source p join events e on e.seq = p.seq order by p.source`);
+  return rows.flatMap((row) => {
+    const source = Source.safeParse(row.source);
+    return source.success ? [{ source: source.data, last: deliveryOf(row, source.data), lastDay: Number(row.last_day) }] : [];
   });
 }
