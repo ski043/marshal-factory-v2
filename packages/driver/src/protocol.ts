@@ -185,6 +185,7 @@ export type ReportRequest = z.infer<typeof ReportRequest>;
 export type ReportReply = { ok: true; seq: number } | { ok: false; error: string };
 export const REPORT_REQUEST_MAX_BYTES = 128 * 1024;
 export const REPORT_SOCKET_ENV = "FACTORY_REPORT_SOCKET";
+export const CHECKOUT_ENV = "FACTORY_CHECKOUT";
 
 const quote = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
 

@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { type AgentPid, ControlMessage, REPORT_SOCKET_ENV, type ReportReply, type TurnInput, type TurnPaths } from "../protocol";
+import { type AgentPid, CHECKOUT_ENV, ControlMessage, REPORT_SOCKET_ENV, type ReportReply, type TurnInput, type TurnPaths } from "../protocol";
 import { AcpConnection } from "./acp";
 import type { HarnessProfile } from "./harness";
 import { type DriverFinished, type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, type ReportConnectionId } from "./core";
@@ -160,7 +160,7 @@ export async function runDriver(run: DriverRun): Promise<void> {
     for (const message of controls.poll(Date.now(), (name, error) => dispatch({ kind: "control.rejected", name, error }))) dispatch({ kind: "control", message, now: Date.now() });
   }, CONTROL_POLL_MS);
 
-  dispatch({ kind: "boot", input, profile, mcp: { name: "factory", command: "node", args: [run.reportMcp], env: [{ name: REPORT_SOCKET_ENV, value: paths.socket }] }, now: Date.now() });
+  dispatch({ kind: "boot", input, profile, mcp: { name: "factory", command: "node", args: [run.reportMcp], env: [{ name: REPORT_SOCKET_ENV, value: paths.socket }, { name: CHECKOUT_ENV, value: input.cwd }] }, now: Date.now() });
 
   const last = await finished;
   clearInterval(ticker);

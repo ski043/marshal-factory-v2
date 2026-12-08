@@ -4,7 +4,8 @@ import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
 import { createInterface } from "node:readline";
 import { z } from "zod";
-import { REPORT_SOCKET_ENV, type ReportReply, type ReportRequest } from "../protocol";
+import { CHECKOUT_ENV, REPORT_SOCKET_ENV, type ReportReply, type ReportRequest } from "../protocol";
+import { checkoutRecipeIssue } from "./recipe-gate";
 
 const NOT_LISTENING = "The factory is not listening. End your turn.";
 
@@ -87,6 +88,8 @@ function ask(socket: string, request: ReportRequest): Promise<ReportReply> {
 async function call(params: { name?: unknown; arguments?: unknown }) {
   const request = toRequest(params.name, params.arguments ?? {});
   if (typeof request === "string") return text(request, true);
+  const recipeIssue = request.tool === "request_pr" ? checkoutRecipeIssue(process.env[CHECKOUT_ENV]) : null;
+  if (recipeIssue) return text(recipeIssue, true);
   const socket = process.env[REPORT_SOCKET_ENV];
   if (!socket) return text(NOT_LISTENING, true);
   const reply = await ask(socket, request);
