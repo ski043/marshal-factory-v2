@@ -1,4 +1,5 @@
-import { sourceConfig, type SourceConnectionInfo } from "@factory/db";
+import { SLACK_SYNC } from "@factory/core";
+import { type SlackDeliveryHealth, type SlackDestination, slackDeliveryHealth, slackDestination, sourceConfig, type SourceConnectionInfo } from "@factory/db";
 import { SLACK_PATHS, slackManifest } from "@factory/sources";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,7 +38,9 @@ export default async function SlackSetup({ searchParams }: { searchParams: Promi
   await requireCan("change_settings");
   const { result } = await searchParams;
   const notice = typeof result === "string" ? RESULTS[result] : undefined;
-  const connection = await sourceConfig(db().db, "slack");
+  const database = db().db;
+  const connection = await sourceConfig(database, "slack");
+  const [destination, health] = connection?.state === "connected" ? await Promise.all([slackDestination(database, connection.config), slackDeliveryHealth(database)]) : [null, null];
   const base = authConfig(process.env).baseURL;
   const manifest = JSON.stringify(slackManifest(base), null, 2);
   return (
@@ -53,7 +56,7 @@ export default async function SlackSetup({ searchParams }: { searchParams: Promi
           {notice}
         </p>
       )}
-      {connection && <Status connection={connection} />}
+      {connection && <Status connection={connection} destination={destination} health={health} />}
       <Card>
         <CardHeader>
           <CardTitle>1. Create the Slack app</CardTitle>
@@ -131,8 +134,9 @@ export default async function SlackSetup({ searchParams }: { searchParams: Promi
   );
 }
 
-function Status({ connection }: { connection: Connection }) {
+function Status({ connection, destination, health }: { connection: Connection; destination: SlackDestination | null; health: SlackDeliveryHealth | null }) {
   const state = STATE[connection.state];
+  const lastError = health?.lastError;
   return (
     <section data-slack-state={connection.state} className="flex flex-col gap-1 rounded-lg px-3 py-2 ring-1 ring-foreground/10">
       <div className="flex items-center gap-2">
@@ -143,6 +147,21 @@ function Status({ connection }: { connection: Connection }) {
         </span>
       </div>
       {connection.detail && <p className="text-muted-foreground">{connection.detail}</p>}
+      {destination?.kind === "blocked" && (
+        <p data-slack-blocked className="text-destructive">
+          Notifications are off. {destination.why}
+        </p>
+      )}
+      {health && health.stuck > 0 && (
+        <p data-slack-stuck className="text-destructive">
+          {health.stuck === 1 ? "1 notification" : `${health.stuck} notifications`} stopped after {SLACK_SYNC.maxFailures} failed tries. Save and check again to retry.
+        </p>
+      )}
+      {lastError && (
+        <p data-slack-last-error className="text-muted-foreground">
+          Last delivery error, {lastError.at.toISOString().slice(0, 16).replace("T", " ")} UTC: {lastError.error}
+        </p>
+      )}
     </section>
   );
 }

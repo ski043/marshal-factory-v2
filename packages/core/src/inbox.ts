@@ -69,6 +69,11 @@ function itemOf(card: ItemSource, now: Date): { key: ItemKey; kind: InboxKind } 
   return key === card.dismissedItem ? null : { key, kind: subject.kind };
 }
 
+export function itemKeyParts(key: ItemKey): { attempt: number; instance: string } | null {
+  const match = /#(\d+):([^#]*)$/.exec(key);
+  return match ? { attempt: Number(match[1]), instance: match[2] ?? "" } : null;
+}
+
 export function dismissibleItemOf(card: ItemSource, now: Date): ItemKey | null {
   const item = itemOf(card, now);
   return item && INBOX_ACTIONS[item.kind].includes("dismiss") ? item.key : null;

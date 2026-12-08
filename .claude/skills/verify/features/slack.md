@@ -9,6 +9,7 @@ The owner connects a Slack app on `/setup/slack`: the page shows the app manifes
 - `slack-save` saves the four credentials sealed with state `connecting` and starts `connectSlack`. Local for the save. `connectSlack` is not registered locally (`result=not_started`), so the check runs it in-process against the saved row with `FakeSlack`.
 - `slack-connected` shows `[data-slack-state="connected"]` and the workspace name. Local.
 - `slack-destination` changes only `config.notify` with `Save destination`. Local.
+- `slack-health` shows why notifications are off (`[data-slack-blocked]`: a refused channel or an owner with no Slack link), how many are stuck (`[data-slack-stuck]`) and the last delivery error (`[data-slack-last-error]`). Local, from seeded rows; `slackSync` is not registered locally, and its behavior against `FakeSlack` is covered by `apps/workflows/src/slack/slack-sync.test.ts`.
 - `slack-command` answers a signed `/factory` from a linked user with the composer, an unlinked user with the link prompt (no Slack id in it), and a bad signature with 401. Local, by posting signed requests to the public routes.
 - `slack-file` files the job as the linked user and replaces the composer through the `response_url`. Covered by `apps/web/src/slack/handler.test.ts`: locally the reply would go to `hooks.slack.com`, which the check does not call.
 - Real Slack (the manifest accepted, the slash command, the shortcut, Sign in with Slack) is not verifiable locally. The PR's manual check covers it.

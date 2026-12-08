@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectedSource, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
+import type { ActorId, Autonomy, JobId, SlackKind, SlackMessageState, BaseSnapshotBuildId, ConnectedSource, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
 import { CONNECTED_SOURCES, HARNESS_IDS, SEAT_STATES } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
@@ -417,6 +417,28 @@ export const sourceConnections = pgTable(
 );
 
 export type SourceConnectionState = "connecting" | "connected" | "failed";
+
+export const slackMessages = pgTable(
+  "slack_messages",
+  {
+    id: text("id").primaryKey(),
+    itemKey: text("item_key").$type<ItemKey>().notNull().unique(),
+    job: text("job").$type<JobId>().notNull(),
+    kind: text("kind").$type<SlackKind>().notNull(),
+    channel: text("channel").notNull(),
+    ts: text("ts"),
+    state: text("state").$type<SlackMessageState>().notNull(),
+    fingerprint: text("fingerprint").notNull(),
+    resolution: text("resolution"),
+    firstClaimedAt: timestamp("first_claimed_at", { withTimezone: true }).notNull(),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),
+    claimedBy: text("claimed_by").notNull(),
+    failures: integer("failures").notNull().default(0),
+    lastError: text("last_error"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [check("slack_messages_state", sql`${t.state} in ('posting', 'open', 'resolved')`), index("slack_messages_unresolved").on(t.state).where(sql`${t.state} <> 'resolved'`)],
+);
 
 export const connectionLogins = pgTable(
   "connection_logins",

@@ -105,5 +105,6 @@ describe("blocks", () => {
     const text = JSON.stringify(slackManifest("https://factory.example"));
     for (const path of ["/api/slack/commands", "/api/slack/interactions", "/account/link/slack/callback"]) expect(text).toContain(`https://factory.example${path}`);
     expect(slackManifest("https://factory.example").oauth_config.scopes.user).toEqual(["openid", "profile"]);
+    expect(slackManifest("https://factory.example").oauth_config.scopes.bot, "joining a public channel lets the app read the history it recovers from").toContain("channels:join");
   });
 });
