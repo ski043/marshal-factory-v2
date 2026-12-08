@@ -14,7 +14,7 @@ export { resealSourceConnections, saveSourceConnection, setSourceState, type Sou
 export { dueWakes, hintJob, kickJob, kickJobs, scheduleWake, wakeJob } from "./wakes";
 export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
 export { BOARD_LIMIT, listBoard, loadBoardRow } from "./board";
-export { claimJob, type Claimed, checksSandboxNameOf, commandIdOf, type JobDraft, jobKeyOf, sandboxNameOf, turnIdOf } from "./jobs";
+export { claimJob, type Claimed, checksSandboxNameOf, commandIdOf, type JobDraft, jobKeyOf, jobTitle, sandboxNameOf, turnIdOf } from "./jobs";
 export { migrationCount } from "./migrations";
 export { createDatabase, type Database, type Db, type Queryable, type Tx } from "./pool";
 export { type Projection, ProjectionError, PROJECTIONS, rebuild } from "./projections";

@@ -1,10 +1,12 @@
 import { AttemptNumber, CommandId, HARNESS_IDS, type JobId, jobId, RepoFullName, Source, TurnId } from "@factory/core";
 import { clip, jobClaimed, MODEL_MAX, TASK_MAX, TITLE_MAX } from "@factory/events";
+import { eq } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { openAttempt } from "./attempts";
-import type { Db } from "./pool";
+import type { Db, Queryable } from "./pool";
 import { requestTurn } from "./requests";
+import { jobs } from "./schema";
 import { append } from "./store";
 import { jobStream } from "./streams";
 import { wakeJob } from "./wakes";
@@ -68,4 +70,9 @@ export async function claimJob(db: Db, input: JobDraft, max: number): Promise<Cl
     }
   });
   return { job, attempt, turn };
+}
+
+export async function jobTitle(db: Queryable, job: JobId): Promise<string | null> {
+  const [row] = await db.select({ title: jobs.title }).from(jobs).where(eq(jobs.id, job)).limit(1);
+  return row?.title ?? null;
 }
