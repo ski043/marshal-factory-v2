@@ -219,11 +219,18 @@ export const turns = pgTable(
     outcome: text("outcome").$type<TurnOutcome>(),
     lastSeq: integer("last_seq"),
     costUsd: doublePrecision("cost_usd"),
+    inputTokens: bigint("input_tokens", { mode: "number" }),
+    outputTokens: bigint("output_tokens", { mode: "number" }),
+    cacheReadTokens: bigint("cache_read_tokens", { mode: "number" }),
+    cacheWriteTokens: bigint("cache_write_tokens", { mode: "number" }),
     requestedAt: timestamp("requested_at", { withTimezone: true }).notNull(),
     startedAt: timestamp("started_at", { withTimezone: true }),
     endedAt: timestamp("ended_at", { withTimezone: true }),
   },
-  (t) => [unique("turns_job_attempt_n").on(t.job, t.attempt, t.n)],
+  (t) => [
+    unique("turns_job_attempt_n").on(t.job, t.attempt, t.n),
+    check("turns_tokens_all_or_none", sql`num_nulls(${t.inputTokens}, ${t.outputTokens}, ${t.cacheReadTokens}, ${t.cacheWriteTokens}) in (0, 4)`),
+  ],
 );
 
 /** Better Auth's user, session, account and verification models; property names are its field names. */

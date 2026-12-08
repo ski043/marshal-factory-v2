@@ -812,6 +812,7 @@ turns:    { id, job, attempt, n, kind, prompt, model, state, run_id, generation,
 ```
 
 - `session_id` and `session_cost_usd` follow the turn stream's `session.ready` and `agent.usage` rows.
+- `input_tokens`, `output_tokens`, `cache_read_tokens` and `cache_write_tokens` (migration 0043) follow the turn stream's last `driver.finished`, with an all-zero report stored as null ([architecture §5.8](architecture.md#58-usage-and-cost)).
 - `state` follows `turn.requested`, `turn.started` and `turn.ended`. The projection throws `ProjectionError` on a transition that `canTurnTransition` refuses, which aborts the transaction. Every lifecycle append is fenced, so a refusal means a bug, not a race.
 - There is no `log_offset` column: the cursor is `turnHead`.
 

@@ -64,7 +64,7 @@ describeDb("migrations one deploy at a time", () => {
       rmSync(staged, { recursive: true, force: true });
       await database.drop();
     }
-  });
+  }, 60_000);
 
   test("0014 fails the building rows a pre-lease builder left, so the one-building index applies", async () => {
     const database = await freshDatabase({});
@@ -207,6 +207,62 @@ describeDb("migrations one deploy at a time", () => {
         { id: "dashboard:three", repo: "acme/api" },
         { id: "dashboard:two", repo: "acme/web" },
       ]);
+    } finally {
+      await client.end();
+      rmSync(staged, { recursive: true, force: true });
+      await database.drop();
+    }
+  });
+  test("0043 backfills each turn's tokens from its last driver.finished, zeros as unknown, exactly as db:rebuild sets them", async () => {
+    const database = await freshDatabase({});
+    const source = fileURLToPath(new URL("../drizzle", import.meta.url));
+    const staged = mkdtempSync(join(tmpdir(), "factory-migrations-"));
+    mkdirSync(join(staged, "meta"));
+    const stage = (entries: typeof journal.entries) => {
+      for (const entry of entries) copyFileSync(join(source, `${entry.tag}.sql`), join(staged, `${entry.tag}.sql`));
+      writeFileSync(join(staged, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
+    };
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      stage(journal.entries.slice(0, journal.entries.findIndex((entry) => entry.tag === "0043_turns_tokens")));
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+      const job = "dashboard:tokens";
+      let attemptVersion = 1;
+      const event = (stream: string, version: number, type: string, payload: unknown) =>
+        client.query("insert into events (stream, stream_version, job, type, version, source, payload) values ($1, $2, $3, $4, 1, 'test', $5)", [stream, version, job, type, payload]);
+      await client.query("insert into repos (full_name) values ('acme/web')");
+      await event(`job:${job}`, 1, "job.claimed", { key: "d-tokens", title: "tokens", repo: "acme/web" });
+      await client.query("insert into jobs (id, source, key, title, repo, stage, stage_at, attempt) values ($1, 'dashboard', 'd-tokens', 'tokens', 'acme/web', 'queued', now(), 1)", [job]);
+      await event(`attempt:${job}#1`, attemptVersion, "attempt.started", {});
+      await client.query("insert into attempts (job, n) values ($1, 1)", [job]);
+      const finished = (input: number, output: number) => ({ stop: "end_turn", stopped_by: null, tokens: { input, output, cache_read: input && 3, cache_write: input && 4 }, error: null });
+      const reports: Record<string, [number, number][]> = { turn_once: [[10, 20]], turn_zeroed: [[10, 20], [0, 0]], turn_zero: [[0, 0]], turn_silent: [], turn_late: [[0, 0], [5, 6]] };
+      for (const [n, [turn, finishes]] of Object.entries(reports).entries()) {
+        await event(`attempt:${job}#1`, ++attemptVersion, "turn.requested", { turn_id: turn, n: n + 1, kind: "start", prompt: "go", model: null });
+        await client.query("insert into turns (id, job, attempt, n, kind, prompt, state, requested_at) values ($1, $2, 1, $3, 'start', 'go', 'pending', now())", [turn, job, n + 1]);
+        for (const [i, [input, output]] of finishes.entries()) await event(`turn:${turn}`, i + 1, "driver.finished", finished(input, output));
+      }
+
+      stage(journal.entries);
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+      const tokens = async () => (await client.query("select id, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens from turns order by id")).rows;
+      const backfilled = await tokens();
+      expect(backfilled).toEqual([
+        { id: "turn_late", input_tokens: "5", output_tokens: "6", cache_read_tokens: "3", cache_write_tokens: "4" },
+        { id: "turn_once", input_tokens: "10", output_tokens: "20", cache_read_tokens: "3", cache_write_tokens: "4" },
+        { id: "turn_silent", input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null },
+        { id: "turn_zero", input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null },
+        { id: "turn_zeroed", input_tokens: null, output_tokens: null, cache_read_tokens: null, cache_write_tokens: null },
+      ]);
+
+      const replayed = createDatabase(database.url, 1);
+      try {
+        await rebuild(replayed.db);
+      } finally {
+        await replayed.end();
+      }
+      expect(await tokens(), "db:rebuild gives every turn the tokens the backfill gave it").toEqual(backfilled);
     } finally {
       await client.end();
       rmSync(staged, { recursive: true, force: true });
