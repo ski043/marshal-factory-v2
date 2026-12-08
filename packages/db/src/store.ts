@@ -17,6 +17,7 @@ import {
   controlSettled,
   driverChanged,
   type EventSpec,
+  jobArchived,
   jobStageChanged,
   jobStageRefused,
   memberInvited,
@@ -121,6 +122,7 @@ export const OWNERS: ReadonlyMap<string, string> = new Map([
   [repoEnabledChanged.type, "setRepoEnabled"],
   [repoSecretSaved.type, "saveRepoSecret"],
   [repoSecretRemoved.type, "deleteRepoSecret"],
+  [jobArchived.type, "retainJob"],
 ]);
 
 /**

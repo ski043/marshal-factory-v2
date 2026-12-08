@@ -164,6 +164,7 @@ export const jobs = pgTable(
     harness: text("harness").$type<HarnessId>().notNull().default("claude"),
     model: text("model"),
     claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true }),
   },
   (t) => [index("jobs_claimed").on(t.claimedAt.desc().nullsFirst(), t.id.desc().nullsFirst())],
 );
@@ -533,3 +534,49 @@ export const jobWakes = pgTable("job_wakes", {
   hintedAt: timestamp("hinted_at", { withTimezone: true }),
   version: bigint("version", { mode: "number" }).notNull(),
 });
+
+export const prunedJobs = pgTable(
+  "pruned_jobs",
+  {
+    id: text("id").primaryKey(),
+    source: text("source").$type<Source>().notNull(),
+    repo: text("repo").$type<RepoFullName>().notNull(),
+    title: text("title").notNull(),
+    harness: text("harness").$type<HarnessId>().notNull(),
+    model: text("model"),
+    stage: text("stage").$type<Stage>().notNull(),
+    attempts: integer("attempts").notNull(),
+    prNumber: integer("pr_number"),
+    prUrl: text("pr_url"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }).notNull(),
+    archivedAt: timestamp("archived_at", { withTimezone: true }).notNull(),
+    prunedAt: timestamp("pruned_at", { withTimezone: true }).notNull().defaultNow(),
+    awake: jsonb("awake").notNull(),
+    awakeUntil: timestamp("awake_until", { withTimezone: true }),
+  },
+  (t) => [index("pruned_jobs_awake_until").on(t.awakeUntil)],
+);
+
+export const prunedTurns = pgTable(
+  "pruned_turns",
+  {
+    id: text("id").$type<TurnId>().primaryKey(),
+    job: text("job").notNull(),
+    attempt: integer("attempt").notNull(),
+    n: integer("n").notNull(),
+    kind: text("kind").$type<TurnKind>().notNull(),
+    repo: text("repo").$type<RepoFullName>().notNull(),
+    harness: text("harness").$type<HarnessId>().notNull(),
+    model: text("model"),
+    outcome: text("outcome").$type<TurnOutcome>(),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    endedAt: timestamp("ended_at", { withTimezone: true }),
+    costUsd: doublePrecision("cost_usd"),
+    inputTokens: bigint("input_tokens", { mode: "number" }),
+    outputTokens: bigint("output_tokens", { mode: "number" }),
+    cacheReadTokens: bigint("cache_read_tokens", { mode: "number" }),
+    cacheWriteTokens: bigint("cache_write_tokens", { mode: "number" }),
+  },
+  (t) => [index("pruned_turns_job").on(t.job), index("pruned_turns_ended_at").on(t.endedAt)],
+);

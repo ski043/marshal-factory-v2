@@ -1,0 +1,259 @@
+import { actorOf, awakeSeconds, factoryEventId, type JobId, type Period, RepoFullName, type RetentionPolicy, SandboxId, SnapshotId } from "@factory/core";
+import { type ParsedLine, prOpened } from "@factory/events";
+import { parseDelivery } from "@factory/github";
+import { describeDb, freshDatabase, NO_LIMIT, signWebhook, started, type TestDatabase } from "@factory/testing";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { eq, sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
+import { listBoard } from "./board";
+import { recordDelivery } from "./deliveries";
+import { recordIntent } from "./intents";
+import { claimJob, type JobDraft } from "./jobs";
+import { migrate } from "./migrate";
+import { createDatabase, type Database } from "./pool";
+import { checkRebuild } from "./projections";
+import { readStream } from "./read";
+import { seedRepo } from "./repos";
+import { isPruned, JobPruned, loadPrunedJob, pruneDeliveries, retainJob, retentionCandidates } from "./retention";
+import { retryFailedJob } from "./retry-fixture";
+import { jobs, jobWakes, llmCalls, llmClosedTurns, prunedJobs, prunedTurns } from "./schema";
+import { jobSpends, spendSummary, turnSpendUsd } from "./spend";
+import { insertEvents } from "./store";
+import { attemptStream, jobStream } from "./streams";
+import { moveStageNow } from "./testing";
+import { appendTurnLines } from "./turn-log";
+import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
+
+const DAY = 24 * 3_600_000;
+const policy: RetentionPolicy = { archiveAfterMs: 7 * DAY, pruneAfterMs: 90 * DAY };
+const repo = RepoFullName.parse("acme/web");
+const sandboxId = SandboxId.parse("sbx-retain1");
+const SECRET = "retention-test";
+const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
+const later = (days: number) => new Date(Date.now() + days * DAY);
+
+describeDb("retention on Postgres", () => {
+  let database: TestDatabase;
+  let pg: Database;
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, repo);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const draftOf = (number: number, model = "claude-test"): JobDraft => ({ source: "github", externalId: `${repo}#${number}`, task: "Sort the list", repo, claimedBy: "test", model });
+  let issue = 100;
+
+  async function failedJob({ model = "claude-test", turnEnds = true } = {}) {
+    const number = issue++;
+    const draft = draftOf(number, model);
+    const c = started(await claimJob(pg.db, draft, NO_LIMIT));
+    for (const fact of [
+      { kind: "sandbox_reserved", name: "fx-retain", recipeHash: null },
+      { kind: "sandbox_attached", name: "fx-retain", sandboxId, snapshotId: SnapshotId.parse("snp-retain1") },
+      { kind: "workspace_prepared", path: "/workspace/retain", baseSha: "d".repeat(40), mode: "clone" },
+      { kind: "turn_started", runId: "trn-1", sandboxId, deadline: later(1) },
+    ] satisfies TurnFact[]) {
+      await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact);
+    }
+    if (!turnEnds) {
+      await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: factoryEventId("stop", `${c.job}#1`) }));
+      await settle(c.job);
+      return { ...c, draft, number };
+    }
+    const lines: ParsedLine[] = [
+      { kind: "event", seq: 1, event: { type: "session.ready", payload: { harness: "claude", harness_version: "1", session_id: "ses-1", resumed: false, mode: "m" } } },
+      { kind: "event", seq: 2, event: { type: "agent.usage", payload: { session_cost_usd: 0.4, context_used: 10, context_size: 100 } } },
+      { kind: "event", seq: 3, event: { type: "driver.finished", payload: { stop: "end_turn", stopped_by: null, tokens: { input: 120, output: 30, cache_read: 7, cache_write: 2 }, error: null } } },
+    ];
+    await pg.db.transaction((tx) => appendTurnLines(tx, { job: c.job, turn: c.turn }, lines));
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_ended", outcome: "done", lastSeq: 3, costUsd: 0.25 });
+    await pg.db.insert(llmCalls).values({ id: `call-${c.turn}`, turnId: c.turn, endpoint: "messages", model: "claude", costNanoUsd: 250_000_000, end: "complete", settledAt: new Date() });
+    await pg.db.insert(llmClosedTurns).values({ turnId: c.turn });
+    const pr = { turn_id: c.turn, number, url: `https://github.com/${repo}/pull/${number}`, head_sha: "e".repeat(40) };
+    await pg.db.transaction((tx) => insertEvents(tx, attemptStream(c.job, c.attempt), [{ type: prOpened, source: "test", payload: pr, idempotencyKey: `pr:${c.job}` }]));
+    await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: factoryEventId("turn_failed", c.turn) }));
+    await settle(c.job);
+    return { ...c, draft, number };
+  }
+
+  function prClosed(number: number) {
+    const body = JSON.stringify({ action: "closed", number, pull_request: { number, head: { sha: "e".repeat(40), ref: "x" } }, repository: { full_name: repo, default_branch: "main" } });
+    const headers = new Headers({ "x-github-event": "pull_request", "x-github-delivery": randomUUID(), "x-hub-signature-256": signWebhook(SECRET, body) });
+    const parsed = parseDelivery(headers, new TextEncoder().encode(body), SECRET);
+    if (parsed.kind !== "ok") throw new Error(`refused ${parsed.status}`);
+    return parsed.delivery;
+  }
+
+  const settle = (job: JobId) => pg.db.update(jobWakes).set({ wakeAt: null }).where(eq(jobWakes.job, job));
+  const row = async (job: JobId) => (await pg.db.select().from(jobs).where(eq(jobs.id, job)))[0];
+  const typesOf = async (job: JobId) => (await readStream(pg.db, jobStream(job))).map((e) => e.type);
+  const expectReplayMatches = async () => {
+    const check = await checkRebuild(pg.db);
+    expect(check.tables.map((t) => ({ table: t.table, differing: t.differing }))).toEqual([
+      { table: "jobs", differing: {} },
+      { table: "attempts", differing: {} },
+      { table: "members", differing: {} },
+    ]);
+  };
+
+  test("a failed job is archived once the grace has passed, leaves the board, and a replay gives the same row", async () => {
+    const c = await failedJob();
+    expect(await retainJob(pg.db, c.job, later(6), policy), "inside the grace").toBe("kept");
+    expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("archived");
+    expect((await row(c.job))?.archivedAt).toBeInstanceOf(Date);
+    expect((await listBoard(pg.db, 200, later(8))).map((r) => r.id)).not.toContain(c.job);
+    expect(await retainJob(pg.db, c.job, later(8), policy), "a second run").toBe("kept");
+    expect((await typesOf(c.job)).filter((t) => t === "job.archived")).toHaveLength(1);
+    await expectReplayMatches();
+  });
+
+  test("a job the reactor will wake again is kept, and is not a candidate", async () => {
+    const c = await failedJob();
+    await pg.db.update(jobWakes).set({ wakeAt: later(20) }).where(eq(jobWakes.job, c.job));
+    expect(await retentionCandidates(pg.db, later(8), policy, NO_LIMIT)).not.toContain(c.job);
+    expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("kept");
+  });
+
+  test("a failed job still in the inbox is kept", async () => {
+    const c = await failedJob();
+    expect(await retainJob(pg.db, c.job, later(2), { ...policy, archiveAfterMs: DAY }), "the failure is in the inbox for 7 days").toBe("kept");
+    expect(await retainJob(pg.db, c.job, later(8), { ...policy, archiveAfterMs: DAY })).toBe("archived");
+  });
+
+  test("a retry clears archived_at, brings the job back to the board, and a later archive is a new fact", async () => {
+    const c = await failedJob();
+    expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("archived");
+    await retryFailedJob(pg.db, c.job);
+    expect(await row(c.job)).toMatchObject({ stage: "queued", archivedAt: null });
+    expect((await listBoard(pg.db)).map((r) => r.id)).toContain(c.job);
+    await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: factoryEventId("stop", `${c.job}#2`) }));
+    await settle(c.job);
+    expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("archived");
+    expect((await typesOf(c.job)).filter((t) => t === "job.archived")).toHaveLength(2);
+    await expectReplayMatches();
+  });
+
+  test("pruning keeps a summary and the spend, deletes every event and row of the job, and a replay still matches", async () => {
+    const c = await failedJob();
+    const [spent] = await pg.db.execute<{ usd: number }>(sql`select sum(${turnSpendUsd("t")}) as usd from turns t where t.job = ${c.job}`).then((r) => r.rows);
+    const liveSpend = (await jobSpends(pg.db, [{ id: c.job, attempt: 1 }])).get(c.job);
+    expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("archived");
+    const archivedAt = (await row(c.job))!.archivedAt!;
+    expect(await retainJob(pg.db, c.job, later(89), policy), "inside the retention, which counts from the archive").toBe("kept");
+    expect(await retainJob(pg.db, c.job, later(99), policy)).toBe("pruned");
+
+    const left = await pg.db.execute<{ n: number }>(sql`
+      select (select count(*) from events where job = ${c.job} or stream = ${`turn:${c.turn}`})
+        + (select count(*) from jobs where id = ${c.job}) + (select count(*) from attempts where job = ${c.job}) + (select count(*) from turns where job = ${c.job})
+        + (select count(*) from job_wakes where job = ${c.job}) + (select count(*) from llm_calls where turn_id = ${c.turn}) + (select count(*) from llm_closed_turns where turn_id = ${c.turn}) as n`);
+    expect(Number(left.rows[0]!.n), "no event, projection row, wake or ledger row of the job is left").toBe(0);
+    expect(await pg.db.select().from(prunedTurns).where(eq(prunedTurns.job, c.job))).toEqual([
+      expect.objectContaining({ id: c.turn, attempt: 1, n: 1, kind: "start", repo, harness: "claude", model: "claude-test", outcome: "done", costUsd: 0.25, inputTokens: 120, outputTokens: 30, cacheReadTokens: 7, cacheWriteTokens: 2 }),
+    ]);
+    const summary = await loadPrunedJob(pg.db, c.job);
+    expect(summary).toMatchObject({ id: c.job, repo, title: "Sort the list", stage: "failed", attempts: 1, pr: { number: c.number, url: `https://github.com/${repo}/pull/${c.number}` }, archivedAt, turns: 1 });
+    expect(summary?.spend.model.usd, "the spend a pruned job's turns add up to is what they added up to before").toBeCloseTo(Number(spent!.usd), 10);
+    expect(summary?.spend.awake, "the job page counts the same awake windows the live job had").toEqual(liveSpend!.awake);
+    await expectReplayMatches();
+
+    expect(await retainJob(pg.db, c.job, later(99), policy), "a second run").toBe("gone");
+    expect(await pg.db.select({ id: prunedJobs.id }).from(prunedJobs).where(eq(prunedJobs.id, c.job))).toHaveLength(1);
+  });
+
+  test("spend totals and each model's tokens and cost are the same before and after a prune, in periods around, through and outside the job's awake time", async () => {
+    const c = await failedJob({ model: "claude-spend" });
+    const t = Date.now();
+    const MIN = 60_000;
+    const periods: Period[] = [
+      { from: new Date(t - 60 * MIN), to: new Date(t + 60 * MIN) },
+      { from: new Date(t + 5 * MIN), to: new Date(t + 60 * MIN) },
+      { from: new Date(t - 60 * MIN), to: new Date(t + 5 * MIN) },
+      { from: new Date(t - 180 * MIN), to: new Date(t - 120 * MIN) },
+      { from: new Date(t + 60 * MIN), to: new Date(t + 120 * MIN) },
+    ];
+    const summaries = () => Promise.all(periods.map((period) => spendSummary(pg.db, period, period.to)));
+    const before = await summaries();
+    expect(before[1]!.total.computeSeconds, "the second period cuts through the idle tail").toBeGreaterThan(0);
+    expect(before[1]!.total.computeSeconds).toBeLessThan(before[0]!.total.computeSeconds);
+
+    expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("archived");
+    expect(await retainJob(pg.db, c.job, later(99), policy)).toBe("pruned");
+    expect(await pg.db.execute(sql`select 1 from events where job = ${c.job}`).then((r) => r.rows), "the clock facts are gone").toEqual([]);
+
+    expect(await summaries()).toEqual(before);
+    const ofModel = (await spendSummary(pg.db, periods[0]!, periods[0]!.to)).byModel.find((g) => g.model === "claude-spend");
+    expect(ofModel?.line.model).toEqual({ usd: 0.25, tokens: { input: 120, output: 30, cacheRead: 7, cacheWrite: 2 }, unpricedTokens: null, unmeteredTurns: 0 });
+    expect(ofModel?.line.turns).toBe(1);
+    expect(ofModel?.line.computeSeconds, "the sandbox time stays on the job's model").toBe(awakeSeconds((await loadPrunedJob(pg.db, c.job))!.spend.awake, periods[0]!.to.getTime(), periods[0]!.from.getTime()));
+    await expectReplayMatches();
+  });
+
+  test("an archived job whose sandbox clock never closed is kept, so its compute is never cut short", async () => {
+    const c = await failedJob({ turnEnds: false });
+    expect(await retainJob(pg.db, c.job, later(8), policy)).toBe("archived");
+    expect(await retainJob(pg.db, c.job, later(99), policy)).toBe("kept");
+    expect(await isPruned(pg.db, c.job)).toBe(false);
+  });
+
+  test("a pruned job's id is never claimed again", async () => {
+    const c = await failedJob();
+    await retainJob(pg.db, c.job, later(8), policy);
+    await retainJob(pg.db, c.job, later(99), policy);
+    expect(await isPruned(pg.db, c.job)).toBe(true);
+    await expect(claimJob(pg.db, c.draft, NO_LIMIT)).rejects.toBeInstanceOf(JobPruned);
+    expect(await row(c.job), "the refused claim rolled back").toBeUndefined();
+    expect(await readStream(pg.db, jobStream(c.job))).toEqual([]);
+  });
+
+  test("a late webhook, intent or kick for a pruned job writes nothing", async () => {
+    const c = await failedJob();
+    expect(await recordDelivery(pg.db, prClosed(c.number), new Date()), "before the prune, the delivery hints the job").toMatchObject({ jobs: [c.job] });
+    await settle(c.job);
+    await retainJob(pg.db, c.job, later(8), policy);
+    await retainJob(pg.db, c.job, later(99), policy);
+
+    expect(await recordDelivery(pg.db, prClosed(c.number), new Date()), "the delivery hints no job").toMatchObject({ duplicate: false, jobs: [] });
+
+    expect(await recordIntent(pg.db, OWNER, c.job, { kind: "stop", requestId: randomUUID(), reason: "owner" })).toEqual({ ok: false, refusal: "job_unknown" });
+  });
+
+  test("pruning old deliveries leaves the projections as they were", async () => {
+    const c = await failedJob();
+    const delivered = prClosed(c.number);
+    await recordDelivery(pg.db, delivered, new Date());
+    const stored = async () => (await pg.db.execute(sql`select 1 from events where stream = ${`delivery:github:${delivered.id}`}`)).rows.length;
+    const before = await pg.db.select().from(jobs).orderBy(jobs.id);
+    expect(await pruneDeliveries(pg.db, new Date(Date.now() - DAY), 1_000), "nothing is older than a day").toBe(0);
+    expect(await stored()).toBe(1);
+    expect(await pruneDeliveries(pg.db, later(1), 1_000)).toBeGreaterThanOrEqual(1);
+    expect(await stored()).toBe(0);
+    expect(await pg.db.select().from(jobs).orderBy(jobs.id)).toEqual(before);
+    await expectReplayMatches();
+  });
+
+  test("candidates are finished jobs, oldest first, a page at a time", async () => {
+    const a = await failedJob();
+    const b = await failedJob();
+    const live = started(await claimJob(pg.db, draftOf(issue++), NO_LIMIT));
+    await settle(live.job);
+    const all = (await retentionCandidates(pg.db, later(8), policy, NO_LIMIT)).map((c) => c.job);
+    expect(all.indexOf(a.job)).toBeLessThan(all.indexOf(b.job));
+    expect(all, "a queued job is never a candidate").not.toContain(live.job);
+    const [first] = await retentionCandidates(pg.db, later(8), policy, 1);
+    const rest = (await retentionCandidates(pg.db, later(8), policy, NO_LIMIT, first!)).map((c) => c.job);
+    expect([first!.job, ...rest], "the next page starts right after the cursor").toEqual(all);
+  });
+
+  test("pruneJob deletes from every table that holds a job's or a turn's rows", async () => {
+    const { rows } = await pg.db.execute<{ table_name: string }>(sql`
+      select distinct table_name from information_schema.columns
+      where table_schema = 'public' and column_name in ('job', 'turn_id') and table_name not like 'pruned_%' order by table_name`);
+    expect(rows.map((r) => r.table_name), "a new job- or turn-keyed table needs a delete in pruneJob, then a place in this list").toEqual(["attempts", "events", "job_wakes", "llm_calls", "llm_closed_turns", "merges", "turns"]);
+  });
+});

@@ -24,6 +24,8 @@ export const jobClaimed = defineEvent(
   }),
 );
 
+export const jobArchived = defineEvent("job", "job.archived", 1, z.strictObject({ move_id: id }));
+
 /** A stage move decideStage applied. `move_id` is the move's own id, which decideStage dedupes on. */
 export const jobStageChanged = defineEvent(
   "job",
