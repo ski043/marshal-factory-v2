@@ -7,6 +7,7 @@ import {
   type EffectResultOf,
   jobPath,
   type JobProgress,
+  markOf,
   type JobStep,
   type PullHead,
   type SourceNote,
@@ -219,8 +220,14 @@ async function sourceNote(ctx: EffectContext, e: EffectOf<"source_note">): Promi
   const since = new Date((p.effects.get(e.id)?.startedAt ?? deps.clock()).getTime() - NOTE_SEARCH_SLACK_MS);
   const origin = await deps.publicUrl();
   const jobUrl = origin ? new URL(jobPath(p.job.id), origin).toString() : null;
-  const { commentId, action } = await githubLink(reader, deps.db).post(ref, e.id, noteBody(e.note, jobUrl), since);
+  const link = githubLink(reader, deps.db);
+  const { commentId, action } = await link.post(ref, e.id, noteBody(e.note, jobUrl), since);
   await deps.crash("after-source-note");
+  const state = markOf(e.note);
+  if (state) {
+    await link.mark(ref, state);
+    await deps.crash("after-source-mark");
+  }
   return { kind: "commented", commentId, action };
 }
 

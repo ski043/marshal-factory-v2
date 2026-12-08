@@ -227,6 +227,26 @@ describeDb("the Phase 3 crash suite", () => {
       expect(await facts(c.job, "job", "effect.finished"), "the note is recorded once").toHaveLength(1);
       return { c, github, render, deps };
     },
+    "after-source-mark": async () => {
+      const github = new FakeGitHub();
+      github.seedRepo(repo, { "README.md": "hi\n" });
+      const issue = github.seedIssue(repo, 4343);
+      const c: Started<Claimed> = await claimJob(pg.db, { source: "github", externalId: `${repo}#4343`, task: "Fix the login bug", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
+      for (const fact of [...attached.slice(0, 4), { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null } satisfies TurnFact]) expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
+      const render = fakeRender();
+      const deps = jobDeps(github, render);
+      await expect(sigkillThrowsCrashed(() => advanceJob({ ...deps, crash: jobCrashAt("after-source-mark") }, { job: c.job }))).rejects.toBeInstanceOf(Crashed);
+      expect(issue.labels, "the failure's mark reached the issue before the kill").toEqual(["factory-failed"]);
+      const labelWrites = () => github.writes().filter((call) => call.path.includes("/issues/4343/labels"));
+      expect(labelWrites()).toHaveLength(2);
+      await advanceJob(later(deps), { job: c.job });
+      await advanceJob(later(deps), { job: c.job });
+      expect(github.comments.filter((cm) => cm.number === 4343), "the claim and the failure, each once").toHaveLength(2);
+      expect(labelWrites(), "the replay reads the issue and writes no label again").toHaveLength(2);
+      expect(issue.labels).toEqual(["factory-failed"]);
+      expect(await facts(c.job, "job", "effect.finished"), "both notes are recorded once").toHaveLength(2);
+      return { c, github, render, deps };
+    },
     "after-close-comment": async () => {
       const world = await stopped();
       const { c, github, deps } = world;
