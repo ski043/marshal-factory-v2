@@ -2,7 +2,7 @@ import { SLACK_COMMAND, SLACK_SHORTCUT } from "./request";
 
 export const SLACK_PATHS = { commands: "/api/slack/commands", interactions: "/api/slack/interactions", linkCallback: "/account/link/slack/callback" } as const;
 
-export const SLACK_BOT_SCOPES = ["chat:write", "chat:write.public", "im:write", "commands", "channels:history", "groups:history", "im:history"] as const;
+export const SLACK_BOT_SCOPES = ["chat:write", "chat:write.public", "channels:join", "im:write", "commands", "channels:history", "groups:history", "im:history"] as const;
 
 export function slackManifest(baseUrl: string) {
   const at = (path: string) => new URL(path, baseUrl).href;
