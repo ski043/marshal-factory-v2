@@ -9,7 +9,8 @@ export async function pollTargets(db: Queryable, source: ExternalSource): Promis
     .select({ id: schema.jobs.id, stage: schema.jobs.stage, question: schema.jobs.question, stopRequestedAt: schema.jobs.stopRequestedAt })
     .from(schema.jobs)
     .where(eq(schema.jobs.source, source));
-  const known = new Set<JobId>();
+  const pruned = await db.select({ id: schema.prunedJobs.id }).from(schema.prunedJobs).where(eq(schema.prunedJobs.source, source));
+  const known = new Set<JobId>(pruned.map((row) => row.id as JobId));
   const open: PollTargets["open"] = [];
   for (const row of rows) {
     const job = row.id as JobId;
