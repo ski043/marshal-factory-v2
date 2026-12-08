@@ -1,5 +1,5 @@
 import { actorOf } from "@factory/core";
-import { createDatabase, type Database, saveSourceConnection, sealingKeysFrom, sourceConfig } from "@factory/db";
+import { createDatabase, type Database, saveSourceConnection, sealingKeysFrom, sourceConfig, updateSourceConfig } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, FakeSlack, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -27,7 +27,7 @@ describeDb("connectSlack", () => {
       keys,
       "slack",
       {
-        config: { teamId: null, teamName: "", botUserId: null, oauthClientId: "1.2", notify: { kind: "owner_dm" } },
+        config: { teamId: null, teamName: null, botUserId: null, oauthClientId: null, notify: { kind: "owner_dm" } },
         inbound: { signingSecret: slack.signingSecret, oauthClientSecret: null },
         outbound: { botToken },
         state: "connecting",
@@ -43,7 +43,7 @@ describeDb("connectSlack", () => {
     expect(await connectSlack(deps(), input)).toEqual({ kind: "connected", teamId: slack.team.id });
     expect(await sourceConfig(pg.db, "slack")).toMatchObject({
       state: "connected",
-      config: { teamId: slack.team.id, teamName: slack.team.name, botUserId: slack.botUserId, oauthClientId: "1.2", notify: { kind: "owner_dm" } },
+      config: { teamId: slack.team.id, teamName: slack.team.name, botUserId: slack.botUserId, oauthClientId: null, notify: { kind: "owner_dm" } },
     });
   });
 
@@ -53,11 +53,21 @@ describeDb("connectSlack", () => {
     expect((await sourceConfig(pg.db, "slack"))?.state).toBe("failed");
   });
 
-  test("a check started for an older save leaves the newer one alone", async () => {
+  test("a run for an older save, or a retry after the owner changed the destination, checks the token saved now", async () => {
     const { updatedAt: older } = await save("xoxb-not-the-right-token");
-    await Bun.sleep(2);
     await save(slack.botToken);
-    expect(await connectSlack(deps(), { savedAt: older.toISOString() })).toEqual({ kind: "superseded" });
+    await updateSourceConfig(pg.db, "slack", { notify: { kind: "channel", id: "C0FACTORY" } });
+    expect(await connectSlack(deps(), { savedAt: older.toISOString() })).toEqual({ kind: "connected", teamId: slack.team.id });
+    expect(await sourceConfig(pg.db, "slack")).toMatchObject({ state: "connected", config: { notify: { kind: "channel", id: "C0FACTORY" } } });
+  });
+
+  test("a token replaced while Slack was being asked is left for the run of the new save", async () => {
+    await save(slack.botToken);
+    const replacing = { ...deps(), fetch: async (url: URL, init: RequestInit) => {
+      await save("xoxb-the-newer-token-000");
+      return slack.fetch(url, init);
+    } };
+    expect(await connectSlack(replacing, { savedAt: new Date().toISOString() })).toEqual({ kind: "superseded" });
     expect((await sourceConfig(pg.db, "slack"))?.state).toBe("connecting");
   });
 });

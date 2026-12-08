@@ -38,7 +38,7 @@ export async function saveSlack(form: FormData): Promise<void> {
     sealingKey(),
     "slack",
     {
-      config: { teamId: known?.teamId ?? null, teamName: known?.teamName ?? "", botUserId: known?.botUserId ?? null, oauthClientId: clientId, notify: notify.data },
+      config: { teamId: known?.teamId ?? null, teamName: known?.teamName ?? null, botUserId: known?.botUserId ?? null, oauthClientId: clientId, notify: notify.data },
       inbound: { signingSecret, oauthClientSecret: clientSecret },
       outbound: { botToken },
       state: "connecting",
