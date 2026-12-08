@@ -70,7 +70,7 @@ export function onboardingTask(repo: RepoFullName): string {
 
 type ChangedFile = { path: string; contentBase64: string } | { path: string; deleted: true };
 
-const decoded = (base64: string) => new TextDecoder().decode(Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)));
+const decoded = (base64: string) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)));
 
 export function recipeChangeProblem(files: readonly ChangedFile[], purpose: JobPurpose): string | null {
   const recipe = files.find((file) => file.path === RECIPE_PATH);

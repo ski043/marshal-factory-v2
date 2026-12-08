@@ -79,6 +79,10 @@ describe("recipeChangeProblem", () => {
     const recipe = JSON.stringify({ setup: [], checks: {}, env: [{ name: "API", purpose: "Zürich ✓", required: false }] });
     expect(recipeChangeProblem([written(RECIPE_PATH, recipe)], "onboarding")).toBeNull();
   });
+
+  test("keeps a byte order mark, which the read on main keeps too and refuses", () => {
+    expect(recipeChangeProblem([written(RECIPE_PATH, `\uFEFF${valid}`)], "onboarding")).toBe(`${RECIPE_PATH} is not valid JSON.`);
+  });
 });
 
 describe("onboardingStateOf", () => {
