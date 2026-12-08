@@ -1,4 +1,4 @@
-import type { Actor, ExternalSource, JobId, RepoFullName, SourceRef } from "@factory/core";
+import type { Actor, ExternalSource, JobId, RepoFullName, SourceRef, ThreadState } from "@factory/core";
 import type { SourceEvent, SourceUser } from "./events";
 
 export type SourceAct = "file" | "answer" | "stop";
@@ -38,6 +38,10 @@ export interface SourceLink<S extends ExternalSource = ExternalSource> {
    * earlier write under this marker can predate it, so the search for one may start there.
    */
   post(ref: SourceRef, marker: string, body: string, since?: Date | null): Promise<{ commentId: number; action: "created" | "edited" }>;
+  /** Moves the thread to the state the job implies. Reads first, so a repeat finds it there and writes nothing. */
+  mark(ref: SourceRef, state: ThreadState): Promise<void>;
+  /** The retrying person's own words since `since` (the failure), as the retry note; null when they wrote none. */
+  retryNote?(ref: SourceRef, by: SourceUser, since: Date): Promise<string | null>;
   /** The events the source's current state implies, for threads a missed webhook left behind. A source with no polling backup has none. */
   scan?(targets: PollTargets, options: ScanOptions): AsyncIterable<SourceEvent>;
 }

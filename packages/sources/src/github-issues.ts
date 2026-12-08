@@ -3,6 +3,8 @@ import { type IgnoreWhy, type SourceAdapter, type SourceEvent, taskOf } from "./
 
 /** The label that files an issue with the factory. */
 export const FACTORY_LABEL = "factory";
+/** The label the factory puts on an issue whose job failed. */
+export const FAILED_LABEL = "factory-failed";
 
 /** GitHub's own word on a commenter, free to read: anyone else's comment costs no task start. Repo write is checked later. */
 const INSIDERS: ReadonlySet<string> = new Set(["OWNER", "MEMBER", "COLLABORATOR"]);

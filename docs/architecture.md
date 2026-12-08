@@ -77,7 +77,7 @@ A source thread lives in the job id, so it is never stored. `SourceRef` in `pack
 The package also declares the seam a source plugs into.
 
 - `SourceAdapter` (`@factory/sources`) is the inbound half. It parses one verified delivery into one `SourceEvent`: `file`, `stop`, `answer` or `ignore`. It is pure, so the web app can run it.
-- `SourceLink` (`@factory/sources/link`) is the outbound half. It verifies who may act on a thread, reads the thread, and posts comments by marker. A source with a polling backup also scans for missed events. It needs source credentials, so only Workflow tasks build one. Lint bans `@factory/sources/link` in `apps/web`.
+- `SourceLink` (`@factory/sources/link`) is the outbound half. It verifies who may act on a thread, reads the thread, posts comments by marker, and moves the thread to a thread state. A source with a polling backup also scans for missed events. It needs source credentials, so only Workflow tasks build one. Lint bans `@factory/sources/link` in `apps/web`.
 - `ingest` (`@factory/sources/link`) applies one `SourceEvent`. It is the only code that turns a source event into a claim or a refusal.
 
 #### GitHub issues
@@ -97,7 +97,7 @@ Who files:
 
 Stopping from the issue:
 
-- `githubIssues` maps the label removed and the issue closed to a `stop` event. `admits` passes it only for a job that is neither failed nor merged, so "Fixes #42" closing the issue after the merge does nothing.
+- `githubIssues` maps the label removed and the issue closed to a `stop` event. `admits` passes it only for a job that is neither failed nor merged. A merged PR does not close the issue through GitHub, because `neutralize` (`packages/github/src/text.ts`) disables closing keywords such as `Fixes #42` in the PR body. The `done` thread state is how the factory closes it.
 - `ingestSource` reads the issue again and stops nothing while it is open and labeled, so a removal delivered after the label came back is dropped. It records a `stop` intent as the person who removed the label or closed the issue, with reason `source` and the request id `uuidOf("stop", job, attempt)`. GitHub already required triage for the label and triage or authorship to close, so a stop reads no permission. The control file is a `stop`, and the stop ladder and `stopKey` dedupe a repeat.
 
 Answering from the issue:
@@ -106,6 +106,8 @@ Answering from the issue:
 - `ingestSource` drops a reply written before the question was asked (`jobs.question.asked_at`), and a reply by someone without repo `write`, `maintain` or `admin`. It reads the reply with `parseAnswer` (`packages/core/src/questions.ts`): quoted lines are skipped, a first line of `2`, `2.` or `2) a note` picks option 2, a first line equal to an option picks it, and anything else is free text. It records an `answer` intent with the request id `uuidOf("answer", <owner>/<name>#<number>, <comment id>)`. The first answer wins, from the dashboard or the issue.
 
 Notes on the issue are the `source_note` effect (see 5.4). `decideSourceNotes` plans the claim note once per job, a note for each question while the job waits, with its options numbered, and a note for each failure unless a person stopped the job. A note posts while a person has taken the job over. One that gives up after its retries never blocks the job. The claim note links the job page through `FACTORY_PUBLIC_URL`.
+
+`SourceLink.mark` moves the thread to a thread state, one of `THREAD_STATES` in `packages/core/src/effects.ts`. On GitHub, `working` reopens a closed issue, adds `factory` and removes `factory-failed`. `failed` creates the `factory-failed` label when the repo lacks it, adds it and removes `factory`. `stopped` removes `factory`. `done` closes the issue as completed. `mark` reads the issue first and writes only what differs, so a repeat writes nothing. A label already gone and a label the repo already has are success. The factory's own label and close events arrive as a bot's, so they never stop the job. `retryNote` reads the retry note from the issue: the retrying person's newest comment since the failure, clipped to `NOTE_MAX`. Comments by anyone else are never the note. Nothing calls `mark` or `retryNote` yet.
 
 A label on a pull request, any other label, a bot's label or close, and a comment on a pull request do nothing.
 
