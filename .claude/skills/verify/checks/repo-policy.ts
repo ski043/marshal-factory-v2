@@ -97,6 +97,8 @@ try {
   const bugbotFact = await rows(`select payload->'changes' from events where stream = 'repo:${repo}' order by seq desc limit 1`);
   expect(Bun.deepEquals(JSON.parse(bugbotFact), { require_bugbot: { from: false, to: true } }), "repo.policy_changed names only require_bugbot", { fact: bugbotFact });
   expect(await form.getByRole("checkbox", { name: "Require Bugbot review" }).isChecked(), "after the save the toggle shows the saved requirement");
+  const bugbotHelp = await form.getByText(/If Bugbot never reviews a pull request/).innerText();
+  expect(bugbotHelp.includes("hands it to you 10 minutes after its latest commit"), "the toggle's help says a pull request Bugbot never reviews is handed over after 10 minutes", { bugbotHelp });
 
   const presetFor = async () => {
     await page.goto("/");
