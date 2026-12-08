@@ -3,7 +3,7 @@ import { PERMISSION_LABELS } from "@factory/core";
 import { type AppConfig, appManifest, type Installations, installUrl, MANIFEST_FORM_URL, missingPermissions, REQUIRED_APP_CONFIG } from "@factory/github";
 import { randomBytes } from "node:crypto";
 import { authConfig } from "../../../auth";
-import { MANIFEST_STATE_CONTEXT } from "../../../github-app";
+import { MANIFEST_STATE_FLOW } from "../../../github-app";
 import { issueState } from "../../../oauth-state";
 import { requireCan } from "../../../principal";
 import { db, sealingKey } from "../../../services";
@@ -39,7 +39,7 @@ export default async function GitHubAppSetup({ searchParams }: { searchParams: P
 }
 
 async function newManifestState(sessionId: string): Promise<string> {
-  return issueState(db().db, authConfig(process.env).secret, MANIFEST_STATE_CONTEXT, sessionId, Date.now());
+  return issueState(db().db, authConfig(process.env).secret, MANIFEST_STATE_FLOW, sessionId, Date.now());
 }
 
 function CreateApp({ state }: { state: string }) {

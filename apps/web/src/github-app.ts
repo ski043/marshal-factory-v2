@@ -1,7 +1,8 @@
 import type { GitHubAppInfo, GitHubAppSecrets, SavedGitHubApp } from "@factory/db";
 import { type AppRegistration, GitHubError } from "@factory/github";
+import type { StateFlow } from "./oauth-state";
 
-export const MANIFEST_STATE_CONTEXT = "github-app-manifest";
+export const MANIFEST_STATE_FLOW: StateFlow = { context: "github-app-manifest", ttlMs: 60 * 60 * 1000 };
 
 export type ManifestOutcome = SavedGitHubApp | { kind: "refused"; reason: "bad_state" | "missing_code" | "code_rejected" | "wrong_owner" };
 
