@@ -63,6 +63,15 @@ describe("the attempt rule", () => {
     expect(factory.prObserved.payload.parse({ attempt: 1, fingerprint: "0".repeat(16), head_owned: true, observation: { ...observation, bugbot: { state: "absent" } } }).observation.bugbot).toEqual({ state: "absent" });
   });
 
+  test("a repo.policy_changed stored before the Bugbot requirement still parses, and a change of only the requirement is one change", () => {
+    const by = "user:owner1";
+    const request_id = "6f1c7a52-3c1b-4c8e-9a43-0f3e8a2b5d10";
+    const old = factory.repoPolicyChanged.payload.parse({ by, request_id, changes: { autonomy: { from: "auto", to: "trial" } } });
+    expect(old.changes.require_bugbot).toBeUndefined();
+    expect(factory.repoPolicyChanged.payload.parse({ by, request_id, changes: { require_bugbot: { from: false, to: true } } }).changes).toEqual({ require_bugbot: { from: false, to: true } });
+    expect(() => factory.repoPolicyChanged.payload.parse({ by, request_id, changes: { require_bugbot: { from: "off", to: "on" } } })).toThrow();
+  });
+
   test("a writer stamps no attempt on attempt 1, so its rows parse on a build older than the attempt rule", () => {
     expect(factory.attemptIfLater(1 as never)).toBeUndefined();
     expect(factory.attemptIfLater(2 as never)).toBe(2 as never);

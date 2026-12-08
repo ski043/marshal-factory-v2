@@ -473,6 +473,7 @@ export const repoPolicyChanged = defineEvent(
         max_running: change(MaxRunning.nullable()),
         default_harness: change(z.enum(HARNESS_IDS).nullable()),
         default_model: change(z.string().min(1).max(MODEL_MAX).nullable()),
+        require_bugbot: change(z.boolean()),
       })
       .refine((changes) => Object.keys(changes).length > 0, "a policy change names at least one field"),
   }),
