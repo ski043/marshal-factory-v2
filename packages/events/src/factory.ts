@@ -138,7 +138,7 @@ export const prDispatched = defineEvent(
   z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId, generation: z.number().int().min(2).optional() }),
 );
 
-export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed", "no_changes", "pr_gone", "base_not_merged", "unresolved_markers", "base_changes_workflows"] as const;
+export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed", "no_changes", "pr_gone", "base_not_merged", "unresolved_markers", "base_changes_workflows", "invalid_recipe"] as const;
 export type PrFailure = (typeof PR_FAILURES)[number];
 export const PR_FAILURE_RETRIABLE = {
   no_github_app: true,
@@ -154,6 +154,7 @@ export const PR_FAILURE_RETRIABLE = {
   base_not_merged: false,
   unresolved_markers: false,
   base_changes_workflows: false,
+  invalid_recipe: false,
 } as const satisfies Record<PrFailure, boolean>;
 /** Reasons no build writes any more, which stored rows still carry. */
 export const RETIRED_PR_FAILURES = ["workflow_files"] as const;
@@ -176,6 +177,7 @@ export const PR_FAILURE_TEXT: Record<StoredPrFailure, string> = {
   base_not_merged: "No push: the branch does not contain the main the factory fetched, so the push would undo main's new commits",
   unresolved_markers: "No push: the change still holds conflict markers",
   base_changes_workflows: "No push: main changed .github/workflows since this PR's base, and the App cannot push a merge of it",
+  invalid_recipe: "No push: the change's .factory/setup.json is not a valid recipe, or an onboarding change holds more than the recipe",
 };
 
 export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
@@ -193,6 +195,7 @@ export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
   base_not_merged: "Ask the agent to run git merge origin/main, resolve the conflicts and commit the merge.",
   unresolved_markers: "Ask the agent to resolve every conflict and remove the <<<<<<< and >>>>>>> lines.",
   base_changes_workflows: "Merge main into the branch yourself, or grant the App Workflows write.",
+  invalid_recipe: "Answer to send the problem back to the agent, which fixes the recipe and asks for the PR again.",
 };
 
 export const prFailureQuestion = (reason: StoredPrFailure, detail: string): string | null =>
