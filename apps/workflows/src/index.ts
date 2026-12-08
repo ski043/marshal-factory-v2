@@ -6,6 +6,7 @@ import { z } from "zod";
 import { runBuildBaseSnapshot } from "./base-snapshot";
 import { auditTurn } from "./ops/audit";
 import { configureWebhook } from "./ops/configure-webhook";
+import { ConnectSlackInput, connectSlack } from "./ops/connect-slack";
 import { controlRequest, controlTurn } from "./ops/control";
 import { FollowUpInput, smokeFollowUp } from "./ops/follow-up";
 import { ObservePrInput, observePrOps } from "./ops/observe-pr";
@@ -27,7 +28,7 @@ import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { ReconcileInput, reconcile } from "./reconcile/reconcile";
 import { SyncRepoInput, syncRepo } from "./repo/sync-repo";
-import { withChecksDeps, withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withIngestDeps, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps, withWarmBuildDeps } from "./services";
+import { withChecksDeps, withCommandDeps, withConfigureWebhookDeps, withConnectSlackDeps, withGitHubApp, withIngestDeps, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps, withWarmBuildDeps } from "./services";
 import { IngestSourceInput, ingestSource } from "./sources/ingest-source";
 import { PollSourcesInput, pollSources } from "./sources/poll-sources";
 import { BuildWarmSnapshotInput, buildWarmSnapshot } from "./warm/build-warm-snapshot";
@@ -116,6 +117,10 @@ task({ name: "spikeLens", plan: "starter", timeoutSeconds: 2_700 }, (_ctx, input
 
 task({ name: "configureWebhook", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.configureWebhook, retry: RETRY.configureWebhook }, () =>
   withConfigureWebhookDeps((deps) => configureWebhook(deps)),
+);
+
+task({ name: "connectSlack", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.connectSlack, retry: RETRY.connectSlack }, (_ctx, input: unknown) =>
+  withConnectSlackDeps((deps) => connectSlack(deps, ConnectSlackInput.parse(input))),
 );
 
 task({ name: "connectLogin", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.connectLogin, retry: RETRY.connectLogin }, (_ctx, input: unknown) =>
