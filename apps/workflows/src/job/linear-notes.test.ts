@@ -153,7 +153,7 @@ describeDb("notes on a job's Linear issue", () => {
     await record(f.turn, [{ kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
     await run(f.job);
     await run(f.job);
-    expect(notesOn(f.issue)).toEqual([expect.stringContaining("is working on this issue"), expect.stringMatching(/could not finish this issue because a turn failed: the agent failed\.[\s\S]*The owner can retry the job from the dashboard/)]);
+    expect(notesOn(f.issue)).toEqual([expect.stringContaining("is working on this issue"), expect.stringMatching(/could not finish this issue because a turn failed: the agent failed\.[\s\S]*The issue is in Todo with the `factory-failed` label\. The owner can retry the job from the dashboard/)]);
     expect(linear.stateOf(f.issue).name).toBe("Todo");
     expect(linear.labelNamesOf(f.issue).sort()).toEqual(["factory", "factory-failed"]);
   });

@@ -1,4 +1,4 @@
-import { type Actor, jobIdOf, linearActor, type NoteStage, type RefOf, type RepoFullName, type SourceNote } from "@factory/core";
+import { type Actor, jobIdOf, linearActor, type NoteStage, type RefOf, type RepoFullName, type SourceNote, type Stage } from "@factory/core";
 import { listRepos, principalOfExternal, type Queryable } from "@factory/db";
 import { neutralize } from "@factory/github";
 import { type SourceEvent, taskOf, type UserOf } from "../events";
@@ -6,7 +6,7 @@ import { INGEST_REFUSALS, type IngestRefusal, refusalMarker } from "../ingest";
 import { defineLink, type PollTargets, type Posted, type ScanOptions, type SourceLink, type SourceThread } from "../link";
 import { byKey, POLL, type PollBudget, type PollMeter, pollMeter, rotated } from "../poll";
 import { CLOSED_STATE_TYPES, factoryLabelOf, failedLabelOf, hasFactoryLabel, LINEAR_FACTORY_LABEL, LINEAR_FAILED_LABEL, linearUser } from "./adapter";
-import type { Labeling, LinearClient, LinearComment, LinearIssue } from "./client";
+import type { IssueUpdate, Labeling, LinearClient, LinearComment, LinearIssue } from "./client";
 import { LinearError } from "./client";
 import { isFactoryCommentId, linearCommentId } from "./comment-id";
 import { pickState, type WantedState } from "./states";
@@ -28,7 +28,7 @@ const REFUSALS: Readonly<Record<IngestRefusal, string>> = {
 
 const quoted = (text: string) => neutralize(text).split("\n").map((line) => `> ${line}`).join("\n");
 
-function noteBody(note: SourceNote, jobUrl: string | null): string | null {
+function noteBody(note: SourceNote, jobUrl: string | null, plan: MovePlan | null): string | null {
   switch (note.kind) {
     case "claimed":
       return [
@@ -40,11 +40,10 @@ function noteBody(note: SourceNote, jobUrl: string | null): string | null {
       const ask = options.length > 0 ? "Answer with a comment on this issue: an option number, or your answer in your own words." : "Answer with a comment on this issue.";
       return ["**Marshal Factory** has a question:", quoted(note.text), ...(options.length > 0 ? [options.join("\n")] : []), ask].join("\n\n");
     }
-    case "failed":
-      return [
-        `**Marshal Factory** could not finish this issue because ${note.text}.`,
-        `It moved the issue back to Todo and added the \`${LINEAR_FAILED_LABEL}\` label.${jobUrl ? ` The owner can retry the job from the dashboard at ${jobUrl}.` : " The owner can retry the job from the dashboard."}`,
-      ].join("\n\n");
+    case "failed": {
+      const where = plan?.stateName ? `The issue is in ${plan.stateName}${plan.failedLabeled ? ` with the \`${LINEAR_FAILED_LABEL}\` label` : ""}. ` : "";
+      return [`**Marshal Factory** could not finish this issue because ${note.text}.`, `${where}The owner can retry the job from the dashboard${jobUrl ? ` at ${jobUrl}` : ""}.`].join("\n\n");
+    }
     case "stage":
       switch (note.stage) {
         case "running":
@@ -57,7 +56,23 @@ function noteBody(note: SourceNote, jobUrl: string | null): string | null {
   }
 }
 
-type Move = { state: WantedState | null; failedLabel: "add" | "remove" | null };
+type Move = { state: WantedState; failedLabel: "add" | "remove" | null };
+
+/** What a move will change, and where it leaves the issue, so the note's comment says only what is true once it is applied. */
+type MovePlan = { update: IssueUpdate | null; stateName: string | null; failedLabeled: boolean };
+
+/** Where the job's stage puts its issue. A note whose move points elsewhere is late, and moves nothing. */
+const STAGE_STATE: Readonly<Record<Stage, WantedState>> = {
+  queued: "in_progress",
+  triage: "in_progress",
+  investigating: "in_progress",
+  implementing: "in_progress",
+  verifying: "in_progress",
+  waiting: "in_progress",
+  pr: "in_review",
+  merged: "done",
+  failed: "todo",
+};
 
 const STAGE_MOVES: Readonly<Record<NoteStage, Move>> = {
   running: { state: "in_progress", failedLabel: "remove" },
@@ -126,16 +141,18 @@ export function linearLink(client: LinearClient, db: Queryable, config: LinearLi
     }
   }
 
-  async function moveIssue(ref: LinearRef, move: Move): Promise<void> {
+  /** Sets only what differs, so a replay changes nothing twice. A closed issue stays put unless the job merged. */
+  async function planMove(ref: LinearRef, move: Move): Promise<MovePlan | null> {
     const issue = await client.issue(ref.issue);
-    if (!issue || (isClosed(issue) && move.state !== "done")) return;
-    const target = move.state ? pickState(await client.teamStates(issue.teamId), move.state) : null;
+    if (!issue || (isClosed(issue) && move.state !== "done")) return null;
+    const target = pickState(await client.teamStates(issue.teamId), move.state);
     const stateId = target && target.id !== issue.stateId ? target.id : undefined;
     const failed = failedLabelOf(issue.labels);
     const removedLabelIds = move.failedLabel === "remove" && failed ? [failed.id] : undefined;
     const add = move.failedLabel === "add" && !failed ? (await client.labelsNamed(LINEAR_FAILED_LABEL)).find((l) => !l.archived) : undefined;
     const addedLabelIds = add ? [add.id] : undefined;
-    if (stateId || removedLabelIds || addedLabelIds) await client.updateIssue(ref.issue, { ...(stateId && { stateId }), ...(addedLabelIds && { addedLabelIds }), ...(removedLabelIds && { removedLabelIds }) });
+    const update = stateId || removedLabelIds || addedLabelIds ? { ...(stateId && { stateId }), ...(addedLabelIds && { addedLabelIds }), ...(removedLabelIds && { removedLabelIds }) } : null;
+    return { update, stateName: target?.name ?? null, failedLabeled: add !== undefined || (failed !== undefined && !removedLabelIds) };
   }
 
   return defineLink("linear", {
@@ -155,11 +172,12 @@ export function linearLink(client: LinearClient, db: Queryable, config: LinearLi
       return { open, filed, fileable: open && filed && issue.stateType === "unstarted", title: issue.title, body: issue.body, repo: await routeOf(issue) };
     },
     post: (ref, marker, body) => post(ref, marker, body),
-    async note(ref, marker, note, { jobUrl }) {
-      const body = noteBody(note, jobUrl);
-      const posted = body === null ? null : await post(ref, marker, body);
+    async note(ref, marker, note, { jobUrl, stage }) {
       const move = moveOf(note);
-      if (move) await moveIssue(ref, move);
+      const plan = move && move.state === STAGE_STATE[stage] ? await planMove(ref, move) : null;
+      const body = noteBody(note, jobUrl, plan);
+      const posted = body === null ? null : await post(ref, marker, body);
+      if (plan?.update) await client.updateIssue(ref.issue, plan.update);
       return posted;
     },
     refusal: (reason) => REFUSALS[reason],

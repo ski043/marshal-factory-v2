@@ -1,4 +1,4 @@
-import { actorOf, AttemptNumber, DEFAULT_SETTINGS, jobIdOf, linearActor, type NoteStage, RepoFullName, type RunStatus, type SourceNote, type TaskStarter } from "@factory/core";
+import { actorOf, AttemptNumber, DEFAULT_SETTINGS, jobIdOf, linearActor, type NoteStage, RepoFullName, type RunStatus, type SourceNote, type Stage, type TaskStarter } from "@factory/core";
 import { createDatabase, type Database, linkIdentity, readStream, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, FakeLinear, type FakeLinearUser, freshDatabase, type TestDatabase } from "@factory/testing";
@@ -200,8 +200,9 @@ describeDb("ingest a Linear issue", () => {
   });
 
   describe("notes move the issue", () => {
-    const context = { jobUrl: "https://factory.test/jobs/1", since: null };
-    const noteOn = (issue: string, note: SourceNote, marker = `note:${issue}:${note.kind}`) => deps().links.linear!.note({ source: "linear", issue }, marker, note, context);
+    const stageOf = (note: SourceNote): Stage => (note.kind === "failed" ? "failed" : note.kind === "stage" && note.stage !== "running" ? note.stage : "implementing");
+    const noteOn = (issue: string, note: SourceNote, stage = stageOf(note)) =>
+      deps().links.linear!.note({ source: "linear", issue }, `note:${issue}:${note.kind}`, note, { jobUrl: "https://factory.test/jobs/1", since: null, stage });
     const updates = (issue: string) => linear.calls.filter((c) => c.operation === "IssueUpdate" && c.variables.id === issue);
     const stage = (stage: NoteStage, attempt = 1, pr: { number: number; url: string } | null = null): SourceNote => ({ kind: "stage", attempt: AttemptNumber.parse(attempt), stage, pr });
 
@@ -222,7 +223,29 @@ describeDb("ingest a Linear issue", () => {
       expect(linear.stateOf(issue.id).name).toBe("Todo");
       expect(linear.labelNamesOf(issue.id).sort()).toEqual(["factory", "factory-failed"]);
       expect(updates(issue.id)).toHaveLength(1);
-      expect(commentsOn(issue.id)).toEqual([expect.stringContaining("It moved the issue back to Todo and added the `factory-failed` label. The owner can retry the job from the dashboard at https://factory.test/jobs/1.")]);
+      expect(commentsOn(issue.id)).toEqual([expect.stringContaining("The issue is in Todo with the `factory-failed` label. The owner can retry the job from the dashboard at https://factory.test/jobs/1.")]);
+    });
+
+    test("a failure note names the label only when the issue carries it: a workspace whose factory-failed label is archived gets none", async () => {
+      linear.labelNamed("factory-failed").archivedAt = new Date().toISOString();
+      const issue = linear.seedIssue({ labels: ["factory"], state: "In Progress" });
+      await noteOn(issue.id, { kind: "failed", stageEventId: "e3", text: "the job failed" });
+      expect(linear.labelNamesOf(issue.id)).toEqual(["factory"]);
+      expect(commentsOn(issue.id)).toEqual([expect.stringContaining("The issue is in Todo. The owner can retry")]);
+      linear.labelNamed("factory-failed").archivedAt = null;
+    });
+
+    test("a late note never moves the issue back from where the job has since gone", async () => {
+      const issue = linear.seedIssue({ labels: ["factory"], state: "In Review" });
+      await noteOn(issue.id, { kind: "claimed" }, "pr");
+      await noteOn(issue.id, stage("running", 2), "merged");
+      expect(linear.stateOf(issue.id).name).toBe("In Review");
+      const retried = linear.seedIssue({ labels: ["factory"], state: "In Progress" });
+      await noteOn(retried.id, { kind: "failed", stageEventId: "e4", text: "the job failed" }, "implementing");
+      expect(linear.stateOf(retried.id).name).toBe("In Progress");
+      expect(linear.labelNamesOf(retried.id)).toEqual(["factory"]);
+      expect(commentsOn(retried.id)).toEqual([expect.not.stringContaining("The issue is in")]);
+      expect([...updates(issue.id), ...updates(retried.id)]).toEqual([]);
     });
 
     test("a new attempt moves the issue to In Progress, removes factory-failed and says which attempt it is", async () => {
@@ -258,6 +281,7 @@ describeDb("ingest a Linear issue", () => {
       await noteOn(issue.id, { kind: "failed", stageEventId: "e2", text: "the job failed" });
       expect(linear.stateOf(issue.id).name).toBe("Canceled");
       expect(updates(issue.id)).toEqual([]);
+      expect(commentsOn(issue.id), "the note claims no move it did not make").toEqual([expect.not.stringContaining("Todo")]);
     });
 
     test("a note whose state move failed after its comment converges on the replay: the comment is edited and the move applied", async () => {

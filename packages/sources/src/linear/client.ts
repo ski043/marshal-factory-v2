@@ -62,6 +62,12 @@ export interface LinearIssue {
   labelsComplete: boolean;
 }
 
+export interface IssueUpdate {
+  stateId?: string;
+  addedLabelIds?: string[];
+  removedLabelIds?: string[];
+}
+
 export interface LinearPerson {
   id: string;
   name: string;
@@ -326,7 +332,7 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
       return data.team.states.nodes;
     },
 
-    async updateIssue(id: string, input: { stateId?: string; addedLabelIds?: string[]; removedLabelIds?: string[] }): Promise<void> {
+    async updateIssue(id: string, input: IssueUpdate): Promise<void> {
       await gql("IssueUpdate", "mutation IssueUpdate($id: String!, $input: IssueUpdateInput!) { issueUpdate(id: $id, input: $input) { success } }", { id, input }, Success("issueUpdate"));
     },
 
