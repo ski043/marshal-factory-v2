@@ -112,6 +112,8 @@ export const awakeSeconds = (windows: readonly AwakeWindow[], now: number): numb
 
 export const computeSeconds = (clock: SandboxClock, now: number): number => awakeSeconds(awakeWindows(clock), now);
 
+export const jobAwake = (attempts: readonly SandboxClock[]): AwakeWindow[] => attempts.flatMap(awakeWindows);
+
 export const computeUsd = (seconds: number): number => (seconds / 3600) * SANDBOX_USD_PER_HOUR;
 
 export interface JobSpend {

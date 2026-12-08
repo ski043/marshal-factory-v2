@@ -1,4 +1,4 @@
-import { ActorId, AttemptNumber, CommandId, NO_SANDBOX_CLOCK, controlIdOf, EffectId, jobActions, QuestionId, RepoFullName, TurnId } from "@factory/core";
+import { ActorId, AttemptNumber, awakeSeconds, CommandId, jobAwake, NO_SANDBOX_CLOCK, controlIdOf, EffectId, jobActions, QuestionId, RepoFullName, TurnId } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { parseLine } from "@factory/events";
 import { describe, expect, test } from "bun:test";
@@ -443,6 +443,22 @@ describe("attempts", () => {
     expect(attemptsOf(late)[0]!.clock.spans[`checks:${SHA}`], "attempt 1's run").toEqual({ from: T0, to: T0 + 3 * MIN, sandbox: "checks" });
     expect(late.clock, "attempt 2 saw no checks").toEqual(NO_SANDBOX_CLOCK);
     expect(jobComputeSeconds(late, T0 + 60 * MIN), "the run stops counting at its end").toBe(3 * 60);
+  });
+
+  test("the job page rounds a two-attempt job's awake time once over every window, as the board does", () => {
+    const T0 = 1_800_000_000_000;
+    const MIN = 60_000;
+    const checksRun = (attempt: number, sha: string, from: number): FeedEvent[] => {
+      const when = (event: FeedEvent["event"], ms: number): FeedEvent => ({ ...at(event, "attempt", attempt), at: new Date(T0 + ms).toISOString() });
+      const payload = { jobKey: "d-abc", attempt, repo: RepoFullName.parse("acme/web"), sha, clean: true, producer: "runner" as const, source: "recipe" as const, checks: [], error: null };
+      return [when({ type: "checks.started", payload: { sha, run_id: `trn-${attempt}` } }, from), when({ type: "checks.finished", payload }, from + 1_400)];
+    };
+    const first = foldFeed(foldFeed(EMPTY_VIEW, [...attempt1Failed(), ...checksRun(1, "c".repeat(40), 0)]), retried());
+    const view = foldFeed(first, checksRun(2, "d".repeat(40), 10 * MIN));
+    const now = T0 + 60 * MIN;
+    const board = awakeSeconds(jobAwake(attemptsOf(view).map((row) => row.clock)), now);
+    expect(jobComputeSeconds(view, now), "2.8 s rounds to 3, not 1 + 1").toBe(3);
+    expect(jobComputeSeconds(view, now)).toBe(board);
   });
 
   test("a retry request shows until the attempt starts, and a refusal shows GitHub's message and frees Retry again", () => {

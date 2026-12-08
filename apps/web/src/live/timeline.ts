@@ -3,7 +3,8 @@ import {
   ActorId,
   addModelSpend,
   clockWith,
-  computeSeconds,
+  awakeSeconds,
+  jobAwake,
   isTerminalTurn,
   meteringOf,
   type ModelSpend,
@@ -322,7 +323,7 @@ export const attemptModel = (view: JobView): ModelSpend => modelSpendOf(view.tur
 
 export const jobModel = (view: JobView): ModelSpend => view.earlier.reduce((total, row) => addModelSpend(total, row.model), attemptModel(view));
 
-export const jobComputeSeconds = (view: JobView, now: number): number => view.earlier.reduce((total, row) => total + computeSeconds(row.clock, now), computeSeconds(view.clock, now));
+export const jobComputeSeconds = (view: JobView, now: number): number => awakeSeconds(jobAwake([...view.earlier.map((row) => row.clock), view.clock]), now);
 
 export function attemptsOf(view: JobView): AttemptRow[] {
   const current: AttemptRow = {

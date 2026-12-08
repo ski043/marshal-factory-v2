@@ -1,4 +1,4 @@
-import { AttemptNumber, awakeWindows, clockWith, type JobId, type JobSpend, meteringOf, modelSpendOf, NO_SANDBOX_CLOCK, type SandboxClock, type TurnTokens } from "@factory/core";
+import { AttemptNumber, clockWith, jobAwake, type JobId, type JobSpend, meteringOf, modelSpendOf, NO_SANDBOX_CLOCK, type SandboxClock, type TurnTokens } from "@factory/core";
 import { CLOCK_KEYS, CLOCK_TYPES, clockEventOf, clockFactsOf } from "@factory/events";
 import { and, inArray, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
@@ -56,7 +56,7 @@ export async function jobSpends(db: Queryable, jobs: readonly { id: JobId; attem
   return new Map(
     jobs.map((j) => {
       const model = modelSpendOf((turnsOf.get(j.id) ?? []).map((t) => ({ metering: meteringOf({ costUsd: t.usd === null ? null : Number(t.usd), tokens: t.tokens, unmetered: false }), ran: t.ran })));
-      const awake = Array.from({ length: j.attempt }, (_, i) => awakeWindows(clocks.get(`${j.id}#${i + 1}`) ?? NO_SANDBOX_CLOCK)).flat();
+      const awake = jobAwake(Array.from({ length: j.attempt }, (_, i) => clocks.get(`${j.id}#${i + 1}`) ?? NO_SANDBOX_CLOCK));
       return [j.id, { model, awake }];
     }),
   );
