@@ -1,7 +1,7 @@
 "use client";
 
 import { AUTONOMY_LABEL, AUTONOMY_LEVELS, type Autonomy, HARNESS_IDS, HARNESSES, type HarnessId, MAX_RUNNING_LIMIT, type RepoPolicy } from "@factory/core";
-import { useActionState, useId, useState } from "react";
+import { type FormEvent, startTransition, useActionState, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -27,8 +27,14 @@ export function RepoPolicyForm({ repo, policy }: { repo: string; policy: RepoPol
     setRequestId(crypto.randomUUID());
     return next;
   }, { kind: "idle" });
+  // A form `action` resets the form after it settles, which would show the old policy in the controlled selects.
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    startTransition(() => action(form));
+  };
   return (
-    <form action={action} aria-label={`Policy of ${repo}`} className="mt-2 flex flex-col gap-3 rounded-lg border p-3">
+    <form onSubmit={submit} aria-label={`Policy of ${repo}`} className="mt-2 flex flex-col gap-3 rounded-lg border p-3">
       <h3 className="text-sm font-medium">Policy</h3>
       <input type="hidden" name="repo" value={repo} />
       <input type="hidden" name="requestId" value={requestId} />
