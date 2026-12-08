@@ -14,6 +14,24 @@ export interface SignOptions {
 }
 
 const counter = { n: 0 };
+
+const LIMITS = { blocks: 50, text: 40_000, header: 150, section: 3_000, button: 75, elements: 25 } as const;
+
+type Block = { type?: string; text?: { text?: string }; elements?: { type?: string; text?: { text?: string } }[] };
+
+/** Slack refuses a message whose blocks break its documented limits with invalid_blocks. */
+export function blockProblem(text: string, blocks: unknown[]): string | null {
+  if (text.length > LIMITS.text) return `text is ${text.length} characters`;
+  if (blocks.length > LIMITS.blocks) return `${blocks.length} blocks`;
+  for (const block of blocks as Block[]) {
+    const length = block.text?.text?.length ?? 0;
+    if (block.type === "header" && length > LIMITS.header) return `a header of ${length} characters`;
+    if (block.type === "section" && length > LIMITS.section) return `a section of ${length} characters`;
+    if (block.type === "actions" && (block.elements?.length ?? 0) > LIMITS.elements) return `${block.elements?.length} actions`;
+    for (const element of block.elements ?? []) if (element.type === "button" && (element.text?.text?.length ?? 0) > LIMITS.button) return `a button of ${element.text?.text?.length} characters`;
+  }
+  return null;
+}
 const nextTs = () => `${Math.floor(Date.now() / 1000)}.${String(++counter.n % 1_000_000).padStart(6, "0")}`;
 export const triggerId = () => `${Date.now()}.${1000 + ++counter.n}.${randomBytes(8).toString("hex")}`;
 
@@ -123,7 +141,10 @@ export class FakeSlack {
   readonly fetch = async (input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const url = new URL(input instanceof Request ? input.url : input);
     if (url.host === "hooks.slack.com") {
-      this.responses.push({ url: url.href, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const problem = blockProblem(String(body.text ?? ""), (body.blocks as unknown[] | undefined) ?? []);
+      if (problem) return new Response(`invalid_blocks: ${problem}`, { status: 400 });
+      this.responses.push({ url: url.href, body });
       return new Response("ok");
     }
     if (url.host !== "slack.com" || !url.pathname.startsWith("/api/")) return new Response(`the fake Slack does not serve ${url.href}`, { status: 404 });
@@ -137,7 +158,9 @@ export class FakeSlack {
     if (new Headers(init.headers).get("authorization") !== `Bearer ${this.botToken}`) return Response.json({ ok: false, error: "invalid_auth" });
     const error = this.failing.get(method);
     if (error) return Response.json({ ok: false, error });
-    return Response.json({ ok: true, ...this.serve(method, new URLSearchParams(String(init.body ?? ""))) });
+    const form = new URLSearchParams(String(init.body ?? ""));
+    if (form.has("blocks") && blockProblem(form.get("text") ?? "", JSON.parse(form.get("blocks") as string) as unknown[])) return Response.json({ ok: false, error: "invalid_blocks" });
+    return Response.json({ ok: true, ...this.serve(method, form) });
   };
 
   private serve(method: string, form: URLSearchParams): Record<string, unknown> {
