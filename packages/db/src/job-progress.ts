@@ -109,7 +109,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
   return db.transaction(
     async (tx) => {
       const [row] = await tx
-        .select({ key: jobs.key, title: jobs.title, repo: jobs.repo, autonomy: repos.autonomy, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, stageEventId: jobs.stageEventId, attempt: jobs.attempt, question: jobs.question })
+        .select({ key: jobs.key, title: jobs.title, repo: jobs.repo, autonomy: repos.autonomy, requireBugbot: repos.requireBugbot, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, stageEventId: jobs.stageEventId, attempt: jobs.attempt, question: jobs.question })
         .from(jobs)
         .innerJoin(repos, eq(repos.fullName, jobs.repo))
         .where(eq(jobs.id, job));
@@ -365,7 +365,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
         spend: { usd: Number(spent?.usd ?? 0), jobUsd: Number(spent?.jobUsd ?? 0) },
         pr: prNumber === null || !prHead ? null : { number: prNumber, url: prUrl, head: prHead.sha, headSeenAt, observed, assessments },
         merge,
-        policy: { autonomy: row.autonomy, keptSandboxMs, requireBugbot: false },
+        policy: { autonomy: row.autonomy, keptSandboxMs, requireBugbot: row.requireBugbot },
         decision,
         approvals,
         effects,
