@@ -1,4 +1,4 @@
-import { ActorId, type BoardCard, JobId, NO_JOB_SPEND, RepoFullName, SandboxId, TurnId } from "@factory/core";
+import { ActorId, AttemptNumber, type BoardCard, JobId, NO_JOB_SPEND, RepoFullName, SandboxId, TurnId } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
 import { expect, test } from "bun:test";
 import { renderToString } from "react-dom/server";
@@ -69,4 +69,24 @@ test("the server HTML of the job page prices compute at the server's render time
     </MeProvider>,
   );
   expect(html).toContain("~$0.05 compute");
+});
+
+test("the server HTML of the Attempts list leaves an earlier attempt's kept-until date for the browser to format", () => {
+  const keptUntil = new Date(READ_AT + 3 * 24 * 60 * MIN);
+  const view = foldFeed(EMPTY_VIEW, [
+    at({ type: "job.claimed", payload: { key: "d-job1", title: "Running job", repo: RepoFullName.parse("acme/web"), harness: "claude", model: null } }, "job", -30 * MIN),
+    at({ type: "attempt.started", payload: { retry: {
+      of: AttemptNumber.parse(1), by: "user:me", request_id: crypto.randomUUID(), note: null,
+      failure: { cause: "stop", outcome: "cancelled", at: new Date(READ_AT - 10 * MIN).toISOString() },
+      pr: null, spendUsd: 0, keepSandboxUntil: keptUntil.toISOString(),
+    } } }, "attempt", -5 * MIN),
+  ]);
+  const html = renderToString(
+    <MeProvider me={ME}>
+      <ActorNamesProvider names={{}}>
+        <JobLive job={card.id} initial={view} initialTab="timeline" readAt={READ_AT} />
+      </ActorNamesProvider>
+    </MeProvider>,
+  );
+  expect(html, "an empty time element carrying only the instant").toMatch(new RegExp(`Sandbox kept until (<!-- -->)?<time dateTime="${keptUntil.toISOString()}"></time>`));
 });
