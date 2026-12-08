@@ -5,34 +5,59 @@ import type { Source } from "./ids";
 import type { BaseSnapshotPhase } from "./setup";
 import { SWEEP_REASONS } from "./sweep";
 
-export const HEALTH = { tickStaleMs: 3 * 60_000, sweepStaleMs: 25 * 60_000, sandboxWarnShare: 0.8 } as const;
+export const HEALTH = { tickStaleMs: 3 * 60_000, tickDeadMs: 15 * 60_000, sweepStaleMs: 25 * 60_000, sandboxWarnShare: 0.8, stepMessageChars: 200 } as const;
 
 export const HEARTBEAT_NAMES = ["reconcile", "sweep"] as const;
 export type HeartbeatName = (typeof HEARTBEAT_NAMES)[number];
 
+export const SweepGroup = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("counted"), inGroup: z.number().int().nonnegative(), limit: z.number().int().positive().nullable() }),
+  z.object({ state: z.literal("not_listed") }),
+  z.object({ state: z.literal("list_failed") }),
+]);
+export type SweepGroup = z.infer<typeof SweepGroup>;
+
 export const SweepReading = z.object({
   listed: z.number().int().nonnegative(),
-  inGroup: z.number().int().nonnegative(),
-  limit: z.number().int().positive().nullable(),
+  group: SweepGroup,
   swept: z.partialRecord(z.enum(SWEEP_REASONS), z.number().int().positive()),
 });
 export type SweepReading = z.infer<typeof SweepReading>;
 
+const Instant = z.iso.datetime({ offset: true });
+
 export const TickStep = z.discriminatedUnion("state", [
-  z.object({ name: z.string(), state: z.enum(["ran", "skipped"]) }),
-  z.object({ name: z.string(), state: z.literal("failed"), error: z.string() }),
+  z.object({ name: z.string(), state: z.literal("ran") }),
+  z.object({ name: z.string(), state: z.literal("skipped"), failingSince: Instant.optional() }),
+  z.object({ name: z.string(), state: z.literal("failed"), kind: z.string(), message: z.string(), failingSince: Instant }),
 ]);
 export type TickStep = z.infer<typeof TickStep>;
 export const TickSteps = z.array(TickStep);
 
-const failure = (result: unknown): string | null =>
-  typeof result === "object" && result !== null && "error" in result && typeof result.error === "string" ? result.error : null;
+export type StepFailure = { kind: string; error: string };
 
-export function tickSteps(tick: Record<string, unknown>): TickStep[] {
+export const stepFailure = (error: unknown): StepFailure => (error instanceof Error ? { kind: error.name, error: error.message } : { kind: "Error", error: String(error) });
+
+const failure = (result: unknown): StepFailure | null =>
+  typeof result === "object" && result !== null && "kind" in result && "error" in result && typeof result.kind === "string" && typeof result.error === "string"
+    ? { kind: result.kind, error: result.error }
+    : null;
+
+/** The first line only, since a failed query's later lines hold its parameters. */
+const shortMessage = (message: string): string => {
+  const line = message.split("\n", 1)[0]?.trim() ?? "";
+  return line.length > HEALTH.stepMessageChars ? `${line.slice(0, HEALTH.stepMessageChars - 1)}…` : line;
+};
+
+const failingSinceOf = (step: TickStep | undefined): string | undefined => (step?.state === "ran" ? undefined : step?.failingSince);
+
+export function tickSteps(tick: Record<string, unknown>, previous: readonly TickStep[], at: Date): TickStep[] {
   return Object.entries(tick).map(([name, result]): TickStep => {
-    if (result === "not_this_minute") return { name, state: "skipped" };
-    const error = failure(result);
-    return error === null ? { name, state: "ran" } : { name, state: "failed", error };
+    const since = failingSinceOf(previous.find((step) => step.name === name));
+    if (result === "not_this_minute") return since ? { name, state: "skipped", failingSince: since } : { name, state: "skipped" };
+    const failed = failure(result);
+    if (!failed) return { name, state: "ran" };
+    return { name, state: "failed", kind: failed.kind, message: shortMessage(failed.error), failingSince: since ?? at.toISOString() };
   });
 }
 
@@ -92,7 +117,10 @@ const sectionOf = (findings: readonly (Finding | null)[]): SectionHealth => {
 
 const warn = (reason: string): Finding => ({ level: "warn", reason });
 const error = (reason: string): Finding => ({ level: "error", reason });
-const minutes = (ms: number) => `${Math.floor(ms / 60_000)} minutes`;
+const minutes = (ms: number) => {
+  const n = Math.floor(ms / 60_000);
+  return n === 1 ? "1 minute" : `${n} minutes`;
+};
 
 const HOOK: Record<HookReading, Finding | null> = {
   not_asked: null,
@@ -112,21 +140,44 @@ function connections(r: HealthReadings): SectionHealth {
   return sectionOf([r.connections.length === 0 && !r.serverKey ? error("No harness is connected and Claude has no server key, so no job can run.") : null]);
 }
 
-function sandboxes(r: HealthReadings): SectionHealth {
+const GROUP: Record<Exclude<SweepGroup["state"], "counted">, Finding> = {
+  not_listed: warn("The factory's sandbox group is not in the Render workspace, so its limit is unknown. Check RENDER_SANDBOX_GROUP_ID."),
+  list_failed: warn("Render's sandbox group list could not be read, so the group's count and limit are unknown."),
+};
+
+function groupFinding(group: SweepGroup): Finding | null {
+  if (group.state !== "counted") return GROUP[group.state];
+  const { inGroup, limit } = group;
+  if (limit === null) return null;
+  if (inGroup >= limit) return error(`${inGroup} live sandboxes fill the group's limit of ${limit}, so new turns wait.`);
+  return inGroup >= Math.ceil(limit * HEALTH.sandboxWarnShare) ? warn(`${inGroup} of the group's ${limit} sandboxes are live.`) : null;
+}
+
+function sandboxes(r: HealthReadings, now: Date): SectionHealth {
   if (!r.sweep) return sectionOf([warn("No sweep has recorded a sandbox count yet.")]);
-  const { inGroup, limit } = r.sweep.reading;
-  if (limit === null) return sectionOf([]);
-  if (inGroup >= limit) return sectionOf([error(`${inGroup} live sandboxes fill the group's limit of ${limit}, so new turns wait.`)]);
-  return sectionOf([inGroup >= Math.ceil(limit * HEALTH.sandboxWarnShare) ? warn(`${inGroup} of the group's ${limit} sandboxes are live.`) : null]);
+  const age = now.getTime() - r.sweep.at.getTime();
+  return sectionOf([groupFinding(r.sweep.reading.group), age > HEALTH.sweepStaleMs ? warn(`The count is ${minutes(age)} old, so it may be out of date.`) : null]);
+}
+
+function tickFinding(tickAge: number): Finding | null {
+  if (tickAge > HEALTH.tickDeadMs) return error(`Reconcile has not ticked for ${minutes(tickAge)}. Check the factory-reconcile cron job on Render.`);
+  return tickAge > HEALTH.tickStaleMs ? warn(`The last tick was ${minutes(tickAge)} ago.`) : null;
+}
+
+function stepFinding(step: TickStep, tickAt: Date): Finding | null {
+  if (step.state !== "failed") return null;
+  const streakMs = tickAt.getTime() - new Date(step.failingSince).getTime();
+  return streakMs > 0 ? error(`The ${step.name} step has failed on every run for ${minutes(streakMs)} (${step.kind}).`) : warn(`The ${step.name} step failed (${step.kind}).`);
 }
 
 function reconcile(r: HealthReadings, now: Date): SectionHealth {
   if (!r.tick) return sectionOf([error("Reconcile has never recorded a tick. Check the factory-reconcile cron job on Render.")]);
-  const tickAge = now.getTime() - r.tick.at.getTime();
+  const { at, steps } = r.tick;
+  const tickAge = now.getTime() - at.getTime();
   const sweepAge = r.sweep ? now.getTime() - r.sweep.at.getTime() : null;
   return sectionOf([
-    tickAge > HEALTH.tickStaleMs ? warn(`The last tick was ${minutes(tickAge)} ago.`) : null,
-    ...r.tick.steps.map((step) => (step.state === "failed" ? warn(`The ${step.name} step failed: ${step.error}`) : null)),
+    tickFinding(tickAge),
+    ...steps.map((step) => stepFinding(step, at)),
     sweepAge === null ? warn("No sweep has run yet.") : sweepAge > HEALTH.sweepStaleMs ? warn(`The last sweep was ${minutes(sweepAge)} ago.`) : null,
   ]);
 }
@@ -145,5 +196,5 @@ function snapshots(r: HealthReadings): SectionHealth {
 }
 
 export function healthOf(readings: HealthReadings, now: Date): Health {
-  return { sources: sources(readings), connections: connections(readings), sandboxes: sandboxes(readings), reconcile: reconcile(readings, now), snapshots: snapshots(readings) };
+  return { sources: sources(readings), connections: connections(readings), sandboxes: sandboxes(readings, now), reconcile: reconcile(readings, now), snapshots: snapshots(readings) };
 }
