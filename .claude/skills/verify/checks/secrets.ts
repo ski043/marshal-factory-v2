@@ -175,6 +175,24 @@ try {
   check((await rows(`select count(*) from repo_secrets where repo = '${repos.echoes}'`)) === "0", "the deleted secret's row remains");
   note({ step: "Delete removes the secret, and the section says it is missing again" });
 
+  const owner = await rows("select 'user:' || id from users where github_login = 'octocat'");
+  const secretFacts = await rows(`select type || '|' || (payload->>'by') || '|' || (payload->>'name') from events where stream = 'repo:${repos.echoes}' and type like 'repo.secret_%' order by seq`);
+  check(secretFacts === `repo.secret_saved|${owner}|API_TOKEN\nrepo.secret_removed|${owner}|API_TOKEN`, `the repo stream of ${repos.echoes} reads:\n${secretFacts}`);
+  const eventHits = await Promise.all(Object.values(VALUES).map((secret) => rows(`select count(*) from events e where e::text like '%${secret}%'`)));
+  await Bun.write(
+    join(dashboard.evidence, "db-secret-facts.txt"),
+    `${await $`${db} sql ${`select stream, type, payload from events where type like 'repo.secret_%' and stream in ('repo:${repos.ok}', 'repo:${repos.echoes}') order by seq`}`.text()}events holding a value: ${eventHits.join(", ")}\n`,
+  );
+  check(eventHits.every((n) => n === "0"), `events hold a secret value after save and delete: ${eventHits.join(", ")}`);
+  await page.goto("/activity");
+  const activity = (await page.getByRole("list", { name: "Activity" }).innerText()).split("\n");
+  check(activity.some((line) => line.startsWith(`octocat saved a secret of ${repos.echoes}`)), "/activity has no row for the save");
+  check(activity.some((line) => line.startsWith(`octocat removed a secret of ${repos.echoes}`)), "/activity has no row for the delete");
+  check(activity.includes("API_TOKEN"), "/activity does not name the secret");
+  holdsNoValue(await page.content(), "/activity");
+  await capture("10-activity", "main");
+  note({ step: "save and delete each appended one fact naming the owner and the secret; no event holds a value", facts: secretFacts.split("\n") });
+
   const rebuild = await $`${db} rebuild-check`.nothrow().quiet();
   await Bun.write(join(dashboard.evidence, "rebuild-check.txt"), rebuild.stdout.toString() + rebuild.stderr.toString());
   check(rebuild.exitCode === 0, `rebuild-check exited ${rebuild.exitCode}`);

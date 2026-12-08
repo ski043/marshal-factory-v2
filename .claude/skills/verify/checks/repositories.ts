@@ -10,6 +10,7 @@ const suffix = randomUUID().slice(0, 6);
 const added = `acme/web-${suffix}`;
 const privateRepo = `acme/api-${suffix}`;
 
+const repoFacts = async (repo: string) => (await $`${db} rows ${`select type || '|' || (payload->>'by') || '|' || coalesce(payload->>'enabled', '') from events where stream = 'repo:${repo}' order by seq`}`.text()).trim();
 const enabledInDb = async (repo: string) => (await $`${db} rows ${`select enabled from repos where full_name = '${repo}'`}`.text()).trim();
 const check = (ok: boolean, message: string) => {
   if (!ok) throw new Error(message);
@@ -60,6 +61,11 @@ try {
   await capture("04-enabled", "main");
   note({ step: "enabled", row: await enabledInDb(added) });
 
+  const owner = (await $`${db} rows ${"select 'user:' || id from users where github_login = 'octocat'"}`.text()).trim();
+  const facts = await repoFacts(added);
+  check(facts === [`repo.added|${owner}|`, `repo.enabled_changed|${owner}|false`, `repo.enabled_changed|${owner}|true`].join("\n"), `the repo stream of ${added} reads:\n${facts}`);
+  note({ step: "add, disable and enable each appended one fact naming the owner", facts: facts.split("\n") });
+
   served.github.installations.delete(added);
   const delivery = randomUUID();
   const body = JSON.stringify({
@@ -83,6 +89,7 @@ try {
   check((await enabledInDb(added)) === "f", `repos row for ${added} is still enabled after the removal webhook`);
   await capture("05-access-removed", "main");
   note({ step: "access removed", row: await enabledInDb(added) });
+  check((await repoFacts(added)) === facts, "the webhook's disable appended a fact to the repo stream, but no person caused it");
 
   await page.getByRole("button", { name: `Enable ${added}` }).click();
   await page.getByRole("status").getByText(`The GitHub App cannot reach ${added}`).waitFor();
@@ -90,6 +97,14 @@ try {
   await capture("06-enable-refused", "main");
   note({ step: "enable refused while unreachable", row: await enabledInDb(added) });
 
+  await page.goto("/activity");
+  const activity = (await page.getByRole("list", { name: "Activity" }).innerText()).split("\n");
+  for (const verb of ["added", "disabled", "enabled"]) check(activity.some((line) => line.startsWith(`octocat ${verb} ${added}`)), `/activity has no row "octocat ${verb} ${added}"`);
+  check(activity.filter((line) => line.includes(added)).length === 3, `/activity shows ${activity.filter((line) => line.includes(added)).length} rows for ${added}, not 3`);
+  await capture("07-activity", "main");
+  note({ step: "activity names the owner for add, disable and enable, and nothing for the webhook's disable" });
+
+  await Bun.write(join(dashboard.evidence, "db-repo-facts.txt"), await $`${db} sql ${`select stream_version, type, payload from events where stream = 'repo:${added}' order by seq`}`.text());
   await Bun.write(join(dashboard.evidence, "db-repos.txt"), await $`${db} sql "select full_name, enabled, autonomy from repos order by full_name"`.text());
   console.log(JSON.stringify({ ok: true, evidence: dashboard.evidence }));
 } finally {
