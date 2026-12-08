@@ -37,7 +37,7 @@ const bugbotFailed = (conclusion: string) => `Bugbot's run ended ${conclusion}, 
 
 export const refusedReason = (detail: string) => `The factory's merge was refused: ${detail}`;
 
-const TRUSTED: Record<JobPurpose, readonly string[]> = { work: [".github/**", RECIPE_PATH], onboarding: [".github/**"] };
+const TRUSTED = [".github/**", RECIPE_PATH];
 
 export interface MergeInput {
   pr: Pick<PrSnapshot, "headSha" | "draft" | "mergeable" | "checks" | "bugbot" | "baseRef" | "author" | "reviews" | "files" | "filesTruncated">;
@@ -64,10 +64,18 @@ export function standingChangesRequested(reviews: PrSnapshot["reviews"]): string
   return [...latest].filter(([, state]) => state === "changes_requested").map(([by]) => by);
 }
 
-export function trustEditsOf(files: readonly { path: string }[], purpose: JobPurpose): string[] {
-  const hits = files.map((f) => f.path).filter((path) => matchesAny(path, TRUSTED[purpose]));
-  if (hits.length === 0) return [];
-  return [`The pull request edits what the checks trust: ${hits.slice(0, 3).join(", ")}${hits.length > 3 ? ` and ${hits.length - 3} more` : ""}.`];
+const listed = (paths: readonly string[]) => `${paths.slice(0, 3).join(", ")}${paths.length > 3 ? ` and ${paths.length - 3} more` : ""}`;
+
+export function trustEditsOf(files: readonly { path: string }[]): string[] {
+  const hits = files.map((f) => f.path).filter((path) => matchesAny(path, TRUSTED));
+  return hits.length === 0 ? [] : [`The pull request edits what the checks trust: ${listed(hits)}.`];
+}
+
+/** An onboarding PR edits the recipe the checks trust, which is safe to merge only while the recipe is all it changes. */
+function onboardingScopeOf(pr: Pick<PrSnapshot, "files" | "filesTruncated">): string[] {
+  if (pr.filesTruncated) return [`The onboarding pull request changes more files than the factory read, and it may only add ${RECIPE_PATH}.`];
+  const others = pr.files.map((f) => f.path).filter((path) => path !== RECIPE_PATH);
+  return others.length === 0 ? [] : [`The onboarding pull request may only add ${RECIPE_PATH}, and it also changes ${listed(others)}.`];
 }
 
 export function factBlockers(input: Pick<MergeInput, "pr" | "headOwned" | "purpose">): string[] {
@@ -82,7 +90,7 @@ export function factBlockers(input: Pick<MergeInput, "pr" | "headOwned" | "purpo
   else if (pr.checks.value.kind === "pending") blockers.push(CHECKS_RUNNING);
   const changes = standingChangesRequested(pr.reviews);
   if (changes.length > 0) blockers.push(`A reviewer requested changes: ${changes.join(", ")}.`);
-  blockers.push(...trustEditsOf(pr.files, input.purpose));
+  blockers.push(...(input.purpose === "onboarding" ? onboardingScopeOf(pr) : trustEditsOf(pr.files)));
   return blockers;
 }
 

@@ -144,8 +144,12 @@ describe("an onboarding PR", () => {
     expect(mergeGate(onboarding(), "owner")).toEqual([]);
   });
 
-  test("an edit under .github still blocks it", () => {
-    expect(factBlockers(onboarding({}, { files: [...recipeOnly.files, { path: ".github/workflows/ci.yml", additions: 1, deletions: 0 }] }))).toEqual(["The pull request edits what the checks trust: .github/workflows/ci.yml."]);
+  test("any file beside the recipe, or a file list GitHub cut short, blocks it for the owner too", () => {
+    const withReadme = { files: [...recipeOnly.files, { path: "README.md", additions: 1, deletions: 0 }] };
+    expect(mergeGate(onboarding({}, withReadme), "owner")).toEqual([`The onboarding pull request may only add ${RECIPE_PATH}, and it also changes README.md.`]);
+    const withCi = { files: [...recipeOnly.files, { path: ".github/workflows/ci.yml", additions: 1, deletions: 0 }] };
+    expect(factBlockers(onboarding({}, withCi))).toEqual([`The onboarding pull request may only add ${RECIPE_PATH}, and it also changes .github/workflows/ci.yml.`]);
+    expect(mergeGate(onboarding({}, { ...recipeOnly, filesTruncated: true }), "owner")).toEqual([`The onboarding pull request changes more files than the factory read, and it may only add ${RECIPE_PATH}.`]);
   });
 
   test("a work PR that edits the recipe keeps the trust blocker, so the owner merges it on GitHub", () => {
