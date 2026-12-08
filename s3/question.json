@@ -1,0 +1,84 @@
+{
+  "blocks": [
+    {
+      "type": "header",
+      "text": {
+        "type": "plain_text",
+        "text": "❓ Fix the flaky login test",
+        "emoji": true
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Question:* The test fails on CI only. Should I raise the timeout or mock the clock?\n1. Raise the timeout to 10 s\n2. Mock the clock"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "acme/web · Claude Code · d-7k3mq2xa"
+        }
+      ]
+    },
+    {
+      "type": "input",
+      "block_id": "2aa23e5615747e44:answer",
+      "dispatch_action": true,
+      "label": {
+        "type": "plain_text",
+        "text": "Or write an answer"
+      },
+      "element": {
+        "type": "plain_text_input",
+        "action_id": "inbox:answer",
+        "max_length": 3000,
+        "placeholder": {
+          "type": "plain_text",
+          "text": "Type and press Enter"
+        },
+        "dispatch_action_config": {
+          "trigger_actions_on": [
+            "on_enter_pressed"
+          ]
+        }
+      }
+    },
+    {
+      "type": "actions",
+      "block_id": "2aa23e5615747e44",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "1. Raise the timeout to 10 s"
+          },
+          "action_id": "inbox:answer:0",
+          "value": "0"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "2. Mock the clock"
+          },
+          "action_id": "inbox:answer:1",
+          "value": "1"
+        },
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Open in dashboard"
+          },
+          "action_id": "factory:open",
+          "url": "https://factory.example.com/jobs/slack%3Acmd%2F1.2.ab"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,43 @@
+{
+  "blocks": [
+    {
+      "type": "header",
+      "text": {
+        "type": "plain_text",
+        "text": "❓ Fix the flaky login test",
+        "emoji": true
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*✅ Answered by @octocat* · Question"
+      }
+    },
+    {
+      "type": "context",
+      "elements": [
+        {
+          "type": "mrkdwn",
+          "text": "acme/web · Claude Code · d-7k3mq2xa"
+        }
+      ]
+    },
+    {
+      "type": "actions",
+      "block_id": "2aa23e5615747e44",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Open in dashboard"
+          },
+          "action_id": "factory:open",
+          "url": "https://factory.example.com/jobs/slack%3Acmd%2F1.2.ab"
+        }
+      ]
+    }
+  ]
+}
