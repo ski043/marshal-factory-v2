@@ -70,7 +70,23 @@ describe("packages/driver boundaries", () => {
 });
 
 describe("apps/web write boundary", () => {
-  test.each(["append", "appendTurnLines", "recordTurnFact", "moveStage", "unsealConnection", "unsealRepoSecrets", "sourceOutbound", "unseal"])("refuses importing %p from @factory/db", async (name) => {
+  test.each([
+    "append",
+    "appendTurnLines",
+    "recordTurnFact",
+    "moveStage",
+    "unsealConnection",
+    "unsealRepoSecrets",
+    "sourceOutbound",
+    "unseal",
+    "claimSlackMessage",
+    "reopenSlackMessage",
+    "openSlackMessage",
+    "editSlackMessage",
+    "resolveSlackMessage",
+    "failSlackMessage",
+    "retryStuckSlackMessages",
+  ])("refuses importing %p from @factory/db", async (name) => {
     expect(await coreErrors(`import { ${name} } from "@factory/db";\nexport const x = ${name};`, "apps/web/src/jobs/probe.ts")).toEqual(["no-restricted-imports"]);
   });
 

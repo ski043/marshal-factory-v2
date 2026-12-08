@@ -39,7 +39,15 @@ export async function saveSlack(form: FormData): Promise<void> {
     sealingKey(),
     "slack",
     {
-      config: { teamId: known?.teamId ?? null, teamName: known?.teamName ?? null, botUserId: known?.botUserId ?? null, oauthClientId: clientId, notify: notify.data },
+      config: {
+        teamId: known?.teamId ?? null,
+        teamName: known?.teamName ?? null,
+        botUserId: known?.botUserId ?? null,
+        oauthClientId: clientId,
+        notify: notify.data,
+        notifyFrom: known?.notifyFrom ?? null,
+        notifyProblem: null,
+      },
       inbound: { signingSecret, oauthClientSecret: clientSecret },
       outbound: { botToken },
       state: "connecting",
@@ -62,6 +70,6 @@ export async function changeSlackDestination(form: FormData): Promise<void> {
   const notify = destinationOf(form);
   if (!notify.success) redirect(`${SLACK_SETUP_PATH}?result=bad_channel`);
   if (!(await sourceConfig(db().db, "slack"))) redirect(`${SLACK_SETUP_PATH}?result=not_saved`);
-  await updateSourceConfig(db().db, "slack", { notify: notify.data });
+  await updateSourceConfig(db().db, "slack", { notify: notify.data, notifyProblem: null });
   redirect(`${SLACK_SETUP_PATH}?result=destination_saved`);
 }
