@@ -1,9 +1,9 @@
-import { type ActorId, type RepoFullName, RepoPolicy, repoPolicyChanges } from "@factory/core";
+import { type ActorId, type JobId, type RepoFullName, RepoPolicy, repoPolicyChanges } from "@factory/core";
 import { repoPolicyChanged } from "@factory/events";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { Db, Queryable } from "./pool";
 import { streamHead } from "./read";
-import { events, repos } from "./schema";
+import { events, jobs, repos } from "./schema";
 import { insertEvents, withRetries } from "./store";
 import { repoStream } from "./streams";
 
@@ -54,6 +54,12 @@ export async function setRepoPolicy(db: Db, input: RepoPolicyChange): Promise<Re
       return "changed";
     }),
   );
+}
+
+/** The repo's jobs whose pull request waits on a merge decision, which the repo's autonomy shapes. */
+export async function jobsAwaitingMerge(db: Queryable, repo: RepoFullName): Promise<JobId[]> {
+  const rows = await db.select({ id: jobs.id }).from(jobs).where(and(eq(jobs.repo, repo), eq(jobs.stage, "pr")));
+  return rows.map((row) => row.id as JobId);
 }
 
 export async function isRegisteredRepo(db: Queryable, name: RepoFullName): Promise<boolean> {
