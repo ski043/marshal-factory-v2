@@ -58,6 +58,9 @@ try {
   const emptyTotals = (await page.getByRole("region", { name: "Totals" }).innerText()).replace(/\s+/g, " ");
   note({ step: "custom range before any job", url: page.url(), emptyTotals });
   assert(/Turns 0/.test(emptyTotals) && emptyTotals.includes("no price"), `a range before any job is empty, with no price rather than $0: ${emptyTotals}`);
+  const range = await page.getByRole("main").locator("header p").innerText();
+  note({ step: "custom range header", range });
+  assert(range.includes("from 2020-01-01 00:00 to 2020-02-01 00:00 UTC"), `the header names the custom range in UTC days, whatever the browser's zone: ${range}`);
 
   await page.goto("/spend?period=month");
   await totals.waitFor();

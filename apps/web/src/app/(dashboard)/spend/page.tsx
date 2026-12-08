@@ -3,7 +3,6 @@ import { spendSummary } from "@factory/db";
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { PeriodFields } from "@/components/list-filters";
-import { LocalTime } from "@/components/local-time";
 import { ComputeCell, ModelPriceCell, TokensCell } from "@/components/spend-cells";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -14,6 +13,8 @@ import { requirePrincipal } from "../../../principal";
 import { db } from "../../../services";
 
 export const dynamic = "force-dynamic";
+
+const utcText = (at: Date) => at.toISOString().slice(0, 16).replace("T", " ");
 
 export default async function SpendPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   await requirePrincipal();
@@ -26,7 +27,7 @@ export default async function SpendPage({ searchParams }: { searchParams: Promis
       <header className="flex flex-col gap-1">
         <h1 className="text-xl font-semibold tracking-tight">Spend</h1>
         <p className="text-sm text-muted-foreground">
-          Model spend and the compute estimate by agent, model and repository, from <LocalTime iso={view.period.from.toISOString()} format="day" /> to <LocalTime iso={new Date(Math.min(view.period.to.getTime(), now.getTime())).toISOString()} format="day" />.
+          Model spend and the compute estimate by agent, model and repository, from {utcText(view.period.from)} to {utcText(new Date(Math.min(view.period.to.getTime(), now.getTime())))} UTC.
         </p>
       </header>
       <form action="/spend" aria-label="Period" className="flex flex-wrap items-end gap-3">
