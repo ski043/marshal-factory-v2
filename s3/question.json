@@ -26,7 +26,7 @@
     },
     {
       "type": "input",
-      "block_id": "2aa23e5615747e44:answer",
+      "block_id": "5ac7ec49344ab846:answer",
       "dispatch_action": true,
       "label": {
         "type": "plain_text",
@@ -49,7 +49,7 @@
     },
     {
       "type": "actions",
-      "block_id": "2aa23e5615747e44",
+      "block_id": "5ac7ec49344ab846",
       "elements": [
         {
           "type": "button",
@@ -76,9 +76,10 @@
             "text": "Open in dashboard"
           },
           "action_id": "factory:open",
-          "url": "https://factory.example.com/jobs/slack%3Acmd%2F1.2.ab"
+          "url": "https://factory.example.com/jobs/dashboard%3A7f3a"
         }
       ]
     }
-  ]
+  ],
+  "text": "❓ Fix the flaky login test: The test fails on CI only. Should I raise the timeout or mock the clock?\n1. Raise the timeout to 10 s\n2. Mock the clock"
 }

@@ -12,7 +12,7 @@
       "type": "section",
       "text": {
         "type": "mrkdwn",
-        "text": "*✅ Answered by @octocat* · Question"
+        "text": "*✅ Answered by @octocat*"
       }
     },
     {
@@ -26,7 +26,7 @@
     },
     {
       "type": "actions",
-      "block_id": "2aa23e5615747e44",
+      "block_id": "5ac7ec49344ab846",
       "elements": [
         {
           "type": "button",
@@ -35,9 +35,10 @@
             "text": "Open in dashboard"
           },
           "action_id": "factory:open",
-          "url": "https://factory.example.com/jobs/slack%3Acmd%2F1.2.ab"
+          "url": "https://factory.example.com/jobs/dashboard%3A7f3a"
         }
       ]
     }
-  ]
+  ],
+  "text": "❓ Fix the flaky login test: ✅ Answered by @octocat"
 }

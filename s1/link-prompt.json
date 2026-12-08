@@ -19,7 +19,7 @@
             "type": "plain_text",
             "text": "Link your account"
           },
-          "url": "http://localhost:60304/account#linked-accounts",
+          "url": "http://localhost:64227/account#linked-accounts",
           "action_id": "factory:link",
           "style": "primary"
         }
