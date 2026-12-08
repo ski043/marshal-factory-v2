@@ -1,0 +1,110 @@
+import { createDatabase, recordHeartbeat, schema } from "@factory/db";
+import { webhookUrl } from "@factory/github";
+import { webhookRequest } from "@factory/testing";
+import { $ } from "bun";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { join } from "node:path";
+import { type Dashboard, openDashboard } from "../scripts/drive";
+import { serveFakeGitHub } from "../scripts/fake-github";
+
+const REPO_ROOT = join(import.meta.dir, "../../../..");
+const RUN_DIR = realpathSync(process.env.VERIFY_RUN_DIR ?? join(REPO_ROOT, ".verify/current"));
+const env = Object.fromEntries([...readFileSync(join(RUN_DIR, "env"), "utf8").matchAll(/^([A-Z_]+)=(.*)$/gm)].map((m) => [m[1]!, m[2]!]));
+const signInScript = join(import.meta.dir, "../scripts/sign-in.ts");
+const db = join(import.meta.dir, "../scripts/db.sh");
+const rows = async (query: string) => (await $`${db} rows ${query}`.text()).trim();
+
+async function signIn(who: string, out: string, invite: string | null): Promise<{ ok: boolean; output: string }> {
+  const args = invite === null ? [out, who] : [out, who, invite];
+  const result = await $`env -i HOME=${process.env.HOME ?? ""} PATH=${process.env.PATH ?? ""} sh -c ${'set -a; . "$0"; set +a; exec bun --no-env-file "$@"'} ${join(RUN_DIR, "env")} ${signInScript} ${args}`.nothrow().quiet();
+  return { ok: result.exitCode === 0, output: `${result.stdout.toString()}${result.stderr.toString()}`.trim() };
+}
+
+const database = createDatabase(env.DATABASE_URL ?? "", 1);
+const served = await serveFakeGitHub({});
+const owner = await openDashboard("health");
+const failures: string[] = [];
+const expect = (ok: boolean, what: string, fact: Record<string, unknown> = {}) => {
+  owner.note({ check: what, ok, ...fact });
+  if (!ok) failures.push(what);
+};
+
+const section = (d: Dashboard, name: string) => d.page.getByRole("region", { name });
+const level = (d: Dashboard, name: string) => section(d, name).getAttribute("data-level");
+const reasons = async (d: Dashboard, name: string) => (await section(d, name).locator("[data-reasons] li").allInnerTexts()).join(" | ");
+
+let member: Dashboard | undefined;
+try {
+  await database.db.delete(schema.heartbeats);
+  await owner.page.goto("/");
+  await owner.page.getByRole("banner").getByRole("link", { name: "Health" }).click();
+  await owner.page.waitForURL(/\/health$/);
+  await owner.page.getByRole("heading", { level: 1, name: "Health" }).waitFor();
+  await owner.capture("01-owner-no-readings", "main");
+  expect((await level(owner, "Reconcile")) === "error", "reconcile is a problem before any tick", { reasons: await reasons(owner, "Reconcile") });
+  expect((await section(owner, "Reconcile").locator("[data-tick]").getAttribute("data-tick")) === "never", "the last tick reads never");
+  expect((await level(owner, "Sandboxes")) === "warn", "sandboxes warn with no sweep reading");
+  expect((await section(owner, "Sources").locator("[data-hook]").getAttribute("data-hook")) === "missing", "the owner sees the App's webhook is missing");
+  expect((await level(owner, "Sources")) === "error", "a missing webhook is a problem", { reasons: await reasons(owner, "Sources") });
+  expect((await level(owner, "Provider connections")) === "ok", "the server key alone makes connections ok");
+  expect((await owner.page.locator("[data-fix]").count()) === 3, "the owner sees three fix links");
+
+  served.github.hookConfig = { url: webhookUrl(owner.base), content_type: "json", secret: null, insecure_ssl: "0" };
+  const delivery = randomUUID();
+  const answer = await fetch(webhookRequest(served.webhookSecret, "discussion", JSON.stringify({ action: "created", repository: { full_name: "acme/web", default_branch: "main" } }), { delivery, url: `${owner.base}/api/github/webhook` }));
+  expect(answer.status === 202, "GitHub's delivery is accepted", { status: answer.status });
+  const stored = await rows(`select (payload->>'event') || '|' || (payload->>'verdict') from events where stream = 'delivery:github:${delivery}'`);
+
+  const now = Date.now();
+  const stale = new Date(now - 5 * 60_000);
+  await recordHeartbeat(database.db, { name: "sweep", detail: { listed: 6, inGroup: 4, limit: 4, swept: { orphan: 1 } } }, stale);
+  await recordHeartbeat(database.db, { name: "reconcile", detail: [{ name: "kicks", state: "ran" }, { name: "sweep", state: "failed", error: "Render 500" }, { name: "poll", state: "skipped" }] }, stale);
+  await owner.page.reload();
+  await owner.capture("02-owner-stale-and-full", "main");
+  const github = section(owner, "Sources").locator('[data-source="github"]');
+  expect((await github.innerText()).includes("discussion.created"), "the GitHub row shows the delivery just sent", { row: await github.innerText(), stored });
+  expect((await level(owner, "Sources")) === "ok", "the webhook pointed here and a recorded delivery make sources ok", { reasons: await reasons(owner, "Sources") });
+  expect((await level(owner, "Sandboxes")) === "error", "a full group is a problem", { reasons: await reasons(owner, "Sandboxes") });
+  const reconcileReasons = await reasons(owner, "Reconcile");
+  expect((await level(owner, "Reconcile")) === "warn" && reconcileReasons.includes("The last tick was 5 minutes ago.") && reconcileReasons.includes("The sweep step failed: Render 500"), "a stale tick and a failed step warn", { reasons: reconcileReasons });
+
+  const fresh = new Date(now);
+  await recordHeartbeat(database.db, { name: "sweep", detail: { listed: 2, inGroup: 1, limit: 4, swept: {} } }, fresh);
+  await recordHeartbeat(database.db, { name: "reconcile", detail: [{ name: "kicks", state: "ran" }, { name: "sweep", state: "ran" }, { name: "poll", state: "skipped" }] }, fresh);
+  await recordHeartbeat(database.db, { name: "sweep", detail: { listed: 9, inGroup: 4, limit: 4, swept: {} } }, stale);
+  await owner.page.reload();
+  await owner.capture("03-owner-fresh", "main");
+  expect((await level(owner, "Sandboxes")) === "ok", "one of four live is ok, and the older write did not replace it", { text: await section(owner, "Sandboxes").innerText() });
+  expect((await level(owner, "Reconcile")) === "ok", "a fresh tick with no failed step is ok", { reasons: await reasons(owner, "Reconcile") });
+
+  const active = (await rows("select count(*) from members where login = 'hubot' and state = 'active'")) === "1";
+  const invite = active ? null : await (async () => {
+    await owner.page.goto("/members");
+    await owner.page.getByRole("textbox", { name: "GitHub login" }).fill("hubot");
+    await owner.page.getByRole("button", { name: "Invite" }).click();
+    return new URL(await owner.page.getByTestId("invite-link").inputValue()).pathname.split("/").at(-1) ?? "";
+  })();
+  const joined = await signIn("hubot", join(RUN_DIR, "hubot.json"), invite);
+  expect(joined.ok, active ? "hubot, already a member, signs in" : "hubot joins through the invite link", { output: joined.output });
+  member = await openDashboard("health-hubot", { as: "hubot" });
+  await member.page.goto("/");
+  await member.page.getByRole("banner").getByRole("link", { name: "Health" }).click();
+  await member.page.waitForURL(/\/health$/);
+  await member.page.getByRole("heading", { level: 1, name: "Health" }).waitFor();
+  await member.capture("04-member", "main");
+  expect((await member.page.locator("[data-fix]").count()) === 0, "a member sees no fix links");
+  expect((await member.page.locator("[data-hook]").count()) === 0, "a member's page does not ask GitHub for the webhook");
+  expect((await section(member, "Sources").locator('[data-source="github"]').innerText()).includes("discussion.created"), "a member sees the last delivery");
+  expect((await level(member, "Sandboxes")) === "ok" && (await level(member, "Reconcile")) === "ok", "a member sees the same readings");
+
+  const browserLog = [owner.evidence, member.evidence].map((dir) => join(dir, "browser.log")).map((file) => (existsSync(file) ? readFileSync(file, "utf8") : "")).join("");
+  expect(!/pageerror|http 5\d\d/.test(browserLog), "no page error and no 5xx in either browser log", { browserLog: browserLog.slice(0, 2_000) });
+  if (failures.length > 0) throw new Error(`failed: ${failures.join("; ")}`);
+  console.log(JSON.stringify({ ok: true, evidence: [owner.evidence, member.evidence] }));
+} finally {
+  await member?.close();
+  await owner.close();
+  await served.stop();
+  await database.end();
+}

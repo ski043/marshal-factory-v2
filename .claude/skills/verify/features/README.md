@@ -41,4 +41,5 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 - [Spend](./spend.md) covers the model spend, tokens and not metered per turn, and the sandbox compute estimate, on the board card and the job page, and the `/spend` page by agent, model and repository.
 - [Jobs list](./jobs-list.md) covers the `/jobs` table, its filters in the URL, its pages and `jobs.claimed_at`.
 - [Base snapshot](./base-snapshot.md) covers the dashboard card for the base sandbox snapshot and its `Build again` button.
+- [Health](./health.md) covers the `/health` page: sources and their last delivery, provider connections, live sandboxes against the group's limit, the last reconcile tick and sweep, snapshots, and what an owner sees that a member does not.
 - [Setup checklist](./setup.md) covers the `/setup` page, its step states, the header link and the home page line.
