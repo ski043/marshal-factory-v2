@@ -29,7 +29,8 @@ The local factory differs from Render in these ways:
 - The workspace is a scratch repo with no GitHub remote. `openPr` settles each PR request as `failed: scratch_workspace`, and the reactor turns that into a question. A job therefore ends turn 1 at `waiting`, with a `Question` item in the Inbox.
 - Answering that question starts a follow-up turn that resumes the same session (`Resumed session …`).
 - A steer reaches the driver (`control.delivered` and `control.received`), but the recording does not apply it. An interrupt ends the turn `interrupted` after the driver's 30 s cancel grace.
-- PRs, CI, merges and reverts never happen, because there is no GitHub. The dashboard's own GitHub calls, and `syncRepo`'s, go to `FACTORY_LOCAL_GITHUB_API_URL`, a loopback port where `scripts/fake-github.ts` serves `FakeGitHub` while a check runs. No other workflow task uses it. `reconcile`, `buildBaseSnapshot`, `connectLogin` and `configureWebhook` are not registered, and the workflow log shows `Task Not found: local/<task>` if the dashboard starts one.
+- PRs, CI, merges and reverts never happen, because there is no GitHub. The dashboard's own GitHub calls, and `syncRepo`'s, go to `FACTORY_LOCAL_GITHUB_API_URL`, a loopback port where `scripts/fake-github.ts` serves `FakeGitHub` while a check runs. No other workflow task uses it. `reconcile`, `connectLogin` and `configureWebhook` are not registered, and the workflow log shows `Task Not found: local/<task>` if the dashboard starts one.
+- A repository recipe's setup runs on this machine, as you, in the job's scratch checkout. The local workspace has no agent user, so there is no `runuser`, and the sandbox allows all egress. Give a check's recipe only commands that are harmless here, and no `system` packages or `runtimes`.
 - The Diff and Files tabs read a Render sandbox through the Lens and answer 500 locally.
 
 Verify GitHub, the Lens and real agents on Render (see Production checks).
@@ -70,6 +71,7 @@ bun .claude/skills/verify/checks/auth-gate.ts  # signed out: pages redirect to /
 bun .claude/skills/verify/checks/takeover.ts   # question → take over → command → hand back → answer resumes the session → interrupt → stop → activity
 bun .claude/skills/verify/checks/repositories.ts  # fake GitHub → add → disable → enable → removal webhook disables → enable refused
 bun .claude/skills/verify/checks/recipe.ts        # fake GitHub with a recipe → add → recipe ok → broken edit → Refresh recipe → invalid, last good kept → push webhook → new recipe
+bun .claude/skills/verify/checks/recipe-setup.ts  # recipe repos → job runs setup before turn 1 (marker in the sandbox) → failing setup fails the job with step and log → Inbox → rebuild-check
 bun .claude/skills/verify/checks/setup.ts      # fresh run only: each setup step turns done from its row or the owner's first job; home line goes away
 bun .claude/skills/verify/checks/members.ts    # owner invites hubot → hubot joins through the link → member rights and 404s → remove hands back and refuses → revoke → activity
 bun .claude/skills/verify/checks/passkey.ts    # virtual authenticator → add passkey on /account → sign out → passkey sign-in as octocat → remove → passkey refused

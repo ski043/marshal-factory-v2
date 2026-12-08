@@ -45,6 +45,7 @@ const row = (over: Partial<BoardRow> = {}): BoardRow => ({
   commands: NO_COMMANDS,
   sandboxLive: true,
   prPushing: false,
+  setupFailure: null,
   ...over,
 });
 
@@ -57,7 +58,7 @@ describe("the inbox", () => {
     const question = { kind: "question", id: agentQuestionId(TURN, 2), text: "Which name?", options: ["max_items", "limit"] } as const;
     const ROWS: { readonly [K in Attention["kind"]]: { attention: Extract<Attention, { kind: K }>; item: InboxKind | null } } = {
       stopping: { attention: { kind: "stopping" }, item: null },
-      failed: { attention: { kind: "failed", outcome: "failed_agent" }, item: null },
+      failed: { attention: { kind: "failed", outcome: "failed_agent", setup: null }, item: null },
       question: { attention: question, item: "question" },
       pr_failed: { attention: { kind: "pr_failed", reason: "not_installed", turn: TURN }, item: "question" },
       slot: { attention: { kind: "slot" }, item: null },

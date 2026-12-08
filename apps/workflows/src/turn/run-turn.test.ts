@@ -1,5 +1,5 @@
-import { actorOf, BaseSnapshotBuildId, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
-import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, deleteConnection, type JobDraft, saveConnection, seedRepo, unsealConnection, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recordIntent, recordPrResult, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
+import { actorOf, BaseSnapshotBuildId, type Recipe, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
+import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, deleteConnection, type JobDraft, saveConnection, seedRepo, unsealConnection, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recipeHashOf, recordIntent, recordPrResult, recordRecipeRead, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
 import { turnRequested } from "@factory/events";
@@ -7,13 +7,14 @@ import { baseProvision, type SandboxApi, SandboxClient } from "@factory/sandbox"
 import { describeDb, FAKE_ACP_AGENT, freshDatabase, GitHttpRepo, LocalSandboxApi, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { asc, eq, sql } from "drizzle-orm";
 import { auditTurn } from "../ops/audit";
 import { smokeFollowUp } from "../ops/follow-up";
 import { CRASH_POINTS, type CrashHook, type CrashPoint, noCrash } from "./crash";
-import type { TurnDeps } from "./deps";
+import type { TurnDeps, TurnTimings } from "./deps";
+import { jobPolicy } from "./connection";
 import { runTurn, type TurnResult } from "./run-turn";
 import { connectionStore } from "../services";
 import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
@@ -27,6 +28,12 @@ const TIMEOUT = 60_000;
 const LLM_KEY = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "k".repeat(32) });
 
 const run = (runId: string, last = false): TaskAttempt => ({ runId, last });
+
+const FAST_TIMINGS: TurnTimings = { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 4, batchMs: 20, setupMs: 60_000 };
+
+/** Reached only by an attempt that pinned a recipe. */
+const SETUP_POINTS: readonly CrashPoint[] = ["after-setup-launch", "after-setup"];
+const SETUP_KILLS = [...SETUP_POINTS.flatMap((point) => [1, 2].map((k) => [point, k] as const)), ...(["after-reserve", "after-create", "after-prepare", "after-input"] as const).map((point) => [point, 1] as const)];
 
 class Crash extends Error {
   override readonly name = "Crash";
@@ -110,7 +117,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       source: { mode: "scratch" },
       crash: noCrash,
       clock: () => new Date(),
-      timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 4, batchMs: 20 },
+      timings: FAST_TIMINGS,
       log: () => {},
       ...over,
     } satisfies TurnDeps;
@@ -187,6 +194,8 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         "attempt 7 turn.ended",
         "attempt 8 pr.dispatched",
       ]);
+      const reserved = (await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt))).find((e) => e.type === "sandbox.reserved");
+      expect(reserved?.payload, "a repo with no recipe writes the reservation a reader older than recipes parses").toEqual({ name: expect.any(String) });
     },
     TIMEOUT,
   );
@@ -329,7 +338,7 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
   );
 
   describe("the kill matrix: a run that dies at any point converges to the clean run's events", () => {
-    test.each(CRASH_POINTS.filter((point) => point !== "after-refresh-fetch").flatMap((point) => [1, 2].map((k) => [point, k] as const)))(
+    test.each(CRASH_POINTS.filter((point) => point !== "after-refresh-fetch" && !SETUP_POINTS.includes(point)).flatMap((point) => [1, 2].map((k) => [point, k] as const)))(
       "%s, hit %d",
       async (point, k) => {
         const reference = await clean();
@@ -344,6 +353,139 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
         expect(api.created.length - created, "one sandbox created").toBe(1);
         expect(spawns(s), "one agent spawned").toBe(1);
         expect(new Set(s.deps.tasks.starts.map((start) => start.key)), "one openPr key and one kick key").toEqual(new Set([`openPr:${s.claimed.turn}`, `advanceJob:${s.claimed.job}:turn:${s.claimed.turn}`]));
+      },
+      TIMEOUT,
+    );
+  });
+
+  describe("a repo with a recipe", () => {
+    const RECIPES = {
+      ok: { setup: ["sleep 0.3", "pwd >> setup-ran"], checks: {} },
+      fails: {
+        setup: ["pwd >> setup-ran", "echo NPM_TOKEN=supersecretvalue; echo 'npm ERR! boom' >&2; exit 1", "echo never ran >> setup-ran"],
+        checks: {},
+        env: [{ name: "NPM_TOKEN", purpose: "the private registry", required: false }],
+      },
+      slow: { setup: ["sleep 30"], checks: {} },
+      hosts: { setup: ["true"], checks: {}, hosts: ["npm.pkg.github.com"], runtimes: { bun: "1.4.4" } },
+    } satisfies Record<string, Recipe>;
+    const repoOf = (name: keyof typeof RECIPES) => RepoFullName.parse(`acme/setup-${name}`);
+    let pinnedRun: Promise<{ s: Scenario; result: TurnResult; shape: string[] }> | undefined;
+
+    beforeAll(async () => {
+      for (const [name, recipe] of Object.entries(RECIPES)) {
+        const repo = repoOf(name as keyof typeof RECIPES);
+        await seedRepo(pg.db, repo);
+        await recordRecipeRead(pg.db, repo, "f".repeat(40), { kind: "ok", recipe }, new Date());
+      }
+    });
+
+    const inRepo = (name: keyof typeof RECIPES, over: Partial<TurnDeps> = {}) => scenario(over, { claim: { repo: repoOf(name) } });
+    const workspaceOf = async (s: Scenario) => `${api.root}/workspace/${(await loadTurnProgress(pg.db, s.claimed.turn)).job.key}`;
+    const setupRuns = async (s: Scenario) => {
+      const marker = `${await workspaceOf(s)}/setup-ran`;
+      return existsSync(marker) ? readFileSync(marker, "utf8").trim().split("\n") : [];
+    };
+    const attemptFacts = async (s: Scenario) => readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt));
+    const pinned = () =>
+      (pinnedRun ??= inRepo("ok").then(async (s) => {
+        const result = await runTurn(s.deps, s.claimed.turn, run("trn-pinned"));
+        return { s, result, shape: await eventsWithoutMessageParts(s.claimed) };
+      }));
+
+    test(
+      "the attempt pins the recipe, runs its setup once in the workspace before the turn starts, and widens no allow-all policy",
+      async () => {
+        const { s, result, shape } = await pinned();
+        expect(result.outcome).toBe("done");
+        expect(shape.filter((line) => line.startsWith("attempt"))).toEqual([
+          "attempt 1 attempt.started",
+          "attempt 2 turn.requested",
+          "attempt 3 sandbox.reserved",
+          "attempt 4 sandbox.attached",
+          "attempt 5 workspace.prepared",
+          "attempt 6 workspace.set_up",
+          "attempt 7 turn.started",
+          "attempt 8 turn.ended",
+          "attempt 9 pr.dispatched",
+        ]);
+        const facts = await attemptFacts(s);
+        expect(facts.find((e) => e.type === "sandbox.reserved")?.payload).toMatchObject({ recipe_hash: recipeHashOf(RECIPES.ok) });
+        expect(facts.find((e) => e.type === "workspace.set_up")?.payload).toEqual({ ok: true });
+        expect((await setupRuns(s)).map((dir) => realpathSync(dir)), "setup ran once, in the job's checkout").toEqual([realpathSync(await workspaceOf(s))]);
+        expect(spawns(s)).toBe(1);
+      },
+      TIMEOUT,
+    );
+
+    test("the job policy adds the pinned recipe's hosts to an allow-list, and nothing without a pin", async () => {
+      const s = await inRepo("hosts", { networkPolicy: { type: "allow-list", hosts: ["github.com"] } });
+      const p = await loadTurnProgress(pg.db, s.claimed.turn);
+      const withPin = await jobPolicy(s.deps, { ...p, setup: { state: "pending", recipe: recipeHashOf(RECIPES.hosts) } });
+      expect(withPin).toEqual({ kind: "ready", policy: { type: "allow-list", hosts: ["github.com", "bun.sh", "npm.pkg.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"] } });
+      expect(await jobPolicy(s.deps, { ...p, setup: { state: "none" } })).toEqual({ kind: "ready", policy: { type: "allow-list", hosts: ["github.com"] } });
+    });
+
+    test.each(SETUP_KILLS)(
+      "a run that dies at %s, hit %d, converges to the clean run's events and runs setup once",
+      async (point, k) => {
+        const reference = await pinned();
+        const crash = throwOnNthHit(point, k);
+        const s = await inRepo("ok", { crash: crash.hook });
+        const { result } = await untilReturns(s.deps, s.claimed.turn);
+        if (k === 1) expect(crash.fired(), `${point} was reached`).toBe(true);
+        expect(result.outcome).toBe("done");
+        expect(await eventsWithoutMessageParts(s.claimed)).toEqual(reference.shape);
+        expect(await setupRuns(s), "setup ran once").toHaveLength(1);
+        expect(spawns(s), "one agent spawned").toBe(1);
+      },
+      TIMEOUT,
+    );
+
+    test(
+      "a zombie and its retry launching setup at once run it once",
+      async () => {
+        const s = await inRepo("ok");
+        const [a, b] = await Promise.all([runTurn(s.deps, s.claimed.turn, run("trn-zombie")), runTurn(s.deps, s.claimed.turn, run("trn-retry"))]);
+        expect([a.outcome, b.outcome]).toEqual(["done", "done"]);
+        expect(await eventsWithoutMessageParts(s.claimed)).toEqual((await pinned()).shape);
+        expect(await setupRuns(s)).toHaveLength(1);
+      },
+      TIMEOUT,
+    );
+
+    test.each([0, 1])(
+      "a setup command that exits 1 ends the turn failed_setup and fails the job, with the step and a scrubbed excerpt, starting no agent (crash after setup: %d)",
+      async (crashes) => {
+        const crash = throwOnNthHit("after-setup", 1);
+        const s = await inRepo("fails", { crash: crashes ? crash.hook : noCrash });
+        const { result, runs } = await untilReturns(s.deps, s.claimed.turn);
+        expect(runs).toBe(1 + crashes);
+        expect(result.outcome).toBe("failed_setup");
+        const facts = await attemptFacts(s);
+        expect(facts.map((e) => e.type)).toEqual(["attempt.started", "turn.requested", "sandbox.reserved", "sandbox.attached", "workspace.prepared", "workspace.set_up", "turn.ended"]);
+        const setUp = facts.find((e) => e.type === "workspace.set_up")?.payload as { ok: false; exit_code: number; step: string; excerpt: string };
+        expect(setUp).toMatchObject({ ok: false, exit_code: 20, step: "a setup command failed" });
+        expect(setUp.excerpt).toContain("npm ERR! boom");
+        expect(setUp.excerpt).toContain("== setup 2 exited 1");
+        expect(setUp.excerpt).not.toContain("supersecretvalue");
+        expect(facts.find((e) => e.type === "turn.ended")?.payload).toMatchObject({ outcome: "failed_setup" });
+        expect((await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, s.claimed.job)))[0]).toMatchObject({ stage: "failed" });
+        expect(await setupRuns(s), "setup stopped at the failing command and ran once").toHaveLength(1);
+        expect(spawns(s), "no agent started").toBe(0);
+        expect(s.deps.tasks.starts.map((start) => start.task), "no PR, and no retry").toEqual(["advanceJob"]);
+      },
+      TIMEOUT,
+    );
+
+    test(
+      "a setup that runs past its limit is stopped in the sandbox and ends the turn failed_setup",
+      async () => {
+        const s = await inRepo("slow", { timings: { ...FAST_TIMINGS, setupMs: 1_000 } });
+        const started = Date.now();
+        expect((await runTurn(s.deps, s.claimed.turn, run("trn-slow"))).outcome).toBe("failed_setup");
+        expect(Date.now() - started, "the limit, not the 30 s command, ended it").toBeLessThan(20_000);
+        expect((await attemptFacts(s)).find((e) => e.type === "workspace.set_up")?.payload).toMatchObject({ ok: false, exit_code: 124, step: "setup ran past its time limit" });
       },
       TIMEOUT,
     );

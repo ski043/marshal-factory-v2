@@ -183,32 +183,56 @@ export function recipeEgress(recipe: Recipe): string[] {
 export const BUILD_DIR = "/work/onboarding";
 export const BUILD_FILES = { script: `${BUILD_DIR}/build.sh`, log: `${BUILD_DIR}/build.log`, code: `${BUILD_DIR}/build.code`, checks: `${BUILD_DIR}/checks.tsv` } as const;
 
-/** Exit codes the build script uses, so a failure names its step. */
+/** Exit codes the build script uses, so a failure names its step. 124 and 137 come from the `timeout` a job sandbox runs it under. */
 export const BUILD_EXIT: Record<number, string> = {
   10: "installing the system packages failed",
   11: "installing the pinned Node failed",
   12: "installing the pinned Bun failed",
   13: "installing the pinned Python failed",
   20: "a setup command failed",
+  124: "setup ran past its time limit",
+  137: "setup was killed",
 };
+
+export const buildStepOf = (exitCode: number) => BUILD_EXIT[exitCode] ?? `setup exited ${exitCode}`;
+
+/**
+ * The egress allow-list admits HTTPS only, and provision/base.sh moves Debian's sources to HTTPS only when it installs
+ * git itself, so an image that ships git keeps http ones. security.debian.org is not on the list; deb.debian.org serves
+ * the same debian-security suite.
+ */
+const APT_OVER_HTTPS = String.raw`for src in /etc/apt/sources.list /etc/apt/sources.list.d/*; do [ -f "$src" ] && sed -i 's#http://\(deb\|security\)\.debian\.org/#https://deb.debian.org/#g' "$src"; done`;
+
+const USER_NAME = /^[a-z_][a-z0-9_-]{0,31}$/;
+const q = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
+
+/** runuser keeps root's environment, so HOME is set to the agent's: caches a setup command writes there are the agent's to use. */
+function agentShell(user: string): string[] {
+  if (!USER_NAME.test(user)) throw new Error(`${JSON.stringify(user)} is not a user name`);
+  return [`agent_home=$(getent passwd ${user} | cut -d: -f6)`, `as_agent() { runuser -u ${user} -- env HOME="$agent_home" USER=${user} LOGNAME=${user} "$@"; }`];
+}
 
 /**
  * The script a build sandbox runs in the repo: system packages, missing runtimes, then each setup
  * command, stopping at the first that fails. With `checks`, every check command runs after and its
  * exit code goes to checks.tsv; a failing check does not fail the build. Commands travel base64
- * encoded, so no quoting in them can break the script.
+ * encoded, so no quoting in them can break the script. It runs as root; with a `user`, the setup and
+ * check commands run as that user, so what they install in the checkout belongs to the agent.
  */
-export function buildScript(recipe: Recipe, repoDir: string, { checks }: { checks: boolean }) {
-  const lines = ["#!/bin/bash", "set -uo pipefail", "export DEBIAN_FRONTEND=noninteractive", `cd ${repoDir} || exit 20`];
+export function buildScript(recipe: Recipe, repoDir: string, { checks, user }: { checks: boolean; user: string | null }) {
+  const lines = ["#!/bin/bash", "set -uo pipefail", "export DEBIAN_FRONTEND=noninteractive", `cd ${q(repoDir)} || exit 20`];
+  if (user) lines.push(...agentShell(user));
+  const as = user ? "as_agent " : "";
+  if (recipe.system?.length || recipe.runtimes?.node) lines.push(APT_OVER_HTTPS);
   if (recipe.system?.length) lines.push(`apt-get update && apt-get install -y --no-install-recommends ${recipe.system.join(" ")} || exit 10`);
   lines.push(...runtimeSteps(recipe.runtimes));
-  recipe.setup.forEach((cmd, i) => lines.push(`echo "== setup ${i + 1}: $(echo ${b64(cmd)} | base64 -d)"`, `${run(cmd)} || exit 20`));
+  recipe.setup.forEach((cmd, i) => lines.push(`echo "== setup ${i + 1}: $(echo ${b64(cmd)} | base64 -d)"`, `${as}${run(cmd)} || { st=$?; echo "== setup ${i + 1} exited $st"; exit 20; }`));
   if (checks) {
     lines.push(`: > ${BUILD_FILES.checks}`);
     for (const name of CHECKS) {
       const cmd = recipe.checks[name];
       if (!cmd) continue;
-      lines.push(`echo "== check ${name}"`, `${run(cmd)}; printf '%s\\t%s\\n' ${name} $? >> ${BUILD_FILES.checks}`);
+      lines.push(`echo "== check ${name}"`, `${as}${run(cmd)}; printf '%s\\t%s\\n' ${name} $? >> ${BUILD_FILES.checks}`);
     }
   }
   lines.push("exit 0");
@@ -234,6 +258,18 @@ export function scrubCredentials(text: string, envNames: readonly string[] = [])
     .replace(/([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/gi, "$1[redacted]@")
     .replace(LLM_TOKENS, "[redacted]")
     .replace(/\b(?:gh[pousr]_|github_pat_|sk-|xox[abp]-)[A-Za-z0-9_-]{10,}/g, "[redacted]");
+}
+
+export const SETUP_EXCERPT_MAX = 4_000;
+
+/** The scrubbed end of a failed setup's log, for the owner: the recipe's env names are redacted wherever they are set. */
+/** NUL and lone surrogates, which Postgres jsonb refuses. */
+const UNSTORABLE = /\u0000|\p{Cs}/gu;
+
+/** The log's tail, storable in an event. The unstorable characters go before the scrub, so one placed inside a secret cannot split it past the redaction. */
+export function setupExcerpt(log: string, recipe: Recipe): string {
+  const tail = logExcerpt(log.replace(UNSTORABLE, ""), (recipe.env ?? []).map((e) => e.name)).slice(-SETUP_EXCERPT_MAX);
+  return /^[\udc00-\udfff]/.test(tail) ? tail.slice(1) : tail;
 }
 
 export function logExcerpt(text: string, envNames: readonly string[] = [], maxLines = 25) {

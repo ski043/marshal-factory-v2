@@ -56,7 +56,7 @@ export const NO_MAIN_EXIT = 4;
 const privateDir = (deps: TurnDeps) => `${deps.driver.root ?? FACTORY_ROOT}/git`;
 const bundleDir = (deps: TurnDeps) => `${deps.driver.root ?? FACTORY_ROOT}/bundles`;
 
-const ownDir = (dir: string, mode: "0700" | "0755") => [
+export const ownDir = (dir: string, mode: "0700" | "0755") => [
   `install -d -m ${mode} ${q(dir)}`,
   `if [ -L ${q(dir)} ] || [ -z "$(find ${q(dir)} -maxdepth 0 -type d -user "$(id -u)" -perm ${mode.slice(1)})" ]; then echo ${q(`${dir} is not a directory only this user owns`)} >&2; exit 1; fi`,
 ];

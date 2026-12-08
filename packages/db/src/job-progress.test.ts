@@ -38,7 +38,7 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
   async function failedTurn() {
     const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Fail", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of [
-      { kind: "sandbox_reserved", name: "fx-prog" },
+      { kind: "sandbox_reserved", name: "fx-prog", recipeHash: null },
       { kind: "sandbox_attached", name: "fx-prog", sandboxId, snapshotId: SnapshotId.parse("snp-prog1") },
       { kind: "turn_ended", outcome: "failed_start", lastSeq: 0, costUsd: null },
     ] satisfies TurnFact[]) {
@@ -59,7 +59,7 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
   test("recordJobFact returns conflict when the job stream moved", async () => {
     const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Stop", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of [
-      { kind: "sandbox_reserved", name: "fx-prog" },
+      { kind: "sandbox_reserved", name: "fx-prog", recipeHash: null },
       { kind: "sandbox_attached", name: "fx-prog", sandboxId, snapshotId: SnapshotId.parse("snp-prog1") },
     ] satisfies TurnFact[]) {
       await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact);
@@ -77,7 +77,7 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
 
   test("a pr.dispatched recorded after its run's pr.opened leaves the turn opened", async () => {
     const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Open", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
-    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_reserved", name: "fx-prog" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_reserved", name: "fx-prog", recipeHash: null });
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_attached", name: "fx-prog", sandboxId, snapshotId: SnapshotId.parse("snp-prog1") });
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "workspace_prepared", path: "/workspace/p", baseSha: "c".repeat(40), mode: "clone" });
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_started", runId: "trn-t", sandboxId, deadline: new Date(Date.now() + 60_000) });

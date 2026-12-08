@@ -48,6 +48,13 @@ export async function loadRepoRecipe(db: Queryable, repo: RepoFullName): Promise
   return row ? repoRecipeOf(row) : null;
 }
 
+/** The recipe an attempt pinned. Rows in `recipes` are never removed, so a pinned hash always has one. */
+export async function loadPinnedRecipe(db: Queryable, hash: RecipeHash): Promise<Recipe> {
+  const [row] = await db.select({ recipe: recipes.recipe }).from(recipes).where(eq(recipes.hash, hash));
+  if (!row) throw new Error(`recipe ${hash} is pinned but not stored`);
+  return row.recipe;
+}
+
 export async function listRepoRecipes(db: Queryable): Promise<RepoRecipe[]> {
   const rows = await db.select(RECIPE_COLUMNS).from(repoRecipes).leftJoin(recipes, eq(recipes.hash, repoRecipes.recipeHash)).orderBy(asc(repoRecipes.repo));
   return rows.map(repoRecipeOf);

@@ -71,13 +71,20 @@ export interface BoardRow {
   commands: CommandsView;
   sandboxLive: boolean;
   prPushing: boolean;
+  /** The current attempt's failed setup, from its workspace.set_up fact. */
+  setupFailure: SetupFailure | null;
+}
+
+export interface SetupFailure {
+  step: string;
+  exitCode: number;
 }
 
 export type CardQuestion = Pick<Question, "id" | "text" | "options">;
 
 export type Attention =
   | { kind: "stopping" }
-  | { kind: "failed"; outcome: TurnOutcome }
+  | { kind: "failed"; outcome: TurnOutcome; setup: SetupFailure | null }
   | ({ kind: "question" } & CardQuestion)
   | { kind: "pr_failed"; reason: string; turn: TurnId }
   | { kind: "slot" }
@@ -95,7 +102,7 @@ export type Attention =
 
 export type CardCi = { state: "running" } | { state: "passed" } | { state: "failed"; names: string[] } | { state: "none" };
 
-export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry" | "turns" | "commands" | "sandboxLive" | "prPushing"> {
+export interface BoardCard extends Omit<BoardRow, "turn" | "prFailure" | "question" | "stopRequested" | "prState" | "observed" | "decision" | "merging" | "watch" | "retry" | "turns" | "commands" | "sandboxLive" | "prPushing" | "setupFailure"> {
   live: { kind: TurnKind; state: "pending" | "running"; since: Date } | null;
   attention: Attention | null;
   ci: CardCi | null;
@@ -304,7 +311,7 @@ export function attentionOf(row: BoardRow, now: Date): Attention | null {
   const terminal = row.stage === "failed" || row.stage === "merged";
   if (row.stopRequested && !terminal) return { kind: "stopping" };
   if (row.stage === "failed" && row.stageCause === "closed") return { kind: "closed" };
-  if (row.stage === "failed" && outcome && OUTCOMES[outcome].state !== "done") return { kind: "failed", outcome };
+  if (row.stage === "failed" && outcome && OUTCOMES[outcome].state !== "done") return { kind: "failed", outcome, setup: row.setupFailure };
   if (row.driver && !terminal) return { kind: "taken_over", ...row.driver };
   if (row.stage === "waiting" && row.question) return { kind: "question", ...row.question };
   if (row.stage === "waiting" && row.prFailure && row.turn) return { kind: "pr_failed", reason: row.prFailure, turn: row.turn.id };
@@ -321,7 +328,7 @@ export function attentionOf(row: BoardRow, now: Date): Attention | null {
 }
 
 export function boardCard(full: BoardRow, now: Date = new Date()): BoardCard {
-  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, turns: _t, commands: _c, sandboxLive: _l, prPushing: _pp, ...row } = full;
+  const { turn, prFailure: _f, question: _q, stopRequested: _s, prState: _p, observed: _o, decision: _d, merging: _m, watch: _w, retry: _r, turns: _t, commands: _c, sandboxLive: _l, prPushing: _pp, setupFailure: _sf, ...row } = full;
   const live = turn && (turn.state === "pending" || turn.state === "running") ? { kind: turn.kind, state: turn.state, since: turn.since } : null;
   const card = { ...row, live, attention: attentionOf(full, now), ci: ciOf(full) };
   return { ...card, acts: actionStateOf(full, dismissibleItemOf(card, now)) };

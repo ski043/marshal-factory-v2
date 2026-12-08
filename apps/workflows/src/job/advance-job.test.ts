@@ -78,7 +78,7 @@ describeDb("advanceJob against Postgres", () => {
   }
 
   const attached: TurnFact[] = [
-    { kind: "sandbox_reserved", name: "fx-reactor" },
+    { kind: "sandbox_reserved", name: "fx-reactor", recipeHash: null },
     { kind: "sandbox_attached", name: "fx-reactor", sandboxId, snapshotId: SnapshotId.parse("snp-reactor1") },
     { kind: "workspace_prepared", path: "/workspace/reactor", baseSha: "e".repeat(40), mode: "clone" },
     { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000) },

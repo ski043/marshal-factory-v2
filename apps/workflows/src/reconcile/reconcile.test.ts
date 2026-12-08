@@ -76,7 +76,7 @@ describeDb("reconcile against Postgres", () => {
   }
 
   const attached: TurnFact[] = [
-    { kind: "sandbox_reserved", name: "fx-reconcile" },
+    { kind: "sandbox_reserved", name: "fx-reconcile", recipeHash: null },
     { kind: "sandbox_attached", name: "fx-reconcile", sandboxId, snapshotId: SnapshotId.parse("snp-reconcile1") },
     { kind: "workspace_prepared", path: "/workspace/reconcile", baseSha: "f".repeat(40), mode: "clone" },
     { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000) },
@@ -323,7 +323,7 @@ describeDb("reconcile against Postgres", () => {
 
   test("a stop that cancelled runTurn between create and sandbox.attached leaves no sandbox past the next sweep", async () => {
     const c = await claim().then(started);
-    await record(c.turn, [{ kind: "sandbox_reserved", name: sandboxNameOf(c.job, c.attempt) }, { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null }]);
+    await record(c.turn, [{ kind: "sandbox_reserved", name: sandboxNameOf(c.job, c.attempt), recipeHash: null }, { kind: "turn_ended", outcome: "cancelled", lastSeq: 0, costUsd: null }]);
     expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
     const w = world(() => new Date());
     const created = await w.sandboxes.create({ name: sandboxNameOf(c.job, c.attempt), groupId: SandboxGroupId.parse(FAKE_DEFAULT_GROUP), source: { kind: "base-image" }, networkPolicy: { type: "allow-all" } });

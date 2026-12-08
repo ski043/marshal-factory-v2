@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { decidePrRevive, decideRevive, type RunStatus } from "./dispatch";
 import { AttemptNumber, JobId, RepoFullName, SandboxId, TurnId } from "./ids";
+import { RecipeHash } from "./recipe";
 import { nextTurnStep, type TurnProgress, type TurnStep, TURN_STATES } from "./turns";
 
 const sandboxId = SandboxId.parse("sbx-abc");
 const deadline = new Date("2026-11-24T13:00:00Z");
 
-type Over = { sandbox?: TurnProgress["sandbox"]; workspace?: TurnProgress["workspace"]; turn?: Partial<TurnProgress["turn"]> };
+const recipe = RecipeHash.parse("c".repeat(64));
+
+type Over = { sandbox?: TurnProgress["sandbox"]; workspace?: TurnProgress["workspace"]; setup?: TurnProgress["setup"]; turn?: Partial<TurnProgress["turn"]> };
 
 function progress(over: Over = {}): TurnProgress {
   return {
@@ -15,6 +18,7 @@ function progress(over: Over = {}): TurnProgress {
     attemptVersion: 3,
     sandbox: over.sandbox ?? { state: "attached", name: "fx-a", sandboxId },
     workspace: over.workspace === undefined ? { path: "/workspace/D1", baseSha: "a".repeat(40) } : over.workspace,
+    setup: over.setup ?? { state: "none" },
     turn: {
       id: TurnId.parse("turn_1"),
       n: 1,
@@ -52,6 +56,15 @@ describe("nextTurnStep", () => {
     ["a reserved sandbox with a pending turn attaches", { sandbox: { state: "reserved", name: "fx-a" }, workspace: null, turn: { life: { phase: "pending" } } }, { kind: "attach_sandbox", name: "fx-a" }],
     ["an attached sandbox without a workspace prepares it", { workspace: null, turn: { life: { phase: "pending" } } }, { kind: "prepare_workspace", sandboxId }],
     ["a prepared pending turn starts", { turn: { life: { phase: "pending" } } }, { kind: "start_turn", sandboxId }],
+    [
+      "a pinned recipe is set up after the workspace is prepared",
+      { workspace: null, setup: { state: "pending", recipe }, turn: { life: { phase: "pending" } } },
+      { kind: "prepare_workspace", sandboxId },
+    ],
+    ["a prepared workspace with a pinned recipe runs its setup before the turn starts", { setup: { state: "pending", recipe }, turn: { life: { phase: "pending" } } }, { kind: "setup_workspace", sandboxId, recipe }],
+    ["a set-up workspace starts the turn", { setup: { state: "ok", recipe }, turn: { life: { phase: "pending" } } }, { kind: "start_turn", sandboxId }],
+    ["a failed setup ends the turn failed_setup without starting it", { setup: { state: "failed", recipe }, turn: { life: { phase: "pending" } } }, { kind: "end_turn", outcome: "failed_setup" }],
+    ["a later turn of the attempt does not run setup again", { setup: { state: "ok", recipe }, turn: { n: 2, life: { phase: "pending" } } }, { kind: "start_turn", sandboxId }],
     ["a running turn follows from the stream head with its stored deadline", {}, { kind: "follow", sandboxId, after: 7, deadline }],
     ["a running turn past its deadline still follows: the stream decides the stop", { turn: { life: { phase: "running", deadline: new Date(0) } } }, { kind: "follow", sandboxId, after: 7, deadline: new Date(0) }],
   ])("%s", (_, over, step) => {

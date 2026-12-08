@@ -59,6 +59,7 @@ export type TimelineItem = { key: string; at: string } & (
   | { kind: "pr"; turn: TurnId; request: PrRequest | null }
   | { kind: "pr_opened"; turn: TurnId; number: number; url: string }
   | { kind: "pr_failed"; turn: TurnId; reason: StoredPrFailure; detail: string }
+  | { kind: "setup"; result: { ok: true } | { ok: false; step: string; exitCode: number; excerpt: string } }
   | { kind: "answer"; by: string; text: string }
   | { kind: "control"; control: ControlView }
   | { kind: "notice"; turn: TurnId | null; level: "info" | "warn" | "error"; text: string; actor?: string }
@@ -656,9 +657,14 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "workspace.prepared":
       view.sandbox = { ...view.sandbox, prepared: true };
       return;
+    case "workspace.set_up": {
+      const { payload } = event;
+      return add({ key, at, kind: "setup", result: payload.ok ? { ok: true } : { ok: false, step: payload.step, exitCode: payload.exit_code, excerpt: payload.excerpt } });
+    }
+    case "sandbox.reserved":
+      return event.payload.recipe_hash ? add({ key, at, kind: "notice", turn: null, level: "info", text: `Pinned the repository's recipe ${event.payload.recipe_hash.slice(0, 12)} for this attempt.` }) : undefined;
     case "attention.dismissed":
     case "delivery.recorded":
-    case "sandbox.reserved":
     case "member.invited":
     case "member.joined":
     case "member.removed":

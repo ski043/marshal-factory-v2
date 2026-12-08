@@ -576,6 +576,7 @@ export type TurnProgress = {
   attemptVersion: number;                       // the attempt stream's head: expectedVersion for the next fact
   sandbox: SandboxSlot;                         // name = sandboxNameOf(job, attempt), deterministic
   workspace: { path: string; baseSha: string } | null;
+  setup: WorkspaceSetup;                        // the recipe sandbox.reserved pinned, and workspace.set_up's result
   turn: {
     id: TurnId; n: number; kind: TurnKind; prompt: string; model: string | null;
     state: TurnState;                           // turn.requested → pending, turn.started → running, turn.ended → OUTCOMES[o].state
@@ -593,11 +594,15 @@ export type TurnStep =
   | { kind: "reserve_sandbox"; name: string }
   | { kind: "attach_sandbox"; name: string }
   | { kind: "prepare_workspace"; sandboxId: SandboxId }
+  | { kind: "setup_workspace"; sandboxId: SandboxId; recipe: RecipeHash }
   | { kind: "start_turn"; sandboxId: SandboxId }
   | { kind: "follow"; sandboxId: SandboxId; after: number; deadline: Date }
   | { kind: "end_turn"; outcome: TurnOutcome }
   | { kind: "dispatch_pr"; requestSeq: number | null }
   | { kind: "finished"; outcome: TurnOutcome };
+
+/** `none`: the attempt pinned no recipe (or has no sandbox yet), so it has no setup step. */
+export type WorkspaceSetup = { state: "none" } | { state: "pending" | "ok" | "failed"; recipe: RecipeHash };
 
 /** Pure and total. The same progress always yields the same step, which is what makes every retry converge. */
 export function nextTurnStep(p: TurnProgress, now: Date): TurnStep;
@@ -613,18 +618,25 @@ The rows are checked in order, and the first match wins:
 | sandbox `none` | `reserve_sandbox` |
 | sandbox `reserved` | `attach_sandbox` |
 | `workspace` null | `prepare_workspace` |
+| `setup` `pending` | `setup_workspace(recipe)` |
+| `setup` `failed` | `end_turn(failed_setup)` |
 | `turn.state` `pending` | `start_turn` |
 | `turn.state` `running` | `follow(after: ingestedSeq, deadline)` |
 
 `follow` can return a result that comes from the sandbox rather than from the log: `lost`, `not_started`, `protocol_mismatch`, a protocol error, the sandbox being gone, or the hard deadline. A reload wouldn't see that result, so `performTurnStep` turns it straight into `end_turn`. `end_turn` is idempotent by its key, so a crash in between converges.
 
+The setup rows apply only to an attempt whose `sandbox.reserved` pinned a recipe. Its first turn runs setup once, after the workspace exists and before the agent starts. Later turns of the attempt find `setup` `ok` and skip it. A repo with no recipe pins none, so its turns take exactly the rows they took before recipes existed. A failed setup is a recorded fact, so a run that reloads after it still ends the turn `failed_setup` rather than starting the agent.
+
 #### 4.2 Facts and side effects (`recordTurnFact` in `packages/db/src/turns.ts`)
 
 ```ts
+export type SetupResult = { ok: true } | { ok: false; exitCode: number; step: string; excerpt: string };
+
 export type TurnFact =
-  | { kind: "sandbox_reserved"; name: string }
+  | { kind: "sandbox_reserved"; name: string; recipeHash: RecipeHash | null }
   | { kind: "sandbox_attached"; name: string; sandboxId: SandboxId; snapshotId: SnapshotId }
   | { kind: "workspace_prepared"; path: string; baseSha: string; mode: "scratch" | "clone" }
+  | { kind: "workspace_set_up"; result: SetupResult }
   | { kind: "turn_started"; runId: string; sandboxId: SandboxId; deadline: Date }
   | { kind: "turn_ended"; outcome: TurnOutcome; lastSeq: number; costUsd: number | null }
   | { kind: "pr_dispatched"; requestSeq: number | null; runId: string };
@@ -641,9 +653,10 @@ export async function loadTurnProgress(db: Queryable, turn: TurnId): Promise<Tur
 
 | Step | Fact before the side effect | Side effect | Fact after | Why a retry or a zombie is safe |
 |---|---|---|---|---|
-| `reserve_sandbox` | `sandbox.reserved { name }`, key `sandbox-reserved:<job>#<a>` | none | | fenced, keyed |
+| `reserve_sandbox` | `sandbox.reserved { name, recipe_hash }`, key `sandbox-reserved:<job>#<a>`. `recipe_hash` pins the repo's current recipe (`repo_recipes.recipe_hash`), null when it has none | none | | fenced, keyed. A retry's pin loses to the first, so the policy and the setup of an attempt use one recipe |
 | `attach_sandbox` | (reserved) | `listFirstPage({ name, status: [creating, running, suspending, suspended, resuming] })`. Adopt the first, or `create({ name, source: { kind: "snapshot", snapshotId }, networkPolicy: jobEgress(llmBaseUrl), env })`. Then `waitUntilRunning` | `sandbox.attached { sandbox_id, snapshot_id }`, key `sandbox-attached:<job>#<a>` | A crash after create is found by name. If a zombie and a retry both create, the fence picks one winner, and the loser reloads, sees the winner's id, and **terminates its own** |
 | `prepare_workspace` | (attached) | the workspace (scratch or clone, below); the host installs its bundle before its first driver command | `workspace.prepared { path, base_sha, mode }`, key `workspace-prepared:<job>#<a>` | An existing `.git` with a resolvable `HEAD` is reused. The driver hasn't started yet, so `HEAD` is still the base |
+| `setup_workspace` | (prepared, recipe pinned) | upload `buildScript(pinned recipe, checkout, { checks: false, user })` to the root-only `<factory root>/setup/<key>.sh`, then launch it detached (`setsid`) under `flock` and `timeout` (`timings.setupMs`, 20 min); wait for `<key>.code`. System packages and runtimes run as root, each setup command through `runuser` as the agent user | `workspace.set_up { ok }`, or `{ ok: false, exit_code, step, excerpt }` with `step` from `BUILD_EXIT` and `excerpt` the scrubbed end of the log; key `workspace-set-up:<job>#<a>` | A launch finds the code file and starts nothing, or waits on the lock held by the first launch, so setup runs once per sandbox. A crash between the exec and the fact reads the same code. The time limit counts from the first launch |
 | `start_turn` | (prepared) | `host.putInput(turn, inputOf(p))`, same bytes every time | `turn.started { run_id, sandbox_id, deadline = now + TURN_DEADLINE }`, key `turn-started:<turn>` | the upload converges, and the fact is fenced |
 | `follow` | `turn.started` | `host.start` (idempotent), then follow segments. The driver starts here | per line: `turn:<t>` rows and stage effects, in the same transaction | the stream head is the cursor, and the claim is `link(2)` |
 | `end_turn` | | a best-effort `host.reap` first for any end but `sandbox_gone`; a reap that fails is logged and never keeps the turn open | `turn.ended { outcome, last_seq, cost_usd }`, key `turn-ended:<turn>`, plus `moveStage(failed)` when `OUTCOMES[o].failsJobWith` is set | the key returns the first. Effects run only when the row was inserted |
@@ -652,6 +665,8 @@ export async function loadTurnProgress(db: Queryable, turn: TurnId): Promise<Tur
 `dispatch_pr` is the one step whose fact comes *after* its side effect. With the fact first, a crash would leave the turn dispatched with no run, and the step would never be chosen again. The idempotency key makes the side effect safe to repeat, and the run id it returns is the fact's payload.
 
 The other facts come *before* their side effects. For example, the sandbox name is stored before create (prd §6.1: "its id is stored on the job before it is created").
+
+**Setup.** The recipe is pinned at `reserve_sandbox`, before the sandbox exists, because Render sets a sandbox's network policy only at create: `jobPolicy` adds `recipeEgress(pinned recipe)` to the allow-list. Every sandbox of an attempt is named `sandboxNameOf(job, attempt)`, so a later turn or a crash adoption reuses one created under the same pin, and a new attempt pins again. Before any `apt-get`, the script moves Debian's sources to `https://deb.debian.org`, since the allow-list is HTTPS only. The log, the script, the lock and the exit code stay under the root-only factory directory, which the agent cannot read. A setup that exits nonzero records its fact, then `end_turn(failed_setup)` fails the job (`turn_failed`), with no retry and no agent started. The job page shows the step and the excerpt, and the Inbox failure item shows the step and the exit code.
 
 **Job sandbox spec.**
 
@@ -780,7 +795,7 @@ A step that throws is classified once, from what the Render and GitHub adapters 
 | `repeatable` | Render 4xx; GitHub 400, 401, 404; a step's own `Refused` (no `main` branch, the clone token left behind) | give up at once | record `pr.failed open_failed` and return |
 | `gone` | Render 404 or 410 | `failed_sandbox` for a step with a sandbox; otherwise as `transient` | as `repeatable` |
 
-Giving up, per step: `reserve_sandbox`, `attach_sandbox`, `prepare_workspace` and `start_turn` end the turn `failed_start`; `follow` ends it `failed_lost`; `dispatch_pr` records `pr.failed open_failed`, but only when starting openPr threw; that settles the step, so the turn finishes instead of Render rerunning it. Once `tasks.start` returned, openPr is running, so a failure to record `pr.dispatched` always rethrows: Render retries the step, and the key `openPr:<turn>` returns the same run; `end_turn` rethrows, since recording the end is what failed. When a create fails with a repeatable error, a ready `base_snapshots` row whose snapshot Render no longer has (404) or reports `failed` is retired, and the create is tried from the next ready row for that group and provision hash, newest first. After three rows (`READY_SNAPSHOTS_TRIED`), or when none is left, the turn ends `failed_start` as with no snapshot. A snapshot Render reports `available` keeps its row and the create error is handled as any other. One Render still reports `creating` also keeps its row, and the step throws a transient error so Render retries the task; the last attempt ends the turn `failed_start`.
+Giving up, per step: `reserve_sandbox`, `attach_sandbox`, `prepare_workspace`, `setup_workspace` and `start_turn` end the turn `failed_start` (a setup that ran and exited nonzero is not a thrown step: it records its fact and ends `failed_setup`); `follow` ends it `failed_lost`; `dispatch_pr` records `pr.failed open_failed`, but only when starting openPr threw; that settles the step, so the turn finishes instead of Render rerunning it. Once `tasks.start` returned, openPr is running, so a failure to record `pr.dispatched` always rethrows: Render retries the step, and the key `openPr:<turn>` returns the same run; `end_turn` rethrows, since recording the end is what failed. When a create fails with a repeatable error, a ready `base_snapshots` row whose snapshot Render no longer has (404) or reports `failed` is retired, and the create is tried from the next ready row for that group and provision hash, newest first. After three rows (`READY_SNAPSHOTS_TRIED`), or when none is left, the turn ends `failed_start` as with no snapshot. A snapshot Render reports `available` keeps its row and the create error is handled as any other. One Render still reports `creating` also keeps its row, and the step throws a transient error so Render retries the task; the last attempt ends the turn `failed_start`.
 
 **The attempt number.** A plain Render task is not told which attempt it is (`InputResponse.attempt` is for workflows only). Each attempt counts itself in `task_attempts` (migration 0009) by `taskRunId` before its first step, and `RETRY` in `packages/core/src/dispatch.ts` is the one source of each task's policy: `index.ts` registers it, and attempt `n` is the last when `n > maxRetries`. A run without a Render id runs in-process, where nothing retries it, so each attempt is the last. At most once per 10 minutes per process, an attempt also deletes the rows whose last attempt (`last_at`, indexed by migration 0012) is older than `TASK_ATTEMPT_RETENTION_MS`: the longest a run can live, every attempt and backoff included, plus a day.
 
@@ -917,6 +932,8 @@ The GitHub App itself:
 | `after-create` | a sandbox exists, no `sandbox.attached` | list by name finds it, so it adopts it | 1 sandbox, none leaked |
 | `after-attach` | attached | `prepare_workspace` | |
 | `after-prepare` | workspace on disk, no fact | reuses `.git`, records `base_sha` | the base is unchanged (the agent hasn't started) |
+| `after-setup-launch` | a pinned recipe's setup running or done, detached | launches again: the code file or the held lock makes the launch start nothing, then it waits for the same code | setup runs once |
+| `after-setup` | setup's exit code on disk, no `workspace.set_up` | reads the same code and records it | one `workspace.set_up`; a failure still ends `failed_setup` with no agent |
 | `after-input` | `input.json`, turn `pending` | uploads the same bytes, then `turn.started` | |
 | `after-turn-started` | `running`, no driver | `follow`: `host.start` spawns it | 1 driver (claim) |
 | `after-driver-start` | driver running, nothing ingested | `start` → `running`, then follows from 0 | every line once |
@@ -925,6 +942,8 @@ The GitHub App itself:
 | `after-finished-ingested` | `driver.finished` stored, no `turn.ended` | `end_turn` | one `turn.ended` |
 | `after-turn-ended` | terminal, no PR dispatch | `dispatch_pr` | |
 | `after-pr-start` | `openPr` run started, no `pr.dispatched` | `startTask` with the same key returns the same run | 1 `openPr` run |
+
+Only an attempt that pinned a recipe reaches the two setup points. `apps/workflows/src/turn/run-turn.test.ts` kills a recipe job at each of them, and at four earlier points, and checks that it converges on the clean run's events with setup run once. The main matrix runs a repo with no recipe and leaves them out, and its clean run's attempt events are the ones it had before recipes.
 
 **Concurrency** (a zombie task plus its retry, or two revives):
 

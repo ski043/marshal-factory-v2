@@ -1,5 +1,5 @@
-import { HARNESSES, isProviderId, type ProviderId, type SandboxId, type TurnProgress } from "@factory/core";
-import type { ConnectionSecret } from "@factory/db";
+import { HARNESSES, isProviderId, type ProviderId, recipeEgress, type SandboxId, type TurnProgress } from "@factory/core";
+import { type ConnectionSecret, loadPinnedRecipe } from "@factory/db";
 import { CREDS_ROOT, driverHost, FACTORY_ROOT, LOGIN_FILE_ABSENT, LoginText, readLoginFileCommand, type TurnAuth, turnPaths } from "@factory/driver/host";
 import type { NetworkPolicy } from "@factory/sandbox";
 import { z } from "zod";
@@ -19,8 +19,9 @@ export async function jobPolicy(deps: TurnDeps, p: TurnProgress): Promise<JobPol
     if (!method) return { kind: "not_connected" };
     hosts = HARNESSES[harness].egress[method];
   }
+  const recipeHosts = p.setup.state === "none" ? [] : recipeEgress(await loadPinnedRecipe(deps.db, p.setup.recipe));
   const base = deps.networkPolicy;
-  return { kind: "ready", policy: base.type === "allow-list" ? { type: "allow-list", hosts: [...new Set([...base.hosts, ...hosts])] } : base };
+  return { kind: "ready", policy: base.type === "allow-list" ? { type: "allow-list", hosts: [...new Set([...base.hosts, ...hosts, ...recipeHosts])] } : base };
 }
 
 export type TurnCredential = { kind: "proxy" | "api_key"; auth: TurnAuth } | { kind: "file"; auth: TurnAuth; signedInAt: Date } | { kind: "not_connected" };

@@ -35,6 +35,7 @@ import {
   turnRequested,
   turnStarted,
   workspacePrepared,
+  workspaceSetUp,
 } from "@factory/events";
 import { eq, sql } from "drizzle-orm";
 import type { z } from "zod";
@@ -90,7 +91,7 @@ const insert = (stream: string, job: JobId | null, event: NewEvent, payload: str
             idempotency_key as "idempotencyKey", payload, created_at as "createdAt"`;
 
 export const OWNERS: ReadonlyMap<string, string> = new Map([
-  ...[sandboxReserved, sandboxAttached, workspacePrepared, turnStarted, turnEnded, prDispatched].map((spec) => [spec.type, "recordTurnFact"] as const),
+  ...[sandboxReserved, sandboxAttached, workspacePrepared, workspaceSetUp, turnStarted, turnEnded, prDispatched].map((spec) => [spec.type, "recordTurnFact"] as const),
   ...[jobStageChanged, jobStageRefused].map((spec) => [spec.type, "moveStage"] as const),
   ...[prOpened, prFailed].map((spec) => [spec.type, "recordPrResult"] as const),
   [prPushing.type, "recordPrHead"],

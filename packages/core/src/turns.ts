@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ControlId, controlKindOf } from "./controls";
 import { type AttemptNumber, type JobId, type RepoFullName, type SandboxId, TurnId } from "./ids";
 import { QuestionId } from "./questions";
+import type { RecipeHash } from "./recipe";
 import type { FactoryCause, Stage } from "./stages";
 import type { JobHarness } from "./harness";
 
@@ -75,6 +76,7 @@ export const TurnOutcome = z.enum([
   "failed_no_github_app",
   "failed_github_not_installed",
   "failed_not_connected",
+  "failed_setup",
   "interrupted",
 ]);
 export type TurnOutcome = z.infer<typeof TurnOutcome>;
@@ -91,6 +93,7 @@ export const OUTCOMES = {
   failed_no_github_app: { state: "failed", failsJobWith: "turn_failed" },
   failed_github_not_installed: { state: "failed", failsJobWith: "turn_failed" },
   failed_not_connected: { state: "failed", failsJobWith: "turn_failed" },
+  failed_setup: { state: "failed", failsJobWith: "turn_failed" },
   interrupted: { state: "cancelled", failsJobWith: null },
 } as const satisfies { [O in TurnOutcome]: { state: "done" | "cancelled" | "failed"; failsJobWith: Extract<FactoryCause, "turn_failed" | "stop"> | null } };
 
@@ -120,6 +123,12 @@ export const HARD_DEADLINE_GRACE_MS = 2 * 60_000;
 
 export type SandboxSlot = { state: "none"; name: string } | { state: "reserved"; name: string } | { state: "attached"; name: string; sandboxId: SandboxId };
 
+/**
+ * The recipe an attempt pinned when it reserved its sandbox, and its setup in that sandbox. `none`: no recipe was pinned
+ * (or the sandbox is not reserved yet), so the attempt runs without a setup step.
+ */
+export type WorkspaceSetup = { state: "none" } | { state: "pending" | "ok" | "failed"; recipe: RecipeHash };
+
 export type TurnLife = { phase: "pending" } | { phase: "running"; deadline: Date } | { phase: "ended"; outcome: TurnOutcome };
 
 export const turnStateOf = (life: TurnLife): TurnState => (life.phase === "ended" ? OUTCOMES[life.outcome].state : life.phase);
@@ -130,6 +139,7 @@ export interface TurnProgress {
   attemptVersion: number;
   sandbox: SandboxSlot;
   workspace: { path: string; baseSha: string } | null;
+  setup: WorkspaceSetup;
   turn: {
     id: TurnId;
     n: number;
@@ -151,6 +161,7 @@ export type TurnStep =
   | { kind: "reserve_sandbox"; name: string }
   | { kind: "attach_sandbox"; name: string }
   | { kind: "prepare_workspace"; sandboxId: SandboxId }
+  | { kind: "setup_workspace"; sandboxId: SandboxId; recipe: RecipeHash }
   | { kind: "refresh_base"; sandboxId: SandboxId }
   | { kind: "start_turn"; sandboxId: SandboxId }
   | { kind: "follow"; sandboxId: SandboxId; after: number; deadline: Date }
@@ -171,6 +182,8 @@ export function nextTurnStep(p: TurnProgress): TurnStep {
   if (sandbox.state === "none") return { kind: "reserve_sandbox", name: sandbox.name };
   if (sandbox.state === "reserved") return { kind: "attach_sandbox", name: sandbox.name };
   if (!p.workspace) return { kind: "prepare_workspace", sandboxId: sandbox.sandboxId };
+  if (p.setup.state === "pending") return { kind: "setup_workspace", sandboxId: sandbox.sandboxId, recipe: p.setup.recipe };
+  if (p.setup.state === "failed") return { kind: "end_turn", outcome: "failed_setup" };
   if (turn.life.phase === "pending") {
     if (turn.kind === "conflict" && !turn.baseRefresh) return { kind: "refresh_base", sandboxId: sandbox.sandboxId };
     return { kind: "start_turn", sandboxId: sandbox.sandboxId };

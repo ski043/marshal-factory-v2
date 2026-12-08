@@ -398,6 +398,23 @@ export function TimelineRow({ item }: { item: TimelineItem }) {
           <span className="text-muted-foreground">{PR_FAILURE_HINTS[item.reason]}</span>
         </Row>
       );
+    case "setup":
+      return item.result.ok ? (
+        <Row icon={WrenchIcon} at={item.at}>
+          <span className="text-muted-foreground">Ran the repository&apos;s setup.</span>
+        </Row>
+      ) : (
+        <Row icon={XCircleIcon} tone="destructive" at={item.at}>
+          <span className="text-destructive">
+            Setup failed: {item.result.step} (exit {item.result.exitCode}).
+          </span>
+          {item.result.excerpt ? (
+            <pre aria-label="Setup log" className="max-h-64 overflow-auto rounded-md bg-muted p-2 font-mono text-xs whitespace-pre-wrap break-words">
+              {item.result.excerpt}
+            </pre>
+          ) : null}
+        </Row>
+      );
     case "answer":
       return (
         <Row icon={MessageSquareIcon} tone="success" at={item.at}>

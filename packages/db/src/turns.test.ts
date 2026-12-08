@@ -1,4 +1,4 @@
-import { actorOf, attemptBranch, factoryEventId, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, TURN_KINDS, type TurnId, type TurnProgress, turnPrompt } from "@factory/core";
+import { actorOf, attemptBranch, boardCard, factoryEventId, RecipeHash, RepoFullName, type RunStatus, SandboxId, SnapshotId, type TaskStarter, TURN_KINDS, type TurnId, type TurnProgress, turnPrompt } from "@factory/core";
 import { type AgentEvent, MODEL_MAX, type ParsedLine, TASK_MAX, TEXT_MAX } from "@factory/events";
 import { describeDb, freshDatabase, NO_LIMIT, started, type Started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -19,6 +19,7 @@ import { moveStage } from "./stage";
 import { VersionConflict } from "./store";
 import { jobStream, turnStream } from "./streams";
 import { appendTurnLines, turnHead } from "./turn-log";
+import { loadBoardRow } from "./board";
 import { loadPrHandoff, recordPrResult } from "./pr";
 import { requestTurn } from "./requests";
 import { recordIntent } from "./intents";
@@ -133,7 +134,7 @@ describeDb("turn storage on Postgres", () => {
 
   describe("recordTurnFact", () => {
     const facts: TurnFact[] = [
-      { kind: "sandbox_reserved", name: "fx-x" },
+      { kind: "sandbox_reserved", name: "fx-x", recipeHash: null },
       { kind: "sandbox_attached", name: "fx-x", sandboxId, snapshotId },
       { kind: "workspace_prepared", path: "/workspace/x", baseSha: "a".repeat(40), mode: "scratch" },
       { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date("2026-11-24T15:00:00Z") },
@@ -174,6 +175,31 @@ describeDb("turn storage on Postgres", () => {
       ]);
     });
 
+    test("the reserved sandbox pins the recipe, its setup result is folded once, and a failed setup fails the job with its step on the board", async () => {
+      const c = await claim();
+      const recipe = RecipeHash.parse("b".repeat(64));
+      const failed = { ok: false, exitCode: 20, step: "a setup command failed", excerpt: "== setup 1 exited 1" } as const;
+      const record = async (fact: TurnFact) => recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact);
+      expect(await record({ kind: "sandbox_reserved", name: "fx-setup", recipeHash: recipe })).toBe("recorded");
+      expect((await loadTurnProgress(pg.db, c.turn)).setup).toEqual({ state: "pending", recipe });
+      for (const fact of facts.slice(1, 3)) expect(await record(fact)).toBe("recorded");
+      expect(await record({ kind: "workspace_set_up", result: failed })).toBe("recorded");
+      expect(await record({ kind: "workspace_set_up", result: { ok: true } }), "the first result stands").toBe("already");
+      expect((await loadTurnProgress(pg.db, c.turn)).setup).toEqual({ state: "failed", recipe });
+      expect(await record({ kind: "turn_ended", outcome: "failed_setup", lastSeq: 0, costUsd: null })).toBe("recorded");
+      expect((await pg.db.select().from(jobs).where(eq(jobs.id, c.job)))[0]).toMatchObject({ stage: "failed", stageEventId: factoryEventId("turn_failed", c.turn) });
+      const row = await loadBoardRow(pg.db, c.job);
+      expect(row?.setupFailure).toEqual({ step: failed.step, exitCode: 20 });
+      expect(row && boardCard(row).attention).toEqual({ kind: "failed", outcome: "failed_setup", setup: { step: failed.step, exitCode: 20 } });
+    });
+
+    test("a repo with no recipe pins none, so its attempt has no setup", async () => {
+      const c = await claim();
+      expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), facts[0]!)).toBe("recorded");
+      expect((await loadTurnProgress(pg.db, c.turn)).setup).toEqual({ state: "none" });
+      expect((await loadBoardRow(pg.db, c.job))?.setupFailure).toBeNull();
+    });
+
     test("a stale attempt version is a conflict and writes nothing", async () => {
       const c = await claim();
       const stale = await loadTurnProgress(pg.db, c.turn);
@@ -210,7 +236,7 @@ describeDb("turn storage on Postgres", () => {
     test("rebuild reproduces the attempts and turns rows of a full turn", async () => {
       const c = await claim();
       for (const fact of [
-        { kind: "sandbox_reserved", name: "fx-y" },
+        { kind: "sandbox_reserved", name: "fx-y", recipeHash: null },
         { kind: "sandbox_attached", name: "fx-y", sandboxId, snapshotId },
         { kind: "workspace_prepared", path: "/workspace/y", baseSha: "b".repeat(40), mode: "scratch" },
         { kind: "turn_started", runId: "trn-3", sandboxId, deadline: new Date("2026-11-24T15:00:00Z") },
@@ -318,7 +344,7 @@ describeDb("turn storage on Postgres", () => {
     async function doneTurn() {
       const c = await claim();
       for (const fact of [
-        { kind: "sandbox_reserved", name: "fx-pr" },
+        { kind: "sandbox_reserved", name: "fx-pr", recipeHash: null },
         { kind: "sandbox_attached", name: "fx-pr", sandboxId, snapshotId },
         { kind: "workspace_prepared", path: "/workspace/pr", baseSha: "c".repeat(40), mode: "clone" },
       ] satisfies TurnFact[]) {
@@ -463,7 +489,7 @@ describeDb("turn storage on Postgres", () => {
     test("a non-Claude turn records its own share of the agent's cumulative session cost, and a new session starts from 0", async () => {
       const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Create hello.txt", repo, claimedBy: "owner", harness: "codex" }, NO_LIMIT).then(started);
       for (const fact of [
-        { kind: "sandbox_reserved", name: "fx-cost" },
+        { kind: "sandbox_reserved", name: "fx-cost", recipeHash: null },
         { kind: "sandbox_attached", name: "fx-cost", sandboxId, snapshotId },
         { kind: "workspace_prepared", path: "/workspace/cost", baseSha: "b".repeat(40), mode: "scratch" },
       ] satisfies TurnFact[]) {

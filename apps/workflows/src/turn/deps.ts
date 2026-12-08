@@ -9,6 +9,8 @@ export interface TurnTimings {
   reattachDelayMs: (n: number) => number;
   batchLines: number;
   batchMs: number;
+  /** How long the recipe's setup may run in the sandbox, from its first launch: a retried task does not restart it. */
+  setupMs: number;
 }
 
 export const TURN_TIMINGS: TurnTimings = {
@@ -16,6 +18,7 @@ export const TURN_TIMINGS: TurnTimings = {
   reattachDelayMs: (n) => Math.min(1_000 * 2 ** (n - 1), 30_000),
   batchLines: 50,
   batchMs: 250,
+  setupMs: 20 * 60_000,
 };
 
 export type GitHubBlock = Extract<TurnOutcome, "failed_no_github_app" | "failed_github_not_installed">;

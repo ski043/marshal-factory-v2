@@ -104,7 +104,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       source: { mode: "clone", access: async () => ({ kind: "granted" }), mint: async () => ({ cloneUrl: credentialFree(from.cloneUrl), token: from.token, revoke: async () => {} }) },
       crash: noCrash,
       clock: () => new Date(),
-      timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 50, batchMs: 20 },
+      timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 50, batchMs: 20, setupMs: 60_000 },
       log: () => {},
     };
     const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: REPO, claimedBy: "test", harness }, NO_LIMIT).then(started);

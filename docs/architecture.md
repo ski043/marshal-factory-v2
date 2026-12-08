@@ -180,9 +180,11 @@ Tasks are small, single-purpose, and safe to retry. Each one starts by loading t
 
 ```
 runTurn(turnId)                       loop: load the facts, nextTurnStep (pure, core), do one step, record one fact
-  reserve_sandbox    sandbox.reserved { name }                      before create
-  attach_sandbox     adopt by name or create; sandbox.attached { sandbox_id }
+  reserve_sandbox    sandbox.reserved { name, recipe_hash }         before create; pins the repo's recipe (null when none)
+  attach_sandbox     adopt by name or create, egress widened by the pinned recipe's hosts; sandbox.attached { sandbox_id }
   prepare_workspace  install the driver; scratch or cloned checkout; workspace.prepared { base_sha }
+  setup_workspace    only with a pinned recipe, once per attempt: run its setup detached; workspace.set_up { ok | exit_code, step, excerpt }
+                     a failed setup ends the turn failed_setup, which fails the job
   start_turn         upload input.json; turn.started { deadline = now + 3 h }
   follow             exec: driver start <turn>   (idempotent: one detached driver per turn, ever, claimed with link(2))
                      exec: driver follow <turn> --after <stream head> --max-ms 600000, in 10-minute segments
@@ -240,6 +242,9 @@ These start it, each under a key from `syncRepoKey` (`syncRepo:<repo>:<cause>:<i
 - **Reconcile**, for enabled repos with no `repo_recipes` row, keyed by a 10-minute window, so a read that did not start on Add is retried.
 
 `/repos` shows each registered repo's state: not read yet, no recipe, the recipe's short hash and read time, or the parse error with the last good hash when one is kept. `loadRepoRecipe(db, repo)` returns the same row with the recipe for the steps that use it.
+
+**Setup in the job sandbox.** A job's attempt pins its repo's recipe when it reserves its sandbox: `sandbox.reserved` carries the `recipe_hash` from `repo_recipes`, or null. The pin decides the sandbox's egress, because Render sets a network policy only at create, and the setup that runs in it. A later push to main changes the next attempt, not this one. After `prepare_workspace`, the attempt's first turn runs `buildScript(recipe, checkout, { checks: false, user })` once: system packages and pinned runtimes as root, after Debian's apt sources are moved to HTTPS, and each setup command as the agent user through `runuser`, so what it installs in the checkout is the agent's. It runs detached under `flock` with a 20-minute limit, and its script, log and exit code stay in the root-only `/opt/factory/setup`. A nonzero exit records `workspace.set_up` with the step from `BUILD_EXIT` and the scrubbed end of the log, and the turn ends `failed_setup`, which fails the job without a retry. The job page shows the step and the log excerpt, and the Inbox shows the step. A repo with no recipe pins none and runs no setup step ([turn contract](turn-contract.md) §4.2).
+
 
 ## 6. The sandbox driver
 

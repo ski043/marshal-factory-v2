@@ -29,7 +29,7 @@ Each feature file starts with an H1 title and one paragraph describing the user-
 
 ## Features
 
-- [New job and live timeline](./new-job.md) covers the job form, the job page header, the live timeline, reloads, and the stored events behind each row.
+- [New job and live timeline](./new-job.md) covers the job form, the job page header, the live timeline, reloads, the repository setup before turn 1, and the stored events behind each row.
 - [Board](./board.md) covers the stage columns, the job cards and the board's live updates.
 - [Job controls](./job-controls.md) covers Stop, Interrupt, Steer, Take over, Hand back, Retry and the Command, Diff and Files tabs.
 - [Inbox and activity](./inbox-and-activity.md) covers the Inbox items and the activity log of what people did.
