@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { RETENTION_DEFAULT_DAYS, retentionPolicy, type RetentionView, retentionStep } from "./retention";
+import { RETENTION_DEFAULT_DAYS, RETENTION_MAX_DAYS, retentionPolicy, type RetentionView, retentionStep } from "./retention";
 import { STAGES } from "./stages";
 
 const DAY = 24 * 3_600_000;
@@ -46,13 +46,15 @@ describe("retentionPolicy", () => {
     expect(retentionPolicy({ FACTORY_ARCHIVE_AFTER_DAYS: "", FACTORY_RETENTION_DAYS: "" })).toEqual(policy);
   });
 
-  test("whole days of at least one are read", () => {
+  test("whole days from one to ten years are read", () => {
     expect(retentionPolicy({ FACTORY_ARCHIVE_AFTER_DAYS: "1", FACTORY_RETENTION_DAYS: "30" })).toEqual({ archiveAfterMs: DAY, pruneAfterMs: 30 * DAY });
+    const longest = retentionPolicy({ FACTORY_ARCHIVE_AFTER_DAYS: `${RETENTION_MAX_DAYS}`, FACTORY_RETENTION_DAYS: `${RETENTION_MAX_DAYS}` });
+    expect(new Date(Date.now() - longest.archiveAfterMs - longest.pruneAfterMs).toISOString(), "the longest windows still name a date the candidate query can print").toMatch(/^\d{4}-/);
   });
 
-  test("anything else is refused, so a typo never prunes early", () => {
-    for (const bad of ["0", "-3", "1.5", "ninety", " "]) {
-      expect(() => retentionPolicy({ FACTORY_RETENTION_DAYS: bad }), bad).toThrow(/FACTORY_RETENTION_DAYS must be a whole number of days/);
+  test("anything else is refused at startup, so a typo never prunes early and a huge value never breaks every run", () => {
+    for (const bad of ["0", "-3", "1.5", "ninety", " ", `${RETENTION_MAX_DAYS + 1}`, "9007199254740993", "100000000"]) {
+      expect(() => retentionPolicy({ FACTORY_RETENTION_DAYS: bad }), bad).toThrow(/FACTORY_RETENTION_DAYS must be a whole number of days from 1 to 3650/);
       expect(() => retentionPolicy({ FACTORY_ARCHIVE_AFTER_DAYS: bad }), bad).toThrow(/FACTORY_ARCHIVE_AFTER_DAYS/);
     }
   });

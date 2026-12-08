@@ -12,11 +12,13 @@ export const RETENTION_SETTINGS = { archiveAfterDays: "FACTORY_ARCHIVE_AFTER_DAY
 
 export const RETENTION_DEFAULT_DAYS = { archiveAfterDays: 7, retentionDays: 90 } as const;
 
+export const RETENTION_MAX_DAYS = 3_650;
+
 function days(env: Record<string, string | undefined>, name: keyof typeof RETENTION_SETTINGS): number {
   const raw = env[RETENTION_SETTINGS[name]];
   if (raw === undefined || raw === "") return RETENTION_DEFAULT_DAYS[name];
   const value = /^\d+$/.test(raw) ? Number(raw) : NaN;
-  if (!Number.isSafeInteger(value) || value < 1) throw new RangeError(`${RETENTION_SETTINGS[name]} must be a whole number of days, at least 1, not ${JSON.stringify(raw)}`);
+  if (!Number.isSafeInteger(value) || value < 1 || value > RETENTION_MAX_DAYS) throw new RangeError(`${RETENTION_SETTINGS[name]} must be a whole number of days from 1 to ${RETENTION_MAX_DAYS}, not ${JSON.stringify(raw)}`);
   return value;
 }
 
