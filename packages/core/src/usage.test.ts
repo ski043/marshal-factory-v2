@@ -75,6 +75,13 @@ describe("computeSeconds", () => {
     expect(computeSeconds(clock, t0 + 120 * MIN)).toBe((55 * MIN) / 1000);
   });
 
+  test("a period that starts mid-clock counts only the awake time after its start", () => {
+    const clock = clockOf([...turn("turn:a", t0, t0 + 10 * MIN), { kind: "began", key: "checks:abc", at: t0 + 2 * MIN, sandbox: "checks" }, { kind: "ended", key: "checks:abc", at: t0 + 4 * MIN }]);
+    expect(computeSeconds(clock, t0 + 60 * MIN, t0 + 3 * MIN)).toBe((22 * MIN + MIN) / 1000);
+    expect(computeSeconds(clock, t0 + 60 * MIN, t0 + 30 * MIN), "the tail ended before the period").toBe(0);
+    expect(computeSeconds(clock, t0 + 20 * MIN, t0 + 15 * MIN), "a period that ends early cuts the tail").toBe((5 * MIN) / 1000);
+  });
+
   test("an empty clock is zero", () => {
     expect(computeSeconds(NO_SANDBOX_CLOCK, t0)).toBe(0);
   });
