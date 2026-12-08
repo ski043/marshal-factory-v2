@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
+import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, JobId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
 import { HARNESS_IDS, SEAT_STATES } from "@factory/core";
 import { CLOCK_TYPES, HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
@@ -579,4 +579,14 @@ export const prunedTurns = pgTable(
     cacheWriteTokens: bigint("cache_write_tokens", { mode: "number" }),
   },
   (t) => [index("pruned_turns_job").on(t.job), index("pruned_turns_ended_at").on(t.endedAt)],
+);
+
+export const retentionCursor = pgTable(
+  "retention_cursor",
+  {
+    id: text("id").primaryKey().default("retention"),
+    afterAt: timestamp("after_at", { withTimezone: true }).notNull(),
+    afterJob: text("after_job").$type<JobId>().notNull(),
+  },
+  (t) => [check("retention_cursor_one_row", sql`${t.id} = 'retention'`)],
 );

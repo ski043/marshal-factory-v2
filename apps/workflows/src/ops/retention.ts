@@ -1,5 +1,5 @@
 import type { RetentionPolicy } from "@factory/core";
-import { type Db, pruneDeliveries, retainJob, retentionCandidates, type RetentionCursor, type RetentionOutcome } from "@factory/db";
+import { type Db, loadRetentionCursor, pruneDeliveries, retainJob, retentionCandidates, type RetentionOutcome, saveRetentionCursor } from "@factory/db";
 import { z } from "zod";
 
 export const RetentionInput = z.strictObject({ at: z.iso.datetime({ offset: true }) });
@@ -24,25 +24,33 @@ export async function retention(deps: RetentionDeps, input: RetentionInput): Pro
   const run: RetentionRun = { jobs: {}, failed: 0, deliveries: 0 };
   let acted = 0;
   let examined = 0;
-  for (let after: RetentionCursor | null = null; acted < RETENTION_BATCH.acted && examined < RETENTION_BATCH.examined; ) {
+  const room = () => acted < RETENTION_BATCH.acted && examined < RETENTION_BATCH.examined;
+  let after = await loadRetentionCursor(deps.db);
+  for (;;) {
     const page = await retentionCandidates(deps.db, now, deps.policy, RETENTION_BATCH.acted, after);
-    for (const { job } of page) {
-      if (acted >= RETENTION_BATCH.acted || examined >= RETENTION_BATCH.examined) break;
+    let next = 0;
+    for (; next < page.length && room(); next++) {
+      const candidate = page[next]!;
       examined++;
       try {
-        const outcome = await retainJob(deps.db, job, now, deps.policy);
+        const outcome = await retainJob(deps.db, candidate.job, now, deps.policy);
         run.jobs[outcome] = (run.jobs[outcome] ?? 0) + 1;
         if (outcome === "archived" || outcome === "pruned") acted++;
       } catch (error) {
         run.failed++;
-        deps.log("retention failed for a job", { job, error: error instanceof Error ? error.message : String(error) });
+        deps.log("retention failed for a job", { job: candidate.job, error: error instanceof Error ? error.message : String(error) });
       }
+      after = candidate;
     }
-    after = page.at(-1) ?? null;
-    if (page.length < RETENTION_BATCH.acted) break;
+    if (next === page.length && page.length < RETENTION_BATCH.acted) {
+      after = null;
+      break;
+    }
+    if (!room()) break;
   }
+  await saveRetentionCursor(deps.db, after);
   run.deliveries = await pruneDeliveries(deps.db, new Date(now.getTime() - deps.policy.pruneAfterMs), RETENTION_BATCH.deliveries);
   deps.log("retention ran", { ...run });
-  if (run.failed > 0) throw new Error(`retention failed for ${run.failed} of ${examined} jobs; the next hour tries them again`);
+  if (run.failed > 0) throw new Error(`retention failed for ${run.failed} of ${examined} jobs; a later run tries them again`);
   return run;
 }

@@ -1,5 +1,5 @@
 import { AS_FACTORY, DEFAULT_SETTINGS, factoryEventId, JOB_LIMITS, type JobId, RepoFullName, retentionPolicy } from "@factory/core";
-import { checkRebuild, claimJob, createDatabase, type Database, schema, seedRepo } from "@factory/db";
+import { checkRebuild, claimJob, createDatabase, type Database, loadRetentionCursor, retentionCandidates, saveRetentionCursor, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { moveStageNow } from "@factory/db/testing";
 import { intake } from "@factory/sources";
@@ -54,7 +54,11 @@ describeDb("the retention task", () => {
   });
 
   const drain = async (days: number) => {
-    for (let run = await retention(deps, at(days)); run.jobs.archived || run.jobs.pruned; run = await retention(deps, at(days)));
+    for (;;) {
+      const fromOldest = (await loadRetentionCursor(pg.db)) === null;
+      const run = await retention(deps, at(days));
+      if (fromOldest && !run.jobs.archived && !run.jobs.pruned && (await loadRetentionCursor(pg.db)) === null) return;
+    }
   };
 
   const expectReplayMatches = async () => expect((await checkRebuild(pg.db)).tables.flatMap((t) => Object.keys(t.differing))).toEqual([]);
@@ -127,4 +131,22 @@ describeDb("the retention task", () => {
     expect(await advanceJob(jobDeps, { job: job! })).toEqual({ job: job!, pruned: true });
     expect(await pg.db.select().from(schema.jobWakes).where(eq(schema.jobWakes.job, job!)), "the wake a racing hint left is gone, so reconcile stops kicking").toEqual([]);
   });
+
+  test("more kept jobs than one run examines never stall it: the next run goes on from where the last one stopped", async () => {
+    await drain(8);
+    await saveRetentionCursor(pg.db, null);
+    const oneDay = { ...deps, policy: { ...deps.policy, archiveAfterMs: DAY } };
+    const candidates = async () => (await retentionCandidates(pg.db, new Date(at(2).at), oneDay.policy, NO_LIMIT)).length;
+    const waiting = await failedJobs(RETENTION_BATCH.examined + 10);
+    const [merged] = await failedJobs(1, "merged");
+    const keptBefore = (await candidates()) - 1;
+    expect(keptBefore).toBeGreaterThanOrEqual(waiting.length);
+
+    const first = await retention(oneDay, at(2));
+    expect(first.jobs, "the first run stops at the examine cap, before the merged job").toEqual({ kept: RETENTION_BATCH.examined });
+    const second = await retention(oneDay, at(2));
+    expect(second.jobs, "the second run takes the rest instead of the same jobs again").toEqual({ kept: keptBefore - RETENTION_BATCH.examined, archived: 1 });
+    expect((await stateOf([merged!])).jobs[0]?.archivedAt).toBeInstanceOf(Date);
+    expect(await loadRetentionCursor(pg.db), "a run that reached the end starts the next one from the oldest candidate").toBeNull();
+  }, 120_000);
 });

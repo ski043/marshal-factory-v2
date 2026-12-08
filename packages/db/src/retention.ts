@@ -3,7 +3,7 @@ import { deliveryRecorded, jobArchived, prOpened } from "@factory/events";
 import { eq, sql } from "drizzle-orm";
 import { loadBoardRow } from "./board";
 import type { Db, Queryable, Tx } from "./pool";
-import { attempts, jobs, jobWakes, merges, prunedJobs, prunedTurns, turns } from "./schema";
+import { attempts, jobs, jobWakes, merges, prunedJobs, prunedTurns, retentionCursor, turns } from "./schema";
 import { jobSpends, meteringOfRow, prunedAwakeOf, prunedTurnMetering, turnSpendUsd } from "./spend";
 import { insertEvents } from "./store";
 import { jobStream } from "./streams";
@@ -37,6 +37,20 @@ export async function retentionCandidates(db: Queryable, now: Date, policy: Rete
     order by at, j.id
     limit ${limit}`);
   return rows.map((r) => ({ job: r.id, at: new Date(r.at) }));
+}
+
+export async function loadRetentionCursor(db: Queryable): Promise<RetentionCursor | null> {
+  const [row] = await db.select().from(retentionCursor);
+  return row ? { at: row.afterAt, job: row.afterJob } : null;
+}
+
+export async function saveRetentionCursor(db: Queryable, cursor: RetentionCursor | null): Promise<void> {
+  if (cursor === null) {
+    await db.delete(retentionCursor);
+    return;
+  }
+  const values = { afterAt: cursor.at, afterJob: cursor.job };
+  await db.insert(retentionCursor).values(values).onConflictDoUpdate({ target: retentionCursor.id, set: values });
 }
 
 export type RetentionOutcome = "archived" | "pruned" | "kept" | "gone";

@@ -24,7 +24,7 @@ export { type AddRepoResult, addRepo, disableRepos, enabledRepo, isEnabledRepo, 
 export { listRepoRecipes, loadPinnedRecipe, loadRepoRecipe, recipeHashOf, recordRecipeRead, type RepoRecipe, unreadRecipeRepos } from "./recipes";
 export { deleteRepoSecret, listRepoSecrets, type RepoSecret, type RepoSecretInfo, type RepoSecretRequest, resealRepoSecrets, saveRepoSecret, unsealRepoSecrets } from "./repo-secrets";
 export { loadSetupFacts } from "./setup";
-export { isPruned, JobPruned, loadPrunedJob, type PrunedJob, pruneDeliveries, retainJob, retentionCandidates, type RetentionCursor, type RetentionOutcome } from "./retention";
+export { isPruned, JobPruned, loadPrunedJob, loadRetentionCursor, type PrunedJob, pruneDeliveries, retainJob, retentionCandidates, type RetentionCursor, type RetentionOutcome, saveRetentionCursor } from "./retention";
 export { changeSettings, loadSettings, seedSettings, type SettingsChange, type SettingsResult } from "./settings";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
