@@ -1,12 +1,12 @@
 import { type Actor, jobIdOf, linearActor, type RefOf, type RepoFullName, type SourceNote } from "@factory/core";
 import { listRepos, principalOfExternal, type Queryable } from "@factory/db";
 import { neutralize } from "@factory/github";
-import { type SourceEvent, taskOf } from "../events";
+import { type SourceEvent, taskOf, type UserOf } from "../events";
 import { INGEST_REFUSALS, type IngestRefusal, refusalMarker } from "../ingest";
 import { defineLink, type PollTargets, type Posted, type ScanOptions, type SourceLink, type SourceThread } from "../link";
-import { byKey, POLL, type PollBudget, pollMeter, rotated } from "../poll";
-import { CLOSED_STATE_TYPES, hasFactoryLabel, LINEAR_FACTORY_LABEL, linearUser } from "./adapter";
-import type { Labeling, LinearClient, LinearIssue } from "./client";
+import { byKey, POLL, type PollBudget, type PollMeter, pollMeter, rotated } from "../poll";
+import { CLOSED_STATE_TYPES, factoryLabelOf, hasFactoryLabel, LINEAR_FACTORY_LABEL, LINEAR_FAILED_LABEL, linearUser } from "./adapter";
+import type { Labeling, LinearClient, LinearComment, LinearIssue } from "./client";
 import { LinearError } from "./client";
 import { isFactoryCommentId, linearCommentId } from "./comment-id";
 
@@ -21,7 +21,7 @@ type LinearRef = RefOf<"linear">;
 
 const REFUSALS: Readonly<Record<IngestRefusal, string>> = {
   repo_unavailable: "The factory does not work on the repository this issue names. Ask the factory's owner to add and enable it, then remove and add the `factory` label again.",
-  not_permitted: "Only members of this Linear workspace can file an issue with the factory. Guests and apps cannot.",
+  not_permitted: "The person who added the `factory` label may not file jobs with the factory. Guests and apps cannot, and neither can a member whose linked factory account has a role that cannot file.",
   no_repo: `The factory could not tell which repository this issue belongs to. Add one label from the \`${REPOSITORY_GROUP}\` group, or ask the factory's owner to set a default repository, then remove and add the \`factory\` label again.`,
 };
 
@@ -50,6 +50,15 @@ const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 const CLOSED_THREAD: SourceThread = { open: false, filed: false, fileable: false, title: "", body: "", repo: null };
 
+const isClosed = (issue: LinearIssue) => issue.archived || CLOSED_STATE_TYPES.has(issue.stateType);
+
+const filedOn = (issue: LinearIssue) => hasFactoryLabel(issue.labels) || !issue.labelsComplete;
+
+function stopOf(issue: LinearIssue | null): "closed" | "unfiled" | null {
+  if (!issue || isClosed(issue)) return "closed";
+  return filedOn(issue) ? null : "unfiled";
+}
+
 export function linearLink(client: LinearClient, db: Queryable, config: LinearLinkConfig, budget: PollBudget = POLL): SourceLink<"linear"> {
   async function routeOf(issue: LinearIssue): Promise<RepoFullName | null> {
     const named = issue.labels.filter((l) => l.group !== null && sameName(l.group, REPOSITORY_GROUP)).map((l) => l.name);
@@ -59,31 +68,46 @@ export function linearLink(client: LinearClient, db: Queryable, config: LinearLi
     return matches.size === 1 ? [...matches][0]! : null;
   }
 
+  async function readIssue(ref: LinearRef): Promise<LinearIssue | null> {
+    const issue = await client.issue(ref.issue);
+    if (!issue) await client.assertOrganization(config.organizationId);
+    return issue;
+  }
+
+  async function labelerFromHistory(ref: LinearRef): Promise<UserOf<"linear"> | null> {
+    const label = factoryLabelOf((await client.issue(ref.issue))?.labels ?? []);
+    const labeled = label ? (await client.labeling(ref.issue, label.id, [])).labeled : null;
+    return labeled ? linearUser(labeled.by) : null;
+  }
+
   async function post(ref: LinearRef, marker: string, body: string): Promise<Posted> {
     const id = linearCommentId(marker);
     try {
       await client.createComment({ id, issueId: ref.issue, body });
       return { commentId: id, action: "created" };
     } catch (error) {
-      if (!(error instanceof LinearError && error.kind === "conflict")) throw error;
-      await client.updateComment(id, body);
+      if (!(error instanceof LinearError)) throw error;
+      const existing = await client.comment(id);
+      if (!existing) throw error;
+      if (!existing.archived) await client.updateComment(id, body);
       return { commentId: id, action: "edited" };
     }
   }
 
   return defineLink("linear", {
-    async verify(user, _ref, act): Promise<Actor | null> {
-      const principal = await principalOfExternal(db, "linear", user.id, config.organizationId);
+    async verify(user, ref, act): Promise<Actor | null> {
+      const person = act === "file" ? ((await labelerFromHistory(ref)) ?? user) : user;
+      const principal = await principalOfExternal(db, "linear", person.id, config.organizationId);
       if (principal) return { actor: principal.actor, role: principal.role };
-      if (act === "stop") return { actor: linearActor(user.id, user.name), role: "member" };
-      const person = await client.user(user.id);
-      return person?.active && !person.guest && !person.app ? { actor: linearActor(person.id, person.name), role: "member" } : null;
+      if (act === "stop") return { actor: linearActor(person.id, person.name), role: "member" };
+      const member = await client.user(person.id);
+      return member?.active && !member.guest && !member.app ? { actor: linearActor(member.id, member.name), role: "member" } : null;
     },
     async current(ref) {
-      const issue = await client.issue(ref.issue);
+      const issue = await readIssue(ref);
       if (!issue) return CLOSED_THREAD;
-      const open = !issue.archived && !CLOSED_STATE_TYPES.has(issue.stateType);
-      const filed = hasFactoryLabel(issue.labels);
+      const open = !isClosed(issue);
+      const filed = filedOn(issue);
       return { open, filed, fileable: open && filed && issue.stateType === "unstarted", title: issue.title, body: issue.body, repo: await routeOf(issue) };
     },
     post: (ref, marker, body) => post(ref, marker, body),
@@ -92,14 +116,24 @@ export function linearLink(client: LinearClient, db: Queryable, config: LinearLi
       return body === null ? null : post(ref, marker, body);
     },
     refusal: (reason) => REFUSALS[reason],
-    scan: (targets, options) => scanIssues(client, targets, options, budget),
+    scan: (targets, options) => scanIssues(client, targets, options, budget, readIssue),
   });
 }
 
 const refusedSince = (labeling: Labeling, labeledAt: number) => labeling.comments.some((c) => Date.parse(c.updatedAt) >= labeledAt);
 
-async function* scanIssues(client: LinearClient, targets: PollTargets<LinearRef>, { tick, log }: ScanOptions, budget: PollBudget): AsyncGenerator<SourceEvent> {
-  const meter = pollMeter("linear", budget, ["ready", "questions", "stops", "labelers"], { tick, log });
+const byCreatedAt = (a: LinearComment, b: LinearComment) => Date.parse(a.createdAt) - Date.parse(b.createdAt);
+
+async function* scanIssues(
+  client: LinearClient,
+  targets: PollTargets<LinearRef>,
+  options: ScanOptions,
+  budget: PollBudget,
+  readIssue: (ref: LinearRef) => Promise<LinearIssue | null>,
+): AsyncGenerator<SourceEvent> {
+  const { tick } = options;
+  const meter = pollMeter("linear", budget, ["ready", "questions", "stops", "labelers"], options);
+  const refOf = (issue: LinearIssue): LinearRef => ({ source: "linear", issue: issue.id });
 
   meter.phase(4);
   const fresh: LinearIssue[] = [];
@@ -107,24 +141,25 @@ async function* scanIssues(client: LinearClient, targets: PollTargets<LinearRef>
   do {
     if (!meter.spend("ready")) break;
     const after: string | null = cursor;
-    const page: { issues: LinearIssue[]; next: string | null } | null = await meter.tried({ page: after }, () => client.readyIssues(LINEAR_FACTORY_LABEL, after));
+    const page: { issues: LinearIssue[]; next: string | null } | null = await meter.tried({ page: after }, () => client.readyIssues(LINEAR_FACTORY_LABEL, LINEAR_FAILED_LABEL, after));
     if (!page) break;
-    fresh.push(...page.issues.filter((i) => !targets.known.has(jobIdOf({ source: "linear", issue: i.id }))));
+    fresh.push(...page.issues.filter((i) => hasFactoryLabel(i.labels) && !targets.known.has(jobIdOf(refOf(i)))));
     cursor = page.next;
   } while (cursor);
 
   const open = [...targets.open].sort(byKey((o) => o.job));
   meter.phase(3);
   for (const { ref, askedAt } of rotated(open.filter((o) => o.askedAt), tick)) {
-    if (!askedAt || !meter.spend("questions")) continue;
-    const comments = await meter.tried({ issue: ref.issue }, () => client.commentsSince(ref.issue, askedAt));
-    for (const c of comments ?? []) {
+    if (!askedAt) continue;
+    const replies = await allReplies(client, meter, ref, askedAt);
+    for (const c of replies?.sort(byCreatedAt) ?? []) {
       if (!c.author || isFactoryCommentId(c.id)) continue;
       yield { kind: "answer", ref, replyId: c.id, body: c.body, at: c.createdAt, by: linearUser(c.author) };
     }
   }
 
   meter.phase(2);
+  const readMissing = async (ref: LinearRef) => (meter.spend("stops") ? meter.tried({ issue: ref.issue }, async () => ({ issue: await readIssue(ref) })) : null);
   const ids = rotated(open, tick).map((o) => o.ref);
   for (let i = 0; i < ids.length; i += 50) {
     const chunk = ids.slice(i, i + 50);
@@ -132,26 +167,38 @@ async function* scanIssues(client: LinearClient, targets: PollTargets<LinearRef>
     const found = await meter.tried({ issues: chunk.length }, () => client.issues(chunk.map((r) => r.issue)));
     if (!found) continue;
     for (const ref of chunk) {
-      const issue = found.get(ref.issue);
-      if (!issue || issue.archived || CLOSED_STATE_TYPES.has(issue.stateType)) yield { kind: "stop", ref, why: "closed", by: null };
-      else if (!hasFactoryLabel(issue.labels)) yield { kind: "stop", ref, why: "unfiled", by: null };
+      const read = found.has(ref.issue) ? { issue: found.get(ref.issue)! } : await readMissing(ref);
+      const why = read && stopOf(read.issue);
+      if (why) yield { kind: "stop", ref, why, by: null };
     }
   }
 
   meter.phase(1);
   let claims = 0;
   for (const issue of rotated(fresh.sort(byKey((i) => i.id)), tick)) {
-    const ref: LinearRef = { source: "linear", issue: issue.id };
-    const label = issue.labels.find((l) => sameName(l.name, LINEAR_FACTORY_LABEL));
-    if (!label) continue;
-    if (claims >= budget.maxNewClaims || !meter.spend("labelers")) continue;
+    const ref = refOf(issue);
+    const label = factoryLabelOf(issue.labels);
+    if (!label || claims >= budget.maxNewClaims || !meter.spend("labelers")) continue;
     const refusals = INGEST_REFUSALS.map((reason) => linearCommentId(refusalMarker(reason, ref)));
     const labeling = await meter.tried({ issue: issue.id }, () => client.labeling(issue.id, label.id, refusals));
     if (!labeling?.labeled) continue;
-    const labeledAt = Date.parse(labeling.labeled.at);
-    if (refusedSince(labeling, labeledAt)) continue;
+    if (refusedSince(labeling, Date.parse(labeling.labeled.at))) continue;
     claims++;
     yield { kind: "file", ref, repo: null, task: taskOf(issue.title, issue.body), by: linearUser(labeling.labeled.by) };
   }
   meter.report();
+}
+
+async function allReplies(client: LinearClient, meter: PollMeter<"questions">, ref: LinearRef, askedAt: Date): Promise<LinearComment[] | null> {
+  const replies: LinearComment[] = [];
+  let cursor: string | null = null;
+  do {
+    if (!meter.spend("questions")) return null;
+    const after: string | null = cursor;
+    const page: { comments: LinearComment[]; next: string | null } | null = await meter.tried({ issue: ref.issue }, () => client.commentsSince(ref.issue, askedAt, after));
+    if (!page) return null;
+    replies.push(...page.comments);
+    cursor = page.next;
+  } while (cursor);
+  return replies;
 }

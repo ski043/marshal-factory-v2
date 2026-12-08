@@ -36,15 +36,15 @@ describeDb("the sources poll catches what a missed Linear webhook left behind", 
     const linear = new FakeLinear();
     const alice = linear.addUser("Alice Member");
     const guest = linear.addUser("Gus Guest", { guest: true });
-    const deps = (): IngestSourceDeps => ({
+    const deps = (organizationId: string): IngestSourceDeps => ({
       db: pg.db,
       tasks: async () => recordingTasks(),
       settings: { ...DEFAULT_SETTINGS, maxRunning: 1_000 },
-      links: { linear: linearLink(linearClient(linear.apiKey, { fetch: linear.fetch }), pg.db, { defaultRepo: repo, organizationId: linear.organization.id }) },
+      links: { linear: linearLink(linearClient(linear.apiKey, { fetch: linear.fetch }), pg.db, { defaultRepo: repo, organizationId }) },
       log: () => {},
     });
     let tick = 0;
-    const poll = () => pollSources(deps(), { at: new Date(tick++ * TICK_MS).toISOString() });
+    const poll = (organizationId = linear.organization.id) => pollSources(deps(organizationId), { at: new Date(tick++ * TICK_MS).toISOString() });
     return { database, pg, linear, alice, guest, poll };
   }
 
@@ -88,18 +88,20 @@ describeDb("the sources poll catches what a missed Linear webhook left behind", 
 
   test("a label whose webhook was missed is filed by the next poll, as the person who added it, once", async () => {
     const issue = labeledUnheard(world.alice);
+    const historyReads = () => world.linear.calls.filter((c) => c.operation === "Labeling" && c.variables.id === issue.id).length;
     await world.poll();
+    const filing = historyReads();
     await world.poll();
     expect(await claimedBy(issue.id)).toEqual([linearActor(world.alice.id, world.alice.name)]);
-    expect(world.linear.calls.filter((c) => c.operation === "Labeling" && c.variables.id === issue.id), "a filed issue's history is not read again").toHaveLength(1);
+    expect(historyReads(), "a filed issue's history is not read again").toBe(filing);
   });
 
   test("a label by a guest is refused with one comment, and the next poll leaves it alone", async () => {
     const issue = labeledUnheard(world.guest);
     await world.poll();
     await world.poll();
-    expect(world.linear.commentsOn(issue.id).map((c) => c.body)).toEqual([expect.stringContaining("Only members of this Linear workspace")]);
-    expect(world.linear.writes().filter((w) => w.variables.id === linearCommentId(`refused:not_permitted:${issue.id}`))).toEqual([]);
+    expect(world.linear.commentsOn(issue.id).map((c) => c.body)).toEqual([expect.stringContaining("may not file jobs with the factory")]);
+    expect(world.linear.writesTo(linearCommentId(`refused:not_permitted:${issue.id}`)).map((w) => w.operation), "no second create and no edit").toEqual(["CommentCreate"]);
     expect(await claimedBy(issue.id)).toEqual([]);
   });
 
@@ -114,6 +116,32 @@ describeDb("the sources poll catches what a missed Linear webhook left behind", 
     await world.poll();
     await world.poll();
     expect(await stream(r.issue.id, "control.requested")).toEqual([expect.objectContaining({ kind: "stop", reason: "source", by: FACTORY_ACTOR })]);
+  });
+
+  test("a factory label inside a label group files nothing, and an issue already marked factory-failed is not picked up", async () => {
+    const grouped = world.linear.seedIssue();
+    world.linear.issue(grouped.id).labelIds.push(world.linear.labelNamed("factory", "Area").id);
+    world.linear.issue(grouped.id).history.push({ createdAt: new Date(Date.now() - 60_000).toISOString(), addedLabelIds: world.linear.issue(grouped.id).labelIds, actorId: world.alice.id });
+    const failed = labeledUnheard(world.alice);
+    world.linear.label(failed.id, "factory-failed", world.alice);
+    await world.poll();
+    expect(await claimedBy(grouped.id)).toEqual([]);
+    expect(await claimedBy(failed.id)).toEqual([]);
+  });
+
+  test("a key from another workspace sees every issue as gone, and stops no job", async () => {
+    const r = await running();
+    world.linear.issue(r.issue.id).deleted = true;
+    await world.poll(crypto.randomUUID());
+    expect(await stream(r.issue.id, "control.requested")).toEqual([]);
+  });
+
+  test("an issue with more labels than one read returns is not taken as unlabeled", async () => {
+    const r = await running();
+    const issue = world.linear.issue(r.issue.id);
+    issue.labelIds = [...Array.from({ length: 20 }, (_, i) => world.linear.labelNamed(`area-${i}`).id), ...issue.labelIds];
+    await world.poll();
+    expect(await stream(r.issue.id, "control.requested")).toEqual([]);
   });
 
   test("a job whose issue is back in an unstarted state with the label is neither stopped nor filed again", async () => {
@@ -135,5 +163,14 @@ describeDb("the sources poll catches what a missed Linear webhook left behind", 
     await world.poll();
     await world.poll();
     expect(await stream(w.issue.id, "answer.recorded")).toEqual([expect.objectContaining({ option: 1, text: "it reads better", by: linearActor(world.linear.viewer.id, world.linear.viewer.name) })]);
+  });
+
+  test("the earliest reply answers, though Linear lists the newest first over more than one page", async () => {
+    const w = await waiting();
+    const after = (s: number) => new Date(w.askedAt.getTime() + s * 1_000);
+    world.linear.commentAs(w.issue.id, world.alice, "1", after(1));
+    for (let i = 0; i < 100; i++) world.linear.commentAs(w.issue.id, world.alice, "2", after(2 + i));
+    await world.poll();
+    expect(await stream(w.issue.id, "answer.recorded")).toEqual([expect.objectContaining({ option: 0 })]);
   });
 });

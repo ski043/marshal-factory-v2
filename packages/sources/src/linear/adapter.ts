@@ -10,7 +10,13 @@ export const LINEAR_FAILED_LABEL = "factory-failed";
 
 export const CLOSED_STATE_TYPES: ReadonlySet<string> = new Set(["completed", "canceled"]);
 
-export const hasFactoryLabel = (labels: readonly { name: string }[]) => labels.some((l) => l.name.toLowerCase() === LINEAR_FACTORY_LABEL);
+const topLevelNamed = (name: string) => <L extends { name: string; parentId?: string | null | undefined }>(labels: readonly L[]): L | undefined => labels.find((l) => !l.parentId && l.name.toLowerCase() === name);
+
+export const factoryLabelOf = topLevelNamed(LINEAR_FACTORY_LABEL);
+
+export const failedLabelOf = topLevelNamed(LINEAR_FAILED_LABEL);
+
+export const hasFactoryLabel = (labels: readonly { name: string; parentId?: string | null | undefined }[]) => factoryLabelOf(labels) !== undefined;
 
 const ignore = (why: IgnoreWhy): SourceEvent => ({ kind: "ignore", why });
 
@@ -25,19 +31,24 @@ function personOf(actor: LinearPayload["actor"]): UserOf<"linear"> | null {
 
 const changed = (payload: LinearPayload, field: string) => payload.updatedFrom != null && field in payload.updatedFrom;
 
-const labelArrivedOrReopened = (payload: LinearPayload) => payload.action === "create" || changed(payload, "labelIds") || changed(payload, "stateId");
+function labelAdded(payload: LinearPayload, labelId: string): boolean {
+  const before = payload.updatedFrom?.labelIds;
+  return Array.isArray(before) && !before.includes(labelId);
+}
+
+const filingChange = (payload: LinearPayload, labelId: string) => payload.action === "create" || labelAdded(payload, labelId) || changed(payload, "stateId");
 
 function issueEvent(payload: LinearPayload): SourceEvent {
   const issue = LinearIssueData.safeParse(payload.data);
   if (!issue.success) return ignore("unrecognized");
   const ref: RefOf<"linear"> = { source: "linear", issue: issue.data.id };
   const by = personOf(payload.actor);
-  if (payload.action === "remove") return { kind: "stop", ref, why: "closed", by };
+  if (payload.action === "remove" || issue.data.archivedAt || issue.data.trashed) return { kind: "stop", ref, why: "closed", by };
   const state = issue.data.state?.type ?? null;
   if (state && CLOSED_STATE_TYPES.has(state) && changed(payload, "stateId")) return { kind: "stop", ref, why: "closed", by };
-  const filed = hasFactoryLabel(issue.data.labels);
-  if (!filed) return changed(payload, "labelIds") ? { kind: "stop", ref, why: "unlabeled", by } : ignore("other_label");
-  if (state !== "unstarted" || !labelArrivedOrReopened(payload)) return ignore("other_label");
+  const label = factoryLabelOf(issue.data.labels);
+  if (!label) return changed(payload, "labelIds") ? { kind: "stop", ref, why: "unlabeled", by } : ignore("other_label");
+  if (state !== "unstarted" || !filingChange(payload, label.id)) return ignore("other_label");
   if (!by) return ignore("bot");
   return { kind: "file", ref, repo: null, task: taskOf(issue.data.title, issue.data.description ?? ""), by };
 }

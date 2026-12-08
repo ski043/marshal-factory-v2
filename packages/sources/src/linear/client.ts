@@ -17,10 +17,10 @@ const BACKOFF_MS = 250;
 const PAGE = 50;
 
 /**
- * conflict: a create under an id that exists. not_found: deleted, or out of the key's sight. auth: the key is revoked or lacks
- * access. outage: the path to Linear failed (5xx, a rate limit the retries outlasted, a timeout, a body that is not JSON).
+ * not_found: deleted, or out of the key's sight. auth: the key is revoked, lacks access, or belongs to another organization.
+ * outage: the path to Linear failed (5xx, a rate limit the retries outlasted, a timeout, a body that is not JSON).
  */
-export type LinearErrorKind = "conflict" | "not_found" | "auth" | "refused" | "outage";
+export type LinearErrorKind = "not_found" | "auth" | "refused" | "outage";
 
 export class LinearError extends Error {
   override readonly name = "LinearError";
@@ -38,11 +38,13 @@ export interface LinearClientOptions {
   fetch?: Fetch;
   sleep?: (ms: number) => Promise<void>;
   endpoint?: string;
+  onKeyRefused?: (error: LinearError) => Promise<void>;
 }
 
 export interface LinearLabel {
   id: string;
   name: string;
+  parentId: string | null;
   group: string | null;
 }
 
@@ -55,6 +57,7 @@ export interface LinearIssue {
   teamId: string;
   archived: boolean;
   labels: LinearLabel[];
+  labelsComplete: boolean;
 }
 
 export interface LinearPerson {
@@ -79,7 +82,7 @@ export interface WorkspaceLabel {
   id: string;
   name: string;
   isGroup: boolean;
-  parentId: string | null;
+  archived: boolean;
 }
 
 export interface Labeling {
@@ -101,9 +104,12 @@ const IssueNode = z.object({
   trashed: z.boolean().nullable().optional(),
   state: z.object({ type: z.string() }),
   team: z.object({ id: z.string() }),
-  labels: z.object({ nodes: z.array(z.object({ id: z.string(), name: z.string(), parent: z.object({ name: z.string() }).nullable() })) }),
+  labels: z.object({
+    nodes: z.array(z.object({ id: z.string(), name: z.string(), parent: z.object({ id: z.string(), name: z.string() }).nullable() })),
+    pageInfo: z.object({ hasNextPage: z.boolean() }),
+  }),
 });
-const ISSUE_FIELDS = "id identifier title description archivedAt trashed state { type } team { id } labels { nodes { id name parent { name } } }";
+const ISSUE_FIELDS = "id identifier title description archivedAt trashed state { type } team { id } labels(first: 20) { nodes { id name parent { id name } } pageInfo { hasNextPage } }";
 
 const issueOf = (n: z.infer<typeof IssueNode>): LinearIssue => ({
   id: n.id,
@@ -113,8 +119,12 @@ const issueOf = (n: z.infer<typeof IssueNode>): LinearIssue => ({
   stateType: n.state.type,
   teamId: n.team.id,
   archived: n.archivedAt !== null || n.trashed === true,
-  labels: n.labels.nodes.map((l) => ({ id: l.id, name: l.name, group: l.parent?.name ?? null })),
+  labels: n.labels.nodes.map((l) => ({ id: l.id, name: l.name, parentId: l.parent?.id ?? null, group: l.parent?.name ?? null })),
+  labelsComplete: !n.labels.pageInfo.hasNextPage,
 });
+
+const PageInfo = z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() });
+const nextOf = (page: z.infer<typeof PageInfo>) => (page.hasNextPage ? page.endCursor : null);
 
 const Person = z.object({ id: z.string(), name: z.string() });
 const Success = (field: string) => z.object({ [field]: z.object({ success: z.literal(true) }) });
@@ -127,14 +137,13 @@ function errorOf(status: number, errors: z.infer<typeof GraphQLReply>["errors"])
   const code = first?.extensions?.code ?? "";
   if (code === "RATELIMITED" || status === 429 || status >= 500) return new LinearError(message, "outage");
   if (status === 401 || status === 403 || code === "AUTHENTICATION_ERROR" || code === "FORBIDDEN" || first?.extensions?.type === "authentication error") return new LinearError(message, "auth");
-  if (first?.message.startsWith("conflict on insert")) return new LinearError(message, "conflict");
   if ([first?.message, first?.extensions?.userPresentableMessage].some((m) => m && NOT_FOUND.test(m))) return new LinearError(message, "not_found");
   return new LinearError(message, "refused");
 }
 
 /** A personal API key goes in `authorization` as it is, with no `Bearer`. */
-export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep = (ms) => wait(ms), endpoint = LINEAR_API }: LinearClientOptions = {}) {
-  async function send(body: string): Promise<unknown> {
+export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep = (ms) => wait(ms), endpoint = LINEAR_API, onKeyRefused }: LinearClientOptions = {}) {
+  async function send(body: string, attempts: number): Promise<unknown> {
     for (let attempt = 1; ; attempt++) {
       let failure: LinearError;
       try {
@@ -147,13 +156,14 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
       } catch (error) {
         failure = new LinearError(error instanceof Error ? error.message : String(error), "outage");
       }
-      if (failure.kind !== "outage" || attempt === ATTEMPTS) throw failure;
+      if (failure.kind === "auth") await onKeyRefused?.(failure);
+      if (failure.kind !== "outage" || attempt >= attempts) throw failure;
       await sleep(BACKOFF_MS * 2 ** (attempt - 1) * (0.5 + Math.random()));
     }
   }
 
-  async function gql<T>(operation: string, query: string, variables: Record<string, unknown>, shape: z.ZodType<T>): Promise<T> {
-    const json = await send(JSON.stringify({ operationName: operation, query, variables }));
+  async function gql<T>(operation: string, query: string, variables: Record<string, unknown>, shape: z.ZodType<T>, attempts = ATTEMPTS): Promise<T> {
+    const json = await send(JSON.stringify({ operationName: operation, query, variables }), attempts);
     const data = shape.safeParse((json as { data?: unknown }).data);
     if (!data.success) throw new LinearError(`Linear's ${operation} answer has an unexpected shape`, "outage");
     return data.data;
@@ -168,15 +178,26 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
     }
   }
 
+  async function viewer() {
+    const data = await gql(
+      "Viewer",
+      "query Viewer { viewer { id name organization { id name urlKey } } }",
+      {},
+      z.object({ viewer: Person.extend({ organization: z.object({ id: z.string(), name: z.string(), urlKey: z.string() }) }) }),
+    );
+    return data.viewer;
+  }
+
   return {
-    async viewer() {
-      const data = await gql(
-        "Viewer",
-        "query Viewer { viewer { id name organization { id name urlKey } } }",
-        {},
-        z.object({ viewer: Person.extend({ organization: z.object({ id: z.string(), name: z.string(), urlKey: z.string() }) }) }),
-      );
-      return data.viewer;
+    viewer,
+
+    /** Throws `auth` when the key belongs to another organization, where every issue the factory knows reads as deleted. */
+    async assertOrganization(organizationId: string): Promise<void> {
+      const { organization } = await viewer();
+      if (organization.id === organizationId) return;
+      const error = new LinearError(`the API key belongs to the ${organization.name} workspace, not the one the factory is connected to`, "auth");
+      await onKeyRefused?.(error);
+      throw error;
     },
 
     async webhooks(): Promise<{ id: string; url: string }[]> {
@@ -190,6 +211,7 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
         "mutation WebhookCreate($input: WebhookCreateInput!) { webhookCreate(input: $input) { success webhook { id } } }",
         { input: { ...input, allPublicTeams: true, resourceTypes: ["Issue", "Comment"] } },
         z.object({ webhookCreate: z.object({ success: z.literal(true), webhook: z.object({ id: z.string() }) }) }),
+        1,
       );
       return data.webhookCreate.webhook;
     },
@@ -203,14 +225,18 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
       );
     },
 
-    async workspaceLabels(): Promise<WorkspaceLabel[]> {
+    async labelsNamed(name: string): Promise<WorkspaceLabel[]> {
       const data = await gql(
-        "WorkspaceLabels",
-        "query WorkspaceLabels { issueLabels(first: 250, filter: { team: { null: true } }) { nodes { id name isGroup parent { id } } } }",
-        {},
-        z.object({ issueLabels: z.object({ nodes: z.array(z.object({ id: z.string(), name: z.string(), isGroup: z.boolean(), parent: z.object({ id: z.string() }).nullable() })) }) }),
+        "LabelsNamed",
+        "query LabelsNamed($name: String!) { issueLabels(first: 50, includeArchived: true, filter: { name: { eqIgnoreCase: $name }, team: { null: true } }) { nodes { id name isGroup archivedAt parent { id } } } }",
+        { name },
+        z.object({ issueLabels: z.object({ nodes: z.array(z.object({ id: z.string(), name: z.string(), isGroup: z.boolean(), archivedAt: z.string().nullable(), parent: z.object({ id: z.string() }).nullable() })) }) }),
       );
-      return data.issueLabels.nodes.map((n) => ({ id: n.id, name: n.name, isGroup: n.isGroup, parentId: n.parent?.id ?? null }));
+      return data.issueLabels.nodes.filter((n) => n.parent === null).map((n) => ({ id: n.id, name: n.name, isGroup: n.isGroup, archived: n.archivedAt !== null }));
+    },
+
+    async labelExists(id: string): Promise<boolean> {
+      return (await orNull(gql("Label", "query Label($id: String!) { issueLabel(id: $id) { id } }", { id }, z.object({ issueLabel: z.object({ id: z.string() }) })))) !== null;
     },
 
     async createLabel(input: { id: string; name: string; color: string; isGroup?: boolean }): Promise<void> {
@@ -233,40 +259,50 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
       return new Map(data.issues.nodes.map((n) => [n.id, issueOf(n)]));
     },
 
-    async readyIssues(label: string, after: string | null): Promise<{ issues: LinearIssue[]; next: string | null }> {
+    async readyIssues(label: string, failed: string, after: string | null): Promise<{ issues: LinearIssue[]; next: string | null }> {
       const data = await gql(
         "ReadyIssues",
-        `query ReadyIssues($label: String!, $after: String) { issues(first: ${PAGE}, after: $after, filter: { labels: { some: { name: { eqIgnoreCase: $label } } }, state: { type: { eq: "unstarted" } } }) { nodes { ${ISSUE_FIELDS} } pageInfo { hasNextPage endCursor } } }`,
-        { label, after },
-        z.object({ issues: z.object({ nodes: z.array(IssueNode), pageInfo: z.object({ hasNextPage: z.boolean(), endCursor: z.string().nullable() }) }) }),
+        `query ReadyIssues($label: String!, $failed: String!, $after: String) { issues(first: ${PAGE}, after: $after, filter: { and: [{ labels: { some: { name: { eqIgnoreCase: $label } } } }, { labels: { every: { name: { neqIgnoreCase: $failed } } } }], state: { type: { eq: "unstarted" } } }) { nodes { ${ISSUE_FIELDS} } pageInfo { hasNextPage endCursor } } }`,
+        { label, failed, after },
+        z.object({ issues: z.object({ nodes: z.array(IssueNode), pageInfo: PageInfo }) }),
       );
-      return { issues: data.issues.nodes.map(issueOf), next: data.issues.pageInfo.hasNextPage ? data.issues.pageInfo.endCursor : null };
+      return { issues: data.issues.nodes.map(issueOf), next: nextOf(data.issues.pageInfo) };
     },
 
-    async commentsSince(issueId: string, since: Date): Promise<LinearComment[]> {
+    async commentsSince(issueId: string, since: Date, after: string | null): Promise<{ comments: LinearComment[]; next: string | null }> {
       const data = await orNull(
         gql(
           "CommentsSince",
-          `query CommentsSince($id: String!, $since: DateTimeOrDuration!) { issue(id: $id) { comments(first: 100, filter: { createdAt: { gt: $since } }) { nodes { id body createdAt user { id name } botActor { id } } } } }`,
-          { id: issueId, since: since.toISOString() },
-          z.object({ issue: z.object({ comments: z.object({ nodes: z.array(z.object({ id: z.string(), body: z.string(), createdAt: z.string(), user: Person.nullable(), botActor: z.unknown().nullable().optional() })) }) }) }),
+          `query CommentsSince($id: String!, $since: DateTimeOrDuration!, $after: String) { issue(id: $id) { comments(first: 100, after: $after, filter: { createdAt: { gt: $since } }) { nodes { id body createdAt user { id name } botActor { id } } pageInfo { hasNextPage endCursor } } } }`,
+          { id: issueId, since: since.toISOString(), after },
+          z.object({
+            issue: z.object({
+              comments: z.object({ nodes: z.array(z.object({ id: z.string(), body: z.string(), createdAt: z.string(), user: Person.nullable(), botActor: z.unknown().nullable().optional() })), pageInfo: PageInfo }),
+            }),
+          }),
         ),
       );
-      return (data?.issue.comments.nodes ?? []).map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, author: c.botActor ? null : c.user }));
+      if (!data) return { comments: [], next: null };
+      const comments = data.issue.comments.nodes.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, author: c.botActor ? null : c.user }));
+      return { comments, next: nextOf(data.issue.comments.pageInfo) };
     },
 
     async labeling(issueId: string, labelId: string, watch: readonly string[]): Promise<Labeling> {
       const data = await gql(
         "Labeling",
-        `query Labeling($id: String!, $watch: [ID!]) { issue(id: $id) { history(first: 100) { nodes { createdAt addedLabelIds actor { id name } botActor { id } } } comments(first: ${watch.length || 1}, filter: { id: { in: $watch } }) { nodes { id updatedAt } } } }`,
+        `query Labeling($id: String!, $watch: [ID!]) { issue(id: $id) { history(first: 100) { nodes { createdAt addedLabelIds actor { id name } botActor { id } } pageInfo { hasNextPage } } comments(first: ${watch.length || 1}, filter: { id: { in: $watch } }) { nodes { id updatedAt } } } }`,
         { id: issueId, watch },
         z.object({
           issue: z.object({
-            history: z.object({ nodes: z.array(z.object({ createdAt: z.string(), addedLabelIds: z.array(z.string()).nullable(), actor: Person.nullable(), botActor: z.unknown().nullable().optional() })) }),
+            history: z.object({
+              nodes: z.array(z.object({ createdAt: z.string(), addedLabelIds: z.array(z.string()).nullable(), actor: Person.nullable(), botActor: z.unknown().nullable().optional() })),
+              pageInfo: z.object({ hasNextPage: z.boolean() }),
+            }),
             comments: z.object({ nodes: z.array(z.object({ id: z.string(), updatedAt: z.string() })) }),
           }),
         }),
       );
+      if (data.issue.history.pageInfo.hasNextPage) return { labeled: null, comments: data.issue.comments.nodes };
       const added = data.issue.history.nodes.filter((h) => h.addedLabelIds?.includes(labelId)).sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))[0];
       const labeled = added?.actor && !added.botActor ? { at: added.createdAt, by: added.actor } : null;
       return { labeled, comments: data.issue.comments.nodes };
@@ -279,6 +315,11 @@ export function linearClient(apiKey: string, { fetch: fetchImpl = fetch, sleep =
 
     async createComment(input: { id: string; issueId: string; body: string }): Promise<void> {
       await gql("CommentCreate", "mutation CommentCreate($input: CommentCreateInput!) { commentCreate(input: $input) { success } }", { input }, Success("commentCreate"));
+    },
+
+    async comment(id: string): Promise<{ id: string; archived: boolean } | null> {
+      const data = await orNull(gql("Comment", "query Comment($id: String!) { comment(id: $id) { id archivedAt } }", { id }, z.object({ comment: z.object({ id: z.string(), archivedAt: z.string().nullable() }) })));
+      return data ? { id: data.comment.id, archived: data.comment.archivedAt !== null } : null;
     },
 
     async updateComment(id: string, body: string): Promise<void> {

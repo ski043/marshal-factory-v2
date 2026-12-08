@@ -21,6 +21,7 @@ export interface FakeLinearLabel {
   isGroup: boolean;
   parentId: string | null;
   teamId: string | null;
+  archivedAt: string | null;
 }
 
 export interface FakeLinearIssue {
@@ -44,6 +45,7 @@ export interface FakeLinearComment {
   bot: boolean;
   createdAt: string;
   updatedAt: string;
+  archivedAt: string | null;
 }
 
 export interface FakeLinearWebhook {
@@ -73,6 +75,15 @@ const DEFAULT_STATES: readonly [string, string][] = [
 ];
 
 const errorReply = (message: string, code?: string, status = 200): Reply => ({ status, body: { errors: [{ message, extensions: code ? { code } : {} }] } });
+
+/** Linear's message for a create under an id that exists is not documented, so the fake answers with one no code may match on. */
+const TAKEN = "Something went wrong";
+
+function paged<T extends { id: string }>(rows: readonly T[], first: number, after: unknown) {
+  const start = after ? rows.findIndex((r) => r.id === after) + 1 : 0;
+  const page = rows.slice(start, start + first);
+  return { page, pageInfo: { hasNextPage: start + first < rows.length, endCursor: page.at(-1)?.id ?? null } };
+}
 
 export class FakeLinear {
   readonly organization = { id: randomUUID(), name: "Acme", urlKey: "acme" };
@@ -117,7 +128,7 @@ export class FakeLinear {
     if (group) this.labels.get(parentId!)!.isGroup = true;
     const found = [...this.labels.values()].find((l) => l.name.toLowerCase() === name.toLowerCase() && l.parentId === parentId);
     if (found) return found;
-    const label = { id: randomUUID(), name, isGroup: false, parentId, teamId: null };
+    const label = { id: randomUUID(), name, isGroup: false, parentId, teamId: null, archivedAt: null };
     this.labels.set(label.id, label);
     return label;
   }
@@ -168,7 +179,7 @@ export class FakeLinear {
   }
 
   commentAs(issueId: string, by: FakeLinearUser, body: string, at = this.now()): FakeLinearComment {
-    const comment = { id: randomUUID(), issueId, body, userId: by.id, bot: by.app, createdAt: at.toISOString(), updatedAt: at.toISOString() };
+    const comment = { id: randomUUID(), issueId, body, userId: by.id, bot: by.app, createdAt: at.toISOString(), updatedAt: at.toISOString(), archivedAt: null };
     this.comments.set(comment.id, comment);
     return comment;
   }
@@ -203,6 +214,7 @@ export class FakeLinear {
       stateId: state.id,
       state: { id: state.id, name: state.name, type: state.type },
       teamId: issue.teamId,
+      archivedAt: issue.archivedAt,
       labelIds: [...issue.labelIds],
       labels: issue.labelIds.map((id) => ({ id, name: this.labels.get(id)!.name, parentId: this.labels.get(id)!.parentId })),
     };
@@ -239,6 +251,10 @@ export class FakeLinear {
     return this.calls.filter((c) => /Create|Update/.test(c.operation));
   }
 
+  writesTo(id: string): FakeLinearCall[] {
+    return this.writes().filter((c) => c.variables.id === id || (c.variables.input as { id?: unknown } | undefined)?.id === id);
+  }
+
   readonly fetch = async (_input: string | URL | Request, init: RequestInit = {}): Promise<Response> => {
     const { operationName, variables = {} } = JSON.parse(String(init.body)) as { operationName: string; variables?: Record<string, unknown> };
     this.calls.push({ operation: operationName, variables });
@@ -265,13 +281,20 @@ export class FakeLinear {
         Object.assign(hook, v.input);
         return ok({ webhookUpdate: { success: true } });
       }
-      case "WorkspaceLabels":
-        return ok({ issueLabels: { nodes: [...this.labels.values()].filter((l) => !l.teamId).map((l) => ({ id: l.id, name: l.name, isGroup: l.isGroup, parent: l.parentId ? { id: l.parentId } : null })) } });
+      case "LabelsNamed": {
+        const name = String(v.name).toLowerCase();
+        const named = [...this.labels.values()].filter((l) => !l.teamId && l.name.toLowerCase() === name);
+        return ok({ issueLabels: { nodes: named.map((l) => ({ id: l.id, name: l.name, isGroup: l.isGroup, archivedAt: l.archivedAt, parent: l.parentId ? { id: l.parentId } : null })) } });
+      }
+      case "Label": {
+        const label = this.labels.get(String(v.id));
+        return label ? ok({ issueLabel: { id: label.id } }) : errorReply("Entity not found: IssueLabel");
+      }
       case "IssueLabelCreate": {
         const input = v.input as { id: string; name: string; isGroup?: boolean; parentId?: string };
-        if (this.labels.has(input.id)) return errorReply("conflict on insert");
+        if (this.labels.has(input.id)) return errorReply(TAKEN);
         if ([...this.labels.values()].some((l) => !l.teamId && l.name.toLowerCase() === input.name.toLowerCase() && l.parentId === (input.parentId ?? null))) return errorReply("Duplicate label name", "INVALID_INPUT");
-        this.labels.set(input.id, { id: input.id, name: input.name, isGroup: input.isGroup ?? false, parentId: input.parentId ?? null, teamId: null });
+        this.labels.set(input.id, { id: input.id, name: input.name, isGroup: input.isGroup ?? false, parentId: input.parentId ?? null, teamId: null, archivedAt: null });
         return ok({ issueLabelCreate: { success: true } });
       }
       case "Issue": {
@@ -283,21 +306,22 @@ export class FakeLinear {
         return ok({ issues: { nodes: [...this.issues.values()].filter((i) => ids.has(i.id) && !i.deleted).map((i) => this.issueNode(i)) } });
       }
       case "ReadyIssues": {
-        const label = String(v.label).toLowerCase();
-        const ready = [...this.issues.values()].filter((i) => !i.deleted && !i.archivedAt && this.stateOf(i.id).type === "unstarted" && this.labelNamesOf(i.id).some((n) => n.toLowerCase() === label));
-        const start = v.after ? ready.findIndex((i) => i.id === v.after) + 1 : 0;
-        const page = ready.slice(start, start + 50);
-        const more = start + 50 < ready.length;
-        return ok({ issues: { nodes: page.map((i) => this.issueNode(i)), pageInfo: { hasNextPage: more, endCursor: page.at(-1)?.id ?? null } } });
+        const [label, failed] = [String(v.label).toLowerCase(), String(v.failed).toLowerCase()];
+        const names = (i: FakeLinearIssue) => this.labelNamesOf(i.id).map((n) => n.toLowerCase());
+        const ready = [...this.issues.values()].filter((i) => !i.deleted && !i.archivedAt && this.stateOf(i.id).type === "unstarted" && names(i).includes(label) && !names(i).includes(failed));
+        const { page, pageInfo } = paged(ready, 50, v.after);
+        return ok({ issues: { nodes: page.map((i) => this.issueNode(i)), pageInfo } });
       }
       case "CommentsSince": {
         const issue = this.issues.get(String(v.id));
         if (!issue || issue.deleted) return errorReply("Entity not found: Issue");
         const since = Date.parse(String(v.since));
-        const nodes = this.commentsOn(issue.id)
+        const newestFirst = this.commentsOn(issue.id)
           .filter((c) => Date.parse(c.createdAt) > since)
-          .map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, user: c.userId ? { id: c.userId, name: this.users.get(c.userId)?.name ?? "" } : null, botActor: c.bot ? { id: "app" } : null }));
-        return ok({ issue: { comments: { nodes } } });
+          .reverse();
+        const { page, pageInfo } = paged(newestFirst, 100, v.after);
+        const nodes = page.map((c) => ({ id: c.id, body: c.body, createdAt: c.createdAt, user: c.userId ? { id: c.userId, name: this.users.get(c.userId)?.name ?? "" } : null, botActor: c.bot ? { id: "app" } : null }));
+        return ok({ issue: { comments: { nodes, pageInfo } } });
       }
       case "Labeling": {
         const issue = this.issues.get(String(v.id));
@@ -308,7 +332,7 @@ export class FakeLinear {
           return { createdAt: h.createdAt, addedLabelIds: h.addedLabelIds, actor: actor && !actor.app ? { id: actor.id, name: actor.name } : null, botActor: actor?.app ? { id: "app" } : null };
         });
         const comments = this.commentsOn(issue.id).filter((c) => watch.has(c.id)).map((c) => ({ id: c.id, updatedAt: c.updatedAt }));
-        return ok({ issue: { history: { nodes: history }, comments: { nodes: comments } } });
+        return ok({ issue: { history: { nodes: history.slice(0, 100), pageInfo: { hasNextPage: history.length > 100 } }, comments: { nodes: comments } } });
       }
       case "User": {
         const user = this.users.get(String(v.id));
@@ -316,11 +340,15 @@ export class FakeLinear {
       }
       case "CommentCreate": {
         const input = v.input as { id: string; issueId: string; body: string };
-        if (this.comments.has(input.id)) return errorReply("conflict on insert");
-        if (!this.issues.has(input.issueId)) return errorReply("Entity not found: Issue");
+        if (this.comments.has(input.id)) return errorReply(TAKEN);
+        if (!this.issues.has(input.issueId) || this.issues.get(input.issueId)!.deleted) return errorReply("Entity not found: Issue");
         const at = this.now().toISOString();
-        this.comments.set(input.id, { id: input.id, issueId: input.issueId, body: input.body, userId: this.viewer.id, bot: false, createdAt: at, updatedAt: at });
+        this.comments.set(input.id, { id: input.id, issueId: input.issueId, body: input.body, userId: this.viewer.id, bot: false, createdAt: at, updatedAt: at, archivedAt: null });
         return ok({ commentCreate: { success: true } });
+      }
+      case "Comment": {
+        const comment = this.comments.get(String(v.id));
+        return comment ? ok({ comment: { id: comment.id, archivedAt: comment.archivedAt } }) : errorReply("Entity not found: Comment");
       }
       case "CommentUpdate": {
         const comment = this.comments.get(String(v.id));
@@ -345,10 +373,11 @@ export class FakeLinear {
       state: { type: this.stateOf(issue.id).type },
       team: { id: issue.teamId },
       labels: {
-        nodes: issue.labelIds.map((id) => {
+        nodes: issue.labelIds.slice(0, 20).map((id) => {
           const label = this.labels.get(id)!;
-          return { id, name: label.name, parent: label.parentId ? { name: this.labels.get(label.parentId)!.name } : null };
+          return { id, name: label.name, parent: label.parentId ? { id: label.parentId, name: this.labels.get(label.parentId)!.name } : null };
         }),
+        pageInfo: { hasNextPage: issue.labelIds.length > 20 },
       },
     };
   }

@@ -119,6 +119,29 @@ describe("linearIssues.parse", () => {
     expect(parse(linear.commentDelivery(linear.commentAs(issue.id, linear.addUser("GitHub", { app: true }), "linked a PR")))).toEqual({ kind: "ignore", why: "bot" });
   });
 
+  test("another label added to a labeled unstarted issue files nothing, so the person who added it is not taken for the filer", () => {
+    const { linear, alice, parse } = world();
+    const issue = linear.seedIssue({ labels: ["factory"] });
+    expect(parse(linear.issueDelivery(issue.id, "update", alice, linear.label(issue.id, "bug", alice).updatedFrom))).toEqual({ kind: "ignore", why: "other_label" });
+  });
+
+  test("a factory label inside a label group is not the factory label: adding it files nothing, and it alone does not keep the issue filed", () => {
+    const { linear, alice, parse } = world();
+    const issue = linear.seedIssue();
+    const grouped = linear.labelNamed("factory", "Area");
+    const before = [...linear.issue(issue.id).labelIds];
+    linear.issue(issue.id).labelIds.push(grouped.id);
+    expect(parse(linear.issueDelivery(issue.id, "update", alice, { labelIds: before }))).toMatchObject({ kind: "stop", why: "unlabeled" });
+  });
+
+  test("archiving or trashing the issue stops the job", () => {
+    const { linear, alice, parse } = world();
+    const issue = linear.seedIssue({ labels: ["factory"], state: "In Progress" });
+    linear.issue(issue.id).archivedAt = NOW.toISOString();
+    expect(parse(linear.issueDelivery(issue.id, "update", alice, { archivedAt: null }))).toMatchObject({ kind: "stop", why: "closed" });
+    expect(parse({ ...linear.issueDelivery(issue.id, "update", alice, { trashed: null }), data: { ...linear.issueData(issue.id), archivedAt: null, trashed: true } })).toMatchObject({ kind: "stop", why: "closed" });
+  });
+
   test("other resources are ignored", () => {
     const { linear, alice, parse } = world();
     expect(parse({ ...linear.issueDelivery(linear.seedIssue().id, "create", alice), type: "Project" })).toEqual({ kind: "ignore", why: "not_issues" });

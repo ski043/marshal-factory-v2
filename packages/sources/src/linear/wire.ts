@@ -6,14 +6,16 @@ export const LINEAR_MAX_SKEW_MS = 60_000;
 
 const SIGNATURE = /^[0-9a-f]{64}$/;
 
-const Named = z.object({ id: z.string(), name: z.string() });
+const Label = z.object({ id: z.string(), name: z.string(), parentId: z.string().nullish() });
 
 export const LinearIssueData = z.object({
   id: z.uuid(),
   title: z.string().default(""),
   description: z.string().nullish(),
-  labels: z.array(Named).default([]),
+  labels: z.array(Label).default([]),
   state: z.object({ type: z.string() }).nullish(),
+  archivedAt: z.string().nullish(),
+  trashed: z.boolean().nullish(),
 });
 
 export const LinearCommentData = z.object({

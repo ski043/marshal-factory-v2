@@ -46,11 +46,11 @@ describeDb("ingest a Linear issue", () => {
     await database?.drop();
   });
 
-  const deps = (defaultRepo: RepoFullName | null = web): IngestDeps => ({
+  const deps = (defaultRepo: RepoFullName | null = web, organizationId = linear.organization.id): IngestDeps => ({
     db: pg.db,
     tasks: async () => recordingTasks(),
     settings: { ...DEFAULT_SETTINGS, maxRunning: 1_000 },
-    links: { linear: linearLink(linearClient(linear.apiKey, { fetch: linear.fetch }), pg.db, { defaultRepo, organizationId: linear.organization.id }) },
+    links: { linear: linearLink(linearClient(linear.apiKey, { fetch: linear.fetch }), pg.db, { defaultRepo, organizationId }) },
   });
 
   function delivered(payload: Record<string, unknown>): SourceEvent {
@@ -108,7 +108,7 @@ describeDb("ingest a Linear issue", () => {
   test("a guest, a deactivated user and an app cannot file; the refusal says so in Linear's words", async () => {
     const byGuest = labeledBy(guest);
     expect(await ingest(deps(), byGuest.event)).toMatchObject({ kind: "refused", reason: "not_permitted" });
-    expect(commentsOn(byGuest.issue.id)).toEqual([expect.stringContaining("Only members of this Linear workspace")]);
+    expect(commentsOn(byGuest.issue.id)).toEqual([expect.stringContaining("may not file jobs with the factory. Guests and apps cannot")]);
     expect(await ingest(deps(), labeledBy(gone).event)).toMatchObject({ kind: "refused", reason: "not_permitted" });
   });
 
@@ -148,6 +148,46 @@ describeDb("ingest a Linear issue", () => {
     const issue = linear.seedIssue({ labels: ["factory"] });
     linear.issue(issue.id).deleted = true;
     expect(await link.current({ source: "linear", issue: issue.id })).toMatchObject({ open: false, filed: false, fileable: false });
+  });
+
+  test("a delivery files as the person the history shows added the label, not whoever made the change that was delivered", async () => {
+    const issue = linear.seedIssue({ state: "Backlog" });
+    linear.label(issue.id, "factory", alice);
+    const moved = delivered(linear.issueDelivery(issue.id, "update", guest, linear.move(issue.id, "Todo", guest).updatedFrom));
+    expect(moved).toMatchObject({ kind: "file", by: { id: guest.id } });
+    expect(await ingest(deps(), moved)).toMatchObject({ kind: "claimed" });
+    expect(await claimedBy(issue.id)).toEqual([linearActor(alice.id, alice.name)]);
+  });
+
+  test("when the history runs past one page the labeler is unknown, so an older label on the first page is not taken for it", async () => {
+    const issue = linear.seedIssue();
+    linear.label(issue.id, "factory", guest);
+    for (let i = 0; i < 100; i++) linear.move(issue.id, i % 2 ? "Todo" : "Backlog", guest);
+    linear.unlabel(issue.id, "factory", alice);
+    const event = delivered(linear.issueDelivery(issue.id, "update", alice, linear.label(issue.id, "factory", alice).updatedFrom));
+    expect(await ingest(deps(), event)).toMatchObject({ kind: "claimed" });
+    expect(await claimedBy(issue.id)).toEqual([linearActor(alice.id, alice.name)]);
+  });
+
+  test("with a key from another workspace a stop is not applied: the issue reads as gone only to that key", async () => {
+    const { issue, event } = labeledBy(alice);
+    await ingest(deps(), event);
+    linear.issue(issue.id).deleted = true;
+    const removed = delivered(linear.issueDelivery(issue.id, "remove", alice));
+    await expect(ingest(deps(web, crypto.randomUUID()), removed)).rejects.toMatchObject({ kind: "auth" });
+    expect((await readStream(pg.db, `job:${jobIdOf({ source: "linear", issue: issue.id })}`)).filter((e) => e.type === "control.requested")).toEqual([]);
+  });
+
+  test("a create whose comment exists already edits it whatever Linear's error says, and leaves a comment a person deleted deleted", async () => {
+    const link = deps().links.linear!;
+    const issue = linear.seedIssue();
+    const ref = { source: "linear", issue: issue.id } as const;
+    await link.post(ref, "m2", "first");
+    linear.comments.get(linearCommentId("m2"))!.archivedAt = new Date().toISOString();
+    expect(await link.post(ref, "m2", "second")).toEqual({ commentId: linearCommentId("m2"), action: "edited" });
+    expect(linear.writesTo(linearCommentId("m2")).map((w) => w.operation)).toEqual(["CommentCreate", "CommentCreate"]);
+    linear.scripted.set("CommentCreate", [{ status: 200, body: { errors: [{ message: "Argument Validation Error" }] } }]);
+    await expect(link.post(ref, "m3", "third"), "a refused create with no comment behind it still fails").rejects.toMatchObject({ kind: "refused" });
   });
 
   test("post creates the comment under the marker's id, and a replay edits it instead of posting again", async () => {
