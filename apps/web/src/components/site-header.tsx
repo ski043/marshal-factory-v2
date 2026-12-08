@@ -1,5 +1,5 @@
 import { can, type Role } from "@factory/core";
-import { ActivityIcon, FolderGitIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, PlugIcon, UserIcon, UsersIcon } from "lucide-react";
+import { ActivityIcon, FolderGitIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, PlugIcon, SlidersHorizontalIcon, UserIcon, UsersIcon } from "lucide-react";
 import Link from "next/link";
 import { signOut } from "@/app/actions";
 import { InboxLink } from "@/components/inbox/inbox-link";
@@ -32,6 +32,10 @@ export function SiteHeader({ login, role }: { login: string; role: Role }) {
               <Link href="/repos" aria-label="Repositories" className={navLink}>
                 <FolderGitIcon aria-hidden className="sm:hidden" />
                 <span className={label}>Repositories</span>
+              </Link>
+              <Link href="/settings" aria-label="Settings" className={navLink}>
+                <SlidersHorizontalIcon aria-hidden className="sm:hidden" />
+                <span className={label}>Settings</span>
               </Link>
               <Link href="/setup" aria-label="Setup" className={navLink}>
                 <ListChecksIcon aria-hidden className="sm:hidden" />
