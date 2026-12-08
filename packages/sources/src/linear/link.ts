@@ -58,7 +58,6 @@ function noteBody(note: SourceNote, jobUrl: string | null, plan: MovePlan | null
 
 type Move = { state: WantedState; failedLabel: "add" | "remove" | null };
 
-/** What a move will change, and where it leaves the issue, so the note's comment says only what is true once it is applied. */
 type MovePlan = { update: IssueUpdate | null; stateName: string | null; failedLabeled: boolean };
 
 /** Where the job's stage puts its issue. A note whose move points elsewhere is late, and moves nothing. */
