@@ -1,4 +1,5 @@
-import { actorOf, type Effect, mergeEffectId, RepoFullName, SandboxId, settleMoveId, SnapshotId } from "@factory/core";
+import { actorOf, BUGBOT_PENDING, BUGBOT_WAIT_MS, decideMerge, DEFAULT_REPO_POLICY, type Effect, mergeEffectId, mergeGate, mergeInputOf, RepoFullName, SandboxId, settleMoveId, SnapshotId } from "@factory/core";
+import { observation } from "@factory/core/progress-fixture";
 import { sandboxReleased } from "@factory/events";
 import { describeDb, freshDatabase, type TestDatabase, NO_LIMIT, started } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -11,7 +12,7 @@ import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { loadPrHandoff, recordPrResult } from "./pr";
-import { seedRepo } from "./repos";
+import { seedRepo, setRepoPolicy } from "./repos";
 import { retryFailedJob } from "./retry-fixture";
 import { jobStream } from "./streams";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
@@ -86,6 +87,36 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
     await recordPrResult(pg.db, handoff, { kind: "opened", number: 7, url: "https://github.com/acme/web/pull/7", headSha: "d".repeat(40) }, "trn-pr-1");
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 });
     expect((await loadJobProgress(pg.db, c.job, NO_LIMIT)).attempt.turns).toMatchObject([{ pr: "opened" }]);
+  });
+
+  test("a repo that requires Bugbot hands over a PR whose Bugbot is pending past 10 minutes with the Bugbot wait among its reasons, and leaves the owner's Merge open", async () => {
+    const repo = RepoFullName.parse("acme/bugbot");
+    await seedRepo(pg.db, repo);
+    const requireBugbot = (on: boolean) => setRepoPolicy(pg.db, { repo, next: { ...DEFAULT_REPO_POLICY, requireBugbot: on }, by: OWNER.actor, requestId: randomUUID() });
+    expect(await requireBugbot(true)).toBe("changed");
+    const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Gate", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_reserved", name: "fx-bugbot", recipeHash: null });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_attached", name: "fx-bugbot", sandboxId, snapshotId: SnapshotId.parse("snp-prog1") });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "workspace_prepared", path: "/workspace/b", baseSha: "c".repeat(40), mode: "clone" });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_started", runId: "trn-b", sandboxId, deadline: new Date(Date.now() + 60_000) });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null });
+    const head = "e".repeat(40);
+    const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
+    await recordPrResult(pg.db, handoff, { kind: "opened", number: 9, url: "https://github.com/acme/bugbot/pull/9", headSha: head }, "trn-pr-b");
+
+    const pastWait = new Date(Date.now() + BUGBOT_WAIT_MS + 60_000);
+    const read = observation({ at: pastWait, number: 9, headSha: head, checks: { kind: "read", value: { kind: "success", names: ["test"] } }, bugbot: { state: "pending" } });
+    const required = await loadJobProgress(pg.db, c.job, NO_LIMIT);
+    expect(required.policy.requireBugbot).toBe(true);
+    const input = mergeInputOf(required, read, pastWait);
+    expect(decideMerge(input)).toMatchObject({ outcome: "handover", reasons: [expect.anything(), BUGBOT_PENDING] });
+    expect(mergeGate(input, "auto")).toContain(BUGBOT_PENDING);
+    expect(mergeGate(input, "owner"), "the owner's Merge is never held for Bugbot").toEqual([]);
+
+    expect(await requireBugbot(false)).toBe("changed");
+    const lifted = await loadJobProgress(pg.db, c.job, NO_LIMIT);
+    expect(lifted.policy.requireBugbot).toBe(false);
+    expect(decideMerge(mergeInputOf(lifted, read, pastWait)).reasons).not.toContain(BUGBOT_PENDING);
   });
 
   const claim = (task: string) => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);

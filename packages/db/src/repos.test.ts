@@ -104,7 +104,7 @@ describeDb("the repo registry on Postgres", () => {
   test("setRepoPolicy writes the row and one repo.policy_changed naming only what changed, in the activity log under the repo", async () => {
     const repo = RepoFullName.parse("acme/policy");
     await addRepo(pg.db, repo);
-    const next: RepoPolicy = { autonomy: "trial", maxRunning: 2, defaultHarness: "codex", defaultModel: "gpt-6.2-sol" };
+    const next: RepoPolicy = { autonomy: "trial", maxRunning: 2, defaultHarness: "codex", defaultModel: "gpt-6.2-sol", requireBugbot: true };
     const requestId = randomUUID();
     expect(await setRepoPolicy(pg.db, { repo, next, by: OWNER, requestId })).toBe("changed");
     expect(await listRepos(pg.db)).toEqual([{ fullName: repo, enabled: true, policy: next }]);
@@ -112,11 +112,11 @@ describeDb("the repo registry on Postgres", () => {
       {
         key: `repo.policy_changed:${repo}:${requestId}`,
         version: 1,
-        payload: { by: OWNER, request_id: requestId, changes: { autonomy: { from: "auto", to: "trial" }, max_running: { from: null, to: 2 }, default_harness: { from: null, to: "codex" }, default_model: { from: null, to: "gpt-6.2-sol" } } },
+        payload: { by: OWNER, request_id: requestId, changes: { autonomy: { from: "auto", to: "trial" }, max_running: { from: null, to: 2 }, default_harness: { from: null, to: "codex" }, default_model: { from: null, to: "gpt-6.2-sol" }, require_bugbot: { from: false, to: true } } },
       },
     ]);
     const [entry] = (await listActivity(pg.db, { limit: 1 })).entries;
-    expect(entry).toMatchObject({ subject: { kind: "repo", repo }, action: "changed_repo_policy", actor: OWNER, detail: "Autonomy: Auto → Trial; Max running jobs: No repo cap → 2; Default harness: Workspace default → Codex; Default model: Harness default → GPT-6.2 Sol" });
+    expect(entry).toMatchObject({ subject: { kind: "repo", repo }, action: "changed_repo_policy", actor: OWNER, detail: "Autonomy: Auto → Trial; Max running jobs: No repo cap → 2; Default harness: Workspace default → Codex; Default model: Harness default → GPT-6.2 Sol; Require Bugbot review: Off → On" });
     await pg.db.delete(repos);
   });
 

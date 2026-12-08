@@ -26,6 +26,7 @@ export type Over = {
   approvals?: JobProgress["approvals"];
   effects?: JobProgress["effects"];
   autonomy?: JobProgress["policy"]["autonomy"];
+  requireBugbot?: boolean;
   retry?: JobProgress["retry"];
   driver?: JobProgress["driver"];
   commands?: JobProgress["commands"];
@@ -46,7 +47,7 @@ export function progress(over: Over = {}): JobProgress {
     spend: over.spend ?? { usd: 0, jobUsd: 0 },
     pr: over.pr ?? null,
     merge: over.merge ?? null,
-    policy: { autonomy: over.autonomy ?? "trial", keptSandboxMs: JOB_LIMITS.keptSandboxMs },
+    policy: { autonomy: over.autonomy ?? "trial", keptSandboxMs: JOB_LIMITS.keptSandboxMs, requireBugbot: over.requireBugbot ?? false },
     decision: over.decision ?? null,
     approvals: over.approvals ?? [],
     effects: over.effects ?? new Map(),

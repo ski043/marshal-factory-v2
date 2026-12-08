@@ -1,0 +1,1 @@
+ALTER TABLE "repos" ADD COLUMN "require_bugbot" boolean DEFAULT false NOT NULL;

@@ -46,6 +46,7 @@ export const repos = pgTable(
     maxRunning: integer("max_running"),
     defaultHarness: text("default_harness").$type<HarnessId>(),
     defaultModel: text("default_model"),
+    requireBugbot: boolean("require_bugbot").notNull().default(false),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [

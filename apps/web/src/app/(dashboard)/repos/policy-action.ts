@@ -18,9 +18,10 @@ const policyOf = (form: FormData) =>
     maxRunning: form.get("maxRunning") ? Number(form.get("maxRunning")) : null,
     defaultHarness: form.get("defaultHarness") || null,
     defaultModel: form.get("defaultModel") || null,
+    requireBugbot: form.get("requireBugbot") === "on",
   });
 
-/** A raised cap frees slots, and a changed autonomy changes the merge decision of the repo's open pull requests. */
+/** A raised cap frees slots, and a changed autonomy or Bugbot requirement changes the merge decision of the repo's open pull requests. */
 async function kickAffected(repo: RepoFullName, requestId: string): Promise<void> {
   try {
     const { maxRunning } = await loadSettings(db().db);

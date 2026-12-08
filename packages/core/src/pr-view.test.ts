@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { DEFAULT_NO_CI_GRACE_MS } from "./merge-decision";
-import { type CheckReport, classifyChecks, clipText, fingerprintOf, fitSnapshot, missingPermissionText, PrSnapshot, SNAPSHOT_LIMITS, SNAPSHOT_MAX_BYTES } from "./pr-view";
+import { bugbotReviewOf, type CheckReport, classifyChecks, clipText, fingerprintOf, fitSnapshot, missingPermissionText, PrSnapshot, SNAPSHOT_LIMITS, SNAPSHOT_MAX_BYTES } from "./pr-view";
 
 const seen = new Date("2026-11-27T10:00:00Z");
 const at = (ms: number) => new Date(seen.getTime() + ms);
@@ -48,6 +48,15 @@ describe("classifyChecks", () => {
 
   test("Bugbot alone is nothing reported", () => {
     expect(classifyChecks({ runs: [run("Cursor Bugbot", "completed", "success")], statuses: noStatuses, required: [] }, seen, at(DEFAULT_NO_CI_GRACE_MS))).toEqual({ kind: "none" });
+  });
+});
+
+describe("bugbotReviewOf", () => {
+  test("no Bugbot run or a run still going is pending, a neutral or successful run reviewed, and any other conclusion failed", () => {
+    expect(bugbotReviewOf([run("test", "completed", "success")])).toEqual({ state: "pending" });
+    expect(bugbotReviewOf([run("Cursor Bugbot", "in_progress"), run("Cursor Bugbot", "completed", "neutral", 2)])).toEqual({ state: "pending" });
+    expect(bugbotReviewOf([run("Cursor Bugbot", "completed", "neutral")])).toEqual({ state: "reviewed" });
+    expect(bugbotReviewOf([run("Cursor Bugbot", "completed", "cancelled")])).toEqual({ state: "failed", conclusion: "cancelled" });
   });
 });
 

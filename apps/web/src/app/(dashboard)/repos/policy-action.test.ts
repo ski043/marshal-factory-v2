@@ -73,12 +73,20 @@ describeDb("the Repositories page's policy action", () => {
     const held = await claimJob(database!.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for repo A", repo: REPO, claimedBy: "owner" }, 50);
     expect([first.turn === null, held.turn === null]).toEqual([false, true]);
 
-    const next = { autonomy: "trial", maxRunning: "2", defaultHarness: "codex", defaultModel: "gpt-6.2-sol" };
+    const next = { autonomy: "trial", maxRunning: "2", defaultHarness: "codex", defaultModel: "gpt-6.2-sol", requireBugbot: "on" };
     expect(await saveRepoPolicy({ kind: "idle" }, formOf(next))).toEqual({ kind: "saved" });
     expect(asked).toEqual(["change_settings", "change_settings"]);
-    expect(await policy()).toEqual({ autonomy: "trial", maxRunning: 2, defaultHarness: "codex", defaultModel: "gpt-6.2-sol" });
+    expect(await policy()).toEqual({ autonomy: "trial", maxRunning: 2, defaultHarness: "codex", defaultModel: "gpt-6.2-sol", requireBugbot: true });
     expect(await facts()).toHaveLength(2);
     expect(kicked.filter((key) => key.startsWith(`advanceJob:${held.job}:intent:`)), "the waiting job is kicked once the cap rises").toHaveLength(1);
+  });
+
+  test("a checked Bugbot toggle requires the review, and an unchecked one, which the form leaves out, lifts it", async () => {
+    expect(await saveRepoPolicy({ kind: "idle" }, formOf({ requireBugbot: "on" }))).toEqual({ kind: "saved" });
+    expect((await policy())?.requireBugbot).toBe(true);
+    expect(await saveRepoPolicy({ kind: "idle" }, formOf({}))).toEqual({ kind: "saved" });
+    expect(await policy()).toEqual(DEFAULT_REPO_POLICY);
+    expect((await facts()).map((row) => (row.payload as { changes: unknown }).changes)).toEqual([{ require_bugbot: { from: false, to: true } }, { require_bugbot: { from: true, to: false } }]);
   });
 
   test("a resubmit of the same request writes nothing more, and a save that changes nothing says so", async () => {

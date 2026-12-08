@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { type ActionState, BOARD_COLUMNS, boardCard, type BoardRow, type DecisionRow, jobActions } from "./board";
 import { ActorId, ROLES } from "./actors";
 import { CommandId, NO_COMMANDS } from "./commands";
+import { BUGBOT_LATE, BUGBOT_WAIT_MS, decideMerge } from "./merge-decision";
 import { MAX_ATTEMPTS } from "./retry";
 import { JobId, RepoFullName, TurnId } from "./ids";
 import { agentQuestionId } from "./questions";
@@ -144,6 +145,23 @@ describe("the board", () => {
     expect(at(green, { headSha: "a".repeat(40), outcome: "pending", blockers: ["Checks are still running on the latest commit."], reasons: [] }).attention, "pending is no handover").toBeNull();
     expect(boardCard(row({ stage: "pr", pr, observed: observed(green), decision: { headSha: "a".repeat(40), outcome: "would_merge", blockers: [], reasons: [] }, merging: "merge:j:a:r1" })).attention).toEqual({ kind: "merging" });
     expect(boardCard(row({ stage: "implementing", pr, observed: observed(green), decision: handover })).attention, "a loop turn at work shows no handover").toBeNull();
+  });
+
+  test("a handover for a required Bugbot names Bugbot on the card and still offers the owner's Merge", () => {
+    const head = "a".repeat(40);
+    const { outcome, blockers, reasons } = decideMerge({
+      pr: { headSha: head, draft: false, mergeable: "mergeable", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, bugbot: { state: "pending" }, baseRef: "main", author: "marshal-factory[bot]", reviews: [], files: [], filesTruncated: false },
+      headOwned: true,
+      assessment: { recommendation: "merge", interpretation: "Rename it.", assumptions: [], confidence: { confident: true } },
+      limits: [],
+      refused: null,
+      autonomy: "auto",
+      requireBugbot: true,
+      waitedMs: BUGBOT_WAIT_MS,
+    });
+    const card = boardCard(row({ stage: "pr", prState: "open", pr: { number: 7, url: "https://github.com/acme/web/pull/7" }, observed: { state: "open", checks: { kind: "read", value: { kind: "success", names: ["test"] } }, headOwned: true, mergeable: "mergeable" }, decision: { headSha: head, outcome, blockers, reasons } }));
+    expect(card.attention).toEqual({ kind: "handover", reason: BUGBOT_LATE, headSha: head });
+    expect(jobActions(card.acts, OWNER).merge).toEqual({ headSha: head });
   });
 
   test("jobActions keeps Phase 2's Merge answer for every Phase 2 fixture, and names the reason it is not offered", () => {
