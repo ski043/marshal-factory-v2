@@ -6,12 +6,16 @@ import {
   CircleStopIcon,
   EyeOffIcon,
   FilePlusIcon,
+  FolderPlusIcon,
   GitMergeIcon,
   HandIcon,
+  KeyRoundIcon,
   type LucideIcon,
   MessageCircleReplyIcon,
   MessageSquareIcon,
   PauseIcon,
+  PowerIcon,
+  PowerOffIcon,
   RotateCcwIcon,
   SlidersHorizontalIcon,
   TerminalIcon,
@@ -47,6 +51,11 @@ const ACTION: Record<ActivityAction, { verb: string; icon: LucideIcon }> = {
   removed: { verb: "removed", icon: UserMinusIcon },
   changed_settings: { verb: "changed the", icon: SlidersHorizontalIcon },
   changed_repo_policy: { verb: "changed the policy of", icon: SlidersHorizontalIcon },
+  added_repo: { verb: "added", icon: FolderPlusIcon },
+  enabled_repo: { verb: "enabled", icon: PowerIcon },
+  disabled_repo: { verb: "disabled", icon: PowerOffIcon },
+  saved_secret: { verb: "saved a secret of", icon: KeyRoundIcon },
+  removed_secret: { verb: "removed a secret of", icon: KeyRoundIcon },
 };
 
 /** A job page's own activity has no subject: every row is about that job. */

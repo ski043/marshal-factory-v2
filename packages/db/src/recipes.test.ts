@@ -1,10 +1,11 @@
-import { type Recipe, recipeRead, RepoFullName } from "@factory/core";
+import { actorOf, type Recipe, recipeRead, RepoFullName } from "@factory/core";
+import { randomUUID } from "node:crypto";
 import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { listRepoRecipes, loadRepoRecipe, recipeHashOf, recordRecipeRead, unreadRecipeRepos } from "./recipes";
-import { addRepo, setRepoEnabled } from "./repos";
+import { seedRepo, setRepoEnabled } from "./repos";
 import { recipes, repoRecipes, repos } from "./schema";
 
 const repo = RepoFullName.parse("acme/app");
@@ -28,7 +29,7 @@ describeDb("recipe reads on Postgres", () => {
     await pg.db.delete(repoRecipes);
     await pg.db.delete(recipes);
     await pg.db.delete(repos);
-    await addRepo(pg.db, repo);
+    await seedRepo(pg.db, repo);
   });
 
   test("a valid recipe is stored once under its hash, and the repo points at it", async () => {
@@ -81,9 +82,9 @@ describeDb("recipe reads on Postgres", () => {
   test("a repo never read loads null, and only enabled repos without a read are unread", async () => {
     const other = RepoFullName.parse("acme/other");
     const off = RepoFullName.parse("acme/off");
-    await addRepo(pg.db, other);
-    await addRepo(pg.db, off);
-    await setRepoEnabled(pg.db, off, false);
+    await seedRepo(pg.db, other);
+    await seedRepo(pg.db, off);
+    await setRepoEnabled(pg.db, { repo: off, by: actorOf("owner1"), requestId: randomUUID() }, false);
     expect(await loadRepoRecipe(pg.db, other)).toBeNull();
     expect(await unreadRecipeRepos(pg.db)).toEqual([repo, other]);
     await recordRecipeRead(pg.db, repo, "sha1", recipeRead(null), at(0), null);

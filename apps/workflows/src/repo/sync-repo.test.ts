@@ -1,5 +1,5 @@
 import { ProvisionHash, RECIPE_PATH, RepoFullName, SandboxGroupId, type TaskName, type TaskStarter } from "@factory/core";
-import { addRepo, createDatabase, type Database, loadRepoRecipe, loadWarmTarget, recipeHashOf, schema, warmKeyFor } from "@factory/db";
+import { createDatabase, type Database, loadRepoRecipe, loadWarmTarget, recipeHashOf, schema, seedRepo, warmKeyFor } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { prReader } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, type TestDatabase } from "@factory/testing";
@@ -50,7 +50,7 @@ describeDb("syncRepo", () => {
 
   test("records main's recipe at the sha main pointed at, and a retry converges on the same row", async () => {
     const main = github.seedRepo(repo, { [RECIPE_PATH]: JSON.stringify(recipe) });
-    await addRepo(pg.db, repo);
+    await seedRepo(pg.db, repo);
     expect(await syncRepo(deps, { repo })).toEqual({ read: "ok", mainSha: main, recorded: true, warm: "started" });
     expect(await syncRepo(deps, { repo })).toEqual({ read: "ok", mainSha: main, recorded: true, warm: "started" });
     expect(new Set(starts.map((s) => s.key)).size, "a retry starts the same build key, which Render answers with the first run").toBe(1);
@@ -61,7 +61,7 @@ describeDb("syncRepo", () => {
 
   test("a broken edit on main keeps the last good recipe and shows why; removing the file clears it", async () => {
     github.seedRepo(repo, { [RECIPE_PATH]: JSON.stringify(recipe) });
-    await addRepo(pg.db, repo);
+    await seedRepo(pg.db, repo);
     await syncRepo(deps, { repo });
 
     tick();
@@ -78,14 +78,14 @@ describeDb("syncRepo", () => {
   test("refuses a repo that is not registered, and a factory with no GitHub App, without writing", async () => {
     github.seedRepo(repo, { [RECIPE_PATH]: JSON.stringify(recipe) });
     await expect(syncRepo(deps, { repo })).rejects.toThrow("acme/app is not registered");
-    await addRepo(pg.db, repo);
+    await seedRepo(pg.db, repo);
     await expect(syncRepo({ ...deps, prReader: async () => null }, { repo })).rejects.toThrow("no GitHub App is set up");
     expect(await loadRepoRecipe(pg.db, repo)).toBeNull();
   });
 
   test("an App that lost the repo fails the read instead of recording no recipe", async () => {
     github.seedRepo(repo, { [RECIPE_PATH]: JSON.stringify(recipe) });
-    await addRepo(pg.db, repo);
+    await seedRepo(pg.db, repo);
     await syncRepo(deps, { repo });
     github.installations.delete(repo);
     tick();
@@ -102,7 +102,7 @@ describeDb("syncRepo", () => {
 
   test("the warm key ignores a push of unrelated files and moves with a lockfile or a recipe change, each starting one build", async () => {
     github.seedRepo(repo, { [RECIPE_PATH]: JSON.stringify(recipe), "bun.lock": "lock 1\n", "src/a.ts": "a\n" });
-    await addRepo(pg.db, repo);
+    await seedRepo(pg.db, repo);
     await syncRepo(deps, { repo });
     const first = await warmKeyNow();
     expect(builds().map((s) => s.args)).toEqual([[{ repo }]]);
@@ -128,7 +128,7 @@ describeDb("syncRepo", () => {
 
   test("a repo whose tree GitHub lists only in part keys its warm snapshot by main's sha", async () => {
     const main = github.seedRepo(repo, { [RECIPE_PATH]: JSON.stringify(recipe), "bun.lock": "lock\n" });
-    await addRepo(pg.db, repo);
+    await seedRepo(pg.db, repo);
     github.treeListingLimit = 1;
     try {
       await syncRepo(deps, { repo });
@@ -140,7 +140,7 @@ describeDb("syncRepo", () => {
 
   test("a repo with no recipe has no warm target and starts no build", async () => {
     github.seedRepo(repo, { "bun.lock": "lock\n" });
-    await addRepo(pg.db, repo);
+    await seedRepo(pg.db, repo);
     expect(await syncRepo(deps, { repo })).toMatchObject({ read: "none", warm: null });
     expect(await loadWarmTarget(pg.db, repo)).toBeNull();
     expect(builds()).toEqual([]);

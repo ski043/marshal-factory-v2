@@ -6,7 +6,7 @@ import { type Claimed, claimJob } from "./jobs";
 import { loadJobProgress } from "./job-progress";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
-import { addRepo, setRepoPolicy } from "./repos";
+import { seedRepo, setRepoPolicy } from "./repos";
 import { jobsWaitingForSlot, otherLiveJobs, requestTurn } from "./requests";
 
 const A = RepoFullName.parse("acme/capped");
@@ -18,8 +18,8 @@ describeDb("per-repo caps on Postgres", () => {
   beforeAll(async () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 4);
-    await addRepo(pg.db, A);
-    await addRepo(pg.db, B);
+    await seedRepo(pg.db, A);
+    await seedRepo(pg.db, B);
   });
   afterAll(async () => {
     await pg?.end();
@@ -53,8 +53,8 @@ describeDb("per-repo caps on Postgres", () => {
 
   test("an older waiter held by its repo's cap does not hold back a younger job of another repo at the global cap", async () => {
     const [C, D] = [RepoFullName.parse("acme/capped-too"), RepoFullName.parse("acme/open-too")] as const;
-    await addRepo(pg.db, C);
-    await addRepo(pg.db, D);
+    await seedRepo(pg.db, C);
+    await seedRepo(pg.db, D);
     const capC = (maxRunning: number | null) => setRepoPolicy(pg.db, { repo: C, next: { ...DEFAULT_REPO_POLICY, maxRunning }, by: actorOf("owner"), requestId: randomUUID() });
     expect(await capC(1)).toBe("changed");
     expect((await claim(C, NO_LIMIT)).turn, "repo C's one slot").not.toBeNull();

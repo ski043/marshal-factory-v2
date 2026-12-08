@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { ActorId, GITHUB_LOGIN, HARNESS_IDS, MaxRunning, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt, RecipeHash, SETUP_EXCERPT_MAX, evidenceShape, checksError } from "@factory/core";
+import { ActorId, GITHUB_LOGIN, HARNESS_IDS, MaxRunning, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt, RecipeHash, SecretName, SETUP_EXCERPT_MAX, evidenceShape, checksError } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, MODEL_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -478,3 +478,15 @@ export const repoPolicyChanged = defineEvent(
       .refine((changes) => Object.keys(changes).length > 0, "a policy change names at least one field"),
   }),
 );
+
+/** The owner adds a repo on /repos that was not registered. Key `repo.added:<repo>:<request_id>`. */
+export const repoAdded = defineEvent("repo", "repo.added", 1, z.strictObject({ by: ActorId, request_id: z.uuid() }));
+
+/** The owner enables or disables a registered repo on /repos, or adds back a disabled one. A delivery that takes the repo from the App disables it without one. Key `repo.enabled_changed:<repo>:<request_id>`. */
+export const repoEnabledChanged = defineEvent("repo", "repo.enabled_changed", 1, z.strictObject({ by: ActorId, request_id: z.uuid(), enabled: z.boolean() }));
+
+/** The owner saves a secret of the repo on /repos. The payload names the secret and never holds its value. Key `repo.secret_saved:<repo>:<name>:<request_id>`. */
+export const repoSecretSaved = defineEvent("repo", "repo.secret_saved", 1, z.strictObject({ by: ActorId, request_id: z.uuid(), name: SecretName }));
+
+/** The owner removes a saved secret of the repo on /repos. Key `repo.secret_removed:<repo>:<name>:<request_id>`. */
+export const repoSecretRemoved = defineEvent("repo", "repo.secret_removed", 1, z.strictObject({ by: ActorId, request_id: z.uuid(), name: SecretName }));

@@ -1,9 +1,11 @@
 import { RepoFullName, type TaskName, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, listRepos, listRepoSecrets, recordRecipeRead, schema, sealingKeysFrom, unsealRepoSecrets } from "@factory/db";
+import { createDatabase, type Database, listActivity, listRepos, listRepoSecrets, recordRecipeRead, schema, sealingKeysFrom, unsealRepoSecrets } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type GitHubApp, gitHubApp } from "@factory/github";
 import { describeDb, FakeGitHub, freshDatabase, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { sql } from "drizzle-orm";
+import { randomUUID } from "node:crypto";
 import { redirect } from "next/navigation";
 import * as services from "../../../services";
 
@@ -45,7 +47,7 @@ const REQUEST = "5f0c7f8e-2b1d-4c3a-9e8f-1a2b3c4d5e6f";
 
 const form = (fields: Record<string, string>) => {
   const data = new FormData();
-  data.set("requestId", REQUEST);
+  data.set("requestId", randomUUID());
   for (const [name, value] of Object.entries(fields)) data.set(name, value);
   return data;
 };
@@ -92,7 +94,7 @@ describeDb("the Repositories page's actions", () => {
   });
 
   test("Add registers a repo the App reaches, enabled, and starts the read of its recipe under the form's request", async () => {
-    expect(await redirectOf(addRepository(form({ repo: "acme/web" })))).toBe("/repos?result=added&repo=acme%2Fweb");
+    expect(await redirectOf(addRepository(form({ repo: "acme/web", requestId: REQUEST })))).toBe("/repos?result=added&repo=acme%2Fweb");
     expect(await registered()).toEqual([["acme/web", true]]);
     expect(starts).toEqual([{ task: "syncRepo", args: [{ repo: "acme/web" }], key: `syncRepo:acme/web:request:${REQUEST}` }]);
   });
@@ -128,7 +130,7 @@ describeDb("the Repositories page's actions", () => {
     starts = [];
     expect(await redirectOf(rebuildWarmSnapshot(form({ repo: "acme/web" })))).toBe("/repos?result=warm_no_recipe&repo=acme%2Fweb");
     await recordRecipeRead(database!.db, web, "f".repeat(40), { kind: "ok", recipe: { setup: ["true"], checks: {} } }, new Date(), "a".repeat(64));
-    expect(await redirectOf(rebuildWarmSnapshot(form({ repo: "acme/web" })))).toBe("/repos?result=warm_rebuilding&repo=acme%2Fweb");
+    expect(await redirectOf(rebuildWarmSnapshot(form({ repo: "acme/web", requestId: REQUEST })))).toBe("/repos?result=warm_rebuilding&repo=acme%2Fweb");
     expect(starts).toEqual([{ task: "buildWarmSnapshot", args: [{ repo: "acme/web", rebuild: true }], key: `buildWarmSnapshot:rebuild:${REQUEST}` }]);
     startRefusal = new Error("Render 503");
     expect(await redirectOf(rebuildWarmSnapshot(form({ repo: "acme/web" })))).toBe("/repos?result=warm_not_started&repo=acme%2Fweb");
@@ -164,6 +166,37 @@ describeDb("the Repositories page's actions", () => {
     expect(await registered()).toEqual([["acme/web", false]]);
     expect(await redirectOf(setRepositoryEnabled(form({ repo: "acme/web", enabled: "true" })))).toBe("/repos?result=enabled&repo=acme%2Fweb");
     expect(await registered()).toEqual([["acme/web", true]]);
+  });
+
+  const activity = async () => (await listActivity(database!.db, { limit: 100 })).entries.map((e) => [e.actor, e.action, e.subject.kind === "repo" ? e.subject.repo : null, e.detail]);
+  const activitySince = async (before: number) => {
+    const rows = await activity();
+    return rows.slice(0, rows.length - before);
+  };
+
+  test("Add, Disable and Enable each leave an activity row naming the owner and the repo, and a repeated press or a no-op leaves none", async () => {
+    const before = (await activity()).length;
+    const press = form({ repo: "acme/web" });
+    await redirectOf(addRepository(press));
+    await redirectOf(addRepository(press));
+    await redirectOf(addRepository(form({ repo: "acme/web" })));
+    const disable = form({ repo: "acme/web", enabled: "false" });
+    await redirectOf(setRepositoryEnabled(disable));
+    expect(await redirectOf(setRepositoryEnabled(disable))).toBe("/repos?result=disabled&repo=acme%2Fweb");
+    await redirectOf(setRepositoryEnabled(form({ repo: "acme/web", enabled: "true" })));
+    expect(await redirectOf(setRepositoryEnabled(form({ repo: "acme/web", enabled: "true" })))).toBe("/repos?result=enabled&repo=acme%2Fweb");
+    expect(await activitySince(before)).toEqual([
+      ["user:owner", "enabled_repo", "acme/web", ""],
+      ["user:owner", "disabled_repo", "acme/web", ""],
+      ["user:owner", "added_repo", "acme/web", ""],
+    ]);
+  });
+
+  test("a press without a request id writes nothing", async () => {
+    const data = form({ repo: "acme/web" });
+    data.delete("requestId");
+    expect(await redirectOf(addRepository(data))).toBe("/repos");
+    expect(await registered()).toEqual([]);
   });
 
   test("Enable refuses a repo the App no longer reaches, and Disable still works for it", async () => {
@@ -221,6 +254,32 @@ describeDb("the Repositories page's actions", () => {
       expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "OTHER", value: VALUE })))).toBe("/repos?result=secret_not_in_recipe&repo=acme%2Fweb&name=OTHER");
       expect(await saved()).toEqual([]);
       expect(await redirectOf(saveSecret(form({ repo: "acme/web", name: "API_TOKEN", value: VALUE })))).toBe("/repos?result=secret_saved&repo=acme%2Fweb&name=API_TOKEN");
+    });
+
+    test("Save and Delete each leave an activity row naming the owner, the repo and the secret, and no event holds the value", async () => {
+      await added();
+      const before = (await activity()).length;
+      const save = form({ repo: "acme/web", name: "API_TOKEN", value: VALUE });
+      await redirectOf(saveSecret(save));
+      await redirectOf(saveSecret(save));
+      const remove = form({ repo: "acme/web", name: "API_TOKEN" });
+      await redirectOf(deleteSecret(remove));
+      expect(await redirectOf(deleteSecret(remove)), "a repeated press").toBe("/repos?result=secret_deleted&repo=acme%2Fweb&name=API_TOKEN");
+      expect(await redirectOf(deleteSecret(form({ repo: "acme/web", name: "API_TOKEN" })))).toBe("/repos?result=secret_not_found&repo=acme%2Fweb&name=API_TOKEN");
+      expect(await activitySince(before)).toEqual([
+        ["user:owner", "removed_secret", "acme/web", "API_TOKEN"],
+        ["user:owner", "saved_secret", "acme/web", "API_TOKEN"],
+      ]);
+      const log = await database!.db.execute<{ row: string }>(sql`select row_to_json(e)::text as row from events e`);
+      expect(log.rows.some((r) => r.row.includes(VALUE))).toBe(false);
+    });
+
+    test("Save and Delete without a request id write nothing", async () => {
+      await added();
+      const save = form({ repo: "acme/web", name: "API_TOKEN", value: VALUE });
+      save.delete("requestId");
+      expect(await redirectOf(saveSecret(save))).toBe("/repos");
+      expect(await saved()).toEqual([]);
     });
 
     test("Delete removes the named secret and says when there was none", async () => {

@@ -24,6 +24,11 @@ export const ACTIVITY_ACTIONS = [
   "removed",
   "changed_settings",
   "changed_repo_policy",
+  "added_repo",
+  "enabled_repo",
+  "disabled_repo",
+  "saved_secret",
+  "removed_secret",
 ] as const;
 export type ActivityAction = (typeof ACTIVITY_ACTIONS)[number];
 
@@ -67,6 +72,10 @@ export const ACTIVITY = {
   "member.removed": (p) => ({ actor: p.by, action: p.was === "invited" ? "revoked_invite" : "removed", attempt: null, detail: "" }),
   "settings.changed": (p) => ({ actor: p.by, action: "changed_settings", attempt: null, detail: describeSettingsChanges(p.changes) }),
   "repo.policy_changed": (p) => ({ actor: p.by, action: "changed_repo_policy", attempt: null, detail: describeRepoPolicyChanges(p.changes) }),
+  "repo.added": (p) => ({ actor: p.by, action: "added_repo", attempt: null, detail: "" }),
+  "repo.enabled_changed": (p) => ({ actor: p.by, action: p.enabled ? "enabled_repo" : "disabled_repo", attempt: null, detail: "" }),
+  "repo.secret_saved": (p) => ({ actor: p.by, action: "saved_secret", attempt: null, detail: p.name }),
+  "repo.secret_removed": (p) => ({ actor: p.by, action: "removed_secret", attempt: null, detail: p.name }),
 } satisfies { [T in StoredEvent["type"]]?: (payload: PayloadOf<T>, source: string) => Described | null };
 
 export type HumanType = keyof typeof ACTIVITY;
