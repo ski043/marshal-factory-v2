@@ -16,6 +16,7 @@ CREATE TABLE "source_connections" (
 	"inbound" text NOT NULL,
 	"outbound" text NOT NULL,
 	"state" text NOT NULL,
+	"detail" text,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_by" text NOT NULL,
 	CONSTRAINT "source_connections_source" CHECK ("source_connections"."source" in ('linear', 'slack')),

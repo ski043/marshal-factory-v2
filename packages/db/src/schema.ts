@@ -406,6 +406,7 @@ export const sourceConnections = pgTable(
     inbound: text("inbound").notNull(),
     outbound: text("outbound").notNull(),
     state: text("state").$type<SourceConnectionState>().notNull(),
+    detail: text("detail"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     updatedBy: text("updated_by").$type<ActorId>().notNull(),
   },
