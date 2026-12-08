@@ -26,6 +26,11 @@ test("a stream closes after its maximum lifetime, for EventSource to reconnect f
   const source = { read: async () => ({ events: [], cursor: JOB_START }), subscribe: () => () => {}, allowed: async () => true };
   const reader = jobFeedStream(source, JOB_START, new AbortController().signal, { ...FEED_TIMING, maxLifetimeMs: 50 }).getReader();
   const started = Date.now();
+  const busyProcess = () => {
+    const until = performance.now() + 500;
+    while (performance.now() < until) {}
+  };
+  setTimeout(busyProcess, 10);
   while (!(await reader.read()).done) {}
   expect(Date.now() - started).toBeGreaterThanOrEqual(45);
   expect(Date.now() - started).toBeLessThan(500);
