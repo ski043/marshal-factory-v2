@@ -1,4 +1,4 @@
-import { BaseSnapshotBuildId, type SnapshotBuildStatus, baseBuildKey, JOB_LIMITS, ProvisionHash, RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, SWEEP, type TaskName, type TaskStarter, type TurnId, WarmKey, WarmSnapshotBuildId } from "@factory/core";
+import { actorOf, QuestionId, BaseSnapshotBuildId, type SnapshotBuildStatus, baseBuildKey, JOB_LIMITS, ProvisionHash, RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, SWEEP, type TaskName, type TaskStarter, type TurnId, WarmKey, WarmSnapshotBuildId } from "@factory/core";
 import {
   checksSandboxNameOf,
   claimJob,
@@ -16,7 +16,9 @@ import {
   recordRecipeRead,
   recordTurnFact,
   sandboxNameOf,
+  saveSourceConnection,
   schema,
+  sealingKeysFrom,
   seedRepo,
   type TurnFact,
 } from "@factory/db";
@@ -322,6 +324,28 @@ describeDb("reconcile against Postgres", () => {
     expect(polls(), "a repeated tick starts under the same key, so Render runs it once").toEqual([`pollSources:${fifth.getTime() / 300_000}`, `pollSources:${fifth.getTime() / 300_000}`]);
     await reconcile(w.deps, { at: new Date(fifth.getTime() + 300_000).toISOString() });
     expect(new Set(polls()).size).toBe(2);
+  });
+
+  test("slackSync starts only in a minute when Slack is connected and has something to change, keyed by the minute", async () => {
+    const w = world(() => new Date());
+    const at = minute(new Date());
+    const syncs = () => w.starts.filter((s) => s.task === "slackSync").map((s) => s.key);
+    const claimed = started(await claim());
+    await pg.db
+      .update(schema.jobs)
+      .set({ stage: "waiting", question: { id: QuestionId.parse(`q:${claimed.turn}:1`), source: "agent", text: "Which file?", options: [], turn: claimed.turn, asked_at: at.toISOString() } })
+      .where(eq(schema.jobs.id, claimed.job));
+    expect((await reconcile(w.deps, { at: at.toISOString() })).slack, "not connected: nothing to do").toEqual({ ops: 0, runId: null });
+    const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: "r".repeat(32) });
+    const config = { teamId: "T1", teamName: "T", botUserId: "U1", oauthClientId: null, notify: { kind: "owner_dm" as const } };
+    await saveSourceConnection(pg.db, keys, "slack", { config, inbound: { signingSecret: "s", oauthClientSecret: null }, outbound: { botToken: "xoxb-x" }, state: "connected" }, actorOf("owner1"));
+    try {
+      expect((await reconcile(w.deps, { at: at.toISOString() })).slack).toMatchObject({ ops: expect.any(Number), runId: expect.any(String) });
+      expect(syncs()).toEqual([`slackSync:${at.getTime() / 60_000}`]);
+    } finally {
+      await pg.db.delete(schema.sourceConnections);
+      await pg.db.update(schema.jobs).set({ stage: "implementing", question: null }).where(eq(schema.jobs.id, claimed.job));
+    }
   });
 
   test("the sweep runs every 10th minute, terminates old orphans and settled builders, and keeps young and live sandboxes", async () => {

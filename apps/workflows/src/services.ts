@@ -28,6 +28,7 @@ import type { JobDeps } from "./job/deps";
 import type { LoginDeps } from "./connect/login";
 import type { ConfigureWebhookDeps } from "./ops/configure-webhook";
 import type { ConnectSlackDeps } from "./ops/connect-slack";
+import type { SlackSyncDeps } from "./slack/slack-sync";
 import type { PrDeps } from "./pr/open-pr";
 import type { ReconcileDeps } from "./reconcile/reconcile";
 import type { SyncRepoDeps } from "./repo/sync-repo";
@@ -292,6 +293,24 @@ export async function withConnectSlackDeps<T>(run: (deps: ConnectSlackDeps) => P
   const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
   try {
     return await run({ db: database.db, keys: sealingKeysFrom(env) });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withSlackSyncDeps<T>(runId: string, run: (deps: SlackSyncDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL", "RENDER_API_KEY", "FACTORY_ENCRYPTION_KEY");
+  const baseUrl = env.FACTORY_PUBLIC_URL ?? (await webServiceUrl(env.RENDER_API_KEY as string, env));
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 1);
+  try {
+    return await run({
+      db: database.db,
+      keys: sealingKeysFrom(env),
+      baseUrl,
+      clock: () => new Date(),
+      runId,
+      log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "slack", msg, ...fields })),
+    });
   } finally {
     await database.end();
   }
