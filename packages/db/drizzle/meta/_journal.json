@@ -288,6 +288,13 @@
       "when": 1796718741558,
       "tag": "0040_puzzling_sentry",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1796721178148,
+      "tag": "0041_lethal_apocalypse",
+      "breakpoints": true
     }
   ]
 }
