@@ -30,6 +30,7 @@ The local factory differs from Render in these ways:
 - Answering that question starts a follow-up turn that resumes the same session (`Resumed session …`).
 - A steer reaches the driver (`control.delivered` and `control.received`), but the recording does not apply it. An interrupt ends the turn `interrupted` after the driver's 30 s cancel grace.
 - PRs, CI, merges and reverts never happen, because there is no GitHub. The dashboard's own GitHub calls, and `syncRepo`'s, go to `FACTORY_LOCAL_GITHUB_API_URL`, a loopback port where `scripts/fake-github.ts` serves `FakeGitHub` while a check runs. No other workflow task uses it. `reconcile`, `connectLogin` and `configureWebhook` are not registered, and the workflow log shows `Task Not found: local/<task>` if the dashboard starts one.
+- Slack and Linear are never called. Account linking on `/account` goes to `FACTORY_LOCAL_IDENTITY_URL`, a loopback port where `scripts/fake-identity.ts` serves `FakeIdentityProvider` while a check runs. The check also seeds the `source_connections` row, because the owner pages that write it do not exist yet.
 - A repository recipe's setup runs on this machine, as you, in the job's scratch checkout. The local workspace has no agent user, so there is no `runuser`, and the sandbox allows all egress. Give a check's recipe only commands that are harmless here, and no `system` packages or `runtimes`.
 - The Diff and Files tabs read a Render sandbox through the Lens and answer 500 locally.
 
@@ -79,6 +80,7 @@ bun .claude/skills/verify/checks/setup.ts      # fresh run only: each setup step
 bun .claude/skills/verify/checks/members.ts    # owner invites hubot → hubot joins through the link → member rights and 404s → remove hands back and refuses → revoke → activity
 bun .claude/skills/verify/checks/settings.ts   # save model and cap → row and one settings.changed → no-op and refused saves write nothing → New job preset → activity → member 404 → defaults put back
 bun .claude/skills/verify/checks/repo-policy.ts  # add a repo → save autonomy, cap and default harness → row and one repo.policy_changed → no-op save → Require Bugbot review → row and require_bugbot fact → New job preset → activity → member 404 and refused action → defaults put back, repo disabled
+bun .claude/skills/verify/checks/account-links.ts # fake Slack and Linear → Connect on /account → linked → replay refused → wrong workspace → member links → signed-out start returns after sign-in
 bun .claude/skills/verify/checks/passkey.ts    # virtual authenticator → add passkey on /account → sign out → passkey sign-in as octocat → remove → passkey refused
 ```
 

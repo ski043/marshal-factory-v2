@@ -6,7 +6,7 @@ One admission check decides this. `admit()` in `apps/web/src/auth.ts` runs in th
 
 ## Sub-features
 
-- `auth-redirect` sends every dashboard page to `/sign-in` when signed out. Local.
+- `auth-redirect` sends every dashboard page to `/sign-in?next=<path>` when signed out, and sign-in returns to that path. Local.
 - `auth-401` answers 401 on `/api/board/stream`, `/api/activity/stream`, `/api/jobs/<id>/stream` and `/api/jobs/<id>/lens/<kind>` when signed out. Local.
 - `auth-public` leaves `/api/health` and `/api/github/webhook` public. Local.
 - `auth-bind` binds the owner on first sign-in. Local (`up.sh` does it, and `doctor.sh` checks the binding).
