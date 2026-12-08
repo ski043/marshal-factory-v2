@@ -62,3 +62,4 @@ export { beginTaskAttempt, pruneTaskAttempts } from "./task-attempts";
 export { sandboxOwners } from "./sweep";
 export { type ChecksEvidence, type ChecksFact, checksFinishedKey, type ChecksRef, type ChecksTarget, loadChecksTarget, recordChecksFact } from "./checks";
 export { appendCommandOutput, type CommandChunk, type CommandLifecycle, type CommandRef, type CommandRun, loadCommandRun, recordCommandFact } from "./commands";
+export { claimSlackMessage, editSlackMessage, openSlackMessage, resolveSlackMessage, type SlackClaim, type SlackClaimRequest, slackMessageById, slackMessageRows } from "./slack-messages";
