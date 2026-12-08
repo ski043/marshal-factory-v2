@@ -14,7 +14,7 @@ const repo = `acme/policy-${randomUUID().slice(0, 6)}`;
 const POLICY_FORM = `form[aria-label="Policy of ${repo}"]`;
 
 const rows = async (query: string) => (await $`${db} rows ${query}`.text()).trim();
-const policyRow = () => rows(`select autonomy || '|' || coalesce(max_running::text, '-') || '|' || coalesce(default_harness, '-') || '|' || coalesce(default_model, '-') from repos where full_name = '${repo}'`);
+const policyRow = () => rows(`select autonomy || '|' || coalesce(max_running::text, '-') || '|' || coalesce(default_harness, '-') || '|' || coalesce(default_model, '-') || '|' || require_bugbot::text from repos where full_name = '${repo}'`);
 const policyFacts = async () => Number(await rows(`select count(*) from events where stream = 'repo:${repo}'`));
 
 async function signIn(who: string, out: string, invite: string): Promise<{ ok: boolean; output: string }> {
@@ -26,7 +26,7 @@ async function signIn(who: string, out: string, invite: string): Promise<{ ok: b
 type ActionPost = { action: string; contentType: string; body: string };
 
 /** Starts from a fresh /repos, so no earlier save's message is read as this one's. Returns the status and the action post the page sent. */
-async function save(owner: Dashboard, values: { autonomy?: string; maxRunning?: string; harness?: string; model?: string }): Promise<{ outcome: string; post: ActionPost | null }> {
+async function save(owner: Dashboard, values: { autonomy?: string; maxRunning?: string; harness?: string; model?: string; bugbot?: boolean }): Promise<{ outcome: string; post: ActionPost | null }> {
   const { page } = owner;
   await page.goto("/repos");
   const form = page.locator(POLICY_FORM);
@@ -34,6 +34,7 @@ async function save(owner: Dashboard, values: { autonomy?: string; maxRunning?: 
   if (values.maxRunning !== undefined) await form.getByRole("spinbutton", { name: "Max running jobs" }).fill(values.maxRunning);
   if (values.harness !== undefined) await form.getByRole("combobox", { name: "Default harness" }).selectOption(values.harness);
   if (values.model !== undefined) await form.getByRole("combobox", { name: "Default model" }).selectOption(values.model);
+  if (values.bugbot !== undefined) await form.getByRole("checkbox", { name: "Require Bugbot review" }).setChecked(values.bugbot);
   let post: ActionPost | null = null;
   const listen = (request: { method(): string; headers(): Record<string, string>; postData(): string | null }) => {
     const action = request.headers()["next-action"];
@@ -67,13 +68,13 @@ try {
   await page.goto("/repos");
   await page.getByRole("button", { name: `Add ${repo}` }).click();
   await page.getByRole("status").getByText(`${repo} added.`).waitFor();
-  expect((await policyRow()) === "auto|-|-|-", "a new repo starts at auto with no cap and the workspace's harness", { row: await policyRow() });
+  expect((await policyRow()) === "auto|-|-|-|false", "a new repo starts at auto with no cap, the workspace's harness and no Bugbot requirement", { row: await policyRow() });
   await owner.capture("01-policy-defaults", POLICY_FORM);
 
   const saved = await save(owner, { autonomy: "trial", maxRunning: "1", harness: "codex", model: "gpt-6.2-sol" });
   expect(saved.outcome === "Saved.", "saving autonomy, cap and default harness says Saved.", { outcome: saved.outcome });
   await owner.capture("02-policy-saved", POLICY_FORM);
-  expect((await policyRow()) === "trial|1|codex|gpt-6.2-sol", "the row holds the new policy", { row: await policyRow() });
+  expect((await policyRow()) === "trial|1|codex|gpt-6.2-sol|false", "the row holds the new policy", { row: await policyRow() });
   expect((await policyFacts()) === 1, "the save appended one repo.policy_changed");
   const fact = await rows(`select payload->'changes' from events where stream = 'repo:${repo}' order by seq desc limit 1`);
   expect(
@@ -88,6 +89,14 @@ try {
   const unchanged = await save(owner, {});
   expect(unchanged.outcome === "Nothing changed.", "a save with nothing changed says so", { outcome: unchanged.outcome });
   expect((await policyFacts()) === 1, "a save with nothing changed appends nothing");
+
+  const bugbot = await save(owner, { bugbot: true });
+  expect(bugbot.outcome === "Saved.", "turning on Require Bugbot review says Saved.", { outcome: bugbot.outcome });
+  await owner.capture("02b-bugbot-saved", POLICY_FORM);
+  expect((await policyRow()) === "trial|1|codex|gpt-6.2-sol|true", "the row requires Bugbot", { row: await policyRow() });
+  const bugbotFact = await rows(`select payload->'changes' from events where stream = 'repo:${repo}' order by seq desc limit 1`);
+  expect(Bun.deepEquals(JSON.parse(bugbotFact), { require_bugbot: { from: false, to: true } }), "repo.policy_changed names only require_bugbot", { fact: bugbotFact });
+  expect(await form.getByRole("checkbox", { name: "Require Bugbot review" }).isChecked(), "after the save the toggle shows the saved requirement");
 
   const presetFor = async () => {
     await page.goto("/");
@@ -109,6 +118,7 @@ try {
     activity.some((line) => line.includes("Autonomy: Auto → Trial; Max running jobs: No repo cap → 1; Default harness: Workspace default → Codex; Default model: Harness default → GPT-6.2 Sol")),
     "the activity row says what changed",
   );
+  expect(activity.some((line) => line.includes("Require Bugbot review: Off → On")), "the activity row says the Bugbot requirement turned on");
   await owner.capture("04-activity", "main");
 
   if (!saved.post) throw new Error("the save sent no server action post to replay");
@@ -132,8 +142,8 @@ try {
   expect((await policyRow()).startsWith("off|"), "the action refuses the member and leaves the row as it was", { status: refused.status(), row: await policyRow() });
   expect((await policyFacts()) === factsBeforeMember, "the member's post appends nothing");
 
-  const reset = await save(owner, { autonomy: "auto", maxRunning: "", harness: "" });
-  expect(reset.outcome === "Saved." && (await policyRow()) === "auto|-|-|-", "the check puts the defaults back", { row: await policyRow() });
+  const reset = await save(owner, { autonomy: "auto", maxRunning: "", harness: "", bugbot: false });
+  expect(reset.outcome === "Saved." && (await policyRow()) === "auto|-|-|-|false", "the check puts the defaults back", { row: await policyRow() });
   await page.getByRole("button", { name: `Disable ${repo}` }).click();
   await page.getByRole("status").getByText(`${repo} disabled.`).waitFor();
 
