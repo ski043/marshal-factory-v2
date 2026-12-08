@@ -26,8 +26,9 @@ import { AdvanceInput, advanceJob } from "./job/advance-job";
 import { jobCrashAt, noJobCrash } from "./job/crash";
 import { OpenPrInput, openPr } from "./pr/open-pr";
 import { ReconcileInput, reconcile } from "./reconcile/reconcile";
+import { RetentionInput, retention } from "./ops/retention";
 import { SyncRepoInput, syncRepo } from "./repo/sync-repo";
-import { withChecksDeps, withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withIngestDeps, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps, withWarmBuildDeps } from "./services";
+import { withChecksDeps, withCommandDeps, withConfigureWebhookDeps, withGitHubApp, withIngestDeps, withJobDeps, withPrDeps, withLoginDeps, withReconcileDeps, withRetentionDeps, withSpikeLensDeps, withSyncRepoDeps, withTurnDeps, withWarmBuildDeps } from "./services";
 import { IngestSourceInput, ingestSource } from "./sources/ingest-source";
 import { PollSourcesInput, pollSources } from "./sources/poll-sources";
 import { BuildWarmSnapshotInput, buildWarmSnapshot } from "./warm/build-warm-snapshot";
@@ -80,6 +81,10 @@ task({ name: "ingestSource", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECON
 
 task({ name: "pollSources", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.pollSources, retry: RETRY.pollSources }, (_ctx, input: unknown) =>
   withIngestDeps((deps) => pollSources(deps, PollSourcesInput.parse(input))),
+);
+
+task({ name: "retention", plan: "starter", timeoutSeconds: TASK_TIMEOUT_SECONDS.retention, retry: RETRY.retention }, (_ctx, input: unknown) =>
+  withRetentionDeps((deps) => retention(deps, RetentionInput.parse(input))),
 );
 
 task({ name: "smokeTurn", plan: "starter" }, (_ctx, input: unknown) => withTurnDeps({ crash: noCrash }, (deps) => smokeTurn(deps.db, deps.tasks, SmokeInput.parse(input), deps.maxRunning)));

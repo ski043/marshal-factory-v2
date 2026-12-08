@@ -1,4 +1,4 @@
-import { baseBuildKey, POLL_EVERY_MINUTES, pollSourcesKey, snapshotBuildState, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
+import { baseBuildKey, POLL_EVERY_MINUTES, pollSourcesKey, retentionKey, snapshotBuildState, type ProvisionHash, type SandboxGroupId, type SandboxOwner, sweepDecision, type SweepReason, syncRepoKey, type TaskStarter, wakeKick } from "@factory/core";
 import { abandonStaleBaseSnapshotBuilds, abandonStaleWarmSnapshotBuilds, baseSnapshotStatuses, type Db, dueWakes, kickJob, pruneTaskAttempts, sandboxOwners, undeletedWarmSnapshots, unreadRecipeRepos, warmTargets } from "@factory/db";
 import { BUILD_LEASE, SANDBOX_STATUSES, type SandboxClient, terminateBuilder } from "@factory/sandbox";
 import { z } from "zod";
@@ -8,7 +8,7 @@ export const ReconcileInput = z.strictObject({ at: z.iso.datetime({ offset: true
 export type ReconcileInput = z.infer<typeof ReconcileInput>;
 
 /** 38 kicks, 5 recipe reads, 2 warm builds and the sources poll leave 4 of Hobby's 50 root-run starts a minute for web kicks and hints. */
-export const RECONCILE = { kicksPerTick: 38, recipeReadsPerTick: 5, warmBuildsPerTick: 2, warmDeletesPerTick: 10, sweepEveryMinutes: 10, pruneEveryMinutes: 60 } as const;
+export const RECONCILE = { kicksPerTick: 38, recipeReadsPerTick: 5, warmBuildsPerTick: 2, warmDeletesPerTick: 10, sweepEveryMinutes: 10, pruneEveryMinutes: 60, retentionMinute: 2 } as const;
 
 const LIVE_SANDBOX = SANDBOX_STATUSES.filter((status) => status !== "terminated");
 
@@ -32,6 +32,7 @@ export interface ReconcileTick {
   sweep: Scheduled<{ listed: number; swept: Partial<Record<SweepReason, number>> }>;
   prune: Scheduled<{ deleted: number }>;
   poll: Scheduled<{ runId: string }>;
+  retention: Scheduled<{ runId: string }>;
 }
 
 async function isolated<T>(run: () => Promise<T>): Promise<Step<T>> {
@@ -42,7 +43,7 @@ async function isolated<T>(run: () => Promise<T>): Promise<Step<T>> {
   }
 }
 
-const every = (at: Date, minutes: number) => Math.floor(at.getTime() / 60_000) % minutes === 0;
+const every = (at: Date, minutes: number, offset = 0) => Math.floor(at.getTime() / 60_000) % minutes === offset;
 
 async function kickDueJobs(deps: ReconcileDeps) {
   const now = deps.clock();
@@ -124,6 +125,7 @@ export async function reconcile(deps: ReconcileDeps, input: ReconcileInput): Pro
     sweep: every(at, RECONCILE.sweepEveryMinutes) ? await isolated(() => sweepOrphans(deps)) : "not_this_minute",
     prune: every(at, RECONCILE.pruneEveryMinutes) ? await isolated(async () => ({ deleted: await pruneTaskAttempts(deps.db) })) : "not_this_minute",
     poll: every(at, POLL_EVERY_MINUTES) ? await isolated(() => deps.tasks.start("pollSources", [{ at: input.at }], pollSourcesKey(at))) : "not_this_minute",
+    retention: every(at, 60, RECONCILE.retentionMinute) ? await isolated(() => deps.tasks.start("retention", [{ at: input.at }], retentionKey(at))) : "not_this_minute",
   };
   deps.log("reconcile tick", { at: input.at, ...tick });
   return tick;

@@ -1,4 +1,4 @@
-import { HARNESSES, isProviderId, JOB_LIMITS, keptSandboxMs, LLM_TOKEN_PATTERN, type ProviderId, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
+import { HARNESSES, isProviderId, JOB_LIMITS, keptSandboxMs, LLM_TOKEN_PATTERN, type ProviderId, retentionPolicy, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
 import {
   connectionMethod,
   createDatabase,
@@ -27,6 +27,7 @@ import type { JobCrashHook } from "./job/crash";
 import type { JobDeps } from "./job/deps";
 import type { LoginDeps } from "./connect/login";
 import type { ConfigureWebhookDeps } from "./ops/configure-webhook";
+import type { RetentionDeps } from "./ops/retention";
 import type { PrDeps } from "./pr/open-pr";
 import type { ReconcileDeps } from "./reconcile/reconcile";
 import type { SyncRepoDeps } from "./repo/sync-repo";
@@ -332,6 +333,17 @@ export async function withReconcileDeps<T>(run: (deps: ReconcileDeps) => Promise
       clock: () => new Date(),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reconcile", msg, ...fields })),
     });
+  } finally {
+    await database.end();
+  }
+}
+
+export async function withRetentionDeps<T>(run: (deps: RetentionDeps) => Promise<T>, env: Env = process.env): Promise<T> {
+  required(env, "DATABASE_URL");
+  const policy = retentionPolicy(env);
+  const database = await migrateAndOpenDatabase(env.DATABASE_URL as string, 2);
+  try {
+    return await run({ db: database.db, policy, log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "retention", msg, ...fields })) });
   } finally {
     await database.end();
   }
