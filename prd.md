@@ -112,7 +112,7 @@ Metrics are a filter: a feature request that moves none of these waits.
 
 - Better Auth with GitHub OAuth and passkeys.
 - Roles: **owner** and **member**. The deployer names the owner's GitHub login at deploy (`FACTORY_OWNER_GITHUB_LOGIN`). That account's first sign-in binds the owner to its GitHub id, so a different account that later takes over the login is refused. The owner invites members.
-- An activity log records who filed, answered, steered, took over, ran a command, merged or retried. Settings join it with the first editable setting.
+- An activity log records who filed, answered, steered, took over, ran a command, merged or retried, and each change the owner makes on the Settings page.
 
 **Notifications**
 
