@@ -5,8 +5,8 @@ type PlainText = { type: "plain_text"; text: string; emoji?: boolean };
 type Mrkdwn = { type: "mrkdwn"; text: string };
 type Option = { text: PlainText; value: string };
 export type SlackElement =
-  | { type: "button"; text: PlainText; action_id: string; value?: string; url?: string; style?: "primary" | "danger" }
-  | { type: "plain_text_input"; action_id: string; multiline?: boolean; initial_value?: string; max_length?: number; placeholder?: PlainText }
+  | { type: "button"; text: PlainText; action_id: string; value?: string; url?: string; style?: "primary" | "danger"; confirm?: { title: PlainText; text: Mrkdwn; confirm: PlainText; deny: PlainText } }
+  | { type: "plain_text_input"; action_id: string; multiline?: boolean; initial_value?: string; max_length?: number; placeholder?: PlainText; dispatch_action_config?: { trigger_actions_on: ("on_enter_pressed" | "on_character_entered")[] } }
   | { type: "static_select"; action_id: string; options: Option[]; initial_option?: Option; placeholder?: PlainText };
 export type SlackBlock =
   | { type: "header"; text: PlainText }

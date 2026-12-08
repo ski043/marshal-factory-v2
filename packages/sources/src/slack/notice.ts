@@ -2,6 +2,7 @@ import { type BoardCard, cleanText, HARNESSES, type InboxItem, isSlackKind, type
 import { clip, PR_FAILURE_HINTS, StoredPrFailure } from "@factory/events";
 import { createHash } from "node:crypto";
 import { escapeClip, escapeMrkdwn, type SlackBlock, type SlackElement } from "./blocks";
+import { inboxControls } from "./actions";
 import { SLACK_ACTIONS } from "./request";
 
 export interface SlackMessage {
@@ -63,13 +64,16 @@ export function renderNotice(item: InboxItem, facts: NoticeFacts, status: Notice
     button("Open in dashboard", SLACK_ACTIONS.open, new URL(jobPath(card.id), facts.baseUrl).href),
     ...(card.pr ? [button("Pull request", SLACK_ACTIONS.pr, card.pr.url)] : []),
   ];
+  const rowId = slackRowId(item.key);
+  const controls = status ? { inputs: [], buttons: [] } : inboxControls(item, rowId);
   return {
     text: escapeClip(`${EMOJI[kind]} ${title}: ${status?.text ?? reason}`, TEXT_MAX),
     blocks: [
       { type: "header", text: { type: "plain_text", text: clip(`${EMOJI[kind]} ${title}`, HEADER_MAX), emoji: true } },
       { type: "section", text: { type: "mrkdwn", text: line } },
       { type: "context", elements: [{ type: "mrkdwn", text: escapeMrkdwn(`${card.repo} · ${HARNESSES[card.harness].label} · ${card.key}`) }] },
-      { type: "actions", block_id: slackRowId(item.key), elements: links },
+      ...controls.inputs,
+      { type: "actions", block_id: rowId, elements: [...controls.buttons, ...links] },
     ],
   };
 }
