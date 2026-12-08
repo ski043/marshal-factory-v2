@@ -4,6 +4,7 @@ import type { ControlId, ControlKind } from "./controls";
 import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, NOTE_LIMITS, noteEffectId, revertEffectId, revertMergeEffectId, type SourceNote } from "./effects";
 import { AttemptNumber, type JobId, type RepoFullName, type SandboxId, type TurnId } from "./ids";
 import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeMethod, type MergeVerdict, refusedReason } from "./merge-decision";
+import { purposeOf } from "./onboarding";
 import { clipText, type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
 import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
@@ -604,6 +605,7 @@ export function mergeInputOf(p: JobProgress, read: PrObservation, now: Date): Me
     autonomy: p.policy.autonomy,
     requireBugbot: p.policy.requireBugbot,
     waitedMs: now.getTime() - seenAt.getTime(),
+    purpose: purposeOf(p.job.id),
   };
 }
 

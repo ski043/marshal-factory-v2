@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { MergeAssessment } from "./assessment";
-import { BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, CHECKS_TIMEOUT_MS, decideMerge, factBlockers, FOREIGN_HEAD, mergeGate, type MergeInput, NO_CI, policyReasons } from "./merge-decision";
+import { AUTONOMY_LEVELS, BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, CHECKS_TIMEOUT_MS, decideMerge, factBlockers, FOREIGN_HEAD, mergeGate, type MergeInput, NO_CI, ONBOARDING_REVIEW, policyReasons } from "./merge-decision";
+import { RECIPE_PATH } from "./recipe";
 
 const HEAD = "a".repeat(40);
 const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
@@ -15,6 +16,7 @@ const input = (over: Partial<MergeInput> = {}, pr: Partial<MergeInput["pr"]> = {
   autonomy: "auto",
   requireBugbot: false,
   waitedMs: 60_000,
+  purpose: "work",
   ...over,
 });
 
@@ -126,5 +128,28 @@ describe("a required Bugbot review", () => {
         }
       }
     }
+  });
+});
+
+describe("an onboarding PR", () => {
+  const recipeOnly = { files: [{ path: RECIPE_PATH, additions: 12, deletions: 0 }] };
+  const onboarding = (over: Partial<MergeInput> = {}, pr: Partial<MergeInput["pr"]> = recipeOnly) => input({ purpose: "onboarding", ...over }, pr);
+
+  test.each(AUTONOMY_LEVELS)("is handed to the owner, never merged by the factory, at autonomy %p", (autonomy) => {
+    expect(decideMerge(onboarding({ autonomy }))).toMatchObject({ outcome: "handover", blockers: [], reasons: expect.arrayContaining([ONBOARDING_REVIEW]) });
+    expect(mergeGate(onboarding({ autonomy }), "auto")).toContain(ONBOARDING_REVIEW);
+  });
+
+  test("the owner may merge it from the dashboard when it adds only the recipe", () => {
+    expect(mergeGate(onboarding(), "owner")).toEqual([]);
+  });
+
+  test("an edit under .github still blocks it", () => {
+    expect(factBlockers(onboarding({}, { files: [...recipeOnly.files, { path: ".github/workflows/ci.yml", additions: 1, deletions: 0 }] }))).toEqual(["The pull request edits what the checks trust: .github/workflows/ci.yml."]);
+  });
+
+  test("a work PR that edits the recipe keeps the trust blocker, so the owner merges it on GitHub", () => {
+    expect(mergeGate(input({}, recipeOnly), "owner")).toEqual(["The pull request edits what the checks trust: .factory/setup.json."]);
+    expect(policyReasons(input({}, recipeOnly))).not.toContain(ONBOARDING_REVIEW);
   });
 });

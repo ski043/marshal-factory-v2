@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { MergeAssessment } from "./assessment";
 import { matchesAny } from "./globs";
+import type { JobPurpose } from "./onboarding";
 import { missingPermissionText, type PrSnapshot } from "./pr-view";
 import { RECIPE_PATH } from "./recipe";
 
@@ -25,6 +26,7 @@ export const FOREIGN_HEAD = "The branch has commits the factory did not make.";
 export const NOT_FACTORY_PR = "The PR is not the factory's own PR against main.";
 export const NO_CI = "No CI ran on this repo. A human must review.";
 export const DRAFT = "The PR is a draft.";
+export const ONBOARDING_REVIEW = "The pull request adds the repo's recipe; the owner reviews every recipe PR.";
 const CHECKS_RUNNING = "Checks are still running on the latest commit.";
 const MERGEABILITY_UNKNOWN = "GitHub is still checking whether the pull request merges cleanly.";
 const WAITS: Readonly<Record<string, string>> = { [CHECKS_RUNNING]: "checks", [MERGEABILITY_UNKNOWN]: "GitHub's mergeability check" };
@@ -35,7 +37,8 @@ const bugbotFailed = (conclusion: string) => `Bugbot's run ended ${conclusion}, 
 
 export const refusedReason = (detail: string) => `The factory's merge was refused: ${detail}`;
 
-const TRUSTED = [".github/**", RECIPE_PATH];
+/** An onboarding PR adds the first recipe, which no check trusted yet, and openPr limits it to that one file. */
+const TRUSTED: Record<JobPurpose, readonly string[]> = { work: [".github/**", RECIPE_PATH], onboarding: [".github/**"] };
 
 export interface MergeInput {
   pr: Pick<PrSnapshot, "headSha" | "draft" | "mergeable" | "checks" | "bugbot" | "baseRef" | "author" | "reviews" | "files" | "filesTruncated">;
@@ -46,6 +49,7 @@ export interface MergeInput {
   autonomy: Autonomy;
   requireBugbot: boolean;
   waitedMs: number;
+  purpose: JobPurpose;
 }
 
 export interface MergeVerdict {
@@ -61,13 +65,13 @@ export function standingChangesRequested(reviews: PrSnapshot["reviews"]): string
   return [...latest].filter(([, state]) => state === "changes_requested").map(([by]) => by);
 }
 
-export function trustEditsOf(files: readonly { path: string }[]): string[] {
-  const hits = files.map((f) => f.path).filter((path) => matchesAny(path, TRUSTED));
+export function trustEditsOf(files: readonly { path: string }[], purpose: JobPurpose): string[] {
+  const hits = files.map((f) => f.path).filter((path) => matchesAny(path, TRUSTED[purpose]));
   if (hits.length === 0) return [];
   return [`The pull request edits what the checks trust: ${hits.slice(0, 3).join(", ")}${hits.length > 3 ? ` and ${hits.length - 3} more` : ""}.`];
 }
 
-export function factBlockers(input: Pick<MergeInput, "pr" | "headOwned">): string[] {
+export function factBlockers(input: Pick<MergeInput, "pr" | "headOwned" | "purpose">): string[] {
   const { pr } = input;
   const blockers: string[] = [];
   if (!input.headOwned) blockers.push(FOREIGN_HEAD);
@@ -79,7 +83,7 @@ export function factBlockers(input: Pick<MergeInput, "pr" | "headOwned">): strin
   else if (pr.checks.value.kind === "pending") blockers.push(CHECKS_RUNNING);
   const changes = standingChangesRequested(pr.reviews);
   if (changes.length > 0) blockers.push(`A reviewer requested changes: ${changes.join(", ")}.`);
-  blockers.push(...trustEditsOf(pr.files));
+  blockers.push(...trustEditsOf(pr.files, input.purpose));
   return blockers;
 }
 
@@ -112,7 +116,8 @@ const bugbotWait = (input: MergeInput): string[] => {
 export function policyReasons(input: MergeInput): string[] {
   const bugbot = bugbotDemand(input);
   // First, because the inbox row shows one reason beside the owner's Merge.
-  const reasons: string[] = bugbot.kind === "unmet" ? [bugbot.reason] : [];
+  const reasons: string[] = input.purpose === "onboarding" ? [ONBOARDING_REVIEW] : [];
+  if (bugbot.kind === "unmet") reasons.push(bugbot.reason);
   if (input.pr.checks.kind === "read" && input.pr.checks.value.kind === "none") reasons.push(NO_CI);
   reasons.push(...agentReasons(input));
   if (input.pr.draft) reasons.push(DRAFT);
