@@ -8,7 +8,7 @@ export const SLACK_COMMAND = "/factory";
 export const SLACK_SHORTCUT = "send_to_factory";
 
 /** A link button's click reaches the interactions route too, and is ignored. */
-export const SLACK_ACTIONS = { file: "factory:file", link: "factory:link", open: "factory:open" } as const;
+export const SLACK_ACTIONS = { file: "factory:file", link: "factory:link", open: "factory:open", pr: "factory:pr" } as const;
 export const COMPOSER_BLOCKS = { task: "task", repo: "repo", file: "file" } as const;
 
 export function hasFreshSignatureHeaders(headers: Headers, now: Date): boolean {
