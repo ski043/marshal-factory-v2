@@ -1,6 +1,6 @@
 import { type Effect, type EffectId, EFFECT_RETRY, type EffectResult, factoryEventId, type JobId, type JobProgress } from "@factory/core";
 import { attemptIfLater, clip, effectFailed, effectFinished, effectStarted, mergeRecorded, TITLE_MAX } from "@factory/events";
-import { and, eq, or, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { mergeRecordedKey } from "./job-progress";
 import type { Db, Queryable, Tx } from "./pool";
 import { events } from "./schema";
@@ -81,17 +81,12 @@ export function failEffect(db: Db, p: JobProgress, effect: Effect, attempt: numb
   return appendKeyed(db, p.job.id, [event]);
 }
 
-/** Whether the effect is over: it finished, or it failed with no retry left. */
-export async function effectSettled(db: Queryable, job: JobId, effect: EffectId): Promise<boolean> {
+/** Whether the effect did what it was for: it finished with a result GitHub did not refuse or block. One that gave up did not. */
+export async function effectLanded(db: Queryable, job: JobId, effect: EffectId): Promise<boolean> {
   const [row] = await db
     .select({ seq: events.seq })
     .from(events)
-    .where(
-      or(
-        eq(events.idempotencyKey, `effect-finished:${effect}`),
-        and(eq(events.job, job), eq(events.type, effectFailed.type), sql`${events.payload}->>'effect_id' = ${effect}`, sql`${events.payload}->'next_at' = 'null'::jsonb`),
-      ),
-    )
+    .where(and(eq(events.idempotencyKey, `effect-finished:${effect}`), eq(events.job, job), sql`${events.payload}->'result'->>'kind' not in ('refused', 'blocked')`))
     .limit(1);
   return row !== undefined;
 }

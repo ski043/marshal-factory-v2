@@ -1,5 +1,5 @@
 import { AS_FACTORY, AttemptNumber, can, type ExternalSource, externalIdOf, type JobId, jobIdOf, MAX_ATTEMPTS, noteEffectId, parseAnswer, type SourceRef } from "@factory/core";
-import { effectSettled, type IntentState, isEnabledRepo, questionOf, schema, submitIntent } from "@factory/db";
+import { effectLanded, type IntentState, isEnabledRepo, questionOf, schema, submitIntent } from "@factory/db";
 import { eq } from "drizzle-orm";
 import { type SourceEvent, taskOf } from "./events";
 import { uuidOf } from "./ids";
@@ -75,7 +75,7 @@ async function file(deps: IngestDeps, link: SourceLink, event: Of<"file">): Prom
     await link.post(ref, refusalMarker(reason, ref), REFUSALS[reason](ref));
     return { kind: "refused", ref, reason };
   };
-  const [row] = await deps.db.select({ stage: schema.jobs.stage, stageAt: schema.jobs.stageAt, attempt: schema.jobs.attempt }).from(schema.jobs).where(eq(schema.jobs.id, job));
+  const [row] = await deps.db.select({ stage: schema.jobs.stage, stageAt: schema.jobs.stageAt, stopRequestedAt: schema.jobs.stopRequestedAt, attempt: schema.jobs.attempt }).from(schema.jobs).where(eq(schema.jobs.id, job));
   const failed = row?.stage === "failed" ? row : null;
   const thread = await link.current(ref);
   if (!thread.open || !thread.filed) return dropped("withdrawn");
@@ -84,7 +84,7 @@ async function file(deps: IngestDeps, link: SourceLink, event: Of<"file">): Prom
   if (!actor || !can(actor.role, failed ? "retry_job" : "file")) return refuse("not_permitted");
   if (failed) {
     const from = AttemptNumber.parse(failed.attempt);
-    const note = (await link.retryNote?.(ref, event.by, failed.stageAt)) ?? null;
+    const note = (await link.retryNote?.(ref, event.by, failed.stopRequestedAt ?? failed.stageAt)) ?? null;
     const state = await submitIntent(deps.db, deps.tasks, actor, job, { kind: "retry_job", from, note, requestId: uuidOf("retry", job, from), reason: "source" });
     if (state.ok) return { kind: "intent", job, state };
     switch (state.refusal) {
@@ -103,8 +103,9 @@ async function file(deps: IngestDeps, link: SourceLink, event: Of<"file">): Prom
 
 /**
  * Read again before stopping, so a label removed and added back, delivered late, does not stop the job. A retry from the
- * dashboard runs before the factory puts the label back, so until its note has run, a missing label the poll inferred is
- * the factory's own lag, not a person's stop.
+ * dashboard runs before the factory puts the label back, so until its note has landed, a missing label the poll inferred
+ * is the factory's own lag, not a person's stop. A note that gave up never put the label back, so the poll never stops that
+ * attempt; a person still can, from the issue or the dashboard.
  */
 async function stop(deps: IngestDeps, link: SourceLink, event: Of<"stop">): Promise<IngestOutcome> {
   const job = jobIdOf(event.ref);
@@ -114,7 +115,7 @@ async function stop(deps: IngestDeps, link: SourceLink, event: Of<"stop">): Prom
   if (thread.open && thread.filed) return dropped("still_filed");
   if (event.by === null && row.attempt > 1) {
     const retried = noteEffectId(job, { kind: "retried", attempt: AttemptNumber.parse(row.attempt) });
-    if (!(await effectSettled(deps.db, job, retried))) return dropped("marking");
+    if (!(await effectLanded(deps.db, job, retried))) return dropped("marking");
   }
   const actor = event.by ? await link.verify(event.by, event.ref, "stop") : AS_FACTORY;
   if (!actor) return dropped("not_permitted");
