@@ -60,7 +60,9 @@ export const PrSnapshot = z.strictObject({
   mergedBy: name.nullable(),
   mergeable: z.enum(["mergeable", "conflicting", "unknown"]),
   checks: ReadableChecks,
+  /** `pending` is a Bugbot run still going, `absent` no Bugbot run at the head. Snapshots from before `absent` say `pending` for both. */
   bugbot: z.discriminatedUnion("state", [
+    z.strictObject({ state: z.literal("absent") }),
     z.strictObject({ state: z.literal("pending") }),
     z.strictObject({ state: z.literal("reviewed") }),
     z.strictObject({ state: z.literal("failed"), conclusion: name }),
@@ -149,7 +151,8 @@ export function classifyChecks(report: CheckReport, headSeenAt: Date, now: Date,
 
 export function bugbotReviewOf(runs: readonly CheckRunFact[]): PrSnapshot["bugbot"] {
   const bugbot = runs.filter(isBugbot);
-  if (bugbot.length === 0 || bugbot.some((run) => run.status !== "completed")) return { state: "pending" };
+  if (bugbot.length === 0) return { state: "absent" };
+  if (bugbot.some((run) => run.status !== "completed")) return { state: "pending" };
   const failed = bugbot.find((run) => !BUGBOT_REVIEWED.has(run.conclusion ?? ""));
   return failed ? { state: "failed", conclusion: clipText(failed.conclusion ?? "", SNAPSHOT_LIMITS.name) || "no conclusion" } : { state: "reviewed" };
 }

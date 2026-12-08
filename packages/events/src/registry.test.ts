@@ -53,6 +53,16 @@ describe("the attempt rule", () => {
     expect(() => factory.sandboxReserved.payload.parse({ name: "fx-bad", recipe_hash: "nope" })).toThrow();
   });
 
+  test("a pr.observed stored before Bugbot's absent state still parses, with its pending Bugbot", () => {
+    const observation = {
+      number: 7, state: "open", draft: false, headSha: "a".repeat(40), baseRef: "main", author: "marshal-factory[bot]", mergedSha: null, mergedBy: null, mergeable: "mergeable",
+      checks: { kind: "read", value: { kind: "success", names: ["test"] } }, bugbot: { state: "pending" }, reviews: [], files: [], filesTruncated: false,
+    };
+    const old = factory.prObserved.payload.parse({ attempt: 1, fingerprint: "0".repeat(16), head_owned: true, observation });
+    expect(old.observation.bugbot).toEqual({ state: "pending" });
+    expect(factory.prObserved.payload.parse({ attempt: 1, fingerprint: "0".repeat(16), head_owned: true, observation: { ...observation, bugbot: { state: "absent" } } }).observation.bugbot).toEqual({ state: "absent" });
+  });
+
   test("a writer stamps no attempt on attempt 1, so its rows parse on a build older than the attempt rule", () => {
     expect(factory.attemptIfLater(1 as never)).toBeUndefined();
     expect(factory.attemptIfLater(2 as never)).toBe(2 as never);
