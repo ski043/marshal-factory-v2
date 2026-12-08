@@ -27,7 +27,7 @@ describe("the activity catalog", () => {
   });
 });
 
-const subjectOf = (e: ActivityEntry) => (e.subject.kind === "job" ? e.subject.job : `member ${e.subject.login}`);
+const subjectOf = (e: ActivityEntry) => (e.subject.kind === "job" ? e.subject.job : e.subject.kind === "member" ? `member ${e.subject.login}` : "settings");
 
 describeDb("activity on Postgres", () => {
   let database: TestDatabase;

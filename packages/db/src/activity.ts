@@ -5,9 +5,9 @@ import { feedEventOf } from "./feed";
 import type { Queryable } from "./pool";
 import type { LogEvent } from "./read";
 import { HUMAN_TYPE_LIST } from "./schema";
-import { parseStream } from "./streams";
+import { parseStream, SETTINGS_STREAM, type StreamKey } from "./streams";
 
-export type ActivitySubject = { kind: "job"; job: JobId; title: string | null } | { kind: "member"; login: string };
+export type ActivitySubject = { kind: "job"; job: JobId; title: string | null } | { kind: "member"; login: string } | { kind: "settings" };
 
 export type ActivityEntry = Activity & { subject: ActivitySubject };
 
@@ -18,7 +18,7 @@ export interface ActivityPage {
 }
 
 /** ACTIVITY's row for control.requested returns null for the factory's stop of a closed PR, so the page never counts one. */
-const HUMAN = sql`e.type in (${HUMAN_TYPE_LIST}) and (e.job is not null or e.stream like 'member:%') and not (e.type = 'control.requested' and e.payload->>'reason' = 'pr_closed')`;
+const HUMAN = sql`e.type in (${HUMAN_TYPE_LIST}) and (e.job is not null or e.stream like 'member:%' or e.stream = ${SETTINGS_STREAM}) and not (e.type = 'control.requested' and e.payload->>'reason' = 'pr_closed')`;
 
 export const activityQuery = ({ before, limit }: { before?: number | undefined; limit: number }): SQL => sql`
   select e.seq, e.tx::text as tx, e.stream, e.stream_version as "streamVersion", e.job, e.type, e.version, e.source,
@@ -33,6 +33,12 @@ export async function newestActivity(db: Queryable): Promise<number> {
   return Number(rows[0]?.seq ?? 0);
 }
 
+function subjectOf(key: StreamKey, job: JobId, title: string | null): ActivitySubject {
+  if (key.kind === "member") return { kind: "member", login: key.login };
+  if (key.kind === "settings") return { kind: "settings" };
+  return { kind: "job", job, title };
+}
+
 type Row =Omit<LogEvent, "seq" | "createdAt"> & { seq: string; createdAt: string; title: string | null };
 
 export async function listActivity(db: Queryable, page: { before?: number | undefined; limit: number }): Promise<ActivityPage> {
@@ -45,8 +51,7 @@ export async function listActivity(db: Queryable, page: { before?: number | unde
   const rowOf = new Map(shown.map((raw) => [raw.seq, raw]));
   const entries = activityOf(facts).map((a): ActivityEntry => {
     const { job, title, stream } = rowOf.get(a.key)!;
-    const key = parseStream(stream);
-    return { ...a, subject: key.kind === "member" ? { kind: "member", login: key.login } : { kind: "job", job: job as JobId, title } };
+    return { ...a, subject: subjectOf(parseStream(stream), job as JobId, title) };
   });
   const last = rows.length > page.limit ? shown.at(-1) : undefined;
   return { entries, actors: [...new Set(entries.map((e) => e.actor))], next: last ? Number(last.seq) : null };

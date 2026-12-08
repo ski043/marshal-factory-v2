@@ -15,7 +15,8 @@ export type StreamKey =
   | { kind: "turn"; turn: TurnId }
   | { kind: "delivery"; source: Source; delivery: DeliveryId }
   | { kind: "command"; job: JobId; attempt: AttemptNumber; command: CommandId }
-  | { kind: "member"; login: string };
+  | { kind: "member"; login: string }
+  | { kind: "settings" };
 
 export const jobStream = (job: JobId) => `job:${job}`;
 export const attemptStream = (job: JobId, attempt: AttemptNumber) => `attempt:${job}#${attempt}`;
@@ -23,11 +24,13 @@ export const turnStream = (turn: TurnId) => `turn:${turn}`;
 export const deliveryStream = (source: Source, delivery: DeliveryId) => `delivery:${source}:${delivery}`;
 export const commandStream = (job: JobId, attempt: AttemptNumber, command: CommandId) => `command:${job}#${attempt}:${command}`;
 export const memberStream = (login: string) => `member:${login}`;
+/** The factory has one settings row, so one stream records its changes. */
+export const SETTINGS_STREAM = "settings:workspace";
 
 export class InvalidStream extends Error {
   override readonly name = "InvalidStream";
   constructor(readonly stream: string) {
-    super(`${JSON.stringify(stream.slice(0, 200))} is not a job, attempt, turn, delivery, command or member stream`);
+    super(`${JSON.stringify(stream.slice(0, 200))} is not a job, attempt, turn, delivery, command, member or settings stream`);
   }
 }
 
@@ -67,6 +70,9 @@ export function parseStream(stream: string): StreamKey {
     }
     case "member":
       if (GITHUB_LOGIN.test(rest)) return { kind: "member", login: rest };
+      break;
+    case "settings":
+      if (stream === SETTINGS_STREAM) return { kind: "settings" };
       break;
   }
   throw new InvalidStream(stream);

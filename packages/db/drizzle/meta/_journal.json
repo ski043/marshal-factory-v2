@@ -274,6 +274,13 @@
       "when": 1796674488955,
       "tag": "0038_dizzy_killraven",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796715363978,
+      "tag": "0039_even_vulture",
+      "breakpoints": true
     }
   ]
 }

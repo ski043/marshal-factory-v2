@@ -29,7 +29,7 @@ const FIELD = { default_harness: "defaultHarness", default_model: "defaultModel"
 export type SettingName = keyof typeof FIELD;
 export const SETTING_NAMES = Object.keys(FIELD) as SettingName[];
 
-export type SettingsChanges = { [K in SettingName]?: { from: WorkspaceSettings[(typeof FIELD)[K]]; to: WorkspaceSettings[(typeof FIELD)[K]] } };
+export type SettingsChanges = { [K in SettingName]?: { from: WorkspaceSettings[(typeof FIELD)[K]]; to: WorkspaceSettings[(typeof FIELD)[K]] } | undefined };
 
 /** Only the settings that differ, keyed by their names in the `settings.changed` payload. */
 export function settingsChanges(from: WorkspaceSettings, to: WorkspaceSettings): SettingsChanges {
