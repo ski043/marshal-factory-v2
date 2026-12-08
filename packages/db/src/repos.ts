@@ -36,7 +36,6 @@ export async function isEnabledRepo(db: Queryable, name: RepoFullName): Promise<
 export type RepoPolicyChange = { repo: RepoFullName; next: RepoPolicy; by: ActorId; requestId: string };
 export type RepoPolicyResult = "changed" | "unchanged" | "repeated" | "not_registered";
 
-/** Writes the row and its `repo.policy_changed` fact in one transaction. A repeated request id or a policy that matches the row writes nothing. */
 export async function setRepoPolicy(db: Db, input: RepoPolicyChange): Promise<RepoPolicyResult> {
   const next = RepoPolicy.parse(input.next);
   const key = `repo.policy_changed:${input.requestId}`;
