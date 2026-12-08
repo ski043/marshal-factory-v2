@@ -1,7 +1,8 @@
 import { type ProviderId, TurnId } from "@factory/core";
 import { type AgentEvent, parseLine } from "@factory/events";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { removeTestContainer, runTestContainer } from "@factory/testing";
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname } from "node:path";
@@ -35,13 +36,8 @@ beforeAll(() => {
   chmodSync(dist, 0o755);
   const build = spawnSync("bun", [BUILD_SCRIPT, dist], { stdio: ["ignore", "ignore", "pipe"] });
   if (build.status !== 0) throw new Error(`building the driver failed: ${build.stderr.toString()}`);
-  container = docker([
-    "run",
-    "-d",
-    "--rm",
+  container = runTestContainer([
     "--init",
-    "--label",
-    "software-factory-test=1",
     "--pids-limit",
     String(TURN_LIMITS.agentTasks * 2),
     "-v",
@@ -51,13 +47,12 @@ beforeAll(() => {
     IMAGE,
     "sleep",
     "infinity",
-  ]).trim();
-  spawn("sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${container}`], { detached: true, stdio: "ignore" }).unref();
+  ]);
   inContainer(`useradd --uid ${RUNNER_UID} --create-home --user-group runner && install -d -m 0755 ${ROOT}/turns && install -d -o runner -g runner /workspace/demo`);
 });
 
 afterAll(() => {
-  if (container) spawnSync("docker", ["rm", "-f", container]);
+  if (container) removeTestContainer(container);
   if (dist) rmSync(dist, { recursive: true, force: true });
 });
 

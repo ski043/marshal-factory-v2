@@ -19,7 +19,7 @@ Then drive the app. Every path below is relative to the repo root.
 
 `up.sh` starts three things.
 
-- Postgres 17 in a throwaway Docker container named `factory-verify-<run-id>`.
+- Postgres 17 in a throwaway Docker container named `factory-verify-<run-id>`, labeled with this checkout's path. Before it starts one, `up.sh` removes the containers that earlier runs of this checkout left behind, and those of checkouts that no longer exist.
 - `render workflows dev` running `apps/workflows/src/dev/local.ts`. It registers the real `runTurn`, `reviveTurn`, `revivePr`, `openPr`, `advanceJob`, `runCommand`, `syncRepo`, `runChecks` and `buildWarmSnapshot`, which refuses locally because `LocalSandboxApi` takes no snapshots and the workspace is scratch. Sandboxes are `LocalSandboxApi` directories under `.verify/current/sandbox/`, shared by every task run. The agent is `FAKE_ACP_AGENT`, which replays `packages/testing/fixtures/acp/claude-0.110.1-turn.acp.jsonl`. No model is called and nothing costs money.
 - `next start` for `apps/web`, built from the current tree.
 

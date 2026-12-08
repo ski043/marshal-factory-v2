@@ -1,5 +1,5 @@
-import { spawn, spawnSync } from "node:child_process";
 import { createConnection } from "node:net";
+import { publishedPort, runTestContainer } from "./containers";
 
 const IMAGE = "redis:7.4-alpine";
 const READY_TIMEOUT_MS = 30_000;
@@ -12,16 +12,9 @@ export function redisServer(): Promise<string> {
   return server;
 }
 
-function docker(...args: string[]) {
-  const result = spawnSync("docker", args, { encoding: "utf8" });
-  if (result.error || result.status !== 0) throw new Error(`Redis tests need a running Docker with the ${IMAGE} image.\ndocker ${args.join(" ")}: ${result.error?.message ?? result.stderr.trim()}`);
-  return result.stdout.trim();
-}
-
 async function startContainer(): Promise<string> {
-  const id = docker("run", "-d", "--rm", "--label", "software-factory-test=1", "-p", "127.0.0.1::6379", IMAGE);
-  spawn("sh", ["-c", `while kill -0 ${process.pid} 2>/dev/null; do sleep 1; done; docker rm -f ${id}`], { detached: true, stdio: "ignore" }).unref();
-  const port = Number(docker("port", id, "6379/tcp").split("\n")[0]?.split(":").at(-1));
+  const id = runTestContainer(["-p", "127.0.0.1::6379", IMAGE], `Redis tests need a running Docker with the ${IMAGE} image.`);
+  const port = publishedPort(id, "6379/tcp");
   const deadline = Date.now() + READY_TIMEOUT_MS;
   while (!(await answersPing(port))) {
     if (Date.now() > deadline) throw new Error(`${IMAGE} did not answer PING within ${READY_TIMEOUT_MS / 1000} s`);
