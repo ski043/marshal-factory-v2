@@ -5,6 +5,7 @@ import {
   createDatabase,
   type Database,
   dispatchTurn,
+  jobsAhead,
   loadPrHandoff,
   loadWarmTarget,
   loadTurnProgress,
@@ -42,6 +43,8 @@ describeDb("reconcile against Postgres", () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 8);
     await seedRepo(pg.db, RepoFullName.parse("acme/web"));
+    const foreign = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Left waiting by another test", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, 0);
+    expect(foreign.turn, "every test here shares the queue with an older job it did not create").toBeNull();
   });
   afterAll(async () => {
     await pg?.end();
@@ -124,9 +127,9 @@ describeDb("reconcile against Postgres", () => {
 
     const holder = await claim().then(started);
     await dispatchTurn(pg.db, world(() => new Date()).deps.tasks, holder.turn);
-    const full = await otherLiveJobs(pg.db, null);
-    const queued = await claim(full);
+    const queued = await claim(await otherLiveJobs(pg.db, null));
     expect(queued.turn).toBeNull();
+    const full = await jobsAhead(pg.db, queued.job);
     const now = new Date();
     await advanceJob(
       { db: pg.db, runId: "trn-test", tasks: world(() => now).deps.tasks, maxRunning: full, keptSandboxMs: JOB_LIMITS.keptSandboxMs, llmSettleMs: 0, sandboxes: { terminate: async () => {} }, deliverControl: async () => {}, stopCommand: async () => {}, followTurn: async () => {}, publicUrl: async () => null, prReader: async () => null, crash: noJobCrash, clock: () => now, sleep: async () => {}, log: () => {} },

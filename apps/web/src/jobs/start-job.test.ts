@@ -5,7 +5,7 @@ import { TASK_MAX } from "@factory/events";
 import { describeDb, freshDatabase, started, type TestDatabase } from "@factory/testing";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { IntakeDeps } from "@factory/sources";
 import { NewJobForm, startJob as startForm } from "./start-job";
 
@@ -88,11 +88,40 @@ describeDb("starting a job from the New job form", () => {
     expect(new Set(tasks.starts)).toEqual(new Set([`runTurn:${first.turn}:1`, `runTurn:${again.turn}:1`]));
   });
 
+  test("the running-jobs limit defaults to 3 and takes a positive integer from FACTORY_MAX_RUNNING_JOBS", () => {
+    expect(DEFAULT_MAX_RUNNING).toBe(3);
+    expect(maxRunningJobs({})).toBe(3);
+    expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: "8" })).toBe(8);
+    for (const bad of ["0", "-1", "2.5", "lots", ""]) expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: bad })).toBe(3);
+  });
+
+  test("the form refuses an empty task, a task claimJob would refuse, a missing submission id, and a missing repository", () => {
+    expect(NewJobForm.safeParse({ repo, submissionId: randomUUID(), task: "   " }).error?.issues[0]?.message).toBe("Describe the task first.");
+    expect(NewJobForm.safeParse({ repo, submissionId: randomUUID(), task: "x".repeat(TASK_MAX + 1) }).error?.issues[0]?.message).toContain("characters or fewer");
+    expect(NewJobForm.safeParse({ repo, submissionId: randomUUID(), task: "x".repeat(TASK_MAX) }).success).toBe(true);
+    expect(NewJobForm.safeParse({ repo, submissionId: null, task: "t" }).success).toBe(false);
+    expect(NewJobForm.safeParse({ submissionId: randomUUID(), task: "t" }).error?.issues[0]?.message).toBe("Pick a repository.");
+  });
+});
+
+describeDb("a job at the running-jobs limit, in a database no other test shares", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 4);
+    await seedRepo(pg.db, repo);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  const owner = principalOf({ id: "owner1", githubLogin: "octocat" }, "owner");
+
   test("a new job at the limit is claimed with no turn and kicks the reactor; a resubmit claims it once; a freed slot goes to it before a newer job", async () => {
     const tasks = renderLike();
-    const base = { db: pg.db, tasks: async () => tasks };
-    const live = async () => (await pg.db.select({ job: schema.turns.job }).from(schema.turns).where(inArray(schema.turns.state, ["pending", "running"]))).length;
-    const deps = { ...base, maxRunning: (await live()) + 2 };
+    const deps = { db: pg.db, tasks: async () => tasks, maxRunning: 2 };
     const a = await startJob(deps, owner, NewJobForm.parse({ repo, submissionId: randomUUID(), task: "one" }));
     await startJob(deps, owner, NewJobForm.parse({ repo, submissionId: randomUUID(), task: "two" }));
 
@@ -107,21 +136,6 @@ describeDb("starting a job from the New job form", () => {
     await pg.db.update(schema.turns).set({ state: "done" }).where(eq(schema.turns.id, a.turn));
     expect((await start(deps, owner, NewJobForm.parse({ repo, submissionId: randomUUID(), task: "four" }))).turn, "the older queued job owns the freed slot").toBeNull();
     expect((await start(deps, owner, third)).turn).not.toBeNull();
-  });
-
-  test("the running-jobs limit defaults to 3 and takes a positive integer from FACTORY_MAX_RUNNING_JOBS", () => {
-    expect(DEFAULT_MAX_RUNNING).toBe(3);
-    expect(maxRunningJobs({})).toBe(3);
-    expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: "8" })).toBe(8);
-    for (const bad of ["0", "-1", "2.5", "lots", ""]) expect(maxRunningJobs({ FACTORY_MAX_RUNNING_JOBS: bad })).toBe(3);
-  });
-
-  test("the form refuses an empty task, a task claimJob would refuse, a missing submission id, and a missing repository", () => {
-    expect(NewJobForm.safeParse({ repo, submissionId: randomUUID(), task: "   " }).error?.issues[0]?.message).toBe("Describe the task first.");
-    expect(NewJobForm.safeParse({ repo, submissionId: randomUUID(), task: "x".repeat(TASK_MAX + 1) }).error?.issues[0]?.message).toContain("characters or fewer");
-    expect(NewJobForm.safeParse({ repo, submissionId: randomUUID(), task: "x".repeat(TASK_MAX) }).success).toBe(true);
-    expect(NewJobForm.safeParse({ repo, submissionId: null, task: "t" }).success).toBe(false);
-    expect(NewJobForm.safeParse({ submissionId: randomUUID(), task: "t" }).error?.issues[0]?.message).toBe("Pick a repository.");
   });
 });
 
