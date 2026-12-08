@@ -1,7 +1,9 @@
-import { type Effect, EFFECT_RETRY, type EffectResult, factoryEventId, type JobId, type JobProgress } from "@factory/core";
+import { type Effect, type EffectId, EFFECT_RETRY, type EffectResult, factoryEventId, type JobId, type JobProgress } from "@factory/core";
 import { attemptIfLater, clip, effectFailed, effectFinished, effectStarted, mergeRecorded, TITLE_MAX } from "@factory/events";
+import { and, eq, or, sql } from "drizzle-orm";
 import { mergeRecordedKey } from "./job-progress";
-import type { Db, Tx } from "./pool";
+import type { Db, Queryable, Tx } from "./pool";
+import { events } from "./schema";
 import { moveStage } from "./stage";
 import { insertEvents, isDeadlock, type NewEvent, VersionConflict } from "./store";
 import { jobStream } from "./streams";
@@ -77,4 +79,19 @@ export function failEffect(db: Db, p: JobProgress, effect: Effect, attempt: numb
     idempotencyKey: `effect-failed:${effect.id}#${attempt}`,
   };
   return appendKeyed(db, p.job.id, [event]);
+}
+
+/** Whether the effect is over: it finished, or it failed with no retry left. */
+export async function effectSettled(db: Queryable, job: JobId, effect: EffectId): Promise<boolean> {
+  const [row] = await db
+    .select({ seq: events.seq })
+    .from(events)
+    .where(
+      or(
+        eq(events.idempotencyKey, `effect-finished:${effect}`),
+        and(eq(events.job, job), eq(events.type, effectFailed.type), sql`${events.payload}->>'effect_id' = ${effect}`, sql`${events.payload}->'next_at' = 'null'::jsonb`),
+      ),
+    )
+    .limit(1);
+  return row !== undefined;
 }

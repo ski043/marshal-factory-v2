@@ -34,7 +34,7 @@ export type Intent =
   | { kind: "answer"; questionId: QuestionId; option: number | null; text: string; requestId: string }
   | { kind: "approve_merge"; headSha: string; requestId: string }
   | { kind: "retry_revert"; requestId: string }
-  | { kind: "retry_job"; from: AttemptNumber; note: string | null; requestId: string }
+  | { kind: "retry_job"; from: AttemptNumber; note: string | null; requestId: string; reason: Extract<ControlReason, "owner" | "source"> }
   | { kind: "dismiss"; itemKey: ItemKey; requestId: string }
   | { kind: "take_over"; displaces: ActorId | null; requestId: string }
   | { kind: "hand_back"; note: string | null; requestId: string }
@@ -162,14 +162,14 @@ async function clockNow(tx: Tx): Promise<Date> {
   return new Date(rows[0]!.now);
 }
 
-/** Who writes a control of each reason: the dashboard, the reactor, or the ingestSource task. */
-const CONTROL_WRITER = { owner: "web", pr_closed: "factory", source: "workflows" } as const satisfies Record<ControlReason, string>;
+/** Who writes a control or a retry of each reason: the dashboard, the reactor, or the ingestSource task. */
+const WRITER = { owner: "web", pr_closed: "factory", source: "workflows" } as const satisfies Record<ControlReason, string>;
 
 function controlEvent(recordedAt: Date, attempt: AttemptNumber, by: ActorId, text: string | null, kind: ControlIntent["kind"], reason: ControlReason, requestId: string | null, key: string): NewEvent {
   const fileKind = reason === "pr_closed" ? "interrupt" : kind;
   return {
     type: controlRequested,
-    source: CONTROL_WRITER[reason],
+    source: WRITER[reason],
     payload: { control_id: controlIdOf(fileKind, recordedAt, requestId ?? key), kind, text, reason, by, request_id: requestId, attempt: attemptIfLater(attempt) },
     idempotencyKey: key,
   };
@@ -331,7 +331,7 @@ async function recordJobRetry(db: Db, me: Actor, job: JobId, intent: Extract<Int
       if (first) return { ok: true, intent: key };
       if (row.attempt !== intent.from) return { ok: false, refusal: "stale_attempt", attempt: row.attempt };
       if (can.retryJob !== true) return refusalOf(can.retryJob, row);
-      const event: NewEvent = { type: attemptRetryRequested, source: "web", payload: { from: intent.from, note: intent.note, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
+      const event: NewEvent = { type: attemptRetryRequested, source: WRITER[intent.reason], payload: { from: intent.from, note: intent.note, by: me.actor, request_id: intent.requestId }, idempotencyKey: key };
       await insertEvents(tx, jobStream(job), [event]);
       await wakeJob(tx, job);
       return { ok: true, intent: key };

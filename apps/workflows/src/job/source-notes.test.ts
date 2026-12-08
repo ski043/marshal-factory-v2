@@ -103,7 +103,7 @@ describeDb("notes on a job's GitHub issue", () => {
   const stage = async (job: JobId) => (await jobRow(job)).stage;
   const stopsOf = async (job: JobId) =>
     (await readStream(pg.db, `job:${job}`)).flatMap((e) => (e.type === "control.requested" && (e.payload as { kind: string }).kind === "stop" ? [(e.payload as { reason: string }).reason] : []));
-  const retry = (job: JobId) => recordIntent(pg.db, OWNER, job, { kind: "retry_job", from: AttemptNumber.parse(1), note: null, requestId: randomUUID() });
+  const retry = (job: JobId) => recordIntent(pg.db, OWNER, job, { kind: "retry_job", from: AttemptNumber.parse(1), note: null, requestId: randomUUID(), reason: "owner" });
   const later = () => new Date(Date.now() + 10 * 60_000);
 
   const HEAD = "d".repeat(40);
