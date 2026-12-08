@@ -9,7 +9,7 @@ import { startEffect } from "./effects";
 import { recordIntent, submitIntent } from "./intents";
 import { loadJobProgress, recordJobFact } from "./job-progress";
 import { claimJob } from "./jobs";
-import { seatMember } from "./testing";
+import { moveStageNow, seatMember } from "./testing";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
@@ -87,7 +87,7 @@ describeDb("recordIntent answers on Postgres", () => {
 
   test("an answer after the stage left waiting is question_closed", async () => {
     const w = await waitingJob();
-    expect(await pg.db.transaction((tx) => moveStage(tx, w.job, { stage: "implementing", at: new Date(), eventId: reportMoveId(w.turn, 9) }))).toMatchObject({ outcome: "apply" });
+    expect(await pg.db.transaction((tx) => moveStageNow(tx, w.job, { stage: "implementing", eventId: reportMoveId(w.turn, 9) }))).toMatchObject({ outcome: "apply" });
     expect(await recordIntent(pg.db, OWNER, w.job, { ...answer(0, ""), questionId: w.question })).toEqual({ ok: false, refusal: "question_closed" });
     expect(await answers(w.job)).toEqual([]);
 
@@ -134,7 +134,7 @@ describeDb("recordIntent answers on Postgres", () => {
     test("attempt 1's stop key is still control-stop:<job>, and attempt 2's is control-stop-a2:<job> and writes", async () => {
       const c = await claim();
       expect(await recordIntent(pg.db, OWNER, c.job, stop())).toEqual({ ok: true, intent: `control-stop:${c.job}` });
-      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", c.job, 1) }));
+      await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: settleMoveId("stop", c.job, 1) }));
       await retryFailedJob(pg.db, c.job);
       expect(await recordIntent(pg.db, OWNER, c.job, { kind: "steer", text: "Use tabs.", requestId: randomUUID() }), "attempt 1's stop does not stop attempt 2").toMatchObject({ ok: true });
       expect(await recordIntent(pg.db, OWNER, c.job, stop())).toEqual({ ok: true, intent: `control-stop-a2:${c.job}` });
@@ -165,7 +165,7 @@ describeDb("recordIntent answers on Postgres", () => {
       expect(await recordIntent(pg.db, OWNER, w.job, { kind: "interrupt", requestId: randomUUID() })).toEqual({ ok: false, refusal: "already_stopped" });
 
       const c = await claim();
-      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: factoryEventId("turn_failed", c.turn) }));
+      await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: factoryEventId("turn_failed", c.turn) }));
       expect(await recordIntent(pg.db, OWNER, c.job, stop())).toEqual({ ok: false, refusal: "no_control", stage: "failed" });
       expect(await controls(c.job)).toEqual([]);
     });
@@ -178,11 +178,11 @@ describeDb("recordIntent answers on Postgres", () => {
 
     test("dismiss with a stale item key returns item_changed", async () => {
       const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
-      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", c.job, 1) }));
+      await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: settleMoveId("stop", c.job, 1) }));
       const first = (await card(c.job)).acts.dismissible!;
       expect(first).toBe(ItemKey.parse(`failed:${c.job}#1:stop:${c.job}#1`));
       await retryFailedJob(pg.db, c.job);
-      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", c.job, 2) }));
+      await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: settleMoveId("stop", c.job, 2) }));
       const second = (await card(c.job)).acts.dismissible!;
 
       expect(await recordIntent(pg.db, OWNER, c.job, dismiss(first)), "attempt 1's item is gone").toEqual({ ok: false, refusal: "item_changed" });
@@ -258,7 +258,7 @@ describeDb("recordIntent answers on Postgres", () => {
       expect(await takeOver(ALICE, stopping.job), "a stop is pending").toEqual({ ok: false, refusal: "already_stopped" });
 
       const failed = await claim();
-      await pg.db.transaction((tx) => moveStage(tx, failed.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", failed.job, 1) }));
+      await pg.db.transaction((tx) => moveStageNow(tx, failed.job, { stage: "failed", eventId: settleMoveId("stop", failed.job, 1) }));
       expect(await takeOver(ALICE, failed.job)).toEqual({ ok: false, refusal: "terminal" });
       await retryFailedJob(pg.db, failed.job);
       expect(await takeOver(ALICE, failed.job), "attempt 2 has no turn yet").toEqual({ ok: false, refusal: "not_started" });
@@ -388,7 +388,7 @@ describeDb("recordIntent answers on Postgres", () => {
     test("attempt 2 has no driver, and attempt 1's late driver.changed sets none", async () => {
       const c = await claim();
       await takeOver(ALICE, c.job);
-      await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", c.job, 1) }));
+      await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: settleMoveId("stop", c.job, 1) }));
       expect(await held(c.job), "a driver never outlives the attempt's working stages").toEqual({ driver: null, since: null, activeAt: null });
       await retryFailedJob(pg.db, c.job);
       const late = { type: driverChanged, source: "web", payload: { attempt: 1, how: "take_over", driver: BOB.actor, previous: null, note: null, by: BOB.actor, request_id: randomUUID() } };
@@ -410,7 +410,7 @@ describeDb("recordIntent answers on Postgres", () => {
     const run = (me: Actor, job: JobId, text = "bun test", requestId = randomUUID()) => recordIntent(pg.db, me, job, { kind: "run_command", text, requestId });
     const requested = async (job: JobId) =>
       (await readStream(pg.db, attemptStream(job, AttemptNumber.parse(1)))).filter((e) => e.type === commandRequested.type).map((e) => commandRequested.payload.parse(e.payload));
-    const fail = (job: JobId) => pg.db.transaction((tx) => moveStage(tx, job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", job, AttemptNumber.parse(1)) }));
+    const fail = (job: JobId) => pg.db.transaction((tx) => moveStageNow(tx, job, { stage: "failed", eventId: settleMoveId("stop", job, AttemptNumber.parse(1)) }));
 
     test("is refused for a non-driver, with a live turn, with a second open command and with a secret in its text, and stores the text once", async () => {
       const c = await waitingJob();

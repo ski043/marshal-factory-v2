@@ -1,6 +1,6 @@
 import { actorOf, boardCard, AttemptNumber, jobActions, type JobId, RepoFullName, retryRecordOf, SandboxId, settleMoveId, SnapshotId, type TurnId } from "@factory/core";
 import { describeDb, freshDatabase, NO_LIMIT, started, type TestDatabase } from "@factory/testing";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, sql } from "drizzle-orm";
 import { listBoard, loadBoardRow } from "./board";
@@ -15,9 +15,9 @@ import { seedRepo } from "./repos";
 import { jobsWaitingForSlot } from "./requests";
 import { retryFailedJob } from "./retry-fixture";
 import { jobs, jobWakes } from "./schema";
-import { moveStage } from "./stage";
 import { attemptStream, jobStream } from "./streams";
 import { loadTurnProgress, recordTurnFact, type TurnFact } from "./turns";
+import { moveStageNow } from "./testing";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
@@ -36,7 +36,7 @@ describeDb("Retry job on Postgres", () => {
   });
 
   const claim = async () => started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Add a README", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
-  const fail = (job: JobId, n: number) => pg.db.transaction((tx) => moveStage(tx, job, { stage: "failed", at: new Date(), eventId: settleMoveId("stop", job, AttemptNumber.parse(n)) }));
+  const fail = (job: JobId, n: number) => pg.db.transaction((tx) => moveStageNow(tx, job, { stage: "failed", eventId: settleMoveId("stop", job, AttemptNumber.parse(n)) }));
   const stopped = async () => {
     const c = await claim();
     await fail(c.job, 1);
@@ -75,6 +75,19 @@ describeDb("Retry job on Postgres", () => {
     expect(await recordIntent(pg.db, OWNER, c.job, retry(5))).toEqual({ ok: false, refusal: "too_many_attempts" });
     expect(await requests(queued.job)).toEqual([]);
     expect(await requests(c.job)).toEqual([]);
+  });
+
+  test("attempt 2 opens right after a stop, and attempt 2 stops right after it opens, whichever way the host clock is off from the database's", async () => {
+    for (const skewMs of [60_000, -60_000]) {
+      setSystemTime(new Date(Date.now() + skewMs));
+      try {
+        const c = await stopped();
+        expect((await retryFailedJob(pg.db, c.job)).attempt, `host clock off by ${skewMs} ms`).toBe(AttemptNumber.parse(2));
+        expect(await fail(c.job, 2), `host clock off by ${skewMs} ms`).toMatchObject({ outcome: "apply" });
+      } finally {
+        setSystemTime();
+      }
+    }
   });
 
   test("a second retry while one is open returns retry_open with the first note, and a double click returns the first", async () => {

@@ -11,9 +11,9 @@ import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { seedRepo } from "./repos";
 import { jobs, jobWakes, repos } from "./schema";
-import { moveStage } from "./stage";
 import { append, insertEvents } from "./store";
 import { attemptStream, DeliveryId, deliveryStream, jobStream } from "./streams";
+import { moveStageNow } from "./testing";
 
 const SECRET = "deliveries-test";
 const source = "test";
@@ -43,7 +43,7 @@ describeDb("recordDelivery on Postgres", () => {
       await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: attemptStarted, source, payload: {} }], { expectedVersion: 0 });
       if (!pr) return;
       await insertEvents(tx, attemptStream(id, AttemptNumber.parse(1)), [{ type: prOpened, source, payload: { turn_id: turn, number: pr.number, url: `https://github.com/${inRepo}/pull/${pr.number}`, head_sha: pr.head } }]);
-      await moveStage(tx, id, { stage: "pr", at: new Date(), eventId: reportMoveId(turn, 1) });
+      await moveStageNow(tx, id, { stage: "pr", eventId: reportMoveId(turn, 1) });
     });
     return id;
   }
@@ -136,7 +136,7 @@ describeDb("recordDelivery on Postgres", () => {
     const merge = (id: JobId, via: "factory" | "human", sha: string) =>
       pg.db.transaction(async (tx) => {
         await append(tx, jobStream(id), [{ type: mergeRecorded, source, payload: { attempt: 1, number: 10, sha, via, by: null } }]);
-        await moveStage(tx, id, { stage: "merged", at: new Date(), eventId: factoryEventId("merged", sha) });
+        await moveStageNow(tx, id, { stage: "merged", eventId: factoryEventId("merged", sha) });
       });
     await merge(watched, "factory", mergeSha);
     await merge(byHuman, "human", "8".repeat(40));

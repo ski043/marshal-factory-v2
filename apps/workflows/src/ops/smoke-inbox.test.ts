@@ -2,7 +2,7 @@ import { actorOf, boardCard, JOB_LIMITS, type JobId, inboxItemOf, RepoFullName }
 import { createDatabase, type Database, loadBoardRow, readStream, jobStream, recordIntent, schema, seedRepo } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { describeDb, freshDatabase, NO_LIMIT, type TestDatabase } from "@factory/testing";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, setSystemTime, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { advanceJob } from "../job/advance-job";
@@ -75,5 +75,15 @@ describeDb("smokeInbox", () => {
     expect(outsideCalls, "no outside call").toEqual([]);
     expect(await readStream(pg.db, jobStream(job)), "the reactor wrote nothing").toEqual(before);
     expect(boardCard((await loadBoardRow(pg.db, job))!).attention, "the card stays at reverting for good").toEqual({ kind: "reverting" });
+  });
+
+  test("the fixture moves to merged when the workflow host's clock runs behind the database's", async () => {
+    setSystemTime(new Date(Date.now() - 60_000));
+    try {
+      const { job } = await smokeInbox(pg.db, { repo: RepoFullName.parse("acme/web"), number: 999_999 });
+      expect((await loadBoardRow(pg.db, job))?.stage).toBe("merged");
+    } finally {
+      setSystemTime();
+    }
   });
 });

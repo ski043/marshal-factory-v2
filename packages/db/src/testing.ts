@@ -1,8 +1,19 @@
-import { type ActorId, normalizeLogin, parseActor } from "@factory/core";
+import { type ActorId, type JobId, normalizeLogin, parseActor, type StageMove, type StageVerdict } from "@factory/core";
+import { sql } from "drizzle-orm";
 import { randomUUID } from "node:crypto";
 import { inviteMember, joinMember, seatFor } from "./members";
-import type { Db } from "./pool";
+import type { Db, Tx } from "./pool";
 import { accounts, users } from "./schema";
+import { moveStage } from "./stage";
+
+/**
+ * A stage move stamped with the database clock, as every production move is. A claim and a retry stamp stage_at with
+ * the database clock, so a test move stamped with the host clock is skipped as stale whenever the two clocks drift apart.
+ */
+export async function moveStageNow(tx: Tx, job: JobId, move: Omit<StageMove, "at">): Promise<StageVerdict> {
+  const { rows } = await tx.execute<{ now: Date | string }>(sql`select now() as now`);
+  return moveStage(tx, job, { ...move, at: new Date(rows[0]!.now) });
+}
 
 /** Gives a test actor what a member has in production: a user, its GitHub account and an active seat. Safe to call again. */
 export async function seatMember(db: Db, actor: ActorId): Promise<void> {

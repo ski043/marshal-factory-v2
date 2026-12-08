@@ -13,9 +13,9 @@ export async function smokeInbox(db: Db, input: z.output<typeof SmokeInboxInput>
   const source = "smokeInbox";
   const attempt = AttemptNumber.parse(1);
   await db.transaction(async (tx) => {
-    await insertEvents(tx, jobStream(job), [{ type: jobClaimed, source, payload: { key: jobKeyOf(job), title: "[fixture] A failed revert for the inbox check", repo: input.repo } }], { expectedVersion: 0 });
+    const [claimed] = await insertEvents(tx, jobStream(job), [{ type: jobClaimed, source, payload: { key: jobKeyOf(job), title: "[fixture] A failed revert for the inbox check", repo: input.repo } }], { expectedVersion: 0 });
     await insertEvents(tx, attemptStream(job, attempt), [{ type: attemptStarted, source, payload: {} }], { expectedVersion: 0 });
-    const move = await moveStage(tx, job, { stage: "merged", at: new Date(), eventId: factoryEventId("merged", `${job}#1`) }, source);
+    const move = await moveStage(tx, job, { stage: "merged", at: claimed!.createdAt, eventId: factoryEventId("merged", `${job}#1`) }, source);
     if (move.outcome !== "apply") throw new Error(`the fixture cannot move to merged: ${move.reason}`);
     await insertEvents(tx, jobStream(job), [
       { type: mergeRecorded, source, payload: { attempt, number: input.number, sha: null, via: "factory", by: null, trigger: "auto" }, idempotencyKey: `merge-recorded:${job}#1` },

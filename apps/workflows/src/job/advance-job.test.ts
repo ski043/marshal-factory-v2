@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { advanceJob } from "./advance-job";
 import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
+import { moveStageNow } from "@factory/db/testing";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
@@ -213,7 +214,7 @@ describeDb("advanceJob against Postgres", () => {
   test("a dispatched command whose run is over ends lost and is never dispatched again", async () => {
     const c = await claim();
     await record(c.turn, [...attached, { kind: "turn_ended", outcome: "failed_agent", lastSeq: 0, costUsd: null }]);
-    await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: reportMoveId(c.turn, 1) }));
+    await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: reportMoveId(c.turn, 1) }));
     const requestId = randomUUID();
     expect(await recordIntent(pg.db, OWNER, c.job, { kind: "run_command", text: "git status", requestId })).toMatchObject({ ok: true });
     const id = commandIdOf(c.job, c.attempt, requestId);
@@ -240,7 +241,7 @@ describeDb("advanceJob against Postgres", () => {
     const { deps: d, tasks } = deps(fakeRender(() => "canceled"));
     await dispatchTurn(pg.db, tasks, c.turn);
     await record(c.turn, attached);
-    await pg.db.transaction((tx) => moveStage(tx, c.job, { stage: "failed", at: new Date(), eventId: reportMoveId(c.turn, 1) }));
+    await pg.db.transaction((tx) => moveStageNow(tx, c.job, { stage: "failed", eventId: reportMoveId(c.turn, 1) }));
     const live = await otherLiveJobs(pg.db, null);
 
     expect(await advanceJob({ ...d, clock: () => new Date(Date.now() + JOB_LIMITS.silentTurnMs + 60_000) }, { job: c.job })).toMatchObject({ waiting: "settled" });
