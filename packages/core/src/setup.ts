@@ -59,7 +59,7 @@ const STEPS: readonly { id: SetupStepId; title: string; href?: string; progress:
     progress: (facts) => doneWhen(facts.providerConnected || facts.serverKey, "Connect a provider with an API key or a subscription login, or set ANTHROPIC_API_KEY on factory-web."),
   },
   { id: "base_snapshot", title: "Wait for the base sandbox snapshot", href: "/", progress: (facts) => BASE_SNAPSHOT[facts.baseSnapshot] },
-  { id: "repo", title: "Add a repository", progress: (facts) => doneWhen(facts.enabledRepo, "Set FACTORY_DEMO_REPO to owner/name on factory-web in Render. Render redeploys the service and registers the repository.") },
+  { id: "repo", title: "Add a repository", href: "/repos", progress: (facts) => doneWhen(facts.enabledRepo, "Click Add next to a repository the GitHub App is installed on.") },
   { id: "first_job", title: "File the first job", href: "/", progress: (facts) => doneWhen(facts.anyJob, "File a job with the form on the dashboard home.") },
 ];
 

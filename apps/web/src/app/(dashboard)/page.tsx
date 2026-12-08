@@ -44,7 +44,9 @@ export default async function Home({ searchParams }: { searchParams: Promise<{ b
                 <GitBranchIcon />
               </EmptyMedia>
               <EmptyTitle>No repository to work on</EmptyTitle>
-              <EmptyDescription>Set FACTORY_DEMO_REPO on the web service and redeploy to register one.</EmptyDescription>
+              <EmptyDescription>
+                Add one on the <Link href="/repos">Repositories</Link> page.
+              </EmptyDescription>
             </EmptyHeader>
           </Empty>
         )}

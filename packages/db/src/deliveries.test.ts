@@ -10,7 +10,7 @@ import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { seedRepo } from "./repos";
-import { jobs, jobWakes } from "./schema";
+import { jobs, jobWakes, repos } from "./schema";
 import { moveStage } from "./stage";
 import { append, insertEvents } from "./store";
 import { attemptStream, DeliveryId, deliveryStream, jobStream } from "./streams";
@@ -149,5 +149,30 @@ describeDb("recordDelivery on Postgres", () => {
       insertEvents(tx, jobStream(watched), [{ type: watchEnded, source, payload: { merge_id: `${watched}#1`, state: "green", retry: false, compared_sha: null, detail: "green", revert_number: null } }]),
     );
     expect(await recordDelivery(pg.db, check(mergeSha), new Date()), "an ended watch takes no hints").toEqual({ duplicate: false, jobs: [], watched: [] });
+  });
+
+  const enabledOf = async (names: string[]) => Object.fromEntries((await pg.db.select().from(repos).where(inArray(repos.fullName, names as RepoFullName[]))).map((row) => [row.fullName, row.enabled]));
+
+  test("a repo removed from the installation is disabled, and a redelivery does not undo a later re-enable", async () => {
+    const [kept, lost] = [repo(), repo()];
+    await seedRepo(pg.db, RepoFullName.parse(kept));
+    await seedRepo(pg.db, RepoFullName.parse(lost));
+    const removed = delivery("installation_repositories", { action: "removed", repository_selection: "selected", repositories_added: [], repositories_removed: [{ full_name: lost }, { full_name: "acme/never-registered" }] }, kept);
+
+    expect(await recordDelivery(pg.db, removed, new Date())).toEqual({ duplicate: false, jobs: [], watched: [] });
+    expect(await enabledOf([kept, lost, "acme/never-registered"]), "an unregistered repo is not registered by losing it").toEqual({ [kept]: true, [lost]: false });
+    const [newest] = await recentDeliveries(pg.db, 1);
+    expect(newest).toMatchObject({ id: removed.id, event: "installation_repositories.removed", verdict: "lost access to 2 repos", jobs: 0 });
+
+    await pg.db.update(repos).set({ enabled: true }).where(eq(repos.fullName, RepoFullName.parse(lost)));
+    expect(await recordDelivery(pg.db, removed, new Date())).toEqual({ duplicate: true, jobs: [], watched: [] });
+    expect(await enabledOf([lost])).toEqual({ [lost]: true });
+  });
+
+  test("a deleted installation disables every repo it listed", async () => {
+    const r = repo();
+    await seedRepo(pg.db, RepoFullName.parse(r));
+    expect(await recordDelivery(pg.db, delivery("installation", { action: "deleted", repositories: [{ full_name: r }] }, r), new Date())).toEqual({ duplicate: false, jobs: [], watched: [] });
+    expect(await enabledOf([r])).toEqual({ [r]: false });
   });
 });

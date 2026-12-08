@@ -1,12 +1,13 @@
-import { type GitHubAppInfo, gitHubAppCredentials, recentDeliveries, storedGitHubApp, webhookSecret } from "@factory/db";
+import { type GitHubAppInfo, recentDeliveries, storedGitHubApp, webhookSecret } from "@factory/db";
 import { PERMISSION_LABELS } from "@factory/core";
-import { type AppConfig, appManifest, gitHubApp, type Installations, installUrl, MANIFEST_FORM_URL, missingPermissions, REQUIRED_APP_CONFIG } from "@factory/github";
+import { type AppConfig, appManifest, type Installations, installUrl, MANIFEST_FORM_URL, missingPermissions, REQUIRED_APP_CONFIG } from "@factory/github";
 import { randomBytes } from "node:crypto";
 import { authConfig } from "../../../auth";
 import { issueStateNonce, manifestState } from "../../../github-app";
 import { requireCan } from "../../../principal";
 import { db, sealingKey } from "../../../services";
 import { WebhookSection } from "./webhook-section";
+import { storedApp } from "../../../github/app";
 import { type HookState, readHookState } from "../../../github/hook-state";
 
 export const dynamic = "force-dynamic";
@@ -59,9 +60,8 @@ type InstallationCheck = { kind: "listed"; app: AppConfig; installations: Instal
 
 async function installationsOf(): Promise<InstallationCheck> {
   try {
-    const credentials = await gitHubAppCredentials(db().db, sealingKey());
-    if (!credentials) return { kind: "unreachable", error: "the App's credentials are missing" };
-    const app = gitHubApp(credentials);
+    const app = await storedApp();
+    if (!app) return { kind: "unreachable", error: "the App's credentials are missing" };
     const [config, installations, hook] = await Promise.all([app.config(), app.installations(), readHookState(app, origin())]);
     return { kind: "listed", app: config, installations, hook };
   } catch (error) {

@@ -41,7 +41,8 @@ export type FakeCheckRun = {
 };
 export type FakeReviewComment = { path: string; line: number | null; body: string };
 export type FakeReview = { id: number; login: string; type: "User" | "Bot"; state: "APPROVED" | "CHANGES_REQUESTED" | "COMMENTED" | "DISMISSED"; body: string; submittedAt: string };
-type Token = { installation: number; repositories: string[]; permissions: Permissions };
+/** "all" like a token minted without a `repositories` list: it reaches every repo of its installation. */
+type Token = { installation: number; repositories: string[] | "all"; permissions: Permissions };
 export type Throttle = { status: 403 | 429; retryAfterSeconds?: number; resetAt?: number };
 export type FakeFile = string | { mode: "100644" | "100755" | "120000"; content: string };
 export const HUMAN: Person = { name: "A Reviewer", email: "1234+reviewer@users.noreply.github.com" };
@@ -97,6 +98,9 @@ export class FakeGitHub {
   readonly calls: { method: string; path: string }[] = [];
   readonly minted: Token[] = [];
   readonly installations = new Map<string, number>();
+  /** Installations an owner suspended: GitHub still lists them, with `suspended_at`, and refuses to mint their tokens. */
+  readonly suspended = new Set<number>();
+  readonly privateRepos = new Set<string>();
   readonly blobs = new Map<string, Buffer>();
   readonly trees = new Map<string, Map<string, Entry>>();
   readonly commits = new Map<string, Commit>();
@@ -304,7 +308,7 @@ export class FakeGitHub {
     if (method === "POST" && (match = at("/app-manifests/*/conversions"))) return this.convert(match[0] ?? "");
     if (method === "GET" && at("/app/installations")) {
       this.verifyJwt(authorization);
-      return [200, [...new Set(this.installations.values())].map((id) => ({ id, account: { login: "ski043" }, permissions: this.granted(id), events: [] }))];
+      return [200, [...new Set(this.installations.values())].map((id) => ({ id, account: { login: "ski043" }, permissions: this.granted(id), events: [], suspended_at: this.suspended.has(id) ? new Date(this.now()).toISOString() : null }))];
     }
     if (method === "GET" && at("/app")) {
       this.verifyJwt(authorization);
@@ -326,6 +330,7 @@ export class FakeGitHub {
       if (!this.tokens.delete(authorization.replace(/^token /, ""))) throw new Refusal(401, "Bad credentials");
       return [204, undefined];
     }
+    if (method === "GET" && at("/installation/repositories")) return this.installationRepositories(url.searchParams, authorization);
     if (method === "POST" && at("/graphql")) return this.graphql(body, authorization);
     if (method === "GET" && (match = at("/repos/*/*/installation"))) {
       this.verifyJwt(authorization);
@@ -572,12 +577,13 @@ export class FakeGitHub {
 
   private mint(installation: number, body: Record<string, unknown>, authorization: string): [number, unknown] {
     this.verifyJwt(authorization);
+    if (this.suspended.has(installation)) throw new Refusal(403, "This installation has been suspended");
     const held = this.granted(installation);
     const permissions = (body.permissions ?? held) as Permissions;
     for (const [name, level] of Object.entries(permissions)) {
       if (!allows(held[name], level)) throw new Refusal(422, "The permissions requested are not granted to this installation.");
     }
-    const repositories = (body.repositories ?? []) as string[];
+    const repositories = (body.repositories ?? "all") as string[] | "all";
     const token: Token = { installation, repositories, permissions: { ...permissions, metadata: "read" } };
     const value = `ghs_fake${this.tokens.size}`;
     this.tokens.set(value, token);
@@ -585,11 +591,25 @@ export class FakeGitHub {
     return [201, { token: value, expires_at: new Date(this.now() + 3_600_000).toISOString(), permissions: token.permissions }];
   }
 
+  private reaches(token: Token, repo: string) {
+    const name = repo.slice(repo.indexOf("/") + 1);
+    return this.installations.get(repo) === token.installation && (token.repositories === "all" || token.repositories.includes(name));
+  }
+
+  private installationRepositories(params: URLSearchParams, authorization: string): [number, unknown] {
+    const token = this.tokens.get(authorization.replace(/^token /, ""));
+    if (!token) throw new Refusal(401, "Bad credentials");
+    const reached = [...this.installations.keys()].filter((repo) => this.reaches(token, repo)).sort();
+    const perPage = Number(params.get("per_page") ?? 30);
+    const page = Number(params.get("page") ?? 1);
+    const repositories = reached.slice((page - 1) * perPage, page * perPage).map((full_name) => ({ full_name, name: full_name.split("/")[1], private: this.privateRepos.has(full_name) }));
+    return [200, { total_count: reached.length, repository_selection: token.repositories === "all" ? "all" : "selected", repositories }];
+  }
+
   private authorize(authorization: string, repo: string, permission: string, level: Level) {
     const token = this.tokens.get(authorization.replace(/^token /, ""));
     if (!token) throw new Refusal(401, "Bad credentials");
-    const name = repo.slice(repo.indexOf("/") + 1);
-    if (!token.repositories.includes(name) || this.installations.get(repo) !== token.installation) throw new Refusal(404, "Not Found");
+    if (!this.reaches(token, repo)) throw new Refusal(404, "Not Found");
     if (!allows(token.permissions[permission], level)) throw new Refusal(403, "Resource not accessible by integration");
     return token;
   }

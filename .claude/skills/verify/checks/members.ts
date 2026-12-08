@@ -9,7 +9,7 @@ const RUN_DIR = realpathSync(process.env.VERIFY_RUN_DIR ?? join(REPO_ROOT, ".ver
 const db = join(import.meta.dir, "../scripts/db.sh");
 const signInScript = join(import.meta.dir, "../scripts/sign-in.ts");
 const task = `verify members ${new Date().toISOString()}`;
-const OWNER_ONLY = ["/connect", "/setup/github-app", "/members"];
+const OWNER_ONLY = ["/connect", "/setup/github-app", "/members", "/repos"];
 
 /** Runs sign-in.ts with only the run's env, as up.sh does, and returns where GitHub's callback sent the browser. */
 async function signIn(who: string, out: string, invite?: string): Promise<{ ok: boolean; output: string }> {

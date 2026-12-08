@@ -13,7 +13,7 @@ export function verifySignature(secret: string, body: Uint8Array, header: string
   return timingSafeEqual(Buffer.from(header.slice("sha256=".length), "hex"), expected);
 }
 
-export type GitHubEvent = "check_run" | "check_suite" | "status" | "pull_request" | "pull_request_review" | "push" | "issues" | "issue_comment" | "other";
+export type GitHubEvent = "check_run" | "check_suite" | "status" | "pull_request" | "pull_request_review" | "push" | "issues" | "issue_comment" | "installation" | "installation_repositories" | "other";
 
 export interface HintTargets {
   shas: string[];
@@ -31,6 +31,8 @@ export interface Delivery {
   reviewState: string | null;
   targets: HintTargets | null;
   issue: IssueDelivery | null;
+  /** Repos the App can no longer reach: removed from its installation, or the installation deleted or suspended. */
+  lostRepos: RepoFullName[];
 }
 
 export interface GitHubUser {
@@ -62,6 +64,25 @@ const PAYLOADS = {
   push: z.object({ ref: z.string(), after: GitSha }),
 } as const;
 type Known = keyof typeof PAYLOADS;
+
+const RepoRef = z.object({ full_name: RepoFullName });
+/** GitHub sends both to every App without a subscription, and neither carries a `repository`. */
+const ACCESS_PAYLOADS = {
+  installation_repositories: z.object({ action: z.string(), repositories_removed: z.array(RepoRef) }),
+  installation: z.object({ action: z.string(), repositories: z.array(RepoRef).optional() }),
+} as const;
+const INSTALLATION_LOSSES = ["deleted", "suspend"];
+
+function lostReposOf(event: keyof typeof ACCESS_PAYLOADS, payload: Record<string, unknown>): RepoFullName[] {
+  if (event === "installation_repositories") {
+    const p = ACCESS_PAYLOADS.installation_repositories.parse(payload);
+    return p.action === "removed" ? p.repositories_removed.map((repo) => repo.full_name) : [];
+  }
+  const p = ACCESS_PAYLOADS.installation.parse(payload);
+  return INSTALLATION_LOSSES.includes(p.action) ? (p.repositories ?? []).map((repo) => repo.full_name) : [];
+}
+
+const isAccessEvent = (event: string): event is keyof typeof ACCESS_PAYLOADS => Object.hasOwn(ACCESS_PAYLOADS, event);
 
 const User = z.object({ id: z.number().int().positive(), login: z.string().min(1), type: z.string() });
 const Issue = z.object({
@@ -145,14 +166,15 @@ export function parseDelivery(headers: Headers, body: Uint8Array, secret: string
   const action = typeof payload.action === "string" ? payload.action : null;
   const name = action ? `${header}.${action}` : header;
   const repository = Repository.safeParse(payload.repository);
-  if (!repository.success || !(isKnown(header) || isIssueEvent(header))) {
-    return { kind: "ok", delivery: { id, event: "other", name, repo: repository.success ? repository.data.full_name : null, reviewState: null, targets: null, issue: null } };
-  }
-  const repo = repository.data.full_name;
   try {
-    if (isIssueEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo, reviewState: null, targets: null, issue: issueOf(header, payload, repo) } };
+    if (isAccessEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo: null, reviewState: null, targets: null, issue: null, lostRepos: lostReposOf(header, payload) } };
+    if (!repository.success || !(isKnown(header) || isIssueEvent(header))) {
+      return { kind: "ok", delivery: { id, event: "other", name, repo: repository.success ? repository.data.full_name : null, reviewState: null, targets: null, issue: null, lostRepos: [] } };
+    }
+    const repo = repository.data.full_name;
+    if (isIssueEvent(header)) return { kind: "ok", delivery: { id, event: header, name, repo, reviewState: null, targets: null, issue: issueOf(header, payload, repo), lostRepos: [] } };
     const { targets, reviewState } = targetsOf(header, payload, repository.data);
-    return { kind: "ok", delivery: { id, event: header, name, repo, reviewState, targets, issue: null } };
+    return { kind: "ok", delivery: { id, event: header, name, repo, reviewState, targets, issue: null, lostRepos: [] } };
   } catch (error) {
     if (error instanceof z.ZodError) return { kind: "refused", status: 400 };
     throw error;

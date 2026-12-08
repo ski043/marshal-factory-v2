@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/github/auth.ts@21ce196
-import type { RepoFullName } from "@factory/core";
+import { RepoFullName } from "@factory/core";
 import { createPrivateKey, createSign, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { type Fetch, GitHubError, gitHubCall, repoPath } from "./http";
@@ -53,9 +53,22 @@ const TokenResponse = z.object({
 });
 
 const Installations = z.array(
-  z.object({ id: z.number().int().positive(), account: z.object({ login: z.string() }).nullable(), permissions: Granted.default({}), events: z.array(z.string()).default([]) }),
+  z.object({ id: z.number().int().positive(), account: z.object({ login: z.string() }).nullable(), permissions: Granted.default({}), events: z.array(z.string()).default([]), suspended_at: z.string().nullable().default(null) }),
 );
 export type Installations = z.infer<typeof Installations>;
+
+const InstallationRepositories = z.object({
+  total_count: z.number().int().nonnegative(),
+  repositories: z.array(z.object({ full_name: RepoFullName, private: z.boolean() })),
+});
+const REPOS_PER_PAGE = 100;
+
+/** A repo an installation of the App can reach right now. */
+export interface ReachableRepo {
+  fullName: RepoFullName;
+  installationId: number;
+  private: boolean;
+}
 
 export interface InstallationToken {
   token: string;
@@ -91,6 +104,8 @@ export interface GitHubApp {
   /** The permissions and events the App itself has (GET /app); an installation holds them only once its owner approves. */
   config(): Promise<AppConfig>;
   installations(): Promise<Installations>;
+  /** Every repo each installation can reach, sorted by name. Each installation is read with a metadata-only token that is revoked after. */
+  installationRepos(): Promise<ReachableRepo[]>;
   /** PATCH /app/hook/config. GitHub answers the stored config with the secret masked. Active and the events stay in the App's settings UI. */
   setHook(hook: { url: string; secret: string }): Promise<HookConfig>;
   /** GET /app/hook/config; null when the App has no webhook yet. */
@@ -113,6 +128,24 @@ export function gitHubApp(credentials: AppCredentials, options: GitHubAppOptions
 
   const installationOf = (repo: RepoFullName) => gitHubCall(fetchFn, { method: "GET", path: `${repoPath(repo)}/installation`, authorization: asApp() }, Installation);
   const installationId = async (repo: RepoFullName) => (await installationOf(repo)).id;
+  const installations = () => gitHubCall(fetchFn, { method: "GET", path: "/app/installations?per_page=100", authorization: asApp() }, Installations);
+  const revoke = async (token: string) => {
+    await gitHubCall(fetchFn, { method: "DELETE", path: "/installation/token", authorization: `token ${token}` }, z.undefined());
+  };
+  const reposOf = async (installationId: number): Promise<ReachableRepo[]> => {
+    const minted = await gitHubCall(fetchFn, { method: "POST", path: `/app/installations/${installationId}/access_tokens`, authorization: asApp(), body: { permissions: { metadata: "read" } } }, TokenResponse);
+    try {
+      const found: ReachableRepo[] = [];
+      for (let page = 1; ; page++) {
+        const path = `/installation/repositories?per_page=${REPOS_PER_PAGE}&page=${page}`;
+        const { total_count, repositories } = await gitHubCall(fetchFn, { method: "GET", path, authorization: `token ${minted.token}` }, InstallationRepositories);
+        found.push(...repositories.map((repo) => ({ fullName: repo.full_name, installationId, private: repo.private })));
+        if (repositories.length < REPOS_PER_PAGE || found.length >= total_count) return found;
+      }
+    } finally {
+      await revoke(minted.token);
+    }
+  };
   const appInfo = () => gitHubCall(fetchFn, { method: "GET", path: "/app", authorization: asApp() }, AppInfo);
 
   return {
@@ -121,7 +154,11 @@ export function gitHubApp(credentials: AppCredentials, options: GitHubAppOptions
       const { permissions, events } = await appInfo();
       return { permissions, events };
     },
-    installations: () => gitHubCall(fetchFn, { method: "GET", path: "/app/installations?per_page=100", authorization: asApp() }, Installations),
+    installations,
+    async installationRepos() {
+      const perInstallation = await Promise.all((await installations()).filter((installation) => installation.suspended_at === null).map((installation) => reposOf(installation.id)));
+      return perInstallation.flat().sort((a, b) => a.fullName.localeCompare(b.fullName));
+    },
     setHook: ({ url, secret }) =>
       missingAs404(gitHubCall(fetchFn, { method: "PATCH", path: "/app/hook/config", authorization: asApp(), body: { url, content_type: "json", secret, insecure_ssl: "0" } }, HookConfig)),
     hook: () =>
@@ -152,9 +189,7 @@ export function gitHubApp(credentials: AppCredentials, options: GitHubAppOptions
       assertGranted(grant, permissions, minted.permissions);
       return { token: minted.token, expiresAt: new Date(minted.expires_at) };
     },
-    async revoke(token) {
-      await gitHubCall(fetchFn, { method: "DELETE", path: "/installation/token", authorization: `token ${token}` }, z.undefined());
-    },
+    revoke,
   };
 }
 

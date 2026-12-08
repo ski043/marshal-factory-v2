@@ -27,6 +27,8 @@ free_port() { bun -e 'const s = Bun.listen({ hostname: "127.0.0.1", port: 0, soc
 WEB_PORT=$(free_port)
 WORKFLOWS_PORT=$(free_port)
 [ "$WEB_PORT" != "$WORKFLOWS_PORT" ] || WORKFLOWS_PORT=$(free_port)
+# Nothing listens here until a check starts scripts/fake-github.ts; until then the dashboard reads GitHub as unreachable.
+GITHUB_PORT=$(free_port)
 
 PG=factory-verify-$RUN_ID
 docker run -d --rm --name "$PG" --label factory-verify="$RUN_ID" -e POSTGRES_PASSWORD=verify -p 127.0.0.1::5432 postgres:17 >/dev/null
@@ -46,6 +48,7 @@ RENDER_API_KEY=local-dev
 FACTORY_WORKFLOW_SLUG=local
 RENDER_USE_LOCAL_DEV=true
 RENDER_LOCAL_DEV_URL=http://localhost:$WORKFLOWS_PORT
+FACTORY_LOCAL_GITHUB_API_URL=http://127.0.0.1:$GITHUB_PORT
 BETTER_AUTH_SECRET=verify-only-auth-secret-$RUN_ID
 BETTER_AUTH_URL=http://localhost:$WEB_PORT
 GITHUB_CLIENT_ID=verify-client

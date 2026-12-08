@@ -15,7 +15,7 @@ describe("setupChecklist", () => {
       ["install_app", "/setup/github-app"],
       ["provider", "/connect"],
       ["base_snapshot", "/"],
-      ["repo", undefined],
+      ["repo", "/repos"],
       ["first_job", "/"],
     ]);
   });
