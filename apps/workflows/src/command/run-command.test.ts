@@ -11,6 +11,7 @@ import type { JobDeps } from "../job/deps";
 import { type CommandCrashHook, noCommandCrash } from "./crash";
 import { type CommandDeps, type CommandExec, type CommandStop, RunCommandInput, runCommand } from "./run-command";
 import { moveStageNow } from "@factory/db/testing";
+import { NO_LINKS } from "../sources/links";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 const sandboxId = SandboxId.parse("sbx-command1");
@@ -105,6 +106,7 @@ describeDb("runCommand against Postgres", () => {
     followTurn: async () => {},
     publicUrl: async () => null,
     prReader: async () => null,
+    links: NO_LINKS,
     crash: noJobCrash,
     clock: () => new Date(),
     sleep: async () => {},

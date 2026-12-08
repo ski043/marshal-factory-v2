@@ -90,6 +90,7 @@ export const EffectResult = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("blocked"), message: z.string().max(1_000) }),
   z.strictObject({ kind: z.literal("refused"), reasons }),
   z.strictObject({ kind: z.literal("commented"), commentId: z.union([z.number().int().positive(), z.string().min(1).max(100)]), action: z.enum(["created", "edited"]) }),
+  z.strictObject({ kind: z.literal("noted") }),
   z.strictObject({ kind: z.literal("closed"), commentId: z.number().int().positive() }),
   z.strictObject({ kind: z.literal("already_closed") }),
   z.strictObject({ kind: z.literal("already_merged") }),
@@ -98,7 +99,7 @@ export type EffectResult = z.infer<typeof EffectResult>;
 
 type ResultKinds = { merge_pr: "merged" | "head_moved" | "blocked" | "refused"; revert_pr: "revert_opened" | "refused"; merge_revert: "merged" | "blocked" | "refused"; pr_comment: "commented" | "refused";
   close_pr: "closed" | "already_closed" | "already_merged" | "refused";
-  source_note: "commented" | "refused";
+  source_note: "commented" | "noted" | "refused";
 };
 export type EffectResultOf<Op extends EffectOp> = Extract<EffectResult, { kind: ResultKinds[Op] }>;
 

@@ -9,6 +9,7 @@ import { randomUUID } from "node:crypto";
 import { advanceJob } from "./advance-job";
 import { noJobCrash } from "./crash";
 import type { JobDeps } from "./deps";
+import { sourceLinks } from "../sources/links";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 const HEAD = "d".repeat(40);
@@ -65,6 +66,7 @@ describeDb("Retry job through the reactor", () => {
       followTurn: async () => {},
       publicUrl: async () => null,
       prReader: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch),
+      links: sourceLinks(pg.db, { github: async () => prReader({ appId: github.appId, privateKey: github.privateKey }, github.fetch), linear: async () => null }),
       crash: noJobCrash,
       clock: () => new Date(),
       sleep: async () => {},

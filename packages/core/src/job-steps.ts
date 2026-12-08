@@ -755,6 +755,8 @@ function wantedNotes(p: JobProgress, source: ExternalSource): SourceNote[] {
   return notes.filter((note) => NOTES_BY_SOURCE[source].has(note.kind));
 }
 
+const NOTE_GITHUB_GETS: { readonly [S in ExternalSource]: number } = { github: EFFECT_GETS.source_note, linear: 0 };
+
 /** Writes back to the job's source thread. Its origin is world, so notes still go out while a person drives; a note that gives up never blocks the job. */
 export function decideSourceNotes(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   const ref = sourceRefOf(p.job.id);
@@ -769,7 +771,8 @@ export function decideSourceNotes(p: JobProgress, reads: RunMemory, now: Date): 
       waits.push(wait(next.until, "effect"));
       continue;
     }
-    if (!affordableGets(reads, EFFECT_GETS.source_note)) return wait(later(now, JOB_LIMITS.busyPrPollMs), "effect");
+    const gets = NOTE_GITHUB_GETS[ref.source];
+    if (gets > 0 && !affordableGets(reads, gets)) return wait(later(now, JOB_LIMITS.busyPrPollMs), "effect");
     return { kind: "perform_effect", effect: planned?.effect ?? { op: "source_note", id, note }, attempt: next.attempt, fresh: next.fresh, gate: null };
   }
   return waits.reduce<Wait | null>((min, w) => (!min || (w.until && min.until && w.until < min.until) ? w : min), null);

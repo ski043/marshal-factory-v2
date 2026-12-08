@@ -49,8 +49,8 @@ export interface SourceLink<S extends ExternalSource = ExternalSource> {
   current(ref: SourceRef): Promise<SourceThread>;
   /** Writes or edits the one comment `marker` names on the thread, so a repeat edits instead of posting twice. `since` bounds the search as in `NoteContext`. */
   post(ref: SourceRef, marker: string, body: string, since?: Date | null): Promise<Posted>;
-  /** Writes a job's note in the source's own words, under `marker` as `post` does. */
-  note(ref: SourceRef, marker: string, note: SourceNote, context: NoteContext): Promise<Posted>;
+  /** Writes a job's note in the source's own words, under `marker` as `post` does. Null when the note writes no comment. */
+  note(ref: SourceRef, marker: string, note: SourceNote, context: NoteContext): Promise<Posted | null>;
   refusal(reason: IngestRefusal, ref: SourceRef): string;
   /** The events the source's current state implies, for threads a missed webhook left behind. A source with no polling backup has none. */
   scan?(targets: PollTargets, options: ScanOptions): AsyncIterable<SourceEvent>;
@@ -60,7 +60,7 @@ export interface LinkImpl<S extends ExternalSource> {
   verify(user: UserOf<S>, ref: RefOf<S>, act: SourceAct): Promise<Actor | null>;
   current(ref: RefOf<S>): Promise<SourceThread>;
   post(ref: RefOf<S>, marker: string, body: string, since?: Date | null): Promise<Posted>;
-  note(ref: RefOf<S>, marker: string, note: SourceNote, context: NoteContext): Promise<Posted>;
+  note(ref: RefOf<S>, marker: string, note: SourceNote, context: NoteContext): Promise<Posted | null>;
   refusal(reason: IngestRefusal, ref: RefOf<S>): string;
   scan?(targets: PollTargets<RefOf<S>>, options: ScanOptions): AsyncIterable<SourceEvent>;
 }
@@ -91,4 +91,7 @@ export function defineLink<S extends ExternalSource>(source: S, impl: LinkImpl<S
 
 export * from "./github-link";
 export * from "./ingest";
+export * from "./poll";
 export * from "./poll-targets";
+export * from "./linear/client";
+export * from "./linear/link";

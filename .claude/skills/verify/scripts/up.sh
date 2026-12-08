@@ -39,6 +39,7 @@ WORKFLOWS_PORT=$(free_port)
 GITHUB_PORT=$(free_port)
 # Likewise for scripts/fake-identity.ts, which plays Sign in with Slack and Linear OAuth for account linking.
 IDENTITY_PORT=$(free_port)
+LINEAR_PORT=$(free_port)
 
 PG=factory-verify-$RUN_ID
 docker run -d --rm --name "$PG" --label factory-verify="$RUN_ID" --label factory-verify.root="$REPO_ROOT" -e POSTGRES_PASSWORD=verify -p 127.0.0.1::5432 postgres:17 >/dev/null
@@ -60,6 +61,7 @@ RENDER_USE_LOCAL_DEV=true
 RENDER_LOCAL_DEV_URL=http://localhost:$WORKFLOWS_PORT
 FACTORY_LOCAL_GITHUB_API_URL=http://127.0.0.1:$GITHUB_PORT
 FACTORY_LOCAL_IDENTITY_URL=http://127.0.0.1:$IDENTITY_PORT
+FACTORY_LOCAL_LINEAR_API_URL=http://127.0.0.1:$LINEAR_PORT/graphql
 BETTER_AUTH_SECRET=verify-only-auth-secret-$RUN_ID
 BETTER_AUTH_URL=http://localhost:$WEB_PORT
 GITHUB_CLIENT_ID=verify-client

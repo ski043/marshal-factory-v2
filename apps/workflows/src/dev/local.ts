@@ -4,6 +4,7 @@ import { baseSnapshotStore, beginTaskAttempt, createDatabase, llmTurnToken, load
 import { loadDriverBundle } from "@factory/driver/host";
 import { baseProvision, renderTasks, type SandboxApi, SandboxClient } from "@factory/sandbox";
 import { FAKE_ACP_AGENT, LocalSandboxApi } from "@factory/testing";
+import { linearEndpoint } from "@factory/sources/link";
 import { task } from "@renderinc/sdk/workflows";
 import { mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ import { AdvanceInput, advanceJob } from "../job/advance-job";
 import { noJobCrash } from "../job/crash";
 import { OpenPrInput, openPr } from "../pr/open-pr";
 import { SyncRepoInput, syncRepo } from "../repo/sync-repo";
+import { ConnectLinearInput, connectLinear } from "../sources/connect-linear";
 import { commandDepsOf, connectionStore, jobDepsOf, type JobWiring, readerOf } from "../services";
 import { BuildWarmSnapshotInput, buildWarmSnapshot } from "../warm/build-warm-snapshot";
 import { noCrash } from "../turn/crash";
@@ -109,6 +111,10 @@ task({ name: "syncRepo", plan: "starter" }, (_ctx, input: unknown) =>
   withLocalDeps((deps) =>
     syncRepo({ db: deps.db, prReader: () => readerOf(deps.db, process.env), clock: deps.clock, tasks: deps.tasks, baseTarget: async () => ({ provisionHash: deps.provisionHash, groupId: deps.groupId }) }, SyncRepoInput.parse(input)),
   ),
+);
+
+task({ name: "connectLinear", plan: "starter" }, (_ctx, input: unknown) =>
+  withLocalDeps((deps) => connectLinear({ db: deps.db, keys: sealingKeysFrom(process.env), publicUrl: process.env.BETTER_AUTH_URL ?? "http://localhost:3000", endpoint: linearEndpoint(process.env) }, ConnectLinearInput.parse(input))),
 );
 
 /** LocalSandboxApi takes no snapshots and the workspace is scratch, so the build refuses before it writes a row. */

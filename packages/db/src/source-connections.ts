@@ -14,6 +14,7 @@ const CONFIG = {
     organizationName: z.string().nullable(),
     urlKey: z.string().nullable(),
     webhookId: id.nullable(),
+    webhookUrl: z.url().nullable().default(null),
     defaultRepo: RepoFullName.nullable(),
     oauthClientId: id.nullable(),
   }),
@@ -39,7 +40,7 @@ export type SourceOutbound = { [S in ConnectedSource]: z.infer<(typeof OUTBOUND)
 const purpose = (source: ConnectedSource, column: "inbound" | "outbound") => `source_connections.${source}.${column}`;
 
 export interface SourceConnectionInput<S extends ConnectedSource> {
-  config: SourceConfig[S];
+  config: z.input<(typeof CONFIG)[S]>;
   inbound: SourceInbound[S];
   outbound: SourceOutbound[S];
   state: SourceConnectionState;
@@ -106,6 +107,55 @@ export async function updateSourceConfig<S extends ConnectedSource>(db: Queryabl
     await tx.update(sourceConnections).set({ config, updatedAt: new Date() }).where(eq(sourceConnections.source, source));
     return config;
   });
+}
+
+export interface SourcePatch<S extends ConnectedSource> {
+  state?: SourceConnectionState;
+  detail?: string | null;
+  config?: SourceConfigPatch<S>;
+}
+
+const savedAtMatches = (row: { updatedAt: Date }, savedAt: Date | null) => savedAt === null || row.updatedAt.getTime() === savedAt.getTime();
+
+export async function patchSourceConnection<S extends ConnectedSource>(db: Queryable, source: S, savedAt: Date | null, patch: SourcePatch<S>): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select({ config: sourceConnections.config, updatedAt: sourceConnections.updatedAt }).from(sourceConnections).where(eq(sourceConnections.source, source)).for("update");
+    if (!row || !savedAtMatches(row, savedAt)) return false;
+    const current = CONFIG[source].parse(row.config);
+    const config = patch.config ? CONFIG[source].parse({ ...current, ...patch.config, oauthClientId: current.oauthClientId }) : current;
+    await tx
+      .update(sourceConnections)
+      .set({ config, ...(patch.state && { state: patch.state }), ...(patch.detail !== undefined && { detail: patch.detail }) })
+      .where(eq(sourceConnections.source, source));
+    return true;
+  });
+}
+
+export async function ensureLinearWebhookSecret(db: Queryable, keys: SealingKeys, savedAt: Date, fresh: string): Promise<string | null> {
+  return db.transaction(async (tx) => {
+    const [row] = await tx.select({ inbound: sourceConnections.inbound, updatedAt: sourceConnections.updatedAt }).from(sourceConnections).where(eq(sourceConnections.source, "linear")).for("update");
+    if (!row || !savedAtMatches(row, savedAt)) return null;
+    const inbound = INBOUND.linear.parse(JSON.parse(unseal(keys, purpose("linear", "inbound"), row.inbound)));
+    if (inbound.webhookSecret) return inbound.webhookSecret;
+    await tx
+      .update(sourceConnections)
+      .set({ inbound: seal(keys, purpose("linear", "inbound"), JSON.stringify({ ...inbound, webhookSecret: fresh })) })
+      .where(eq(sourceConnections.source, "linear"));
+    return fresh;
+  });
+}
+
+export async function linearWebhookSecret(db: Queryable, keys: SealingKeys): Promise<{ secret: string | null; organizationId: string | null } | null> {
+  const [row] = await db.select({ config: sourceConnections.config, inbound: sourceConnections.inbound }).from(sourceConnections).where(eq(sourceConnections.source, "linear"));
+  if (!row) return null;
+  const { webhookSecret } = INBOUND.linear.parse(JSON.parse(unseal(keys, purpose("linear", "inbound"), row.inbound)));
+  return { secret: webhookSecret, organizationId: CONFIG.linear.parse(row.config).organizationId };
+}
+
+export async function lockSourceConnection<S extends ConnectedSource>(tx: Queryable, keys: SealingKeys, source: S): Promise<{ config: SourceConfig[S]; inbound: SourceInbound[S] } | null> {
+  const [row] = await tx.select({ config: sourceConnections.config, inbound: sourceConnections.inbound }).from(sourceConnections).where(eq(sourceConnections.source, source)).for("update");
+  if (!row) return null;
+  return { config: CONFIG[source].parse(row.config) as SourceConfig[S], inbound: INBOUND[source].parse(JSON.parse(unseal(keys, purpose(source, "inbound"), row.inbound))) as SourceInbound[S] };
 }
 
 export async function sourceInbound<S extends ConnectedSource>(db: Queryable, keys: SealingKeys, source: S): Promise<SourceInbound[S] | null> {

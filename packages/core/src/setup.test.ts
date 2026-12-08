@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { baseSnapshotPhase, type SetupFacts, setupChecklist, setupRemaining } from "./setup";
 
-const FRESH: SetupFacts = { passkey: false, gitHubApp: false, webhookSecret: false, providerConnected: false, serverKey: false, baseSnapshot: "not_started", enabledRepo: false, anyJob: false };
-const FINISHED: SetupFacts = { passkey: true, gitHubApp: true, webhookSecret: true, providerConnected: true, serverKey: true, baseSnapshot: "ready", enabledRepo: true, anyJob: true };
+const FRESH: SetupFacts = { passkey: false, gitHubApp: false, webhookSecret: false, providerConnected: false, serverKey: false, baseSnapshot: "not_started", enabledRepo: false, anyJob: false, linearConnected: false };
+const FINISHED: SetupFacts = { passkey: true, gitHubApp: true, webhookSecret: true, providerConnected: true, serverKey: true, baseSnapshot: "ready", enabledRepo: true, anyJob: true, linearConnected: true };
 
 const stateOf = (facts: SetupFacts) => Object.fromEntries(setupChecklist(facts).map((step) => [step.id, step.state]));
 
@@ -17,6 +17,7 @@ describe("setupChecklist", () => {
       ["base_snapshot", "/"],
       ["repo", "/repos"],
       ["first_job", "/"],
+      ["linear", "/setup/linear"],
     ]);
   });
 
@@ -30,8 +31,17 @@ describe("setupChecklist", () => {
       base_snapshot: "todo",
       repo: "todo",
       first_job: "todo",
+      linear: "todo",
     });
     expect(setupRemaining(setupChecklist(FRESH))).toBe(7);
+  });
+
+  test("Connect Linear is optional: it never counts toward the steps left, and is done once Linear is connected", () => {
+    const linear = (facts: SetupFacts) => setupChecklist(facts).find((s) => s.id === "linear");
+    const ready = { ...FINISHED, linearConnected: false };
+    expect(linear(ready)).toMatchObject({ state: "todo", optional: true, href: "/setup/linear" });
+    expect(setupRemaining(setupChecklist(ready))).toBe(0);
+    expect(linear(FINISHED)).toMatchObject({ state: "done" });
   });
 
   test("a finished factory has nothing left", () => {

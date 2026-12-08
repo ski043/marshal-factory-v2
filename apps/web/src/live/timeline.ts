@@ -754,6 +754,7 @@ function effectText(result: EffectResult): string | null {
     case "revert_opened":
       return `${result.found ? "Found" : "Opened"} the revert PR #${result.number}.`;
     case "merged":
+    case "noted":
       return null;
     case "head_moved":
       return "The head moved before the merge, so nothing was merged.";

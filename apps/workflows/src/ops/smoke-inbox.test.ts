@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { advanceJob } from "../job/advance-job";
 import { noJobCrash } from "../job/crash";
 import { FIXTURE_DETAIL, smokeInbox } from "./smoke-inbox";
+import { NO_LINKS } from "../sources/links";
 
 const OWNER = { actor: actorOf("owner"), role: "owner" } as const;
 
@@ -44,6 +45,7 @@ describeDb("smokeInbox", () => {
         followTurn: outside("followTurn"),
         publicUrl: async () => null,
         prReader: outside("prReader"),
+        links: NO_LINKS,
         crash: noJobCrash,
         clock: () => new Date(),
         sleep: async () => {},

@@ -17,9 +17,10 @@ export interface SetupFacts {
   baseSnapshot: BaseSnapshotPhase;
   enabledRepo: boolean;
   anyJob: boolean;
+  linearConnected: boolean;
 }
 
-export type SetupStepId = "sign_in" | "passkey" | "github_app" | "install_app" | "provider" | "base_snapshot" | "repo" | "first_job";
+export type SetupStepId = "sign_in" | "passkey" | "github_app" | "install_app" | "provider" | "base_snapshot" | "repo" | "first_job" | "linear";
 export type SetupStepState = "done" | "todo";
 
 export interface SetupStep {
@@ -28,6 +29,7 @@ export interface SetupStep {
   state: SetupStepState;
   href?: string;
   detail?: string;
+  optional?: boolean;
 }
 
 type Progress = { state: SetupStepState; detail?: string };
@@ -42,7 +44,7 @@ const BASE_SNAPSHOT: Record<BaseSnapshotPhase, Progress> = {
   ready: { state: "done" },
 };
 
-const STEPS: readonly { id: SetupStepId; title: string; href?: string; progress: (facts: SetupFacts) => Progress }[] = [
+const STEPS: readonly { id: SetupStepId; title: string; href?: string; optional?: boolean; progress: (facts: SetupFacts) => Progress }[] = [
   { id: "sign_in", title: "Sign in as the owner", progress: () => ({ state: "done" }) },
   { id: "passkey", title: "Add a passkey", href: "/account", progress: (facts) => doneWhen(facts.passkey, "Open your account and click Add passkey. It signs you in when GitHub is unavailable.") },
   { id: "github_app", title: "Create the GitHub App", href: "/setup/github-app", progress: (facts) => doneWhen(facts.gitHubApp, "Click Create GitHub App and confirm on GitHub.") },
@@ -62,10 +64,11 @@ const STEPS: readonly { id: SetupStepId; title: string; href?: string; progress:
   { id: "base_snapshot", title: "Wait for the base sandbox snapshot", href: "/", progress: (facts) => BASE_SNAPSHOT[facts.baseSnapshot] },
   { id: "repo", title: "Add a repository", href: "/repos", progress: (facts) => doneWhen(facts.enabledRepo, "Click Add next to a repository the GitHub App is installed on.") },
   { id: "first_job", title: "File the first job", href: "/", progress: (facts) => doneWhen(facts.anyJob, "File a job with the form on the dashboard home.") },
+  { id: "linear", title: "Connect Linear", href: "/setup/linear", optional: true, progress: (facts) => doneWhen(facts.linearConnected, "Optional. Connect Linear so the factory label on an unstarted issue files a job.") },
 ];
 
 export function setupChecklist(facts: SetupFacts): SetupStep[] {
   return STEPS.map(({ progress, ...step }) => ({ ...step, ...progress(facts) }));
 }
 
-export const setupRemaining = (steps: readonly SetupStep[]): number => steps.filter((step) => step.state === "todo").length;
+export const setupRemaining = (steps: readonly SetupStep[]): number => steps.filter((step) => step.state === "todo" && !step.optional).length;

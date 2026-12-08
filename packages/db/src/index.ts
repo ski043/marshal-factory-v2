@@ -10,7 +10,7 @@ export { failEffect, finishEffect, startEffect } from "./effects";
 export { type JobFact, loadJobProgress, recordJobFact } from "./job-progress";
 export { type DeliveryRecord, type DeliverySource, recordDelivery, recordSourceDelivery, type RecentDelivery, recentDeliveries } from "./deliveries";
 export { type ExternalIdentity, identitiesOf, type IdentityLink, linkIdentity, type LinkResult, principalOfExternal, unlinkIdentity } from "./identity-links";
-export { resealSourceConnections, saveSourceConnection, setSourceState, type SourceConfig, sourceConfig, type SourceConfigPatch, updateSourceConfig, workspaceOf, type SourceConnectionInfo, type SourceConnectionInput, type SourceInbound, sourceInbound, type SourceOutbound, sourceOutbound } from "./source-connections";
+export { ensureLinearWebhookSecret, linearWebhookSecret, lockSourceConnection, patchSourceConnection, type SourcePatch, resealSourceConnections, saveSourceConnection, setSourceState, type SourceConfig, sourceConfig, type SourceConfigPatch, updateSourceConfig, workspaceOf, type SourceConnectionInfo, type SourceConnectionInput, type SourceInbound, sourceInbound, type SourceOutbound, sourceOutbound } from "./source-connections";
 export { dueWakes, hintJob, kickJob, kickJobs, scheduleWake, wakeJob } from "./wakes";
 export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
 export { BOARD_LIMIT, listBoard, loadBoardRow } from "./board";
