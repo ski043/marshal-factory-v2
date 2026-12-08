@@ -42,7 +42,7 @@ export function progress(over: Over = {}): JobProgress {
     live: turns.find((t) => t.state === "pending" || t.state === "running") ?? null,
     question: over.question ?? null,
     intents: { prRetries: [], answers: new Map(), controls: [], stop: null, ...over.intents },
-    capacity: over.capacity ?? { ahead: 0, max: 3 },
+    capacity: over.capacity ?? "free",
     spend: over.spend ?? { usd: 0, jobUsd: 0 },
     pr: over.pr ?? null,
     merge: over.merge ?? null,

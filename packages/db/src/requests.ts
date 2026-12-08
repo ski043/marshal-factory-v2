@@ -1,11 +1,11 @@
-import { type AttemptNumber, causeKey, type CommandId, causeOrigin, type JobId, type Stage, type TaskStarter, type TurnCause, type TurnId, type TurnKind, type TurnMove, type TurnOutcome, turnOpensPr } from "@factory/core";
+import { admit, type AttemptNumber, causeKey, type CommandId, causeOrigin, type JobId, RepoFullName, type SlotHolder, type SlotQueue, type SlotWaiter, type Stage, type TaskStarter, type TurnCause, type TurnId, type TurnKind, type TurnMove, type TurnOutcome, turnOpensPr } from "@factory/core";
 import { commandEnded, commandRequested, stageReported, turnEnded, turnRequested } from "@factory/events";
 import { and, desc, eq, isNotNull, sql } from "drizzle-orm";
 import { turnIdOf } from "./jobs";
 import type { Queryable, Tx } from "./pool";
 import { prStateOf } from "./pr";
 import { readStream } from "./read";
-import { events, jobs, turns } from "./schema";
+import { events, jobs, repos, turns } from "./schema";
 import { moveStage } from "./stage";
 import { insertEvents, VersionConflict } from "./store";
 import { attemptStream, turnStream } from "./streams";
@@ -35,33 +35,49 @@ export type TurnRequestResult =
 
 const pendingTurnCanStart = sql`(t.run_id is not null or j.stage not in ('failed', 'merged'))`;
 
-export async function otherLiveJobs(db: Queryable, except: JobId | null): Promise<number> {
-  const { rows } = await db.execute<{ n: number }>(sql`
-    select count(distinct t.job)::int as n from turns t join jobs j on j.id = t.job
-    where (t.state = 'running' or (t.state = 'pending' and ${pendingTurnCanStart})) and t.job is distinct from ${except}::text`);
-  return rows[0]?.n ?? 0;
+async function liveJobs(db: Queryable): Promise<SlotHolder[]> {
+  const { rows } = await db.execute<{ job: JobId; repo: RepoFullName }>(sql`
+    select distinct t.job, j.repo from turns t join jobs j on j.id = t.job
+    where t.state = 'running' or (t.state = 'pending' and ${pendingTurnCanStart})`);
+  return rows;
 }
 
-/** An answered job already ran in this attempt, so like any follow-up it queues ahead of every new job (rank 0 before 1). */
-const waitingForSlot = sql`waiting as (
-  select j.id, j.stage_at, (j.stage = 'queued')::int as rank from jobs j
+export async function otherLiveJobs(db: Queryable, except: JobId | null): Promise<number> {
+  return (await liveJobs(db)).filter((holder) => holder.job !== except).length;
+}
+
+/** An answered job already ran in this attempt, so like any follow-up it queues ahead of every new job. */
+const WAITING = sql`
+  select j.id as job, j.repo, j.stage_at as since, case when j.stage = 'queued' then 'new' else 'answered' end as rank from jobs j
   where (j.stage = 'queued' and j.attempt > 0 and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt))
      or (j.stage = 'waiting' and exists (select 1 from events e where e.idempotency_key = 'answer:' || j.id || ':' || (j.question->>'id'))
-         and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt and t.state in ('pending', 'running'))))`;
+         and not exists (select 1 from turns t where t.job = j.id and t.attempt = j.attempt and t.state in ('pending', 'running')))`;
 
+export async function slotQueue(db: Queryable, max: number): Promise<SlotQueue> {
+  const live = await liveJobs(db);
+  const { rows: waiting } = await db.execute<{ job: JobId; repo: RepoFullName; rank: SlotWaiter["rank"]; since: string | Date }>(WAITING);
+  const capped = await db.select({ repo: repos.fullName, cap: repos.maxRunning }).from(repos).where(isNotNull(repos.maxRunning));
+  return { live, waiting: waiting.map((w) => ({ ...w, since: new Date(w.since) })), max, caps: new Map(capped.flatMap((row) => (row.cap === null ? [] : [[row.repo, row.cap] as const]))) };
+}
+
+/** The slots that must be free before this job's turn may start, counted as if no repo had a cap. */
 export async function jobsAhead(db: Queryable, job: JobId): Promise<number> {
-  const { rows } = await db.execute<{ n: number }>(sql`
-    with ${waitingForSlot}, me_waiting as (select rank, stage_at, id from waiting where id = ${job})
-    select count(*)::int as n from waiting older join me_waiting me on (older.rank, older.stage_at, older.id) < (me.rank, me.stage_at, me.id)`);
-  const olderWaiters = rows[0]?.n ?? 0;
-  return (await otherLiveJobs(db, job)) + olderWaiters;
+  const queue = await slotQueue(db, Number.POSITIVE_INFINITY);
+  const order = admit({ ...queue, caps: new Map() });
+  return (await otherLiveJobs(db, job)) + Math.max(0, order.indexOf(job));
+}
+
+/** A job that is not waiting for a slot asks between turns of its attempt, so it ranks as a follow-up, ahead of every waiter. */
+export async function slotOf(db: Queryable, job: JobId, max: number): Promise<"free" | "full"> {
+  const queue = await slotQueue(db, max);
+  const [row] = await db.select({ repo: jobs.repo, since: jobs.stageAt }).from(jobs).where(eq(jobs.id, job));
+  if (!row) throw new Error(`job ${job} was never claimed`);
+  const waiting = queue.waiting.some((w) => w.job === job) ? queue.waiting : [...queue.waiting, { job, repo: RepoFullName.parse(row.repo), rank: "follow_up" as const, since: row.since }];
+  return admit({ ...queue, waiting }).includes(job) ? "free" : "full";
 }
 
 export async function jobsWaitingForSlot(db: Queryable, max: number): Promise<JobId[]> {
-  const free = max - (await otherLiveJobs(db, null));
-  if (free <= 0) return [];
-  const { rows } = await db.execute<{ id: JobId }>(sql`with ${waitingForSlot} select id from waiting order by rank, stage_at, id limit ${free}`);
-  return rows.map((r) => r.id);
+  return admit(await slotQueue(db, max));
 }
 
 export async function kickWaitingJobs(db: Queryable, tasks: TaskStarter, max: number, slotFreedOrRefused: TurnId | JobId): Promise<void> {
@@ -111,7 +127,7 @@ export async function requestTurn(tx: Tx, at: AttemptAt, request: TurnRequest, m
   };
   const latest = requested.at(-1);
   if (latest && (await blocksNextTurn(latest.turn))) return { kind: "busy", turn: latest.turn };
-  if ((await jobsAhead(tx, job)) >= max) {
+  if ((await slotOf(tx, job, max)) === "full") {
     await wakeJob(tx, job);
     return { kind: "no_slot" };
   }

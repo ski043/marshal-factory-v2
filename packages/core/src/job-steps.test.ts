@@ -122,8 +122,8 @@ describe("nextJobStep", () => {
   test("a queued job with no turn requests the start turn when a slot is free, and polls every 30 s while none is", () => {
     const queued = { job: { stage: "queued", stageCause: null }, attempt: { sandbox: { state: "none", name: "fx-a" }, turns: [] } } as const;
     const start: JobStep = { kind: "request_turn", kindOf: "start", cause: { kind: "start" }, prompt: "Create hello.txt", move: null };
-    expect(nextJobStep(progress({ ...queued, capacity: { ahead: 2, max: 3 } }), fresh, after(1_000))).toEqual(start);
-    expect(nextJobStep(progress({ ...queued, capacity: { ahead: 3, max: 3 } }), fresh, after(1_000))).toEqual({ kind: "wait", until: after(1_000 + JOB_LIMITS.slotPollMs), on: "slot" });
+    expect(nextJobStep(progress({ ...queued, capacity: "free" }), fresh, after(1_000))).toEqual(start);
+    expect(nextJobStep(progress({ ...queued, capacity: "full" }), fresh, after(1_000))).toEqual({ kind: "wait", until: after(1_000 + JOB_LIMITS.slotPollMs), on: "slot" });
     expect(nextJobStep(progress({ job: { stage: "queued", stageCause: null }, attempt: { turns: [turn({ state: "running" })] } }), fresh, after(1_000)), "a queued job with a turn is not waiting for a slot").toEqual({
       kind: "wait",
       until: after(JOB_LIMITS.silentTurnMs),
@@ -150,7 +150,7 @@ describe("nextJobStep", () => {
 
     test("an unanswered question waits on the answer, and an answer at capacity polls for a slot", () => {
       expect(nextJobStep(progress(waiting), checked, after(1_000))).toEqual({ kind: "wait", until: null, on: "answer" });
-      expect(nextJobStep(progress({ ...waiting, intents: answered, capacity: { ahead: 3, max: 3 } }), checked, after(1_000))).toEqual({
+      expect(nextJobStep(progress({ ...waiting, intents: answered, capacity: "full" }), checked, after(1_000))).toEqual({
         kind: "wait",
         until: after(1_000 + JOB_LIMITS.slotPollMs),
         on: "slot",
@@ -256,7 +256,7 @@ describe("nextJobStep", () => {
       const prPending = turn({ state: "done", pr: "dispatched" });
       expect(steering({ job: { stage: "verifying" }, attempt: { turns: [prPending] } }), "a steer after a done turn waits for its PR, then goes back as changes").toMatchObject({ kind: "wait" });
       expect(steering({ job: { stage: "queued", stageCause: null }, attempt: { turns: [] } }), "no turn yet: the steer waits for the start turn").toMatchObject({ kind: "request_turn", cause: { kind: "start" } });
-      expect(steering({ attempt: { turns: [interrupted] }, capacity: { ahead: 3, max: 3 } }), "a steer turn at capacity polls for a slot").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.slotPollMs), on: "slot" });
+      expect(steering({ attempt: { turns: [interrupted] }, capacity: "full" }), "a steer turn at capacity polls for a slot").toEqual({ kind: "wait", until: new Date(now.getTime() + JOB_LIMITS.slotPollMs), on: "slot" });
 
       expect(nextJobStep(progress({ attempt: { turns: [running] }, intents: { controls: [interrupt] } }), fresh, now), "an interrupt sends a running turn a cancel").toEqual({ kind: "deliver_control", control: interrupt, turn: turnId, sandboxId });
       expect(nextJobStep(progress({ attempt: { turns: [interrupted] }, intents: { controls: [interrupt] } }), fresh, now), "an interrupt with no turn running settles no_turn").toEqual(
@@ -505,7 +505,7 @@ describe("the CI fix and review loops", () => {
     expect(nextJobStep(atPr(red(b), { attempt: { turns: three.slice(0, 3) } }), read(red(b)), now), "a head that already had its round hands over, never a second turn").toMatchObject(
       handover(["A check failed on the latest commit."], expect.stringContaining("already had its fix round")),
     );
-    expect(nextJobStep(atPr(red(e), { attempt: { turns: [turn()] }, capacity: { ahead: 3, max: 3 } }), read(red(e)), now), "a loop turn at capacity polls for a slot").toEqual({
+    expect(nextJobStep(atPr(red(e), { attempt: { turns: [turn()] }, capacity: "full" }), read(red(e)), now), "a loop turn at capacity polls for a slot").toEqual({
       kind: "wait",
       until: new Date(now.getTime() + JOB_LIMITS.slotPollMs),
       on: "slot",
@@ -535,7 +535,7 @@ describe("the CI fix and review loops", () => {
     expect(nextJobStep(atPr(conflicting(b), { attempt: { turns: three.slice(0, 3) } }), read(conflicting(b)), now)).toMatchObject(
       handover(expect.arrayContaining(["The pull request conflicts with its base branch."]), expect.stringContaining("already had its conflict round")),
     );
-    expect(nextJobStep(atPr(conflicting(d), { attempt: { turns: [turn()] }, capacity: { ahead: 3, max: 3 } }), read(conflicting(d)), now), "at capacity it polls for a slot").toEqual({
+    expect(nextJobStep(atPr(conflicting(d), { attempt: { turns: [turn()] }, capacity: "full" }), read(conflicting(d)), now), "at capacity it polls for a slot").toEqual({
       kind: "wait",
       until: new Date(now.getTime() + JOB_LIMITS.slotPollMs),
       on: "slot",
@@ -953,7 +953,7 @@ describe("takeover in nextJobStep", () => {
 
   test("no automatic merge starts while an owner steer has no turn", () => {
     const decision = { headSha: HEAD, outcome: "merge" as const, blockers: [], reasons: [], waitingOn: [], fingerprint: "0".repeat(16), seq: 5 };
-    const full = { ahead: 3, max: 3 };
+    const full = "full" as const;
     const waitingSteer = atPr(green, { autonomy: "auto", decision, capacity: full, intents: withControls([steer()]) });
     expect(decideEffects(waitingSteer, read(green), now), "the steer waits for a slot, and the old head waits for the steer").toBeNull();
     expect(decideEffects(atPr(green, { autonomy: "auto", decision, intents: withControls([steer({ settled: "no_turn" })]) }), read(green), now), "a settled steer holds nothing").toMatchObject({ kind: "perform_effect", effect: { via: "auto" } });
