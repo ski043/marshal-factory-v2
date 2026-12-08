@@ -10,12 +10,12 @@ import {
   type IntakeResult,
   intake,
   linkPrompt,
-  messageExternalId,
+  shortcutExternalId,
   noRepos,
   parseSlackCommand,
   parseSlackInteraction,
   shortcutTask,
-  signedRecently,
+  hasFreshSignatureHeaders,
   SLACK_REQUEST_MAX_BYTES,
   type SlackReply,
   type SlackRequest,
@@ -49,7 +49,7 @@ export async function handleSlack(request: Request, route: SlackRoute, deps: Sla
   const now = (deps.clock ?? (() => new Date()))();
   const body = await readCapped(request, SLACK_REQUEST_MAX_BYTES);
   if (!body) return new Response("payload too large", { status: 413 });
-  if (!signedRecently(request.headers, now)) return refuseSignature(say, route, "missing or stale");
+  if (!hasFreshSignatureHeaders(request.headers, now)) return refuseSignature(say, route, "missing or stale");
   const secret = await deps.signingSecret();
   if (!secret) return new Response("slack is not connected", { status: 503 });
   if (!verifySlackSignature(request.headers, body, secret, now)) return refuseSignature(say, route, "mismatch");
@@ -90,7 +90,7 @@ function verdictOf(request: Acting): string {
     case "command":
       return "composer";
     case "shortcut":
-      return `composer for ${messageExternalId(request.message.channel, request.message.ts, request.triggerId)}`;
+      return `composer for ${shortcutExternalId(request.message.channel, request.message.ts, request.triggerId)}`;
     case "file":
       return `filing ${request.externalId}`;
   }
@@ -122,7 +122,7 @@ async function commandReply(deps: SlackDeps, request: Extract<Acting, { kind: "c
 }
 
 async function shortcutReply(deps: SlackDeps, request: Extract<Acting, { kind: "shortcut" }>): Promise<SlackReply> {
-  const externalId = messageExternalId(request.message.channel, request.message.ts, request.triggerId);
+  const externalId = shortcutExternalId(request.message.channel, request.message.ts, request.triggerId);
   const repos = await enabledRepos(deps.db);
   if (repos.length === 0) return noRepos(new URL("/repos", deps.baseUrl).href);
   return composer({ externalId, task: shortcutTask(request.message.text, request.permalink), repos, heading: "Send this message to the factory." });

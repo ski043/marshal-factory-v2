@@ -86,7 +86,7 @@ Slack is a door, not a thread source: a Slack job has no `SourceRef`, no source 
 
 `/api/slack/commands` and `/api/slack/interactions` are public paths (`apps/web/src/slack/handler.ts`). Each request:
 
-1. Reads the body capped at 1 MB, and answers 401 when the signature headers are missing, malformed or more than 300 s old (`signedRecently`), before any database read.
+1. Reads the body capped at 1 MB, and answers 401 when the signature headers are missing, malformed or more than 300 s old (`hasFreshSignatureHeaders`), before any database read.
 2. Verifies `X-Slack-Signature`, `v0=` and the HMAC-SHA256 of `v0:<timestamp>:<body>` under the signing secret (`verifySlackSignature` in `packages/sources/src/slack/request.ts`), and answers 503 until the connection is `connected`. The web process caches the unsealed signing secret for 30 s, and a save on `/setup/slack` clears it. Every refused signature is logged; Slack shows a wrong signing secret as `dispatch_failed`.
 3. Parses it into a `SlackRequest` (`command`, `shortcut`, `file` or `ignore`) and refuses a team other than the connected one.
 4. Resolves the Slack user with `principalOfExternal`. An unlinked user gets an ephemeral "Link your account" button to `/account#linked-accounts`, which carries nothing about them, and nothing is recorded or filed.

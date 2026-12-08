@@ -19,7 +19,6 @@ const LIMITS = { blocks: 50, text: 40_000, header: 150, section: 3_000, button: 
 
 type Block = { type?: string; text?: { text?: string }; elements?: { type?: string; text?: { text?: string } }[] };
 
-/** Slack refuses a message whose blocks break its documented limits with invalid_blocks. */
 export function blockProblem(text: string, blocks: unknown[]): string | null {
   if (text.length > LIMITS.text) return `text is ${text.length} characters`;
   if (blocks.length > LIMITS.blocks) return `${blocks.length} blocks`;
