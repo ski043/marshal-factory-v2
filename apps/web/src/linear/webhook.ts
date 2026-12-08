@@ -1,7 +1,9 @@
 import { ingestKey, type TaskStarter } from "@factory/core";
 import { type Db, recordSourceDelivery } from "@factory/db";
+import { WEBHOOK_MAX_BYTES } from "@factory/github";
 import { admits, linearIssues, type SourceEvent, verifyLinearDelivery } from "@factory/sources";
-import { readCapped, verdictOf } from "../github/webhook";
+import { readCapped } from "../lib/read-capped";
+import { verdictOf } from "../lib/source-verdict";
 
 export interface LinearInbound {
   webhookSecret: string | null;
@@ -24,7 +26,7 @@ export async function handleLinearWebhook(request: Request, deps: LinearWebhookD
   const clock = deps.clock ?? (() => new Date());
   const say = deps.log ?? log;
   const receivedAt = clock();
-  const body = await readCapped(request);
+  const body = await readCapped(request, WEBHOOK_MAX_BYTES);
   if (!body) return new Response("payload too large", { status: 413 });
   const inbound = await deps.inbound();
   if (!inbound?.webhookSecret) {

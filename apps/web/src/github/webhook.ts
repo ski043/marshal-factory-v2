@@ -1,7 +1,9 @@
-import { externalIdOf, hintKick, ingestKey, type JobId, type RepoFullName, syncRepoKey, type TaskStarter, watchHintKick } from "@factory/core";
+import { hintKick, ingestKey, type JobId, type RepoFullName, syncRepoKey, type TaskStarter, watchHintKick } from "@factory/core";
 import { type Db, isRegisteredRepo, kickJobs, recordDelivery } from "@factory/db";
 import { type Delivery, parseDelivery, WEBHOOK_MAX_BYTES } from "@factory/github";
 import { admits, githubIssues, type SourceEvent } from "@factory/sources";
+import { readCapped } from "../lib/read-capped";
+import { verdictOf } from "../lib/source-verdict";
 
 export interface WebhookDeps {
   db: Db;
@@ -14,28 +16,11 @@ export interface WebhookDeps {
 
 const log = (msg: string, fields: Record<string, unknown>) => console.error(JSON.stringify({ level: "info", component: "webhook", msg, ...fields }));
 
-export async function readCapped(request: Request): Promise<Uint8Array | null> {
-  if (Number(request.headers.get("content-length") ?? 0) > WEBHOOK_MAX_BYTES) return null;
-  if (!request.body) return new Uint8Array();
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (let read = await reader.read(); !read.done; read = await reader.read()) {
-    size += read.value.byteLength;
-    if (size > WEBHOOK_MAX_BYTES) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(read.value);
-  }
-  return Buffer.concat(chunks);
-}
-
 export async function handleGitHubWebhook(request: Request, deps: WebhookDeps): Promise<Response> {
   const clock = deps.clock ?? (() => new Date());
   const say = deps.log ?? log;
   const receivedAt = clock();
-  const body = await readCapped(request);
+  const body = await readCapped(request, WEBHOOK_MAX_BYTES);
   if (!body) return new Response("payload too large", { status: 413 });
   const secret = await deps.secret();
   if (!secret) {
@@ -77,17 +62,6 @@ async function syncRecipe(deps: WebhookDeps, repo: RepoFullName, after: string) 
   } catch (error) {
     (deps.log ?? log)("the recipe read did not start; the Refresh recipe button on /repos starts it", { repo, error: String(error) });
   }
-}
-
-const VERDICTS = {
-  file: { admitted: "filing", refused: "already filed" },
-  stop: { admitted: "stopping", refused: "no running job for" },
-  answer: { admitted: "answering", refused: "no open question on" },
-} as const satisfies Record<Exclude<SourceEvent["kind"], "ignore">, { admitted: string; refused: string }>;
-
-export function verdictOf(event: SourceEvent, admitted: boolean): string {
-  if (event.kind === "ignore") return `ignored: ${event.why.replaceAll("_", " ")}`;
-  return `${VERDICTS[event.kind][admitted ? "admitted" : "refused"]} ${externalIdOf(event.ref)}`;
 }
 
 async function ingestLater(deps: WebhookDeps, delivery: string, event: SourceEvent) {

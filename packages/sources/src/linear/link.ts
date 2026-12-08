@@ -2,9 +2,9 @@ import { type Actor, jobIdOf, linearActor, type RefOf, type RepoFullName, type S
 import { listRepos, principalOfExternal, type Queryable } from "@factory/db";
 import { neutralize } from "@factory/github";
 import { type SourceEvent, taskOf } from "../events";
-import { byKey, POLL, type PollBudget, rotated } from "../github-link";
 import { INGEST_REFUSALS, type IngestRefusal, refusalMarker } from "../ingest";
 import { defineLink, type PollTargets, type Posted, type ScanOptions, type SourceLink, type SourceThread } from "../link";
+import { byKey, POLL, type PollBudget, pollMeter, rotated } from "../poll";
 import { CLOSED_STATE_TYPES, hasFactoryLabel, LINEAR_FACTORY_LABEL, linearUser } from "./adapter";
 import type { Labeling, LinearClient, LinearIssue } from "./client";
 import { LinearError } from "./client";
@@ -99,59 +99,37 @@ export function linearLink(client: LinearClient, db: Queryable, config: LinearLi
 const refusedSince = (labeling: Labeling, labeledAt: number) => labeling.comments.some((c) => Date.parse(c.updatedAt) >= labeledAt);
 
 async function* scanIssues(client: LinearClient, targets: PollTargets<LinearRef>, { tick, log }: ScanOptions, budget: PollBudget): AsyncGenerator<SourceEvent> {
-  let gets = 0;
-  let limit = budget.maxGets;
-  const unread = { ready: 0, questions: 0, stops: 0, labelers: 0 };
-  const room = () => Math.max(0, Math.min(limit, budget.maxGets) - gets);
-  const phase = (phasesLeft: number) => {
-    limit = gets + Math.ceil((budget.maxGets - gets) / phasesLeft);
-  };
-  const spend = (what: keyof typeof unread) => {
-    if (room() < 1) {
-      unread[what]++;
-      return false;
-    }
-    gets++;
-    return true;
-  };
-  const tried = async <T>(fields: Record<string, unknown>, read: () => Promise<T>): Promise<T | null> => {
-    try {
-      return await read();
-    } catch (error) {
-      log("poll read failed", { source: "linear", ...fields, error: error instanceof Error ? error.message : String(error) });
-      return null;
-    }
-  };
+  const meter = pollMeter("linear", budget, ["ready", "questions", "stops", "labelers"], { tick, log });
 
-  phase(4);
+  meter.phase(4);
   const fresh: LinearIssue[] = [];
   let cursor: string | null = null;
   do {
-    if (!spend("ready")) break;
+    if (!meter.spend("ready")) break;
     const after: string | null = cursor;
-    const page: { issues: LinearIssue[]; next: string | null } | null = await tried({ page: after }, () => client.readyIssues(LINEAR_FACTORY_LABEL, after));
+    const page: { issues: LinearIssue[]; next: string | null } | null = await meter.tried({ page: after }, () => client.readyIssues(LINEAR_FACTORY_LABEL, after));
     if (!page) break;
     fresh.push(...page.issues.filter((i) => !targets.known.has(jobIdOf({ source: "linear", issue: i.id }))));
     cursor = page.next;
   } while (cursor);
 
   const open = [...targets.open].sort(byKey((o) => o.job));
-  phase(3);
+  meter.phase(3);
   for (const { ref, askedAt } of rotated(open.filter((o) => o.askedAt), tick)) {
-    if (!askedAt || !spend("questions")) continue;
-    const comments = await tried({ issue: ref.issue }, () => client.commentsSince(ref.issue, askedAt));
+    if (!askedAt || !meter.spend("questions")) continue;
+    const comments = await meter.tried({ issue: ref.issue }, () => client.commentsSince(ref.issue, askedAt));
     for (const c of comments ?? []) {
       if (!c.author || isFactoryCommentId(c.id)) continue;
       yield { kind: "answer", ref, replyId: c.id, body: c.body, at: c.createdAt, by: linearUser(c.author) };
     }
   }
 
-  phase(2);
+  meter.phase(2);
   const ids = rotated(open, tick).map((o) => o.ref);
   for (let i = 0; i < ids.length; i += 50) {
     const chunk = ids.slice(i, i + 50);
-    if (!spend("stops")) continue;
-    const found = await tried({ issues: chunk.length }, () => client.issues(chunk.map((r) => r.issue)));
+    if (!meter.spend("stops")) continue;
+    const found = await meter.tried({ issues: chunk.length }, () => client.issues(chunk.map((r) => r.issue)));
     if (!found) continue;
     for (const ref of chunk) {
       const issue = found.get(ref.issue);
@@ -160,20 +138,20 @@ async function* scanIssues(client: LinearClient, targets: PollTargets<LinearRef>
     }
   }
 
-  phase(1);
+  meter.phase(1);
   let claims = 0;
   for (const issue of rotated(fresh.sort(byKey((i) => i.id)), tick)) {
     const ref: LinearRef = { source: "linear", issue: issue.id };
     const label = issue.labels.find((l) => sameName(l.name, LINEAR_FACTORY_LABEL));
     if (!label) continue;
-    if (claims >= budget.maxNewClaims || !spend("labelers")) continue;
+    if (claims >= budget.maxNewClaims || !meter.spend("labelers")) continue;
     const refusals = INGEST_REFUSALS.map((reason) => linearCommentId(refusalMarker(reason, ref)));
-    const labeling = await tried({ issue: issue.id }, () => client.labeling(issue.id, label.id, refusals));
+    const labeling = await meter.tried({ issue: issue.id }, () => client.labeling(issue.id, label.id, refusals));
     if (!labeling?.labeled) continue;
     const labeledAt = Date.parse(labeling.labeled.at);
     if (refusedSince(labeling, labeledAt)) continue;
     claims++;
     yield { kind: "file", ref, repo: null, task: taskOf(issue.title, issue.body), by: linearUser(labeling.labeled.by) };
   }
-  if (Object.values(unread).some((n) => n > 0)) log("poll cut short by its budget", { source: "linear", tick, gets, unread });
+  meter.report();
 }
