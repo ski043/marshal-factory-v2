@@ -195,7 +195,7 @@ export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
   base_not_merged: "Ask the agent to run git merge origin/main, resolve the conflicts and commit the merge.",
   unresolved_markers: "Ask the agent to resolve every conflict and remove the <<<<<<< and >>>>>>> lines.",
   base_changes_workflows: "Merge main into the branch yourself, or grant the App Workflows write.",
-  invalid_recipe: "Answer to send the problem back to the agent, which fixes the recipe and asks for the PR again.",
+  invalid_recipe: "Answer to send the problem back to the agent, which fixes the change set and asks for the PR again.",
 };
 
 export const prFailureQuestion = (reason: StoredPrFailure, detail: string): string | null =>
