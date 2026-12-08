@@ -167,3 +167,48 @@ describeDb("the jobs list and the spend summary", () => {
     });
   });
 });
+
+describeDb("the spend summary over many jobs", () => {
+  let database: TestDatabase;
+  let pg: Database;
+  const MIN = 60_000;
+  const from = new Date("2026-06-10T00:00:00Z");
+  const to = new Date("2026-06-11T00:00:00Z");
+  const at = (offsetMs: number) => new Date(from.getTime() + offsetMs).toISOString();
+
+  beforeAll(async () => {
+    database = await freshDatabase({ setup: migrate });
+    pg = createDatabase(database.url, 2);
+    await seedRepo(pg.db, web);
+  });
+  afterAll(async () => {
+    await pg?.end();
+    await database?.drop();
+  });
+
+  async function seed(prefix: string, count: number, startMs: number, endMs: number) {
+    await pg.db.execute(sql`insert into jobs (id, source, key, title, repo, stage, stage_at, attempt, claimed_at)
+      select ${prefix} || g, 'dashboard', ${prefix} || g, 'Job ' || g, ${web}, 'merged', now(), 1, ${at(startMs)}::timestamptz from generate_series(1, ${count}) g`);
+    await pg.db.execute(sql`insert into events (stream, stream_version, job, type, version, source, payload, created_at)
+      select 'attempt:' || ${prefix} || g || '#1', v, ${prefix} || g, t, 1, 'test', jsonb_build_object('turn_id', 'turn-' || ${prefix} || g), c::timestamptz
+      from generate_series(1, ${count}) g, (values (1, 'turn.started', ${at(startMs)}), (2, 'turn.ended', ${at(endMs)})) e(v, t, c)`);
+  }
+
+  test("more jobs than Postgres binds in one statement sum without a list of them", async () => {
+    await seed("dashboard:many-", 70_000, 60 * MIN, 70 * MIN);
+    const summary = await spendSummary(pg.db, { from, to }, to);
+    expect(summary.total.computeSeconds, "ten minutes of turn and the idle tail, for every job").toBe(70_000 * 25 * 60);
+  }, 60_000);
+
+  test("a span that began before the period and ended after it counts the whole period, and work far outside counts nothing", async () => {
+    await pg.db.execute(sql`delete from events`);
+    await pg.db.execute(sql`delete from jobs`);
+    await seed("dashboard:long-", 1, -2 * 60 * MIN, 25 * 60 * MIN);
+    await seed("dashboard:before-", 1, -3 * 60 * MIN, -2 * 60 * MIN);
+    await seed("dashboard:after-", 1, 25 * 60 * MIN, 26 * 60 * MIN);
+    const summary = await spendSummary(pg.db, { from, to }, new Date(to.getTime() + 30 * 24 * 60 * MIN));
+    expect(summary.total.computeSeconds).toBe(24 * 60 * 60);
+    expect(summary.byRepo).toHaveLength(1);
+  });
+});
+
