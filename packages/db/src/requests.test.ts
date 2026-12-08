@@ -14,7 +14,7 @@ import { loadPrHandoff, recordPrHead, recordPrResult, Superseded } from "./pr";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
 import { seedRepo } from "./repos";
-import { requestTurn, type TurnRequest } from "./requests";
+import { jobsAhead, requestTurn, type TurnRequest } from "./requests";
 import * as schema from "./schema";
 import { insertEvents } from "./store";
 import { attemptStream, jobStream } from "./streams";
@@ -31,6 +31,8 @@ describeDb("requestTurn on Postgres", () => {
     database = await freshDatabase({ setup: migrate });
     pg = createDatabase(database.url, 6);
     await seedRepo(pg.db, RepoFullName.parse("acme/web"));
+    const foreign = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Left waiting by another test", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, 0);
+    expect(foreign.turn, "every test here shares the queue with an older job it did not create").toBeNull();
   });
   afterAll(async () => {
     await pg?.end();
@@ -229,9 +231,10 @@ describeDb("requestTurn on Postgres", () => {
   test("two transactions racing for the last slot give one requested and one no_slot", async () => {
     const live = async () => (await pg.db.execute<{ n: number }>(sql`select count(distinct job)::int as n from turns where state in ('pending', 'running')`)).rows[0]?.n ?? 0;
     const queued = async () => claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, await live());
+    const liveBefore = await live();
     const [a, b] = [await queued(), await queued()];
     expect([a.turn, b.turn], "both claims found every slot taken").toEqual([null, null]);
-    const max = (await live()) + 1;
+    const max = (await jobsAhead(pg.db, a.job)) + 1;
     const start = (c: Claimed) => ({ job: { id: c.job }, attempt: { n: c.attempt, version: 1 } });
     const startTurn: TurnRequest = { kind: "start", cause: { kind: "start" }, prompt: "Wait for a slot", model: null, resume: "previous" };
 
@@ -252,7 +255,7 @@ describeDb("requestTurn on Postgres", () => {
     release();
     const results = await Promise.all([first, second]);
     expect(results.map((r) => r.kind)).toEqual(["requested", "no_slot"]);
-    expect(await live()).toBe(max);
+    expect(await live(), "only the winner took a slot").toBe(liveBefore + 1);
     const turns = async (c: Claimed) => pg.db.select({ id: schema.turns.id }).from(schema.turns).where(eq(schema.turns.job, c.job));
     expect([(await turns(a)).length, (await turns(b)).length]).toEqual([1, 0]);
   });

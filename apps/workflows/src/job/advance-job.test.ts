@@ -1,5 +1,5 @@
 import { actorOf, agentQuestionId, checksKey, GITHUB_READS, type Recipe, type RecipeHash, JOB_LIMITS, RepoFullName, reportMoveId, type RunStatus, SandboxId, SnapshotId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
-import { appendTurnLines, type Claimed, claimJob, commandIdOf, insertEvents, endLostTurn, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordRecipeRead, recordTurnFact, recipeHashOf, schema, seedRepo, type TurnFact } from "@factory/db";
+import { appendTurnLines, type Claimed, claimJob, commandIdOf, insertEvents, endLostTurn, jobsAhead, jobsWaitingForSlot, kickWaitingJobs, createDatabase, moveStage, type Database, dispatchTurn, loadPrHandoff, loadTurnProgress, otherLiveJobs, attemptStream, readStream, recordIntent, recordPrResult, recordRecipeRead, recordTurnFact, recipeHashOf, schema, seedRepo, type TurnFact } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import type { ControlMessage } from "@factory/driver/host";
 import { type ParsedLine, prOpened, turnRequested } from "@factory/events";
@@ -135,9 +135,9 @@ describeDb("advanceJob against Postgres", () => {
 
   test("a queued job's reactor waits 30 s for a slot while every slot is taken, then requests turn 1 and dispatches it once one frees", async () => {
     const holder = await claim();
-    const max = await otherLiveJobs(pg.db, null);
-    const queued = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max);
+    const queued = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, await otherLiveJobs(pg.db, null));
     expect(queued.turn).toBeNull();
+    const max = await jobsAhead(pg.db, queued.job);
 
     const now = new Date();
     const { deps: full, tasks } = deps();
@@ -416,9 +416,10 @@ describeDb("advanceJob against Postgres", () => {
     const c = await claim();
     const { deps: d, tasks, delivered } = deps(fakeRender(() => "pending"));
     const { runId } = await dispatchTurn(pg.db, tasks, c.turn);
-    const max = await otherLiveJobs(pg.db, null);
-    const queued = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, max);
+    const live = await otherLiveJobs(pg.db, null);
+    const queued = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, live);
     expect(queued.turn).toBeNull();
+    const max = await jobsAhead(pg.db, queued.job);
     expect(await recordIntent(pg.db, OWNER, c.job, ownerStop())).toMatchObject({ ok: true });
 
     expect(await advanceJob({ ...d, maxRunning: max }, { job: c.job })).toMatchObject({ waiting: "settled" });
@@ -426,8 +427,8 @@ describeDb("advanceJob against Postgres", () => {
     expect(delivered, "a pending turn has no driver to tell").toEqual([]);
     expect((await attemptFacts(c, "turn.ended")).map((e) => (e.payload as { outcome: string }).outcome)).toEqual(["cancelled"]);
     expect((await pg.db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]?.stage).toBe("failed");
-    expect(await otherLiveJobs(pg.db, null), "the slot is free").toBe(max - 1);
-    expect(tasks.starts.filter((s) => s.key.endsWith(`:slot:${c.turn}`)), "the freed slot kicks the oldest waiting job").toHaveLength(1);
+    expect(await otherLiveJobs(pg.db, null), "the slot is free").toBe(live - 1);
+    expect(tasks.starts.map((s) => s.key), "the freed slot kicks the queued job").toContain(`advanceJob:${queued.job}:slot:${c.turn}`);
   });
 
   test("a stop on a queued job with no turn fails it with stop and starts nothing", async () => {

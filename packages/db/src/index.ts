@@ -24,7 +24,7 @@ export { deleteRepoSecret, listRepoSecrets, type RepoSecret, type RepoSecretInfo
 export { loadSetupFacts } from "./setup";
 export { moveStage } from "./stage";
 export { appendTurnLines, turnEventOf, turnHead, type TurnRow } from "./turn-log";
-export { type AttemptAt, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";
+export { type AttemptAt, jobsAhead, jobsWaitingForSlot, kickWaitingJobs, otherLiveJobs, requestTurn, type TurnRequest, type TurnRequestResult } from "./requests";
 export { endLostTurn, endPendingTurn, endTurnUnlessDecided, harnessOfTurn, loadTurnProgress, recordTurnFact, type SetupResult, turnCostUsd, type TurnFact, turnHome, UnknownTurn } from "./turns";
 export * as schema from "./schema";
 export * from "./streams";

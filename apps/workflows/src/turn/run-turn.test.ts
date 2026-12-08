@@ -928,14 +928,17 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const draft = { source: "dashboard", externalId: randomUUID(), task: "Wait for a slot", repo: RepoFullName.parse("acme/web"), claimedBy: "test" } as const;
       const queued = await claimJob(pg.db, draft, await otherLiveJobs(pg.db, null));
       expect(queued.turn).toBeNull();
-      const max = await otherLiveJobs(pg.db, null);
-      const result = await runTurn({ ...s.deps, maxRunning: max }, s.claimed.turn, run("trn-slot"));
-      expect(result.outcome).toBe("done");
-      expect(s.deps.tasks.starts.filter((start) => start.task === "advanceJob")).toEqual([
-        { task: "advanceJob", key: `advanceJob:${s.claimed.job}:turn:${s.claimed.turn}` },
-        { task: "advanceJob", key: `advanceJob:${queued.job}:slot:${s.claimed.turn}` },
-      ]);
-      expect((await claimJob(pg.db, draft, NO_LIMIT)).turn, "the queued job takes its slot, so later tests see no waiting job").not.toBeNull();
+      try {
+        const max = await otherLiveJobs(pg.db, null);
+        const result = await runTurn({ ...s.deps, maxRunning: max }, s.claimed.turn, run("trn-slot"));
+        expect(result.outcome).toBe("done");
+        expect(s.deps.tasks.starts.filter((start) => start.task === "advanceJob")).toEqual([
+          { task: "advanceJob", key: `advanceJob:${s.claimed.job}:turn:${s.claimed.turn}` },
+          { task: "advanceJob", key: `advanceJob:${queued.job}:slot:${s.claimed.turn}` },
+        ]);
+      } finally {
+        expect((await claimJob(pg.db, draft, NO_LIMIT)).turn, "the queued job takes its slot even when this test fails, since every other test here expects no waiting job").not.toBeNull();
+      }
     },
     TIMEOUT,
   );
