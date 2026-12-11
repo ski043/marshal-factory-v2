@@ -1,6 +1,7 @@
 import { generationOf, JobId, type NewestOnboarding, type OnboardingJobView, RepoFullName } from "@factory/core";
-import { and, eq, type SQL } from "drizzle-orm";
+import { and, eq, type SQL, sql } from "drizzle-orm";
 import type { Queryable } from "./pool";
+import { stopReasonOf } from "./retention";
 import { jobs, prunedJobs } from "./schema";
 
 type OnboardingRow = Omit<OnboardingJobView, "id"> & { id: string; repo: string };
@@ -14,8 +15,11 @@ async function onboardingRows(db: Queryable, repo?: RepoFullName): Promise<Onboa
     pruned.push(eq(prunedJobs.repo, repo));
   }
   const [liveRows, prunedRows] = await Promise.all([
-    db.select({ id: jobs.id, repo: jobs.repo, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt, prNumber: jobs.prNumber, prUrl: jobs.prUrl }).from(jobs).where(and(...live)),
-    db.select({ id: prunedJobs.id, repo: prunedJobs.repo, stage: prunedJobs.stage, stageAt: prunedJobs.finishedAt, attempt: prunedJobs.attempts, prNumber: prunedJobs.prNumber, prUrl: prunedJobs.prUrl }).from(prunedJobs).where(and(...pruned)),
+    db
+      .select({ id: jobs.id, repo: jobs.repo, stage: jobs.stage, stageAt: jobs.stageAt, attempt: jobs.attempt, stopReason: stopReasonOf(sql`${jobs.id}`, sql`${jobs.attempt}`), prNumber: jobs.prNumber, prUrl: jobs.prUrl })
+      .from(jobs)
+      .where(and(...live)),
+    db.select({ id: prunedJobs.id, repo: prunedJobs.repo, stage: prunedJobs.stage, stageAt: prunedJobs.finishedAt, attempt: prunedJobs.attempts, stopReason: prunedJobs.stopReason, prNumber: prunedJobs.prNumber, prUrl: prunedJobs.prUrl }).from(prunedJobs).where(and(...pruned)),
   ]);
   const view = (pruned: boolean) => ({ prNumber, prUrl, ...row }: (typeof liveRows)[number]): OnboardingRow => ({ ...row, pr: prNumber !== null && prUrl !== null ? { number: prNumber, url: prUrl } : null, pruned });
   return [...liveRows.map(view(false)), ...prunedRows.map(view(true))];

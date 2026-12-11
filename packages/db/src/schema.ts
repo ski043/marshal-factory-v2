@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, JobId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
+import type { ActorId, Autonomy, ControlReason, BaseSnapshotBuildId, ConnectionMethod, HarnessId, JobId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
 import { HARNESS_IDS, SEAT_STATES } from "@factory/core";
 import { CLOCK_TYPES, HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
@@ -548,6 +548,8 @@ export const prunedJobs = pgTable(
     attempts: integer("attempts").notNull(),
     prNumber: integer("pr_number"),
     prUrl: text("pr_url"),
+    /** Why the last attempt was stopped, when it was; `stopReasonOf` reads it from the events this row outlives. */
+    stopReason: text("stop_reason").$type<ControlReason>(),
     claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),
     finishedAt: timestamp("finished_at", { withTimezone: true }).notNull(),
     archivedAt: timestamp("archived_at", { withTimezone: true }).notNull(),

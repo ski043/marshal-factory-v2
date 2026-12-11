@@ -1,6 +1,6 @@
-import { boardCard, type HarnessId, inboxItemOf, type JobId, type JobSpend, modelSpendOf, type RepoFullName, type RetentionPolicy, retentionStep, type SettledWindow, settledAwake, type Stage } from "@factory/core";
-import { deliveryRecorded, jobArchived, prOpened } from "@factory/events";
-import { eq, sql } from "drizzle-orm";
+import { boardCard, type ControlReason, type HarnessId, inboxItemOf, type JobId, type JobSpend, modelSpendOf, type RepoFullName, type RetentionPolicy, retentionStep, type SettledWindow, settledAwake, type Stage } from "@factory/core";
+import { controlRequested, deliveryRecorded, jobArchived, prOpened } from "@factory/events";
+import { eq, type SQL, sql } from "drizzle-orm";
 import { loadBoardRow } from "./board";
 import type { Db, Queryable, Tx } from "./pool";
 import { attempts, jobs, jobWakes, merges, prunedJobs, prunedTurns, retentionCursor, turns } from "./schema";
@@ -77,12 +77,16 @@ export function retainJob(db: Db, job: JobId, now: Date, policy: RetentionPolicy
   });
 }
 
+/** The reason of the stop recorded for `attempt` of `job`, or null. A stop event from before attempts were stamped belongs to attempt 1. */
+export const stopReasonOf = (job: SQL, attempt: SQL) =>
+  sql<ControlReason | null>`(select e.payload->>'reason' from events e where e.job = ${job} and e.type = ${controlRequested.type} and e.payload->>'kind' = 'stop' and coalesce((e.payload->>'attempt')::int, 1) = ${attempt} order by e.seq desc limit 1)`;
+
 async function pruneJob(tx: Tx, job: JobId, awake: readonly SettledWindow[]): Promise<void> {
   const turnsOfJob = sql`(select id from turns where job = ${job})`;
   const awakeUntil = awake.length === 0 ? null : new Date(Math.max(...awake.map((w) => w.to))).toISOString();
   await tx.execute(sql`
-    insert into pruned_jobs (id, source, repo, title, harness, model, stage, attempts, pr_number, pr_url, claimed_at, finished_at, archived_at, awake, awake_until)
-    select j.id, j.source, j.repo, j.title, j.harness, j.model, j.stage, j.attempt, (pr.payload->>'number')::int, pr.payload->>'url', j.claimed_at, j.stage_at, j.archived_at,
+    insert into pruned_jobs (id, source, repo, title, harness, model, stage, attempts, pr_number, pr_url, stop_reason, claimed_at, finished_at, archived_at, awake, awake_until)
+    select j.id, j.source, j.repo, j.title, j.harness, j.model, j.stage, j.attempt, (pr.payload->>'number')::int, pr.payload->>'url', ${stopReasonOf(sql`j.id`, sql`j.attempt`)}, j.claimed_at, j.stage_at, j.archived_at,
            ${JSON.stringify(awake)}::jsonb, ${awakeUntil}::timestamptz
     from jobs j
     left join lateral (select payload from events where job = j.id and type = ${prOpened.type} order by seq desc limit 1) pr on true

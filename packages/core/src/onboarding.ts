@@ -1,4 +1,5 @@
 import { jobId, type JobId, type RepoFullName, sourceOf } from "./ids";
+import type { ControlReason } from "./job-steps";
 import { CHECKS, DEFAULT_WARM_KEY, parseRecipe, type Recipe, RECIPE_PATH, type RecipeHash, type RecipeRead } from "./recipe";
 import type { Stage } from "./stages";
 
@@ -22,14 +23,17 @@ export interface OnboardingDraft {
   task: string;
 }
 
-export type NewestOnboarding = Pick<OnboardingJobView, "id" | "stage" | "stageAt" | "attempt">;
+export type NewestOnboarding = Pick<OnboardingJobView, "id" | "stage" | "stageAt" | "attempt" | "stopReason">;
 
-const resolvedBeforeMerge = (readAt: Date, mergedAt: Date) => readAt.getTime() <= mergedAt.getTime();
+/** A merged job, or one stopped because the recipe landed on main another way: either way main had a recipe at `stageAt`. */
+const settled = (job: NewestOnboarding) => job.stage === "merged" || (job.stage === "failed" && job.stopReason === "recipe_landed");
 
-/** The job a read that found no recipe files: generation 1, or the next one once the newest merged before main was read. */
+const resolvedBeforeSettled = (readAt: Date, settledAt: Date) => readAt.getTime() <= settledAt.getTime();
+
+/** The job a read that found no recipe files: generation 1, or the next one once the newest settled before main was read. */
 export function onboardingDraft(repo: RepoFullName, newest: NewestOnboarding | null, readAt: Date): OnboardingDraft | null {
   if (!newest) return { externalId: externalIdOf(repo, 1), task: onboardingTask(repo) };
-  if (newest.stage !== "merged" || resolvedBeforeMerge(readAt, newest.stageAt)) return null;
+  if (!settled(newest) || resolvedBeforeSettled(readAt, newest.stageAt)) return null;
   return { externalId: externalIdOf(repo, generationOf(newest.id) + 1), task: onboardingTask(repo) };
 }
 
@@ -120,6 +124,8 @@ export interface OnboardingJobView {
   stage: Stage;
   stageAt: Date;
   attempt: number;
+  /** Why the current attempt was stopped, when it was. */
+  stopReason: ControlReason | null;
   pr: { number: number; url: string } | null;
   pruned: boolean;
 }
@@ -140,7 +146,7 @@ export function onboardingStateOf(read: RecipeReadView | null, job: OnboardingJo
   if (read.error !== null) return { kind: "invalid", error: read.error, kept: read.hash };
   if (read.hash !== null) return { kind: "ready", hash: read.hash };
   if (!job) return { kind: "needs_recipe" };
-  if (job.stage === "merged") return resolvedBeforeMerge(read.readAt, job.stageAt) ? { kind: "landing", job: job.id } : { kind: "needs_recipe" };
+  if (settled(job)) return resolvedBeforeSettled(read.readAt, job.stageAt) ? { kind: "landing", job: job.id } : { kind: "needs_recipe" };
   if (job.stage === "failed") return { kind: "failed", job: job.id, pruned: job.pruned };
   if (job.stage === "waiting") return { kind: "needs_answer", job: job.id };
   return job.pr ? { kind: "pr_open", job: job.id, pr: job.pr } : { kind: "writing", job: job.id };

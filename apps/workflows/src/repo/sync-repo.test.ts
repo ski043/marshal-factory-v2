@@ -304,6 +304,24 @@ describeDb("syncRepo", () => {
     expect((await onboardingJobs()).map((j) => j.id)).toEqual([onboardingJobId(repo, 2)]);
   });
 
+  test.each([false, true])("a job stopped because the recipe landed settles like a merge: after the recipe is deleted, a read files the next generation (pruned: %p)", async (pruned) => {
+    github.seedRepo(repo, { "README.md": "no recipe" });
+    await seedRepo(pg.db, repo);
+    const job = onboardingJobId(repo, 1);
+    await roomToRun();
+    await syncRepo(deps, { repo });
+    tick();
+    github.pushAsHuman(repo, "main", { [RECIPE_PATH]: JSON.stringify(recipe) });
+    await syncRepo(deps, { repo });
+    await pg.db.transaction((tx) => moveStageNow(tx, job, { stage: "failed", eventId: settleMoveId("stop", job, 1) }));
+    if (pruned) await prune(job);
+    expect((await newestOnboardingJobs(pg.db)).get(repo)).toMatchObject({ id: job, stage: "failed", stopReason: "recipe_landed", pruned });
+
+    now = new Date(Date.now() + 100 * DAY);
+    github.seedRepo(repo, { "README.md": "the recipe was deleted" });
+    expect(await syncRepo(deps, { repo })).toMatchObject({ read: "none", onboarding: onboardingJobId(repo, 2) });
+  });
+
   test("after the recipe PR merges, the push's read finds the recipe, starts the warm build and files no job", async () => {
     github.seedRepo(repo, { "bun.lock": "lock\n" });
     await seedRepo(pg.db, repo);

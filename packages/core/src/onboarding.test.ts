@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { JobId, jobId, RepoFullName } from "./ids";
+import type { ControlReason } from "./job-steps";
 import { generationOf, ONBOARDING_EXAMPLE, ONBOARDING_TASK_MAX, onboardingDraft, onboardingJobId, onboardingStateOf, onboardingStepOf, onboardingTask, type OnboardingJobView, purposeOf, type RecipeReadView, recipeChangeProblem } from "./onboarding";
 import { ORIGIN_TASK_MAX } from "./prompts";
 import { parseRecipe, RECIPE_PATH, RecipeHash, recipeSchema } from "./recipe";
@@ -27,7 +28,7 @@ describe("the onboarding job id", () => {
   });
 
   const at = new Date("2026-12-08T10:00:00Z");
-  const newest = (stage: Stage, generation = 1, stageAt = at) => ({ id: onboardingJobId(repo, generation), stage, stageAt, attempt: 1 });
+  const newest = (stage: Stage, generation = 1, stageAt = at, stopReason: ControlReason | null = null) => ({ id: onboardingJobId(repo, generation), stage, stageAt, attempt: 1, stopReason });
 
   test("a read with no onboarding job asks for generation 1", () => {
     expect(onboardingDraft(repo, null, at)?.externalId).toBe("acme/web");
@@ -43,12 +44,20 @@ describe("the onboarding job id", () => {
     expect(onboardingDraft(repo, newest("merged"), new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#2");
     expect(onboardingDraft(repo, newest("merged", 2), new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#3");
   });
+
+  test("a job stopped because the recipe landed another way settles like a merge, and any other failure does not", () => {
+    const landed = (generation = 1) => newest("failed", generation, at, "recipe_landed");
+    expect(onboardingDraft(repo, landed(), new Date("2026-12-08T09:59:00Z")), "the read predates the stop").toBeNull();
+    expect(onboardingDraft(repo, landed(), new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#2");
+    expect(onboardingDraft(repo, landed(2), new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#3");
+    for (const reason of ["owner", "source", "pr_closed", null] as const) expect(onboardingDraft(repo, newest("failed", 1, at, reason), new Date("2026-12-08T10:01:00Z")), String(reason)).toBeNull();
+  });
 });
 
 describe("onboardingStepOf", () => {
   const at = new Date("2026-12-08T10:00:00Z");
   const later = new Date("2026-12-08T10:01:00Z");
-  const newest = (stage: Stage, attempt = 1) => ({ id: onboardingJobId(repo, 1), stage, stageAt: at, attempt });
+  const newest = (stage: Stage, attempt = 1) => ({ id: onboardingJobId(repo, 1), stage, stageAt: at, attempt, stopReason: null });
 
   test("a read with no recipe files the draft, or nothing while a job exists", () => {
     expect(onboardingStepOf(repo, "none", null, later)).toMatchObject({ kind: "file", draft: { externalId: "acme/web" } });
@@ -135,7 +144,7 @@ describe("onboardingStateOf", () => {
   const readAt = new Date("2026-12-08T10:00:00Z");
   const none: RecipeReadView = { hash: null, error: null, readAt };
   const id = onboardingJobId(repo, 1);
-  const job = (over: Partial<OnboardingJobView> = {}): OnboardingJobView => ({ id, stage: "implementing", stageAt: new Date("2026-12-08T09:00:00Z"), attempt: 1, pr: null, pruned: false, ...over });
+  const job = (over: Partial<OnboardingJobView> = {}): OnboardingJobView => ({ id, stage: "implementing", stageAt: new Date("2026-12-08T09:00:00Z"), attempt: 1, stopReason: null, pr: null, pruned: false, ...over });
   const pr = { number: 4, url: "https://github.com/acme/web/pull/4" };
 
   test.each<[string, RecipeReadView | null, OnboardingJobView | null, ReturnType<typeof onboardingStateOf>]>([
@@ -151,6 +160,9 @@ describe("onboardingStateOf", () => {
     ["merged, then main was read without a recipe", none, job({ stage: "merged", pr }), { kind: "needs_recipe" }],
     ["failed", none, job({ stage: "failed", attempt: 2 }), { kind: "failed", job: id, pruned: false }],
     ["failed and pruned", none, job({ stage: "failed", pruned: true }), { kind: "failed", job: id, pruned: true }],
+    ["stopped because the recipe landed, then main was read without a recipe", none, job({ stage: "failed", stopReason: "recipe_landed" }), { kind: "needs_recipe" }],
+    ["stopped because the recipe landed, pruned, then main was read without a recipe", none, job({ stage: "failed", stopReason: "recipe_landed", pruned: true }), { kind: "needs_recipe" }],
+    ["stopped by the owner", none, job({ stage: "failed", stopReason: "owner" }), { kind: "failed", job: id, pruned: false }],
   ])("%s", (_name, read, onboarding, expected) => {
     expect(onboardingStateOf(read, onboarding)).toEqual(expected);
   });

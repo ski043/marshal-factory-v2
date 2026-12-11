@@ -1,0 +1,1 @@
+ALTER TABLE "pruned_jobs" ADD COLUMN "stop_reason" text;
