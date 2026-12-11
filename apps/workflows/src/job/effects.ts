@@ -7,6 +7,7 @@ import {
   type EffectResultOf,
   jobPath,
   type JobProgress,
+  markOf,
   type JobStep,
   type PullHead,
   type SourceNote,
@@ -183,6 +184,8 @@ async function closePr(ctx: EffectContext, e: EffectOf<"close_pr">): Promise<Eff
 
 const quoted = (text: string) => neutralize(text).split("\n").map((line) => `> ${line}`).join("\n");
 
+const LAST_ATTEMPT = `That was the factory's last attempt at this issue, so it cannot be retried.`;
+
 export function noteBody(note: SourceNote, jobUrl: string | null): string {
   switch (note.kind) {
     case "claimed":
@@ -195,8 +198,17 @@ export function noteBody(note: SourceNote, jobUrl: string | null): string {
       const ask = options.length > 0 ? "Reply with an option number, or write your answer." : "Reply with your answer.";
       return ["**Marshal Factory** has a question:", quoted(note.text), ...(options.length > 0 ? [options.join("\n")] : []), ask].join("\n\n");
     }
+    case "retried":
+      return `**Marshal Factory** is trying this issue again: attempt ${note.attempt}, on a new branch.${jobUrl ? ` Follow the job at ${jobUrl}.` : ""}`;
     case "failed":
-      return `**Marshal Factory** could not finish this issue because ${note.text}.${jobUrl ? ` The owner can retry it at ${jobUrl}.` : ""}`;
+      return [
+        `**Marshal Factory** could not finish this issue because ${note.text}.`,
+        note.last ? LAST_ATTEMPT : `Add the \`factory\` label again to retry it${jobUrl ? `, or retry it from ${jobUrl}` : ""}.`,
+      ].join("\n\n");
+    case "stopped":
+      return [`**Marshal Factory** stopped working on this issue: the job was stopped${jobUrl ? ` at ${jobUrl}` : ""}.`, note.last ? LAST_ATTEMPT : "Add the `factory` label again to start a new attempt."].join("\n\n");
+    case "merged":
+      return `**Marshal Factory** merged ${note.url} for this issue.`;
   }
 }
 
@@ -210,8 +222,14 @@ async function sourceNote(ctx: EffectContext, e: EffectOf<"source_note">): Promi
   const since = new Date((p.effects.get(e.id)?.startedAt ?? deps.clock()).getTime() - NOTE_SEARCH_SLACK_MS);
   const origin = await deps.publicUrl();
   const jobUrl = origin ? new URL(jobPath(p.job.id), origin).toString() : null;
-  const { commentId, action } = await githubLink(reader, deps.db).post(ref, e.id, noteBody(e.note, jobUrl), since);
+  const link = githubLink(reader, deps.db);
+  const { commentId, action } = await link.post(ref, e.id, noteBody(e.note, jobUrl), since);
   await deps.crash("after-source-note");
+  const state = markOf(e.note);
+  if (state) {
+    await link.mark(ref, state);
+    await deps.crash("after-source-mark");
+  }
   return { kind: "commented", commentId, action };
 }
 

@@ -1,7 +1,7 @@
 import type { MergeAssessment } from "./assessment";
 import { COMMAND_POLL_MS, type CommandId, type CommandsView, type OpenCommand } from "./commands";
 import type { ControlId, ControlKind } from "./controls";
-import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, NOTE_LIMITS, noteEffectId, revertEffectId, revertMergeEffectId, type SourceNote } from "./effects";
+import { closeEffectId, commentEffectId, type Effect, EffectId, EFFECT_RETRY, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, NOTE_LIMITS, noteEffectId, revertEffectId, revertMergeEffectId, type SourceNote } from "./effects";
 import { AttemptNumber, type JobId, type RepoFullName, type SandboxId, type TurnId } from "./ids";
 import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeMethod, type MergeVerdict, refusedReason } from "./merge-decision";
 import { clipText, type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
@@ -9,7 +9,7 @@ import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
 import { type AttemptBrief, type CiEvidence, composeStartPrompt, composeTurnPrompt, EVIDENCE_MAX, type ReviewEvidence, reviewEvidenceOf, type TurnOrigin } from "./prompts";
 import type { Answer, Question, QuestionId } from "./questions";
-import { briefOf, failureText, isFailureCause, type RetryRecord, retryRecordOf, type RetryRequest } from "./retry";
+import { briefOf, failureText, isFailureCause, MAX_ATTEMPTS, type RetryRecord, retryRecordOf, type RetryRequest } from "./retry";
 import { sourceRefOf } from "./source-ref";
 import { causeKey, controlOf, type SandboxSlot, type TurnCause, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
 import { type Driver, driverOf, originOf } from "./takeover";
@@ -52,6 +52,7 @@ const LIST_PULLS = 1;
 const HEAD_COMMIT = 1;
 const COMMENT_LIST = 1;
 const BOT_LOGIN = 1;
+const ISSUE_READ = 1;
 
 export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = {
   merge_pr: 1,
@@ -59,7 +60,7 @@ export const EFFECT_GETS: Readonly<Record<Effect["op"], number>> = {
   merge_revert: MERGE_REVERT_POLL.reads + 2 * MERGE_REVERT_FILE_PAGES + REREAD_AFTER_REFUSED_PUT,
   pr_comment: COMMENT_LIST,
   close_pr: COMMENT_LIST,
-  source_note: COMMENT_LIST + BOT_LOGIN,
+  source_note: COMMENT_LIST + BOT_LOGIN + ISSUE_READ,
 };
 
 const PARENT_READ = 1;
@@ -361,7 +362,10 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
   const pushing = waitForInFlightPr(p, request.at, reads, now);
   if (pushing) return pushing;
   const refuse = (reason: RetryRefusal, detail: string): JobStep => ({ kind: "record", fact: { kind: "retry_refused", requestId: request.requestId, reason, detail: clipText(detail, RETRY_DETAIL_MAX) } });
-  const open = (closed: { number: number; by: "factory" | "human" } | null): JobStep => ({ kind: "record", fact: { kind: "attempt_opened", record: retryRecordOf(p, closed && { ...closed, url: pullUrl(p, closed.number) }) } });
+  const open = (closed: { number: number; by: "factory" | "human" } | null): JobStep =>
+    notesHold(p, reads, now)
+      ? wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect")
+      : { kind: "record", fact: { kind: "attempt_opened", record: retryRecordOf(p, closed && { ...closed, url: pullUrl(p, closed.number) }) } };
   const close = closeOf(p, request.requestId);
   let next: { attempt: number; fresh: boolean } = { attempt: 1, fresh: true };
   if (close) {
@@ -378,7 +382,7 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
     if (due.kind === "wait") return wait(due.until, "effect");
     if (due.kind === "settled") return null;
     next = due;
-  } else if ([...p.effects.values()].some(holdsJob)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
+  } else if (holdsJob(p, reads, now)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
   if (!p.pr && p.attempt.turns.every((t) => t.pr === "none")) return open(null);
   if (reads.prUnreadable) return wait(later(now, reads.prUnreadable.retryMs), "pr");
   let read: PullHead | null;
@@ -400,8 +404,26 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
   return { kind: "perform_effect", effect, attempt: next.attempt, fresh: next.fresh, gate: null };
 }
 
-/** A note on the source thread never holds the job up. */
-const holdsJob = (v: EffectView) => isOpenEffect(v) && v.effect.op !== "source_note";
+const holdsJob = (p: JobProgress, reads: RunMemory, now: Date) => [...p.effects.values()].some((v) => isOpenEffect(v) && v.effect.op !== "source_note") || notesHold(p, reads, now);
+
+const wantedNoteIds = (p: JobProgress) => new Set(wantedNotes(p).map((note) => noteEffectId(p.job.id, note)));
+
+/** A source note another run may be writing right now: in flight under its live lease. */
+const writingElsewhere = (v: EffectView, runId: string, now: Date) => v.effect.op === "source_note" && v.state.state === "in_flight" && v.state.runId !== runId && now < v.state.leaseUntil;
+
+/**
+ * Whether a source note holds the next attempt. A note waiting to retry never does. One in flight under a live lease does,
+ * wanted or not: its run may be between reading the thread and writing it, and the next attempt's note would read the thread
+ * before that write lands. Past its lease a wanted note still holds, because `decideSourceNotes` takes it over and finishes
+ * it, until the takeovers reach the effect's retry budget: a run that throws leaves its note in flight without failing it.
+ * A note no longer wanted is never performed again, so past its lease it holds nothing.
+ */
+function notesHold(p: JobProgress, reads: RunMemory, now: Date): boolean {
+  const wanted = wantedNoteIds(p);
+  return [...p.effects.values()].some(
+    (v) => v.effect.op === "source_note" && v.state.state === "in_flight" && (writingElsewhere(v, reads.runId, now) || (wanted.has(v.effect.id) && v.state.attempt < EFFECT_RETRY.attempts)),
+  );
+}
 
 const pullUrl = (p: JobProgress, number: number) => (p.pr?.number === number ? p.pr.url : `https://github.com/${p.job.repo}/pull/${number}`);
 
@@ -734,40 +756,54 @@ const failureOf = (v: EffectView): string | null => {
   return null;
 };
 
-/** Claimed once per job, each question while it waits, and each failure unless a person stopped the job and already knows. */
+/**
+ * In the order the thread should read them: the claim on attempt 1 or the retry on a later one, the question while it
+ * waits, then how the attempt ended. A failure says why. A stop is noted unless the person stopped the job from the
+ * thread and already knows. A merge links its pull request.
+ */
 function wantedNotes(p: JobProgress): SourceNote[] {
-  const notes: SourceNote[] = [];
-  if (p.attempt.n === 1) notes.push({ kind: "claimed" });
+  const notes: SourceNote[] = [p.attempt.n === 1 ? { kind: "claimed" } : { kind: "retried", attempt: p.attempt.n }];
   const question = p.job.stage === "waiting" ? p.question : null;
   if (question) {
     const options = question.options.slice(0, NOTE_LIMITS.options).map((o) => clipText(o, NOTE_LIMITS.option));
     notes.push({ kind: "question", questionId: question.id, text: clipText(question.text, NOTE_LIMITS.text), options });
   }
-  if (p.job.stage === "failed" && p.job.stageCause !== "stop" && p.job.stageEventId) {
-    const cause = p.job.stageCause;
-    const why = isFailureCause(cause) ? failureText({ cause, outcome: p.attempt.turns.at(-1)?.outcome ?? null }) : "the job failed";
-    notes.push({ kind: "failed", stageEventId: p.job.stageEventId, text: clipText(why, NOTE_LIMITS.failure) });
+  const stageEventId = p.job.stageEventId;
+  const last = p.attempt.n >= MAX_ATTEMPTS;
+  if (p.job.stage === "failed" && stageEventId) {
+    if (p.job.stageCause !== "stop") {
+      const cause = p.job.stageCause;
+      const why = isFailureCause(cause) ? failureText({ cause, outcome: p.attempt.turns.at(-1)?.outcome ?? null }) : "the job failed";
+      notes.push({ kind: "failed", stageEventId, text: clipText(why, NOTE_LIMITS.failure), last });
+    } else if (p.intents.stop?.reason !== "source") {
+      notes.push({ kind: "stopped", stageEventId, last });
+    }
   }
+  if (p.job.stage === "merged" && p.merge) notes.push({ kind: "merged", number: p.merge.number, url: pullUrl(p, p.merge.number) });
   return notes;
 }
 
-/** Writes back to the job's source thread. Its origin is world, so notes still go out while a person drives; a note that gives up never blocks the job. */
+/**
+ * Writes back to the job's source thread. Its origin is world, so notes still go out while a person drives; a note that
+ * gives up never blocks the job. Notes go out one at a time in order: one in flight or waiting to retry holds every later
+ * one, so the thread ends in the state the last note implies.
+ */
 export function decideSourceNotes(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   if (!sourceRefOf(p.job.id)) return null;
-  const waits: Wait[] = [];
+  const wanted = wantedNoteIds(p);
+  // A note no longer wanted, such as a failure note after a person merged, may still be writing: a later note waits for it.
+  const unwantedLeases = [...p.effects.values()].flatMap((v) => (!wanted.has(v.effect.id) && writingElsewhere(v, reads.runId, now) && v.state.state === "in_flight" ? [v.state.leaseUntil] : []));
   for (const note of wantedNotes(p)) {
     const id = noteEffectId(p.job.id, note);
     const planned = p.effects.get(id);
     const next = planned ? nextEffectAttempt(planned.state, reads.runId, now) : ({ kind: "perform", attempt: 1, fresh: true } as const);
     if (next.kind === "settled") continue;
-    if (next.kind === "wait") {
-      waits.push(wait(next.until, "effect"));
-      continue;
-    }
+    if (next.kind === "wait") return wait(next.until, "effect");
+    if (unwantedLeases.length > 0) return wait(new Date(Math.min(...unwantedLeases.map((d) => d.getTime()))), "effect");
     if (!affordableGets(reads, EFFECT_GETS.source_note)) return wait(later(now, JOB_LIMITS.busyPrPollMs), "effect");
     return { kind: "perform_effect", effect: planned?.effect ?? { op: "source_note", id, note }, attempt: next.attempt, fresh: next.fresh, gate: null };
   }
-  return waits.reduce<Wait | null>((min, w) => (!min || (w.until && min.until && w.until < min.until) ? w : min), null);
+  return null;
 }
 
 export function decideWatchStep(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {

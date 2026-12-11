@@ -23,13 +23,22 @@ export type ThreadState = (typeof THREAD_STATES)[number];
 
 export const NOTE_LIMITS = { text: 2_000, option: 500, options: 3, failure: 1_000 } as const;
 
-/** What the factory writes back to the job's source thread: that it took the job, a question, or why the job failed. */
+/** What the factory writes back to the job's source thread: that it took the job or retries it, a question, why the job failed or stopped, or its merge. */
 export const SourceNote = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("claimed") }),
+  z.strictObject({ kind: z.literal("retried"), attempt: AttemptNumber }),
   z.strictObject({ kind: z.literal("question"), questionId: QuestionId, text: z.string().max(NOTE_LIMITS.text), options: z.array(z.string().max(NOTE_LIMITS.option)).max(NOTE_LIMITS.options) }),
-  z.strictObject({ kind: z.literal("failed"), stageEventId: z.string().min(1).max(500), text: z.string().max(NOTE_LIMITS.failure) }),
+  /** `last`: the attempt was the job's last, so the thread is not told it can retry. Absent on notes written before it existed. */
+  z.strictObject({ kind: z.literal("failed"), stageEventId: z.string().min(1).max(500), text: z.string().max(NOTE_LIMITS.failure), last: z.boolean().optional() }),
+  z.strictObject({ kind: z.literal("stopped"), stageEventId: z.string().min(1).max(500), last: z.boolean() }),
+  z.strictObject({ kind: z.literal("merged"), number: z.number().int().positive(), url: z.url().max(300) }),
 ]);
 export type SourceNote = z.infer<typeof SourceNote>;
+
+const NOTE_MARK: Readonly<Record<SourceNote["kind"], ThreadState | null>> = { claimed: null, retried: "working", question: null, failed: "failed", stopped: "stopped", merged: "done" };
+
+/** The thread state a note moves its thread to, after the note is written. */
+export const markOf = (note: SourceNote): ThreadState | null => NOTE_MARK[note.kind];
 
 export const Effect = z.discriminatedUnion("op", [
   z.strictObject({
@@ -101,9 +110,25 @@ export const revertMergeEffectId = (mergeId: string, retry: boolean) => `revert-
 export const commentEffectId = (job: string, number: number, cause: string) => `comment:${job}:${number}:${cause}` as EffectId;
 export const closeEffectId = (job: string, number: number, requestId: string) => `close-pr:${job}:${number}:${requestId}` as EffectId;
 
-/** One note per job for the claim, per question, and per failure. An id past the EffectId limit is hashed. */
+function noteTail(note: SourceNote): string {
+  switch (note.kind) {
+    case "claimed":
+      return "claimed";
+    case "retried":
+      return `attempt:${note.attempt}`;
+    case "question":
+      return note.questionId;
+    case "failed":
+    case "stopped":
+      return `${note.kind}:${note.stageEventId}`;
+    case "merged":
+      return "merged";
+  }
+}
+
+/** One note per job for the claim and the merge, per attempt, per question, and per failure or stop. An id past the EffectId limit is hashed. */
 export function noteEffectId(job: JobId, note: SourceNote): EffectId {
-  const tail = note.kind === "claimed" ? "claimed" : note.kind === "question" ? note.questionId : `failed:${note.stageEventId}`;
+  const tail = noteTail(note);
   const id = `note:${job}:${tail}`;
   return EffectId.parse(id.length <= 200 ? id : `note:${hashOf([job, tail])}`);
 }
