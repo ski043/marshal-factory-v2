@@ -62,7 +62,7 @@ describe("turn outcomes", () => {
       job: { id: JobId.parse("dashboard:j1"), key: "D1", repo: RepoFullName.parse("acme/web"), harness: "claude", model: null },
       attempt: AttemptNumber.parse(1),
       attemptVersion: 3,
-      sandbox: { state: "attached", name: "fx-a", sandboxId: SandboxId.parse("sbx-abc") },
+      sandbox: { state: "attached", name: "fx-a", sandboxId: SandboxId.parse("sbx-abc"), credential: null },
       workspace: { path: "/workspace/D1", baseSha: "a".repeat(40) },
       setup: { state: "none" },
       turn: {
@@ -73,6 +73,7 @@ describe("turn outcomes", () => {
         model: null,
         resume: null,
         life: { phase: "ended", outcome },
+        credential: null,
         ingestedSeq: 9,
         finished: { stop: "stopped", stoppedBy: interrupt },
         prRequestSeq: 8,

@@ -16,7 +16,7 @@ function progress(over: Over = {}): TurnProgress {
     job: { id: JobId.parse("dashboard:j1"), key: "D1", repo: RepoFullName.parse("acme/web"), harness: "claude", model: null },
     attempt: AttemptNumber.parse(1),
     attemptVersion: 3,
-    sandbox: over.sandbox ?? { state: "attached", name: "fx-a", sandboxId },
+    sandbox: over.sandbox ?? { state: "attached", name: "fx-a", sandboxId, credential: null },
     workspace: over.workspace === undefined ? { path: "/workspace/D1", baseSha: "a".repeat(40) } : over.workspace,
     setup: over.setup ?? { state: "none" },
     turn: {
@@ -27,6 +27,7 @@ function progress(over: Over = {}): TurnProgress {
       model: null,
       resume: null,
       life: { phase: "running", deadline },
+      credential: null,
       ingestedSeq: 7,
       finished: null,
       prRequestSeq: null,
