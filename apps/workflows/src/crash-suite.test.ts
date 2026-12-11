@@ -139,7 +139,7 @@ describeDb("the Phase 3 crash suite", () => {
 
   const jobRow = async (job: JobId) => (await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, job)))[0]!;
   const facts = async (job: JobId, stream: "job" | AttemptNumber, type: string) => (await readStream(pg.db, stream === "job" ? jobStream(job) : attemptStream(job, stream))).filter((e) => e.type === type);
-  const retry = (job: JobId) => recordIntent(pg.db, OWNER, job, { kind: "retry_job", from: AttemptNumber.parse(1), note: "Use the v2 API.", requestId: randomUUID() });
+  const retry = (job: JobId) => recordIntent(pg.db, OWNER, job, { kind: "retry_job", from: AttemptNumber.parse(1), note: "Use the v2 API.", requestId: randomUUID(), reason: "owner" });
   const later = (deps: JobDeps): JobDeps => ({ ...deps, clock: () => new Date(Date.now() + 10 * 60_000) });
   const markersOf = (body: string) => body.match(/<!-- factory:[^ ]+ -->/g) ?? [];
   const countBy = (items: readonly string[]) => [...items.reduce((counts, item) => counts.set(item, (counts.get(item) ?? 0) + 1), new Map<string, number>())];
@@ -336,7 +336,7 @@ describeDb("the Phase 3 crash suite", () => {
     retry_job: {
       me: OWNER,
       prepare: stopped,
-      intent: async () => ({ kind: "retry_job", from: AttemptNumber.parse(1), note: "Use the v2 API.", requestId: randomUUID() }),
+      intent: async () => ({ kind: "retry_job", from: AttemptNumber.parse(1), note: "Use the v2 API.", requestId: randomUUID(), reason: "owner" }),
       settled: async ({ c, github }) => {
         expect(await facts(c.job, "job", "attempt.retry_requested"), "one retry request").toHaveLength(1);
         expect(github.pulls[0]?.state).toBe("closed");
@@ -356,7 +356,7 @@ describeDb("the Phase 3 crash suite", () => {
     hand_back: {
       me: ALICE,
       prepare: held,
-      intent: async () => ({ kind: "hand_back", note: "Use the v2 API.", requestId: randomUUID() }),
+      intent: async () => ({ kind: "hand_back", note: "Use the v2 API.", requestId: randomUUID(), reason: "owner" }),
       settled: async ({ c }) => {
         expect((await facts(c.job, "job", "driver.changed")).map((e) => (e.payload as { how: string }).how), "one hand back").toEqual(["take_over", "hand_back"]);
         expect(await facts(c.job, "job", "control.requested"), "one steer").toHaveLength(1);

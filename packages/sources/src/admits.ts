@@ -9,7 +9,7 @@ export async function admits(db: Queryable, event: SourceEvent): Promise<boolean
   const [job] = await db.select({ stage: schema.jobs.stage }).from(schema.jobs).where(eq(schema.jobs.id, jobIdOf(event.ref))).limit(1);
   switch (event.kind) {
     case "file":
-      return !job;
+      return !job || job.stage === "failed";
     case "stop":
       return job !== undefined && job.stage !== "failed" && job.stage !== "merged";
     case "answer":

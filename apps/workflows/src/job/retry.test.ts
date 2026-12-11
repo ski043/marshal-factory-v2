@@ -79,7 +79,7 @@ describeDb("Retry job through the reactor", () => {
   const jobRow = async (c: Started<Claimed>) => (await pg.db.select().from(schema.jobs).where(eq(schema.jobs.id, c.job)))[0]!;
   const jobFacts = async (c: Started<Claimed>, type: string) => (await readStream(pg.db, `job:${c.job}`)).filter((e) => e.type === type);
   const attempt2 = async (c: Started<Claimed>) => readStream(pg.db, `attempt:${c.job}#2`);
-  const retry = (c: Started<Claimed>, note: string | null = "Use the v2 API.") => recordIntent(pg.db, OWNER, c.job, { kind: "retry_job", from: AttemptNumber.parse(1), note, requestId: randomUUID() });
+  const retry = (c: Started<Claimed>, note: string | null = "Use the v2 API.") => recordIntent(pg.db, OWNER, c.job, { kind: "retry_job", from: AttemptNumber.parse(1), note, requestId: randomUUID(), reason: "owner" });
   const patches = (github: FakeGitHub) => github.calls.filter((call) => call.method === "PATCH" && /\/pulls\/\d+$/.test(call.path));
   const superseded = (github: FakeGitHub, c: Started<Claimed>) => github.comments.filter((cm) => cm.body.includes(supersededMarker(c.job)));
 

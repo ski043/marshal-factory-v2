@@ -21,6 +21,9 @@ const THREAD: Record<ThreadState, { open?: boolean; add: string[]; remove: strin
   done: { open: false, add: [], remove: [] },
 };
 
+/** Past this many timeline pages the last label is unknown, and a retry goes ahead unchecked. */
+const FILING_PAGES = 10;
+
 /** The person's note is written just before they relabel, so it sits on the first pages read from the failure on. */
 const RETRY_NOTE_PAGES = 3;
 
@@ -29,7 +32,7 @@ const WRITERS: ReadonlySet<RepoRole> = new Set(["write", "maintain", "admin"]);
 
 const markerOf = (marker: string) => `<!-- factory:${marker} -->`;
 
-/** One scan reads at most `maxGets` pages and files at most `maxNewClaims` issues. */
+/** One scan reads at most `maxGets` pages and files or retries at most `maxNewClaims` issues. */
 export const POLL = { maxGets: 60, maxNewClaims: 10 } as const;
 export type PollBudget = { readonly maxGets: number; readonly maxNewClaims: number };
 
@@ -63,6 +66,10 @@ export function githubLink(client: IssueClient, db: Queryable, budget: PollBudge
       const latest = items.filter((c) => c.author.id === by.id && !c.author.bot && Date.parse(c.createdAt) > since.getTime()).at(-1);
       const note = latest?.body.trim() ?? "";
       return note ? clipText(note, NOTE_MAX) : null;
+    },
+    async lastFiled({ repo, number }) {
+      const { labeled } = await client.labelTimeline(repo, number, FACTORY_LABEL, FILING_PAGES);
+      return labeled && { at: new Date(labeled.at), by: { source: "github", id: labeled.by.id, login: labeled.by.login }, bot: labeled.by.bot };
     },
     scan: (targets, options) => scanIssues(client, targets, options, budget),
   };
@@ -107,7 +114,9 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
   };
 
   const lists = new Map<RepoFullName, { numbers: ReadonlySet<number>; complete: boolean }>();
-  const fresh: { ref: SourceRef; issue: FiledIssue }[] = [];
+  const ended = new Map(targets.failed.map((f) => [f.job, f.endedAt]));
+  /** `endedAt`: set for a failed job's thread, which files again only by a label added after its attempt began to end. */
+  const labeled: { ref: SourceRef; issue: FiledIssue; endedAt: Date | null }[] = [];
   for (const repo of rotated([...targets.repos].sort(), tick)) {
     if (!spend("repos")) continue;
     const listed = await tried({ repo }, () => client.filedIssues(repo, FACTORY_LABEL));
@@ -116,7 +125,9 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
     lists.set(repo, { numbers: new Set(issues.map((i) => i.number)), complete: listed.complete });
     for (const issue of issues) {
       const ref = { source: "github", repo, number: issue.number } as const;
-      if (!targets.known.has(jobIdOf(ref))) fresh.push({ ref, issue });
+      const job = jobIdOf(ref);
+      const endedAt = targets.known.has(job) ? ended.get(job) : null;
+      if (endedAt !== undefined) labeled.push({ ref, issue, endedAt });
     }
   }
   const open = [...targets.open].sort(byKey((o) => o.job));
@@ -149,7 +160,7 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
 
   phase(1);
   let claims = 0;
-  for (const { ref, issue } of rotated(fresh.sort(byKey((f) => jobIdOf(f.ref))), tick)) {
+  for (const { ref, issue, endedAt } of rotated(labeled.sort(byKey((f) => jobIdOf(f.ref))), tick)) {
     const maxPages = room();
     if (claims >= budget.maxNewClaims || maxPages === 0) {
       unread.labelers++;
@@ -160,9 +171,11 @@ async function* scanIssues(client: IssueClient, targets: PollTargets, { tick, lo
     // Null when the timeline outran the budget: a later label may name someone else, so only the webhook files it.
     if (!timeline?.labeled) continue;
     const labeledAt = Date.parse(timeline.labeled.at);
+    if (endedAt && labeledAt <= endedAt.getTime()) continue;
     // A refusal answers this labeling already; only a new label asks again.
     const refusals = INGEST_REFUSALS.map((reason) => markerOf(refusalMarker(reason, ref)));
     if (timeline.comments.some((c) => c.author.bot && refusals.some((m) => c.body.includes(m)) && Date.parse(c.updatedAt) >= labeledAt)) continue;
+    // The factory adds the label itself when a dashboard retry starts; parse drops a bot's label, so that never reads as a person's retry.
     const event = githubIssues.parse({ kind: "label", added: true, label: FACTORY_LABEL, repo: ref.repo, number: ref.number, title: issue.title, body: issue.body, isPr: false, sender: timeline.labeled.by });
     if (event.kind !== "file") continue;
     claims++;

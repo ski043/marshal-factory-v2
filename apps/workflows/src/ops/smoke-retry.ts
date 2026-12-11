@@ -20,7 +20,7 @@ export async function smokeRetry(db: Db, tasks: TaskStarter, input: z.output<typ
   if (!row) throw new Error(`job ${input.job} was never claimed`);
   const from = input.from ?? AttemptNumber.parse(row.attempt);
   const starter = input.crashAt ? withCrashAt(tasks, input.crashAt) : tasks;
-  const result = await submitIntent(db, async () => starter, await opsPrincipal(db), input.job, { kind: "retry_job", from, note: input.note, requestId: input.requestId });
+  const result = await submitIntent(db, async () => starter, await opsPrincipal(db), input.job, { kind: "retry_job", from, note: input.note, requestId: input.requestId, reason: "owner" });
   return { job: input.job, from, requestId: input.requestId, ...result };
 }
 

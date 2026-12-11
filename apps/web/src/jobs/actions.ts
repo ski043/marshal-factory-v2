@@ -259,7 +259,7 @@ export async function retryJob(_previous: RetryJobState, form: FormData): Promis
   if (!input.success) return { kind: "error", message: input.error.issues[0]?.message ?? "The retry request is incomplete." };
   const { job, from, note, requestId } = input.data;
   try {
-    const result = await submitIntent(db().db, tasks, me, job, { kind: "retry_job", from, note: note.trim() || null, requestId });
+    const result = await submitIntent(db().db, tasks, me, job, { kind: "retry_job", from, note: note.trim() || null, requestId, reason: "owner" });
     return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: retryJobMessage(result) };
   } catch (error) {
     log("retryJob failed", { job, error: error instanceof Error ? error.message : String(error) });

@@ -57,7 +57,7 @@ for (const arg of presses) {
         if (typeof can.dismiss !== "string") throw new Error(`dismiss not offered: ${can.dismiss.no}`);
         return { kind: "dismiss", itemKey: can.dismiss, requestId };
       case "retry":
-        return { kind: "retry_job", from: AttemptNumber.parse(item.card.attempt), note: press.note, requestId };
+        return { kind: "retry_job", from: AttemptNumber.parse(item.card.attempt), note: press.note, requestId, reason: "owner" };
     }
   })();
   console.log(JSON.stringify({ press, result: await submitIntent(db().db, tasks, me, press.job, intent) }));

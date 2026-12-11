@@ -19,6 +19,11 @@ export interface PollTargets {
   known: ReadonlySet<JobId>;
   /** Jobs neither failed, merged nor asked to stop. `askedAt`: when the open question was asked, while the job waits. */
   open: { job: JobId; ref: SourceRef; askedAt: Date | null }[];
+  /**
+   * Failed jobs, which a person may retry by filing the thread again after `endedAt`: when the attempt began to end, its
+   * stop request or else its failure. A person who stops by unlabeling and relabels before the stop lands is retrying.
+   */
+  failed: { job: JobId; ref: SourceRef; endedAt: Date }[];
 }
 
 export interface ScanOptions {
@@ -41,6 +46,11 @@ export interface SourceLink<S extends ExternalSource = ExternalSource> {
   /** Moves the thread to the state the job implies. Reads first, so a repeat finds it there and writes nothing. */
   mark(ref: SourceRef, state: ThreadState): Promise<void>;
   /** The retrying person's own words since `since` (the failure), as the retry note; null when they wrote none. */
+  /**
+   * Who filed the thread last and when, so a retry answers one filing once. Null when the source cannot tell, such as a
+   * timeline too long to read: the retry then goes ahead, keyed to the attempt alone.
+   */
+  lastFiled?(ref: SourceRef): Promise<{ at: Date; by: SourceUser; bot: boolean } | null>;
   retryNote?(ref: SourceRef, by: SourceUser, since: Date): Promise<string | null>;
   /** The events the source's current state implies, for threads a missed webhook left behind. A source with no polling backup has none. */
   scan?(targets: PollTargets, options: ScanOptions): AsyncIterable<SourceEvent>;

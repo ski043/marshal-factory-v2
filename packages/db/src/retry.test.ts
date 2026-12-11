@@ -56,7 +56,7 @@ describeDb("Retry job on Postgres", () => {
     }
     return c;
   };
-  const retry = (from: number, note: string | null = "Use the v2 API.", requestId = randomUUID()) => ({ kind: "retry_job" as const, from: AttemptNumber.parse(from), note, requestId });
+  const retry = (from: number, note: string | null = "Use the v2 API.", requestId = randomUUID()) => ({ kind: "retry_job" as const, from: AttemptNumber.parse(from), note, requestId, reason: "owner" as const });
   const requests = async (job: JobId) => (await readStream(pg.db, jobStream(job))).filter((e) => e.type === "attempt.retry_requested");
   const jobRow = async (job: JobId) => (await pg.db.select().from(jobs).where(eq(jobs.id, job)))[0]!;
 
