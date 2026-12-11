@@ -49,7 +49,6 @@ const sha = z.string().regex(/^[0-9a-f]{40}$/);
 export const SNAPSHOT_MAX_BYTES = 128 * 1024;
 const snapshotBytes = (snapshot: unknown) => new TextEncoder().encode(JSON.stringify(snapshot)).length;
 
-/** GitHub's statuses for a file of a pull request. */
 export const PR_FILE_STATUSES = ["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"] as const;
 
 export const PrSnapshot = z.strictObject({

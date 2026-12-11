@@ -86,7 +86,6 @@ export function onboardingTask(repo: RepoFullName): string {
 
 type ChangedFile = { path: string; mode: string; contentBase64: string } | { path: string; deleted: true };
 
-/** What the recipe gate needs to know about a change: whose job made it and, for onboarding, whether its base already has a recipe. */
 export type RecipeChangeScope = { purpose: "work" } | { purpose: "onboarding"; baseHasRecipe: boolean };
 
 const REGULAR_FILE = "100644";
@@ -124,7 +123,6 @@ export interface OnboardingJobView {
   stage: Stage;
   stageAt: Date;
   attempt: number;
-  /** Why the current attempt was stopped, when it was. */
   stopReason: ControlReason | null;
   pr: { number: number; url: string } | null;
   pruned: boolean;
