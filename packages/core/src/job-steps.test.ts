@@ -12,7 +12,7 @@ import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
 import { type BranchPr, type ControlState, decideEffects, decideRetry, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
 import { MAX_ATTEMPTS, RetryRecord } from "./retry";
 import { RETIRED_CAUSES, STAGE_TRANSITIONS, type StoredCause } from "./stages";
-import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectResult, type EffectView, mergeEffectId, noteEffectId, type SourceNote } from "./effects";
+import { closeEffectId, commentEffectId, type Effect, EffectId, EFFECT_RETRY, type EffectResult, type EffectView, mergeEffectId, noteEffectId, type SourceNote } from "./effects";
 import { BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, FOREIGN_HEAD, mergeGate } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
 import { after, decided, fresh, HEAD, mergeView, observation, type Over, progress, prView, read, recorded, sandboxId, stageAt, turn, turnId } from "./progress-fixture";
@@ -806,6 +806,8 @@ describe("decideRetry", () => {
     const abandoned = sourced([stopNote, inFlight(after(60_000))]);
     expect(decideRetry(abandoned, read(open), now), "past its lease it still holds").toMatchObject({ kind: "wait", on: "effect" });
     expect(nextJobStep(abandoned, read(open), now), "and the note decider takes it over").toMatchObject({ kind: "perform_effect", effect: { id: stopNote.id }, attempt: 2, fresh: true });
+    const throwing: EffectView["state"] = { state: "in_flight", attempt: EFFECT_RETRY.attempts, runId: "run-other", leaseUntil: after(600_000) };
+    expect(decideRetry(sourced([stopNote, throwing]), read(open), now), "a note taken over past the retry budget holds nothing").toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
 
     const questionNote: SourceNote = { kind: "question", questionId: agentQuestionId(turnId, 1), text: "Which?", options: [] };
     const question: Effect = { op: "source_note", id: noteEffectId(issueJob, questionNote), note: questionNote };

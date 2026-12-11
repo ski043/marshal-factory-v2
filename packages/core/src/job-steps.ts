@@ -1,7 +1,7 @@
 import type { MergeAssessment } from "./assessment";
 import { COMMAND_POLL_MS, type CommandId, type CommandsView, type OpenCommand } from "./commands";
 import type { ControlId, ControlKind } from "./controls";
-import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, NOTE_LIMITS, noteEffectId, revertEffectId, revertMergeEffectId, type SourceNote } from "./effects";
+import { closeEffectId, commentEffectId, type Effect, EffectId, EFFECT_RETRY, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, NOTE_LIMITS, noteEffectId, revertEffectId, revertMergeEffectId, type SourceNote } from "./effects";
 import { AttemptNumber, type JobId, type RepoFullName, type SandboxId, type TurnId } from "./ids";
 import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeMethod, type MergeVerdict, refusedReason } from "./merge-decision";
 import { clipText, type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
@@ -405,10 +405,11 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
  * A note waiting to retry never holds the job up. A wanted one in flight does: its run may be between reading the thread
  * and writing it, and the next attempt's note would read the thread before that write lands. Past its lease
  * `decideSourceNotes` takes it over and finishes it. A note no longer wanted is never performed again, so it holds nothing.
+ * A run that throws leaves its note in flight without failing it, so takeovers past the effect's retry budget hold nothing.
  */
 function holdsJob(p: JobProgress): boolean {
   const wanted = new Set(wantedNotes(p).map((note) => noteEffectId(p.job.id, note)));
-  return [...p.effects.values()].some((v) => isOpenEffect(v) && (v.effect.op !== "source_note" || (v.state.state === "in_flight" && wanted.has(v.effect.id))));
+  return [...p.effects.values()].some((v) => isOpenEffect(v) && (v.effect.op !== "source_note" || (v.state.state === "in_flight" && v.state.attempt < EFFECT_RETRY.attempts && wanted.has(v.effect.id))));
 }
 
 const pullUrl = (p: JobProgress, number: number) => (p.pr?.number === number ? p.pr.url : `https://github.com/${p.job.repo}/pull/${number}`);
