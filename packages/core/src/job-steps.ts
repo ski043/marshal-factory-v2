@@ -379,7 +379,7 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
     if (due.kind === "wait") return wait(due.until, "effect");
     if (due.kind === "settled") return null;
     next = due;
-  } else if ([...p.effects.values()].some((v) => holdsJob(v, now))) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
+  } else if (holdsJob(p)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
   if (!p.pr && p.attempt.turns.every((t) => t.pr === "none")) return open(null);
   if (reads.prUnreadable) return wait(later(now, reads.prUnreadable.retryMs), "pr");
   let read: PullHead | null;
@@ -402,12 +402,14 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
 }
 
 /**
- * A note waiting to retry never holds the job up. One in flight does until its lease ends: its run may be between reading
- * the thread and writing it, and the next attempt's note would read the thread before that write lands. Past the lease
- * that run is gone, and a note no longer wanted is never performed again, so it must not hold the retry for good.
+ * A note waiting to retry never holds the job up. A wanted one in flight does: its run may be between reading the thread
+ * and writing it, and the next attempt's note would read the thread before that write lands. Past its lease
+ * `decideSourceNotes` takes it over and finishes it. A note no longer wanted is never performed again, so it holds nothing.
  */
-const holdsJob = (v: EffectView, now: Date) =>
-  isOpenEffect(v) && (v.effect.op !== "source_note" || (v.state.state === "in_flight" && now < v.state.leaseUntil));
+function holdsJob(p: JobProgress): boolean {
+  const wanted = new Set(wantedNotes(p).map((note) => noteEffectId(p.job.id, note)));
+  return [...p.effects.values()].some((v) => isOpenEffect(v) && (v.effect.op !== "source_note" || (v.state.state === "in_flight" && wanted.has(v.effect.id))));
+}
 
 const pullUrl = (p: JobProgress, number: number) => (p.pr?.number === number ? p.pr.url : `https://github.com/${p.job.repo}/pull/${number}`);
 

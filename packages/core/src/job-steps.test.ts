@@ -12,7 +12,7 @@ import { agentQuestionId, factoryQuestionId, type Question } from "./questions";
 import { type BranchPr, type ControlState, decideEffects, decideRetry, loopReasons, STOPPED_MERGE, wantedComment, JOB_LIMITS, type JobProgress, type JobStep, GITHUB_READS, type MergeView, OBSERVE_MAIN_GETS, EFFECT_GETS, MERGEABILITY_POLL, type PrView, type RunMemory, nextJobStep, type TurnView } from "./job-steps";
 import { MAX_ATTEMPTS, RetryRecord } from "./retry";
 import { RETIRED_CAUSES, STAGE_TRANSITIONS, type StoredCause } from "./stages";
-import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectResult, type EffectView, mergeEffectId, noteEffectId } from "./effects";
+import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectResult, type EffectView, mergeEffectId, noteEffectId, type SourceNote } from "./effects";
 import { BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, FOREIGN_HEAD, mergeGate } from "./merge-decision";
 import { reviewEvidenceOf, steerPrompt, untrusted } from "./prompts";
 import { after, decided, fresh, HEAD, mergeView, observation, type Over, progress, prView, read, recorded, sandboxId, stageAt, turn, turnId } from "./progress-fixture";
@@ -791,15 +791,27 @@ describe("decideRetry", () => {
     expect(decideRetry(stopped(withClose({ state: "retry", attempt: 1, nextAt: after(600_000), error: "GitHub 502" })), read(open), now)).toMatchObject({ kind: "wait", on: "effect" });
   });
 
-  test("a source note in flight holds the retry, and one waiting to retry does not", () => {
-    const note: Effect = { op: "source_note", id: EffectId.parse("note:dashboard:j1:stopped:stop:j1#1"), note: { kind: "stopped", stageEventId: "stop:j1#1", last: false } };
-    const withNote = (state: EffectView["state"]): Over => ({ ...noPr, effects: new Map([[note.id, { effect: note, startedAt: stageAt, state }]]) });
-    const inFlight = withNote({ state: "in_flight", attempt: 1, runId: "run-other", leaseUntil: after(600_000) });
-    expect(decideRetry(stopped(inFlight), read(open), now), "its run may still write the thread").toMatchObject({ kind: "wait", on: "effect" });
-    const abandoned = withNote({ state: "in_flight", attempt: 1, runId: "run-other", leaseUntil: after(60_000) });
-    expect(decideRetry(stopped(abandoned), read(open), now), "past its lease the run is gone").toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
-    const backingOff = withNote({ state: "retry", attempt: 1, nextAt: after(600_000), error: "GitHub 502" });
-    expect(decideRetry(stopped(backingOff), read(open), now)).toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
+  test("a wanted source note in flight holds the retry, even past its lease, and an unwanted or backing-off one does not", () => {
+    const issueJob = JobId.parse("github:acme/web#42");
+    const stageEventId = `stop:${issueJob}#1`;
+    const note = { kind: "stopped", stageEventId, last: false } as const;
+    const stopNote: Effect = { op: "source_note", id: noteEffectId(issueJob, note), note };
+    const claimNote: Effect = { op: "source_note", id: noteEffectId(issueJob, { kind: "claimed" }), note: { kind: "claimed" } };
+    const claimed: [EffectId, EffectView] = [claimNote.id, { effect: claimNote, startedAt: stageAt, state: { state: "done", attempt: 1, result: { kind: "commented", commentId: 1, action: "created" } } }];
+    const sourced = (...open: [Effect, EffectView["state"]][]) =>
+      stopped({ ...noPr, job: { id: issueJob, stage: "failed", stageCause: "stop", stageEventId }, effects: new Map([claimed, ...open.map(([effect, state]): [EffectId, EffectView] => [effect.id, { effect, startedAt: stageAt, state }])]) });
+    const inFlight = (leaseUntil: Date): EffectView["state"] => ({ state: "in_flight", attempt: 1, runId: "run-other", leaseUntil });
+
+    expect(decideRetry(sourced([stopNote, inFlight(after(600_000))]), read(open), now), "its run may still write the thread").toMatchObject({ kind: "wait", on: "effect" });
+    const abandoned = sourced([stopNote, inFlight(after(60_000))]);
+    expect(decideRetry(abandoned, read(open), now), "past its lease it still holds").toMatchObject({ kind: "wait", on: "effect" });
+    expect(nextJobStep(abandoned, read(open), now), "and the note decider takes it over").toMatchObject({ kind: "perform_effect", effect: { id: stopNote.id }, attempt: 2, fresh: true });
+
+    const questionNote: SourceNote = { kind: "question", questionId: agentQuestionId(turnId, 1), text: "Which?", options: [] };
+    const question: Effect = { op: "source_note", id: noteEffectId(issueJob, questionNote), note: questionNote };
+    const settledStop: [Effect, EffectView["state"]] = [stopNote, { state: "done", attempt: 1, result: { kind: "commented", commentId: 2, action: "created" } }];
+    expect(decideRetry(sourced(settledStop, [question, inFlight(after(600_000))]), read(open), now), "a note no longer wanted, left in flight by a crash, holds nothing").toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
+    expect(decideRetry(sourced([stopNote, { state: "retry", attempt: 1, nextAt: after(600_000), error: "GitHub 502" }]), read(open), now), "a note waiting to retry holds nothing").toMatchObject({ kind: "record", fact: { kind: "attempt_opened" } });
   });
 
   test("rows 3 and 4: the PR is read first, an unreadable PR waits its retry time, and a merged PR is decideSettle's", () => {
