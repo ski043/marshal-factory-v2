@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/events/catalog.ts@21ce196
-import { ActorId, GITHUB_LOGIN, HARNESS_IDS, MaxRunning, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt, RecipeHash, SecretName, SETUP_EXCERPT_MAX, evidenceShape, checksError } from "@factory/core";
+import { ActorId, CREDENTIAL_SOURCES, GITHUB_LOGIN, HARNESS_IDS, MaxRunning, WATCH_DETAIL_MAX, WATCH_ENDS, ANSWER_TEXT_MAX, AttemptNumber, COMMAND_LIMITS, CommandId, ItemKey, NOTE_MAX, RetryRecord, AUTONOMY_LEVELS, DECISION_OUTCOMES, Effect, EffectId, EffectResult, MERGE_METHODS, MERGE_TRIGGERS, CONTROL_KINDS, PrSnapshot, ControlId, JobId, MESSAGE_TEXT_MAX, QuestionId, RepoFullName, SandboxId, SnapshotId, Stage, StoredCause, TURN_KINDS, TurnCause, TurnId, TurnKind, TurnOutcome, turnPrompt, RecipeHash, SecretName, SETUP_EXCERPT_MAX, evidenceShape, checksError } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, MODEL_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -95,7 +95,9 @@ export const turnDispatched = defineEvent("attempt", "turn.dispatched", 1, z.str
 /** `recipe_hash` pins the repo's recipe for the attempt. A repo with none writes no key, so a reader older than recipes still parses it. */
 export const sandboxReserved = defineEvent("attempt", "sandbox.reserved", 1, z.strictObject({ name: sandboxName, recipe_hash: RecipeHash.nullable().optional() }));
 
-export const sandboxAttached = defineEvent("attempt", "sandbox.attached", 1, z.strictObject({ name: sandboxName, sandbox_id: SandboxId, snapshot_id: SnapshotId }));
+const credential = z.enum(CREDENTIAL_SOURCES);
+
+export const sandboxAttached = defineEvent("attempt", "sandbox.attached", 1, z.strictObject({ name: sandboxName, sandbox_id: SandboxId, snapshot_id: SnapshotId, credential: credential.optional() }));
 
 export const workspacePrepared = defineEvent(
   "attempt",
@@ -117,11 +119,12 @@ export const workspaceSetUp = defineEvent(
 
 export const baseRefreshed = defineEvent("attempt", "base.refreshed", 1, z.strictObject({ turn_id: TurnId, base_sha: sha }));
 
+/** `credential`: the source the turn ran on. Rows written before it existed have none: read as null. */
 export const turnStarted = defineEvent(
   "attempt",
   "turn.started",
   1,
-  z.strictObject({ turn_id: TurnId, run_id: runId, sandbox_id: SandboxId, deadline: z.iso.datetime({ offset: true }) }),
+  z.strictObject({ turn_id: TurnId, run_id: runId, sandbox_id: SandboxId, deadline: z.iso.datetime({ offset: true }), credential: credential.optional() }),
 );
 
 export const turnEnded = defineEvent(
