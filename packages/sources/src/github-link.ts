@@ -21,6 +21,9 @@ const THREAD: Record<ThreadState, { open?: boolean; add: string[]; remove: strin
   done: { open: false, add: [], remove: [] },
 };
 
+/** Past this many timeline pages the last label is unknown, and a retry waits for a webhook-free read to settle it. */
+const FILING_PAGES = 10;
+
 /** The person's note is written just before they relabel, so it sits on the first pages read from the failure on. */
 const RETRY_NOTE_PAGES = 3;
 
@@ -63,6 +66,10 @@ export function githubLink(client: IssueClient, db: Queryable, budget: PollBudge
       const latest = items.filter((c) => c.author.id === by.id && !c.author.bot && Date.parse(c.createdAt) > since.getTime()).at(-1);
       const note = latest?.body.trim() ?? "";
       return note ? clipText(note, NOTE_MAX) : null;
+    },
+    async lastFiled({ repo, number }) {
+      const { labeled } = await client.labelTimeline(repo, number, FACTORY_LABEL, FILING_PAGES);
+      return labeled && { at: new Date(labeled.at), by: { source: "github", id: labeled.by.id, login: labeled.by.login }, bot: labeled.by.bot };
     },
     scan: (targets, options) => scanIssues(client, targets, options, budget),
   };

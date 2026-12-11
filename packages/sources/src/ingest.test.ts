@@ -1,5 +1,5 @@
 import { actorOf, agentQuestionId, AttemptNumber, controlKindOf, DEFAULT_SETTINGS, type Effect, githubActor, type JobId, jobIdOf, MAX_ATTEMPTS, noteEffectId, RepoFullName, reportMoveId, type RunStatus, SandboxId, settleMoveId, SnapshotId, type SourceRef, type TaskStarter } from "@factory/core";
-import { appendTurnLines, claimJob, createDatabase, type Database, finishEffect, loadJobProgress, loadTurnProgress, moveStage, readStream, recordIntent, recordTurnFact, schema, seedRepo, startEffect, type TurnFact } from "@factory/db";
+import { appendTurnLines, claimJob, createDatabase, type Database, finishEffect, loadJobProgress, loadTurnProgress, moveStage, readStream, recordIntent, recordJobFact, recordTurnFact, schema, seedRepo, startEffect, type TurnFact } from "@factory/db";
 import type { ParsedLine } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { prReader } from "@factory/github";
@@ -285,6 +285,26 @@ describeDb("ingest a GitHub issue", () => {
     return labeled(repo, r.ref.number, role, by);
   }
 
+  test("a label older than the failure, delivered late, retries nothing, and neither does the factory's own label", async () => {
+    const f = await failedJob(226);
+    github.labelIssue(repo, 226, alice, new Date(f.failedAt.getTime() - 60_000));
+    github.issues.find((i) => i.number === 226)!.labels = ["factory"];
+    expect(await ingest(deps(), labeled(repo, 226, "write", alice)), "the delivery is of the labeling the job already ran").toEqual({ kind: "dropped", why: "stale_filing" });
+    await deps().links.github!.mark(f.ref, "working");
+    expect(await ingest(deps(), labeled(repo, 226, "write", alice)), "the last labeler is the factory").toEqual({ kind: "dropped", why: "stale_filing" });
+    expect(await retries(f.job)).toEqual([]);
+  });
+
+  test("after a refused retry, a new label asks again", async () => {
+    const f = await failedJob(227);
+    expect(await ingest(deps(), relabeled(f, "write"))).toMatchObject({ kind: "intent", state: { ok: true } });
+    const [first] = await retries(f.job);
+    expect(await recordJobFact(pg.db, await loadJobProgress(pg.db, f.job, 1_000), { kind: "retry_refused", requestId: first!.request_id, reason: "close_failed", detail: "GitHub answered 502" })).toBe("recorded");
+    github.labelIssue(repo, 227, alice, new Date(f.failedAt.getTime() + 10_000));
+    expect(await ingest(deps(), labeled(repo, 227, "write", alice))).toMatchObject({ kind: "intent", state: { ok: true } });
+    expect((await retries(f.job)).map((r) => r.request_id), "a second request, not the first one's id").toHaveLength(2);
+  });
+
   test("adding the label back to a failed job's issue asks for attempt 2 once, as the labeler, with their comment since the failure as the note", async () => {
     const f = await failedJob(220);
     github.commentAs(220, alice, "an older thought", new Date(f.failedAt.getTime() - 5_000));
@@ -295,7 +315,7 @@ describeDb("ingest a GitHub issue", () => {
     const tasks = recordingTasks();
     expect(await ingest(deps(tasks), event)).toMatchObject({ kind: "intent", job: f.job, state: { ok: true } });
     expect(await ingest(deps(tasks), event), "a second delivery converges on the one request").toMatchObject({ kind: "intent", state: { ok: true } });
-    expect(await retries(f.job)).toEqual([{ source: "workflows", from: 1, note: "Use the v2 endpoint.", by: githubActor(alice.id, alice.login), request_id: uuidOf("retry", f.job, 1) }]);
+    expect(await retries(f.job)).toEqual([{ source: "workflows", from: 1, note: "Use the v2 endpoint.", by: githubActor(alice.id, alice.login), request_id: uuidOf("retry", f.job, 1, new Date(f.failedAt.getTime() + 2_000).toISOString()) }]);
     expect(commentsOn(220).filter((c) => c.type === "Bot")).toEqual([]);
   });
 

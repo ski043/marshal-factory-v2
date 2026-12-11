@@ -17,8 +17,9 @@ export type IngestRefusal = (typeof INGEST_REFUSALS)[number];
 export const refusalMarker = (reason: IngestRefusal, ref: SourceRef): string => `refused:${reason}:${externalIdOf(ref)}`;
 
 /**
- * withdrawn: a file event's thread is closed or unfiled by the time it is read. retry_open: a retry of the failed job is
- * already asked for. stale_attempt: the job left the attempt the relabel read. still_filed: a stop event's thread is open
+ * withdrawn: a file event's thread is closed or unfiled by the time it is read. stale_filing: the thread's last filing on a
+ * failed job is the factory's own or predates the attempt's end, so a late delivery of it retries nothing. retry_open: a
+ * retry of the failed job is already asked for. stale_attempt: the job left the attempt the relabel read. still_filed: a stop event's thread is open
  * and filed again. marking: the factory has not yet put back the label a retry needs. stale_reply: the reply was written
  * before the question was asked.
  */
@@ -26,6 +27,7 @@ export type DropReason =
   | "withdrawn"
   | "retry_open"
   | "stale_attempt"
+  | "stale_filing"
   | "still_filed"
   | "marking"
   | "not_connected"
@@ -80,12 +82,16 @@ async function file(deps: IngestDeps, link: SourceLink, event: Of<"file">): Prom
   const thread = await link.current(ref);
   if (!thread.open || !thread.filed) return dropped("withdrawn");
   if (!(await isEnabledRepo(deps.db, event.repo))) return refuse("repo_unavailable");
+  const endedAt = failed && (failed.stopRequestedAt ?? failed.stageAt);
+  const filing = endedAt && link.lastFiled ? await link.lastFiled(ref) : undefined;
+  if (endedAt && filing !== undefined && (!filing || filing.bot || filing.at <= endedAt)) return dropped("stale_filing");
   const actor = await link.verify(event.by, ref, "file");
   if (!actor || !can(actor.role, failed ? "retry_job" : "file")) return refuse("not_permitted");
-  if (failed) {
+  if (failed && endedAt) {
     const from = AttemptNumber.parse(failed.attempt);
-    const note = (await link.retryNote?.(ref, event.by, failed.stopRequestedAt ?? failed.stageAt)) ?? null;
-    const state = await submitIntent(deps.db, deps.tasks, actor, job, { kind: "retry_job", from, note, requestId: uuidOf("retry", job, from), reason: "source" });
+    const note = (await link.retryNote?.(ref, event.by, endedAt)) ?? null;
+    const requestId = filing ? uuidOf("retry", job, from, filing.at.toISOString()) : uuidOf("retry", job, from);
+    const state = await submitIntent(deps.db, deps.tasks, actor, job, { kind: "retry_job", from, note, requestId, reason: "source" });
     if (state.ok) return { kind: "intent", job, state };
     switch (state.refusal) {
       case "too_many_attempts":

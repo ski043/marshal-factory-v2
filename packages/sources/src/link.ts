@@ -46,6 +46,8 @@ export interface SourceLink<S extends ExternalSource = ExternalSource> {
   /** Moves the thread to the state the job implies. Reads first, so a repeat finds it there and writes nothing. */
   mark(ref: SourceRef, state: ThreadState): Promise<void>;
   /** The retrying person's own words since `since` (the failure), as the retry note; null when they wrote none. */
+  /** Who filed the thread last and when, so a retry answers one filing once; null when the source cannot tell. */
+  lastFiled?(ref: SourceRef): Promise<{ at: Date; by: SourceUser; bot: boolean } | null>;
   retryNote?(ref: SourceRef, by: SourceUser, since: Date): Promise<string | null>;
   /** The events the source's current state implies, for threads a missed webhook left behind. A source with no polling backup has none. */
   scan?(targets: PollTargets, options: ScanOptions): AsyncIterable<SourceEvent>;
