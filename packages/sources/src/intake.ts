@@ -1,5 +1,5 @@
 import { type ActorId, chooseHarness, type HarnessId, type RepoFullName, repoHarness, type Source, type TaskStarter, workspaceHarness, type WorkspaceSettings } from "@factory/core";
-import { type Claimed, claimJob, type Db, enabledRepo, JobPruned, kickJob, kickWaitingJobs, reviveTurn } from "@factory/db";
+import { type Claimed, claimJob, type Db, type Tx, enabledRepo, JobPruned, kickJob, kickWaitingJobs, reviveTurn } from "@factory/db";
 
 export interface IntakeDeps {
   db: Db;
@@ -16,6 +16,8 @@ export interface IntakeRequest {
   by: ActorId;
   harness?: HarnessId | undefined;
   model?: string | null;
+  /** Passed to `claimJob`: a claim it refuses throws `ClaimSuperseded`. */
+  holds?: (tx: Tx) => Promise<boolean>;
 }
 
 export type IntakeRefusal = "repo_unavailable" | "job_pruned";
@@ -28,7 +30,7 @@ export async function intake(deps: IntakeDeps, req: IntakeRequest): Promise<Inta
   if (!repo) return { kind: "refused", reason: "repo_unavailable" };
   const named = req.harness ? { harness: req.harness, model: req.model ?? null } : null;
   const { harness, model } = chooseHarness([named, null /* label, Batch 3 */, repoHarness(repo.policy), workspaceHarness(deps.settings)]);
-  const claimed = await claimJob(deps.db, { source: req.source, externalId: req.externalId, task: req.task, repo: req.repo, claimedBy: req.by, harness, model }, deps.settings.maxRunning).catch((error: unknown) => {
+  const claimed = await claimJob(deps.db, { source: req.source, externalId: req.externalId, task: req.task, repo: req.repo, claimedBy: req.by, harness, model }, deps.settings.maxRunning, req.holds).catch((error: unknown) => {
     if (error instanceof JobPruned) return null;
     throw error;
   });

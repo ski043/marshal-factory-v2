@@ -1,5 +1,5 @@
 import { AS_FACTORY, FACTORY_ACTOR, type JobId, onboardingStepOf, type Recipe, RECIPE_PATH, type RecipeRead, recipeRead, RepoFullName, truncatedWarmFiles, warmFileLines } from "@factory/core";
-import { BASE_BRANCH, type Db, isRegisteredRepo, loadSettings, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, recordRecipeRead, submitIntent, warmFilesDigest } from "@factory/db";
+import { BASE_BRANCH, ClaimSuperseded, type Db, isRegisteredRepo, loadSettings, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, noRecipeReadHolds, recordRecipeRead, submitIntent, type Tx, warmFilesDigest } from "@factory/db";
 import type { PrReader } from "@factory/github";
 import { intake, uuidOf } from "@factory/sources";
 import { z } from "zod";
@@ -39,7 +39,7 @@ export async function syncRepo(deps: SyncRepoDeps, { repo }: SyncRepoInput): Pro
   return { read: read.kind, mainSha, recorded, warm, onboarding };
 }
 
-/** Returns the onboarding job this read filed. A stop goes through the intent path, keyed by the attempt, so a repeat read converges. */
+/** Returns the onboarding job this read filed. The claim holds only while this read is still main's newest, so a newer read that found the recipe never races a job in. A stop goes through the intent path, keyed by the attempt, so a repeat read converges. */
 async function advanceOnboarding(deps: SyncRepoDeps, repo: RepoFullName, read: RecipeRead["kind"], readAt: Date): Promise<JobId | null> {
   const step = onboardingStepOf(repo, read, await newestOnboardingJob(deps.db, repo), readAt);
   if (!step) return null;
@@ -48,8 +48,12 @@ async function advanceOnboarding(deps: SyncRepoDeps, repo: RepoFullName, read: R
     await submitIntent(deps.db, tasks, AS_FACTORY, step.job, { kind: "stop", requestId: uuidOf("recipe_landed", step.job, step.attempt), reason: "recipe_landed" });
     return null;
   }
-  const result = await intake({ db: deps.db, tasks, settings: await loadSettings(deps.db) }, { source: "onboarding", ...step.draft, repo, by: FACTORY_ACTOR });
-  return result.kind === "claimed" ? result.claimed.job : null;
+  const holds = (tx: Tx) => noRecipeReadHolds(tx, repo, readAt);
+  const result = await intake({ db: deps.db, tasks, settings: await loadSettings(deps.db) }, { source: "onboarding", ...step.draft, repo, by: FACTORY_ACTOR, holds }).catch((error: unknown) => {
+    if (error instanceof ClaimSuperseded) return null;
+    throw error;
+  });
+  return result?.kind === "claimed" ? result.claimed.job : null;
 }
 
 /** The recipe the row keeps after this read: the new one, the last good one past an invalid file, or none. */

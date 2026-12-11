@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { openAttempt } from "./attempts";
-import type { Db } from "./pool";
+import type { Db, Tx } from "./pool";
 import { requestTurn } from "./requests";
 import { isPruned, JobPruned } from "./retention";
 import { jobs } from "./schema";
@@ -48,12 +48,20 @@ export interface Claimed {
   turn: TurnId | null;
 }
 
-export async function claimJob(db: Db, input: JobDraft, max: number): Promise<Claimed> {
+export class ClaimSuperseded extends Error {
+  constructor(readonly job: JobId) {
+    super(`the claim of ${job} no longer holds`);
+  }
+}
+
+/** `holds` runs first in the claim's transaction and may lock the rows it reads; when it returns false nothing is claimed and `ClaimSuperseded` is thrown. */
+export async function claimJob(db: Db, input: JobDraft, max: number, holds?: (tx: Tx) => Promise<boolean>): Promise<Claimed> {
   const draft = JobDraft.parse(input);
   const job = jobId(draft.source, draft.externalId);
   const attempt = AttemptNumber.parse(1);
   const title = clip(draft.task.trim().split("\n")[0] || draft.task.trim(), TITLE_MAX);
   const turn = await db.transaction(async (tx) => {
+    if (holds && !(await holds(tx))) throw new ClaimSuperseded(job);
     const [existing] = await tx.select({ id: jobs.id }).from(jobs).where(eq(jobs.id, job)).for("update");
     if (!existing && (await isPruned(tx, job))) throw new JobPruned(job);
     await append(tx, jobStream(job), [{ type: jobClaimed, source: draft.claimedBy, payload: { key: jobKeyOf(job), title, repo: draft.repo, task: draft.task, harness: draft.harness, model: draft.model ?? null }, idempotencyKey: `job-claimed:${job}` }]);

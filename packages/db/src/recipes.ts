@@ -1,7 +1,7 @@
 import { canonicalRecipe, type Recipe, RecipeHash, type RecipeRead, type RepoFullName } from "@factory/core";
 import { and, asc, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
-import type { Db, Queryable } from "./pool";
+import type { Db, Queryable, Tx } from "./pool";
 import { recipes, repoRecipes, repos } from "./schema";
 
 export const recipeHashOf = (recipe: Recipe): RecipeHash => RecipeHash.parse(createHash("sha256").update(canonicalRecipe(recipe)).digest("hex"));
@@ -36,6 +36,12 @@ export async function recordRecipeRead(db: Db, repo: RepoFullName, mainSha: stri
       .returning({ repo: repoRecipes.repo });
     return { recorded: written.length > 0 };
   });
+}
+
+/** True while the read of main at `readAt` is the newest recorded one and found no recipe file. It locks the row, so a newer read waits for the caller's transaction. */
+export async function noRecipeReadHolds(tx: Tx, repo: RepoFullName, readAt: Date): Promise<boolean> {
+  const [row] = await tx.select({ readAt: repoRecipes.readAt, hash: repoRecipes.recipeHash, error: repoRecipes.error }).from(repoRecipes).where(eq(repoRecipes.repo, repo)).for("update");
+  return row !== undefined && row.readAt.getTime() === readAt.getTime() && row.hash === null && row.error === null;
 }
 
 const RECIPE_COLUMNS = { repo: repoRecipes.repo, mainSha: repoRecipes.mainSha, readAt: repoRecipes.readAt, error: repoRecipes.error, hash: recipes.hash, recipe: recipes.recipe };

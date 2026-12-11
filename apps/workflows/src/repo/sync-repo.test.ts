@@ -175,6 +175,29 @@ describeDb("syncRepo", () => {
     expect(starts.filter((s) => s.task === "advanceJob" || s.task === "runTurn").length, "intake dispatched the job").toBeGreaterThan(0);
   });
 
+  test("a recipe-less read that a newer read with the recipe overtakes before the claim files nothing", async () => {
+    github.seedRepo(repo, { "README.md": "no recipe" });
+    await seedRepo(pg.db, repo);
+    const readAt = now;
+    let transactions = 0;
+    const overtaken = new Proxy(pg.db, {
+      get(target, key, receiver) {
+        if (key !== "transaction") return Reflect.get(target, key, receiver);
+        return async (...args: Parameters<typeof pg.db.transaction>) => {
+          if (++transactions === 2) {
+            github.pushAsHuman(repo, "main", { [RECIPE_PATH]: JSON.stringify(recipe) });
+            const later = new Date(readAt.getTime() + 60_000);
+            expect(await syncRepo({ ...deps, clock: () => later }, { repo }), "the newer read finds no job to stop").toMatchObject({ read: "ok", recorded: true, onboarding: null });
+          }
+          return target.transaction(...args);
+        };
+      },
+    });
+    expect(await syncRepo({ ...deps, db: overtaken }, { repo })).toMatchObject({ read: "none", recorded: true, onboarding: null });
+    expect(transactions, "the overtaking read ran between the recipe-less read's record and its claim").toBeGreaterThanOrEqual(2);
+    expect(await onboardingJobs()).toEqual([]);
+  });
+
   test("a valid or an invalid recipe on main files no onboarding job, and neither does a disabled repo", async () => {
     github.seedRepo(repo, { [RECIPE_PATH]: JSON.stringify(recipe) });
     await seedRepo(pg.db, repo);
