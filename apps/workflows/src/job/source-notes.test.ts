@@ -55,9 +55,9 @@ describeDb("notes on a job's GitHub issue", () => {
 
   const started: TurnFact[] = [
     { kind: "sandbox_reserved", name: "fx-notes", recipeHash: null },
-    { kind: "sandbox_attached", name: "fx-notes", sandboxId, snapshotId: SnapshotId.parse("snp-notes") },
+    { kind: "sandbox_attached", name: "fx-notes", sandboxId, snapshotId: SnapshotId.parse("snp-notes"), credential: "proxy" },
     { kind: "workspace_prepared", path: "/workspace/notes", baseSha: "e".repeat(40), mode: "clone" },
-    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000) },
+    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000), credential: "proxy" },
   ];
 
   async function record(turn: TurnId, facts: TurnFact[]) {

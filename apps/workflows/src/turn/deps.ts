@@ -1,4 +1,4 @@
-import type { ConnectionMethod, ProviderId, ProvisionHash, RepoFullName, SandboxGroupId, TaskStarter, TurnId, TurnOutcome } from "@factory/core";
+import type { ConnectionMethod, LoginProviderId, ProviderId, ProvisionHash, RepoFullName, SandboxGroupId, TaskStarter, TurnId, TurnOutcome } from "@factory/core";
 import type { ConnectionSecret, Db, RepoSecret } from "@factory/db";
 import type { DriverHostOptions } from "@factory/driver/host";
 import type { NetworkPolicy, SandboxClient } from "@factory/sandbox";
@@ -44,7 +44,7 @@ export interface LlmAccess {
 export interface ConnectionStore {
   method(provider: ProviderId): Promise<ConnectionMethod | null>;
   open(provider: ProviderId): Promise<{ secret: ConnectionSecret; updatedAt: Date } | null>;
-  writeBack(provider: ProviderId, authFile: string, readAt: Date): Promise<"written" | "stale">;
+  writeBack(provider: LoginProviderId, authFile: string, readAt: Date): Promise<"written" | "stale">;
 }
 
 export interface TurnDeps {

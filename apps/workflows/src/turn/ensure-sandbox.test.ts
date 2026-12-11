@@ -29,7 +29,7 @@ const progress = (key: string): TurnProgress => ({
   job: { id: JobId.parse(`dashboard:${key}`), key, repo: RepoFullName.parse("ski043/marshal-factory-demo"), harness: "claude", model: null },
   attempt: AttemptNumber.parse(1),
   attemptVersion: 0,
-  sandbox: { state: "attached", name: key, sandboxId },
+  sandbox: { state: "attached", name: key, sandboxId, credential: null },
   workspace: null,
   setup: { state: "none" },
   turn: {
@@ -40,6 +40,7 @@ const progress = (key: string): TurnProgress => ({
     model: null,
     resume: null,
     life: { phase: "pending" },
+    credential: null,
     ingestedSeq: 0,
     finished: null,
     prRequestSeq: null,

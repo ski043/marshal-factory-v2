@@ -1,4 +1,4 @@
-import { actorOf, BaseSnapshotBuildId, type Recipe, RepoFullName, type RunStatus, SandboxGroupId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
+import { actorOf, BaseSnapshotBuildId, type Recipe, RepoFullName, type RunStatus, SandboxGroupId, SandboxId, SnapshotId, type TaskAttempt, type TaskStarter, type TurnId } from "@factory/core";
 import { admitLlmCall, attemptStream, type Claimed, claimJob, createDatabase, deleteConnection, type JobDraft, saveConnection, saveRepoSecret, seedRepo, unsealConnection, type Database, insertEvents, llmTurnToken, loadPrHandoff, loadTurnProgress, otherLiveJobs, readStream, readyBaseSnapshot, recipeHashOf, recordIntent, recordPrResult, recordRecipeRead, requestTurn, revivePr, schema, sealingKeysFrom, settleLlmCall, turnHead, turnIdOf, unsealRepoSecrets } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle, TurnInput, turnPaths } from "@factory/driver/host";
@@ -14,7 +14,7 @@ import { auditTurn } from "../ops/audit";
 import { smokeFollowUp } from "../ops/follow-up";
 import { CRASH_POINTS, type CrashHook, type CrashPoint, noCrash } from "./crash";
 import type { TurnDeps, TurnTimings } from "./deps";
-import { jobPolicy } from "./connection";
+import { jobPolicy, turnCredential } from "./connection";
 import { runTurn, type TurnResult } from "./run-turn";
 import { connectionStore } from "../services";
 import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
@@ -444,8 +444,8 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       const s = await inRepo("hosts", { networkPolicy: { type: "allow-list", hosts: ["github.com"] } });
       const p = await loadTurnProgress(pg.db, s.claimed.turn);
       const withPin = await jobPolicy(s.deps, { ...p, setup: { state: "pending", recipe: recipeHashOf(RECIPES.hosts) } });
-      expect(withPin).toEqual({ kind: "ready", policy: { type: "allow-list", hosts: ["github.com", "bun.sh", "npm.pkg.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"] } });
-      expect(await jobPolicy(s.deps, { ...p, setup: { state: "none" } })).toEqual({ kind: "ready", policy: { type: "allow-list", hosts: ["github.com"] } });
+      expect(withPin).toEqual({ kind: "ready", policy: { type: "allow-list", hosts: ["github.com", "bun.sh", "npm.pkg.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"] }, credential: "proxy" });
+      expect(await jobPolicy(s.deps, { ...p, setup: { state: "none" } })).toEqual({ kind: "ready", policy: { type: "allow-list", hosts: ["github.com"] }, credential: "proxy" });
     });
 
     test.each(SETUP_KILLS)(
@@ -1362,6 +1362,58 @@ describeDb("runTurn against Postgres, a local sandbox and the real driver", () =
       },
       TIMEOUT,
     );
+
+    describe("Claude on a stored credential", () => {
+      const TOKEN = `sk-ant-oat01-${"Rt_7-".repeat(16)}`;
+      const saveToken = () => saveConnection(pg.db, LLM_KEY, "claude", { method: "subscription", oauthToken: TOKEN }, actorOf("owner"));
+      const withoutClaude = async (body: () => Promise<void>) => {
+        try {
+          await body();
+        } finally {
+          await deleteConnection(pg.db, "claude");
+        }
+      };
+
+      test("the job policy opens api.anthropic.com for a stored token or key, and nothing beyond the base for the server key", () =>
+        withoutClaude(async () => {
+          const s = await scenario({ networkPolicy: { type: "allow-list", hosts: ["github.com"] } });
+          const p = await loadTurnProgress(pg.db, s.claimed.turn);
+          expect(await jobPolicy(s.deps, p)).toEqual({ kind: "ready", policy: { type: "allow-list", hosts: ["github.com"] }, credential: "proxy" });
+          await saveToken();
+          expect(await jobPolicy(s.deps, p)).toEqual({ kind: "ready", policy: { type: "allow-list", hosts: ["github.com", "api.anthropic.com"] }, credential: "subscription" });
+          await saveConnection(pg.db, LLM_KEY, "claude", { method: "api_key", apiKey: "sk-ant-api03-test-000000000000" }, actorOf("owner"));
+          expect(await jobPolicy(s.deps, p)).toEqual({ kind: "ready", policy: { type: "allow-list", hosts: ["github.com", "api.anthropic.com"] }, credential: "api_key" });
+        }));
+
+      test("a token saved after the sandbox was built for the server key leaves the attempt on the server key", () =>
+        withoutClaude(async () => {
+          const s = await scenario();
+          await saveToken();
+          const p = await loadTurnProgress(pg.db, s.claimed.turn);
+          const proxied = await turnCredential(s.deps, { ...p, sandbox: { state: "attached", name: "fx-a", sandboxId: SandboxId.parse("sbx-proxied"), credential: "proxy" } });
+          expect(proxied).toMatchObject({ kind: "ready", source: "proxy", auth: { kind: "proxy" } });
+          const direct = await turnCredential(s.deps, { ...p, sandbox: { state: "attached", name: "fx-a", sandboxId: SandboxId.parse("sbx-direct"), credential: "api_key" } });
+          expect(direct, "a token and a key reach the same host").toMatchObject({ kind: "ready", source: "subscription", auth: { kind: "oauth_token", value: TOKEN } });
+        }));
+
+      test(
+        "a subscription turn hands the agent the token, records its credential, and is not metered",
+        () =>
+          withoutClaude(async () => {
+            await saveToken();
+            const s = await scenario({ networkPolicy: { type: "allow-list", hosts: ["factory.test"] } });
+            expect((await runTurn(s.deps, s.claimed.turn, run("trn-sub"))).outcome).toBe("done");
+            expect(inputOf(s.claimed.turn)).toMatchObject({ harness: "claude", auth: { kind: "oauth_token", value: TOKEN } });
+            const facts = await readStream(pg.db, attemptStream(s.claimed.job, s.claimed.attempt));
+            expect(facts.find((e) => e.type === "sandbox.attached")?.payload).toMatchObject({ credential: "subscription" });
+            expect(facts.find((e) => e.type === "turn.started")?.payload).toMatchObject({ credential: "subscription" });
+            expect(facts.find((e) => e.type === "turn.ended")?.payload).toMatchObject({ outcome: "done", cost_usd: null });
+            const [turn] = await pg.db.select().from(schema.turns).where(eq(schema.turns.id, s.claimed.turn));
+            expect(turn).toMatchObject({ credential: "subscription", costUsd: null });
+          }),
+        TIMEOUT,
+      );
+    });
 
     test(
       "write-back re-seals a changed login file and skips it when the row changed meanwhile",

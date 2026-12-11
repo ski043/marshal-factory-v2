@@ -37,9 +37,9 @@ describeDb("the merge, revert and comment effects", () => {
 
   const attached: TurnFact[] = [
     { kind: "sandbox_reserved", name: "fx-effects", recipeHash: null },
-    { kind: "sandbox_attached", name: "fx-effects", sandboxId, snapshotId: SnapshotId.parse("snp-effects1") },
+    { kind: "sandbox_attached", name: "fx-effects", sandboxId, snapshotId: SnapshotId.parse("snp-effects1"), credential: "proxy" },
     { kind: "workspace_prepared", path: "/workspace/effects", baseSha: "e".repeat(40), mode: "clone" },
-    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000) },
+    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000), credential: "proxy" },
     { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null },
     { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 },
   ];

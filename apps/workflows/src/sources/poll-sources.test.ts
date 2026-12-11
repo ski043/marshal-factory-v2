@@ -69,9 +69,9 @@ describeDb("the sources poll catches what a missed webhook left behind", () => {
 
   const started: TurnFact[] = [
     { kind: "sandbox_reserved", name: "fx-poll", recipeHash: null },
-    { kind: "sandbox_attached", name: "fx-poll", sandboxId: SandboxId.parse("sbx-poll"), snapshotId: SnapshotId.parse("snp-poll") },
+    { kind: "sandbox_attached", name: "fx-poll", sandboxId: SandboxId.parse("sbx-poll"), snapshotId: SnapshotId.parse("snp-poll"), credential: "proxy" },
     { kind: "workspace_prepared", path: "/workspace/poll", baseSha: "e".repeat(40), mode: "clone" },
-    { kind: "turn_started", runId: "trn-turn", sandboxId: SandboxId.parse("sbx-poll"), deadline: new Date(Date.now() + 3_600_000) },
+    { kind: "turn_started", runId: "trn-turn", sandboxId: SandboxId.parse("sbx-poll"), deadline: new Date(Date.now() + 3_600_000), credential: "proxy" },
   ];
 
   async function running(number: number) {

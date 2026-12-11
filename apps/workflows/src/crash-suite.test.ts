@@ -88,9 +88,9 @@ describeDb("the Phase 3 crash suite", () => {
 
   const attached: TurnFact[] = [
     { kind: "sandbox_reserved", name: "fx-crash", recipeHash: null },
-    { kind: "sandbox_attached", name: "fx-crash", sandboxId, snapshotId: SnapshotId.parse("snp-crash1") },
+    { kind: "sandbox_attached", name: "fx-crash", sandboxId, snapshotId: SnapshotId.parse("snp-crash1"), credential: "proxy" },
     { kind: "workspace_prepared", path: "/workspace/crash", baseSha: "e".repeat(40), mode: "clone" },
-    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000) },
+    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000), credential: "proxy" },
     { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: 1.5 },
     { kind: "pr_dispatched", requestSeq: null, runId: "trn-pr-1", generation: 1 },
   ];
