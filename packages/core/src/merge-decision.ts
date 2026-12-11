@@ -75,7 +75,9 @@ export function trustEditsOf(files: readonly { path: string }[]): string[] {
 function onboardingScopeOf(pr: Pick<PrSnapshot, "files" | "filesTruncated">): string[] {
   if (pr.filesTruncated) return [`The onboarding pull request changes more files than the factory read, and it may only add ${RECIPE_PATH}.`];
   const others = pr.files.map((f) => f.path).filter((path) => path !== RECIPE_PATH);
-  return others.length === 0 ? [] : [`The onboarding pull request may only add ${RECIPE_PATH}, and it also changes ${listed(others)}.`];
+  if (others.length > 0) return [`The onboarding pull request may only add ${RECIPE_PATH}, and it also changes ${listed(others)}.`];
+  const recipe = pr.files.find((f) => f.path === RECIPE_PATH);
+  return recipe && recipe.status !== "added" ? [`The onboarding pull request must add ${RECIPE_PATH}, and GitHub does not list it as added.`] : [];
 }
 
 export function factBlockers(input: Pick<MergeInput, "pr" | "headOwned" | "purpose">): string[] {

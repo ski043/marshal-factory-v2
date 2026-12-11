@@ -109,7 +109,20 @@ test("a name GitHub sends as only NUL or lone surrogates reads as a placeholder,
   const read = reader();
   const checks = await read.checks(repo, head);
   expect(checks.kind === "read" && [checks.value.runs[0]?.name, checks.value.statuses.statuses[0]?.context]).toEqual(["(unnamed)", "(unnamed)"]);
-  expect(await read.files(repo, 1)).toEqual([{ path: "ok.ts", additions: 1, deletions: 0 }]);
+  expect(await read.files(repo, 1)).toEqual([{ path: "ok.ts", status: "modified", additions: 1, deletions: 0 }]);
+});
+
+test("files carry GitHub's status, and a status the factory does not know reads as changed", async () => {
+  github.files.set(1, [
+    { filename: ".factory/setup.json", status: "added", additions: 4, deletions: 0 },
+    { filename: "b.ts", status: "renamed", additions: 0, deletions: 0 },
+    { filename: "c.ts", status: "rewritten", additions: 1, deletions: 1 },
+  ]);
+  expect((await reader().files(repo, 1)).map((f) => [f.path, f.status])).toEqual([
+    [".factory/setup.json", "added"],
+    ["b.ts", "renamed"],
+    ["c.ts", "changed"],
+  ]);
 });
 
 test("the rules are asked for the raw base branch, not the clipped label", async () => {

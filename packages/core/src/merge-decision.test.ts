@@ -132,7 +132,7 @@ describe("a required Bugbot review", () => {
 });
 
 describe("an onboarding PR", () => {
-  const recipeOnly = { files: [{ path: RECIPE_PATH, additions: 12, deletions: 0 }] };
+  const recipeOnly = { files: [{ path: RECIPE_PATH, status: "added" as const, additions: 12, deletions: 0 }] };
   const onboarding = (over: Partial<MergeInput> = {}, pr: Partial<MergeInput["pr"]> = recipeOnly) => input({ purpose: "onboarding", ...over }, pr);
 
   test.each(AUTONOMY_LEVELS)("is handed to the owner, never merged by the factory, at autonomy %p", (autonomy) => {
@@ -150,6 +150,12 @@ describe("an onboarding PR", () => {
     const withCi = { files: [...recipeOnly.files, { path: ".github/workflows/ci.yml", additions: 1, deletions: 0 }] };
     expect(factBlockers(onboarding({}, withCi))).toEqual([`The onboarding pull request may only add ${RECIPE_PATH}, and it also changes .github/workflows/ci.yml.`]);
     expect(mergeGate(onboarding({}, { ...recipeOnly, filesTruncated: true }), "owner")).toEqual([`The onboarding pull request changes more files than the factory read, and it may only add ${RECIPE_PATH}.`]);
+  });
+
+  test("a recipe GitHub does not list as added, such as an edit of main's recipe or a snapshot read before statuses, blocks it for the owner too", () => {
+    const blocker = `The onboarding pull request must add ${RECIPE_PATH}, and GitHub does not list it as added.`;
+    expect(mergeGate(onboarding({}, { files: [{ path: RECIPE_PATH, status: "modified", additions: 1, deletions: 1 }] }), "owner")).toEqual([blocker]);
+    expect(factBlockers(onboarding({}, { files: [{ path: RECIPE_PATH, additions: 12, deletions: 0 }] }))).toEqual([blocker]);
   });
 
   test("a work PR that edits the recipe keeps the trust blocker, so the owner merges it on GitHub", () => {
