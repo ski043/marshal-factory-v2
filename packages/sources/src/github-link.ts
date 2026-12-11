@@ -21,7 +21,7 @@ const THREAD: Record<ThreadState, { open?: boolean; add: string[]; remove: strin
   done: { open: false, add: [], remove: [] },
 };
 
-/** Past this many timeline pages the last label is unknown, and a retry waits for a webhook-free read to settle it. */
+/** Past this many timeline pages the last label is unknown, and a retry goes ahead unchecked. */
 const FILING_PAGES = 10;
 
 /** The person's note is written just before they relabel, so it sits on the first pages read from the failure on. */

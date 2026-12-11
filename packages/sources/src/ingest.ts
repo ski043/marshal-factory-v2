@@ -83,8 +83,8 @@ async function file(deps: IngestDeps, link: SourceLink, event: Of<"file">): Prom
   if (!thread.open || !thread.filed) return dropped("withdrawn");
   if (!(await isEnabledRepo(deps.db, event.repo))) return refuse("repo_unavailable");
   const endedAt = failed && (failed.stopRequestedAt ?? failed.stageAt);
-  const filing = endedAt && link.lastFiled ? await link.lastFiled(ref) : undefined;
-  if (endedAt && filing !== undefined && (!filing || filing.bot || filing.at <= endedAt)) return dropped("stale_filing");
+  const filing = endedAt && link.lastFiled ? await link.lastFiled(ref) : null;
+  if (endedAt && filing && (filing.bot || filing.at <= endedAt)) return dropped("stale_filing");
   const actor = await link.verify(event.by, ref, "file");
   if (!actor || !can(actor.role, failed ? "retry_job" : "file")) return refuse("not_permitted");
   if (failed && endedAt) {

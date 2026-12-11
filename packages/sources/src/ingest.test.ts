@@ -295,6 +295,15 @@ describeDb("ingest a GitHub issue", () => {
     expect(await retries(f.job)).toEqual([]);
   });
 
+  test("a relabel on an issue whose timeline is too long to read still retries, keyed to the attempt", async () => {
+    const f = await failedJob(228);
+    const d = deps();
+    const link = d.links.github!;
+    const unread = { ...d, links: { ...d.links, github: { ...link, lastFiled: async () => null } } };
+    expect(await ingest(unread, relabeled(f, "write"))).toMatchObject({ kind: "intent", state: { ok: true } });
+    expect((await retries(f.job)).map((r) => r.request_id)).toEqual([uuidOf("retry", f.job, 1)]);
+  });
+
   test("after a refused retry, a new label asks again", async () => {
     const f = await failedJob(227);
     expect(await ingest(deps(), relabeled(f, "write"))).toMatchObject({ kind: "intent", state: { ok: true } });
