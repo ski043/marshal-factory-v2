@@ -17,6 +17,10 @@ export const COMMENT_EVENTS = ["decided", "merged", "stopped", "reverted", "reve
 
 const checkNames = z.array(z.string().min(1).max(200)).max(50);
 
+/** The state the factory last put a job's source thread in. */
+export const THREAD_STATES = ["working", "failed", "stopped", "done"] as const;
+export type ThreadState = (typeof THREAD_STATES)[number];
+
 export const NOTE_LIMITS = { text: 2_000, option: 500, options: 3, failure: 1_000 } as const;
 
 /** What the factory writes back to the job's source thread: that it took the job, a question, or why the job failed. */

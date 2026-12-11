@@ -12,8 +12,8 @@ const PAGE = 100;
 const MAX_PAGES = 10;
 
 export interface UpsertOptions {
-  /** `issueComment` on a plain issue: the `comment` grant's pull_requests permission reaches only pull request conversations. */
-  grant?: Extract<Grant, "comment" | "issueComment">;
+  /** `issueWrite` on a plain issue: the `comment` grant's pull_requests permission reaches only pull request conversations. */
+  grant?: Extract<Grant, "comment" | "issueWrite">;
   /** Lists only comments updated from then on, so a comment written after it is found on a thread past one page. */
   since?: Date | null;
 }

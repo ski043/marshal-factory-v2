@@ -1,12 +1,28 @@
-import { type Actor, githubActor, jobIdOf, type RepoFullName, type SourceRef } from "@factory/core";
+import { type Actor, clipText, githubActor, jobIdOf, NOTE_MAX, type RepoFullName, type SourceRef, type ThreadState } from "@factory/core";
 import { principalOfGitHubUser, type Queryable } from "@factory/db";
-import type { FiledIssue, PrReader, RepoRole } from "@factory/github";
+import type { FiledIssue, LabelSpec, PrReader, RepoRole } from "@factory/github";
 import type { SourceEvent } from "./events";
-import { FACTORY_LABEL, githubIssues } from "./github-issues";
+import { FACTORY_LABEL, FAILED_LABEL, githubIssues } from "./github-issues";
 import { INGEST_REFUSALS, refusalMarker } from "./ingest";
 import type { PollTargets, ScanOptions, SourceLink } from "./link";
 
-export type IssueClient = Pick<PrReader, "issue" | "repoRole" | "upsertIssueComment" | "filedIssues" | "labelTimeline" | "issueCommentsSince">;
+export type IssueClient = Pick<
+  PrReader,
+  "issue" | "repoRole" | "upsertIssueComment" | "filedIssues" | "labelTimeline" | "issueCommentsSince" | "addLabels" | "removeLabel" | "createLabel" | "setIssueState"
+>;
+
+const FAILED: LabelSpec = { name: FAILED_LABEL, color: "d73a4a", description: "The factory's job for this issue failed. Re-add factory to retry it." };
+
+/** `open`: absent when the state leaves open or closed as the person set it. */
+const THREAD: Record<ThreadState, { open?: boolean; add: string[]; remove: string[] }> = {
+  working: { open: true, add: [FACTORY_LABEL], remove: [FAILED_LABEL] },
+  failed: { add: [FAILED_LABEL], remove: [FACTORY_LABEL] },
+  stopped: { add: [], remove: [FACTORY_LABEL] },
+  done: { open: false, add: [], remove: [] },
+};
+
+/** The person's note is written just before they relabel, so it sits on the first pages read from the failure on. */
+const RETRY_NOTE_PAGES = 3;
 
 /** A filed job pushes code to the repo and may merge, so triage, which can label, is not enough to file or answer. */
 const WRITERS: ReadonlySet<RepoRole> = new Set(["write", "maintain", "admin"]);
@@ -32,6 +48,22 @@ export function githubLink(client: IssueClient, db: Queryable, budget: PollBudge
       return { open: issue.open, filed: issue.labels.includes(FACTORY_LABEL), title: issue.title, body: issue.body };
     },
     post: (ref, marker, body, since) => client.upsertIssueComment(ref.repo, ref.number, markerOf(marker), `${body}\n\n${markerOf(marker)}`, since),
+    async mark({ repo, number }, state) {
+      const want = THREAD[state];
+      const issue = await client.issue(repo, number);
+      if (want.open === true && !issue.open) await client.setIssueState(repo, number, "open");
+      const add = want.add.filter((label) => !issue.labels.includes(label));
+      if (add.includes(FAILED_LABEL)) await client.createLabel(repo, FAILED);
+      if (add.length > 0) await client.addLabels(repo, number, add);
+      for (const label of want.remove) if (issue.labels.includes(label)) await client.removeLabel(repo, number, label);
+      if (want.open === false && issue.open) await client.setIssueState(repo, number, "closed");
+    },
+    async retryNote({ repo, number }, by, since) {
+      const { items } = await client.issueCommentsSince(repo, number, since, RETRY_NOTE_PAGES);
+      const latest = items.filter((c) => c.author.id === by.id && !c.author.bot && Date.parse(c.createdAt) > since.getTime()).at(-1);
+      const note = latest?.body.trim() ?? "";
+      return note ? clipText(note, NOTE_MAX) : null;
+    },
     scan: (targets, options) => scanIssues(client, targets, options, budget),
   };
 }
