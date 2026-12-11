@@ -54,6 +54,10 @@ services:
           type: web
           name: factory-web
           envVarKey: RENDER_API_KEY
+      - key: FACTORY_ARCHIVE_AFTER_DAYS
+        value: "7"
+      - key: FACTORY_RETENTION_DAYS
+        value: "90"
       - fromGroup: factory-shared
 
   - type: cron

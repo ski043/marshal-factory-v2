@@ -1,5 +1,5 @@
 import { freshRunMemory, JobId, type RunMemory, nextJobStep, type WaitReason } from "@factory/core";
-import { loadJobProgress, scheduleWake } from "@factory/db";
+import { dropWake, isPruned, loadJobProgress, scheduleWake } from "@factory/db";
 import type { PrReader } from "@factory/github";
 import { z } from "zod";
 import type { JobDeps } from "./deps";
@@ -8,11 +8,7 @@ import { performJobStep } from "./perform";
 export const AdvanceInput = z.strictObject({ job: JobId, ops: z.strictObject({ crashAt: z.string() }).partial().optional() });
 export type AdvanceInput = z.infer<typeof AdvanceInput>;
 
-export interface AdvanceResult {
-  job: JobId;
-  waiting: WaitReason;
-  steps: number;
-}
+export type AdvanceResult = { job: JobId; waiting: WaitReason; steps: number } | { job: JobId; pruned: true };
 
 export const MAX_STEPS_PER_RUN = 20;
 
@@ -31,6 +27,10 @@ export async function advanceJob(given: JobDeps, input: AdvanceInput): Promise<A
 }
 
 async function advance(deps: JobDeps, input: AdvanceInput): Promise<AdvanceResult> {
+  if (await isPruned(deps.db, input.job)) {
+    await dropWake(deps.db, input.job);
+    return { job: input.job, pruned: true };
+  }
   let reads: RunMemory = freshRunMemory(deps.runId);
   let slept = 0;
   for (let n = 0; n < MAX_STEPS_PER_RUN; ) {

@@ -563,6 +563,8 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
     case "sandbox.released":
       if (event.payload.attempt === view.attempt) view.sandbox = { ...view.sandbox, released: true };
       return add({ key, at, kind: "notice", turn: null, level: "info", text: "The sandbox was released." });
+    case "job.archived":
+      return add({ key, at, kind: "notice", turn: null, level: "info", text: "The job was archived and left the board." });
     case "pr.opened": {
       const { turn_id, number, url } = event.payload;
       view.pr = { number, url };

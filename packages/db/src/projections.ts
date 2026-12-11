@@ -19,6 +19,7 @@ import {
   effectFailed,
   effectFinished,
   effectStarted,
+  jobArchived,
   jobClaimed,
   jobStageChanged,
   memberInvited,
@@ -84,7 +85,7 @@ export const ATTEMPT_RESET = {
   driverActiveAt: null,
 } as const satisfies Partial<typeof jobs.$inferInsert>;
 
-export const JOB_WIDE = ["id", "source", "key", "title", "repo", "stage", "stageAt", "stageEventId", "attempt", "task", "harness", "model", "claimedAt"] as const satisfies readonly (keyof typeof jobs.$inferInsert)[];
+export const JOB_WIDE = ["id", "source", "key", "title", "repo", "stage", "stageAt", "stageEventId", "attempt", "task", "harness", "model", "claimedAt", "archivedAt"] as const satisfies readonly (keyof typeof jobs.$inferInsert)[];
 
 export const ofCurrentAttempt = (job: JobId, attempt: AttemptNumber) => and(eq(jobs.id, job), eq(jobs.attempt, attempt));
 
@@ -120,12 +121,19 @@ const jobsProjection: Projection = {
               stage: to,
               stageAt: new Date(at),
               stageEventId: move_id,
+              archivedAt: null,
               ...(to === "waiting" ? (asked ? { question: asked } : {}) : { question: null }),
               ...(endsHold(to) ? NO_DRIVER : {}),
             })
             .where(eq(jobs.id, JobId.parse(event.job)))
             .returning({ id: jobs.id }),
         );
+        return;
+      }
+      case jobArchived.type: {
+        const { move_id } = jobArchived.payload.parse(event.payload);
+        const archived = tx.update(jobs).set({ archivedAt: event.createdAt }).where(and(eq(jobs.id, JobId.parse(event.job)), eq(jobs.stageEventId, move_id))).returning({ id: jobs.id });
+        await updateOrThrow(archived);
         return;
       }
       case attemptStarted.type: {

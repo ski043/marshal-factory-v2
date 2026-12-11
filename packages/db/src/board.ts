@@ -92,9 +92,8 @@ function commandFactOf(raw: RawCommandFact): CommandFact {
 
 const mayNeedAPerson = (now: Date) => sql`((j.stage = 'failed' and j.stage_at >= ${new Date(now.getTime() - INBOX_FAILED_MAX_AGE_MS)}) or j.stage = 'waiting' or (j.stage = 'pr' and j.decision is not null) or (j.stage = 'merged' and m.watch_state = 'revert_failed') or t.outcome = 'interrupted' or j.driver is not null)`;
 
-/** The newest `limit` jobs, plus every older job with an inbox item, so the result can pass `limit`. */
 export async function listBoard(db: Queryable, limit = BOARD_LIMIT, now = new Date()): Promise<BoardRow[]> {
-  const newest = await readRows(db, sql`true`, limit);
+  const newest = await readRows(db, sql`j.archived_at is null`, limit);
   const listed = new Set(newest.map((row) => row.id));
   const older = (await readRows(db, mayNeedAPerson(now), null)).filter((row) => !listed.has(row.id) && inboxItemOf(boardCard({ ...row, spend: NO_JOB_SPEND }, now), now) !== null);
   return withSpend(db, [...newest, ...older]);

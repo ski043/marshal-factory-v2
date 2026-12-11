@@ -30,7 +30,7 @@ import { advanceJob } from "../job/advance-job";
 import { noJobCrash } from "../job/crash";
 import type { JobDeps } from "../job/deps";
 import { seedReadyBaseSnapshot } from "../dev/seed-base-snapshot";
-import { reconcile, type ReconcileDeps } from "./reconcile";
+import { RECONCILE, reconcile, type ReconcileDeps } from "./reconcile";
 
 const sandboxId = SandboxId.parse("sbx-reconcile1");
 const minute = (at: Date) => new Date(Math.floor(at.getTime() / 60_000) * 60_000);
@@ -322,6 +322,17 @@ describeDb("reconcile against Postgres", () => {
     expect(polls(), "a repeated tick starts under the same key, so Render runs it once").toEqual([`pollSources:${fifth.getTime() / 300_000}`, `pollSources:${fifth.getTime() / 300_000}`]);
     await reconcile(w.deps, { at: new Date(fifth.getTime() + 300_000).toISOString() });
     expect(new Set(polls()).size).toBe(2);
+  });
+
+  test("retention starts at minute 2 of each hour, once per hour, never in a poll minute", async () => {
+    const w = world(() => new Date());
+    const hour = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 3_600_000;
+    const retentions = () => w.starts.filter((s) => s.task === "retention").map((s) => s.key);
+    for (const minute of [0, 1, 3, 5]) expect((await reconcile(w.deps, { at: new Date(hour + minute * 60_000).toISOString() })).retention, `minute ${minute}`).toBe("not_this_minute");
+    const second = new Date(hour + RECONCILE.retentionMinute * 60_000);
+    expect((await reconcile(w.deps, { at: second.toISOString() })).poll, "its minute starts no poll, so the minute's starts stay in budget").toBe("not_this_minute");
+    await reconcile(w.deps, { at: second.toISOString() });
+    expect(retentions(), "a repeated tick in the hour starts under the same key").toEqual([`retention:${hour / 3_600_000}`, `retention:${hour / 3_600_000}`]);
   });
 
   test("the sweep runs every 10th minute, terminates old orphans and settled builders, and keeps young and live sandboxes", async () => {

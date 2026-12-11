@@ -10,7 +10,7 @@ export interface IngestDeps extends IntakeDeps {
   links: { readonly [S in ExternalSource]: SourceLink<S> | null };
 }
 
-export const INGEST_REFUSALS = ["repo_unavailable", "not_permitted"] as const;
+export const INGEST_REFUSALS = ["repo_unavailable", "not_permitted", "job_pruned"] as const;
 export type IngestRefusal = (typeof INGEST_REFUSALS)[number];
 
 /** One per thread and reason, so a repeat edits the refusal instead of posting another. */
@@ -33,6 +33,7 @@ type Of<K extends SourceEvent["kind"]> = Extract<SourceEvent, { kind: K }>;
 const REFUSALS: Readonly<Record<IngestRefusal, (ref: SourceRef) => string>> = {
   repo_unavailable: (ref) => `The factory does not work on ${ref.repo}. Ask the factory's owner to add and enable the repository, then add the label again.`,
   not_permitted: (ref) => `Only people with write access to ${ref.repo} can file an issue with the factory.`,
+  job_pruned: () => "The factory already finished a job for this issue, and its history has been deleted. Open a new issue to run it again.",
 };
 
 const dropped = (why: DropReason): IngestOutcome => ({ kind: "dropped", why });

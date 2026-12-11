@@ -85,6 +85,7 @@ describeDb("jobs projection", () => {
       driverActiveAt: null,
       harness: "claude",
       model: null,
+      archivedAt: null,
     });
 
     const at = new Date(claimed.createdAt.getTime() + 1_000);

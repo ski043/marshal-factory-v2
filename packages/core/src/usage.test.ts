@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { awakeSeconds, awakeWindows, type ClockFact, type ClockKey, clockWith, computeSeconds, meteringOf, modelSpendOf, NO_SANDBOX_CLOCK, reportedTokens, type SandboxClock, type TurnTokens } from "./usage";
+import { awakeSeconds, awakeWindows, type ClockFact, type ClockKey, clockWith, computeSeconds, meteringOf, modelSpendOf, NO_SANDBOX_CLOCK, reportedTokens, type SandboxClock, settledAwake, type TurnTokens } from "./usage";
 
 const tokens: TurnTokens = { input: 1200, output: 300, cacheRead: 50, cacheWrite: 0 };
 const MIN = 60_000;
@@ -100,5 +100,16 @@ describe("awakeWindows", () => {
     const windows = awakeWindows(clockOf([...turn("turn:a", t0, null), { kind: "began", key: "checks:abc", at: t0 + 30 * MIN, sandbox: "checks" }, { kind: "released", at: t0 + 10 * MIN }]));
     expect(windows, "the checks run began after the release").toEqual([{ from: t0, to: t0 + 10 * MIN }]);
     expect(awakeSeconds(windows, t0 + 600 * MIN)).toBe(600);
+  });
+});
+
+describe("settledAwake", () => {
+  const t0 = Date.parse("2026-12-08T10:00:00Z");
+
+  test("the windows once every span ended or was released, and null while one is open", () => {
+    const ended = [{ from: t0, to: t0 + MIN }];
+    expect(settledAwake(ended)).toEqual(ended);
+    expect(settledAwake([])).toEqual([]);
+    expect(settledAwake([...ended, { from: t0 + 2 * MIN, to: null }])).toBeNull();
   });
 });

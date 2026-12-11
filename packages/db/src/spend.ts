@@ -1,8 +1,9 @@
-import { AttemptNumber, awakeSeconds, clockWith, earliestClockFactFor, jobAwake, type JobId, type JobSpend, meteringOf, modelSpendOf, NO_SANDBOX_CLOCK, type Period, type RepoFullName, type SandboxClock, type SpendSummary, summarizeSpend, type TurnTokens } from "@factory/core";
+import { AttemptNumber, awakeSeconds, clockWith, earliestClockFactFor, jobAwake, type JobId, type JobSpend, meteringOf, modelSpendOf, NO_SANDBOX_CLOCK, type Period, type RepoFullName, type SandboxClock, SettledWindow, type SpendSummary, summarizeSpend, type TurnTokens } from "@factory/core";
 import { CLOCK_KEYS, CLOCK_TYPES, clockEventOf, clockFactsOf } from "@factory/events";
-import { and, eq, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
-import type { Queryable } from "./pool";
-import { CLOCK_TYPE_LIST, events, jobs, turns } from "./schema";
+import { and, eq, gt, gte, inArray, isNotNull, lt, sql } from "drizzle-orm";
+import { z } from "zod";
+import type { Db, Queryable, Tx } from "./pool";
+import { CLOCK_TYPE_LIST, events, jobs, prunedJobs, prunedTurns, turns } from "./schema";
 import { attemptStream, jobStream, parseStream } from "./streams";
 
 export const sessionShareUsd = (alias: string) => {
@@ -16,12 +17,16 @@ export const sessionShareUsd = (alias: string) => {
 
 export const turnSpendUsd = (alias: string) => sql`coalesce(${sql.identifier(alias)}.cost_usd, ${sessionShareUsd(alias)})`;
 
-const turnMetering = {
-  usd: sql<string | null>`${turnSpendUsd("turns")}`,
-  tokens: sql<TurnTokens | null>`case when ${turns.inputTokens} is null then null else json_build_object('input', ${turns.inputTokens}, 'output', ${turns.outputTokens}, 'cacheRead', ${turns.cacheReadTokens}, 'cacheWrite', ${turns.cacheWriteTokens}) end`,
-};
+const tokensOf = (t: typeof turns | typeof prunedTurns) =>
+  sql<TurnTokens | null>`case when ${t.inputTokens} is null then null else json_build_object('input', ${t.inputTokens}, 'output', ${t.outputTokens}, 'cacheRead', ${t.cacheReadTokens}, 'cacheWrite', ${t.cacheWriteTokens}) end`;
 
-const meteringOfRow = (row: { usd: string | null; tokens: TurnTokens | null }) => meteringOf({ costUsd: row.usd === null ? null : Number(row.usd), tokens: row.tokens, unmetered: false });
+const turnMetering = { usd: sql<string | null>`${turnSpendUsd("turns")}`, tokens: tokensOf(turns) };
+
+export const prunedTurnMetering = { usd: prunedTurns.costUsd, tokens: tokensOf(prunedTurns) };
+
+export const meteringOfRow = (row: { usd: string | number | null; tokens: TurnTokens | null }) => meteringOf({ costUsd: row.usd === null ? null : Number(row.usd), tokens: row.tokens, unmetered: false });
+
+export const prunedAwakeOf = (stored: unknown): SettledWindow[] => z.array(SettledWindow).parse(stored);
 
 const clockPayload = sql<unknown>`jsonb_strip_nulls(jsonb_build_object(${sql.join(CLOCK_KEYS.map((key) => sql`${key}::text, ${events.payload}->${key}::text`), sql`, `)}))`;
 
@@ -84,7 +89,11 @@ export async function jobSpends(db: Queryable, jobs: readonly { id: JobId; attem
   );
 }
 
-export async function spendSummary(db: Queryable, { from, to }: Period, now = new Date()): Promise<SpendSummary> {
+export function spendSummary(db: Db, period: Period, now = new Date()): Promise<SpendSummary> {
+  return db.transaction((tx) => readSpendSummary(tx, period, now), { isolationLevel: "repeatable read", accessMode: "read only" });
+}
+
+async function readSpendSummary(db: Tx, { from, to }: Period, now: Date): Promise<SpendSummary> {
   const until = Math.min(to.getTime(), now.getTime());
   const turnRows = await db
     .select({ harness: jobs.harness, model: sql<string | null>`coalesce(${turns.model}, ${jobs.model})`, repo: sql<RepoFullName>`${jobs.repo}`, ...turnMetering })
@@ -101,8 +110,17 @@ export async function spendSummary(db: Queryable, { from, to }: Period, now = ne
   const clocks = foldClocks(clockRows);
   const subjects = new Map(clockRows.map((r) => [r.job, { harness: r.harness, model: r.model, repo: r.repo }]));
 
+  const prunedTurnRows = await db
+    .select({ harness: prunedTurns.harness, model: prunedTurns.model, repo: prunedTurns.repo, ...prunedTurnMetering })
+    .from(prunedTurns)
+    .where(and(gte(prunedTurns.endedAt, from), lt(prunedTurns.endedAt, to), isNotNull(prunedTurns.startedAt)));
+  const prunedJobRows = await db.select({ harness: prunedJobs.harness, model: prunedJobs.model, repo: prunedJobs.repo, awake: prunedJobs.awake }).from(prunedJobs).where(gt(prunedJobs.awakeUntil, from));
+
   return summarizeSpend(
-    turnRows.map((t) => ({ harness: t.harness, model: t.model, repo: t.repo, metering: meteringOfRow(t) })),
-    [...subjects].map(([job, subject]) => ({ ...subject, secondsInPeriod: awakeSeconds(jobAwake([...(clocks.get(job)?.values() ?? [])]), until, from.getTime()) })),
+    [...turnRows, ...prunedTurnRows].map((t) => ({ harness: t.harness, model: t.model, repo: t.repo, metering: meteringOfRow(t) })),
+    [
+      ...[...subjects].map(([job, subject]) => ({ ...subject, secondsInPeriod: awakeSeconds(jobAwake([...(clocks.get(job)?.values() ?? [])]), until, from.getTime()) })),
+      ...prunedJobRows.map(({ awake, ...subject }) => ({ ...subject, secondsInPeriod: awakeSeconds(prunedAwakeOf(awake), until, from.getTime()) })),
+    ],
   );
 }

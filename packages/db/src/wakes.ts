@@ -9,6 +9,10 @@ export async function wakeJob(tx: Tx, job: JobId): Promise<void> {
     on conflict (job) do update set wake_at = now(), version = job_wakes.version + 1`);
 }
 
+export async function dropWake(db: Queryable, job: JobId): Promise<void> {
+  await db.execute(sql`delete from job_wakes where job = ${job}`);
+}
+
 export async function hintJob(tx: Tx, job: JobId): Promise<void> {
   await tx.execute(sql`
     insert into job_wakes (job, wake_at, hinted_at, version) values (${job}, now(), now(), 1)

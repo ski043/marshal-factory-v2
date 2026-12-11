@@ -27,7 +27,7 @@ try {
   await capture("01-spend", "main");
   const totalsText = (await totals.innerText()).replace(/\s+/g, " ");
   const turns = Number(/Turns (\d+)/.exec(totalsText)?.[1]);
-  const stored = Number((await $`${db} rows ${"select count(*) from turns where started_at is not null and ended_at >= now() - interval '30 days'"}`.text()).trim());
+  const stored = Number((await $`${db} rows ${"select (select count(*) from turns where started_at is not null and ended_at >= now() - interval '30 days') + (select count(*) from pruned_turns where started_at is not null and ended_at >= now() - interval '30 days')"}`.text()).trim());
   note({ step: "totals", job, totalsText, turns, stored });
   assert(turns === stored && turns > 0, `the Turns total counts every turn that ran and ended in the last 30 days: ${turns} vs ${stored}`);
   assert(/Model spend \$\d+\.\d+/.test(totalsText), `the total shows the model spend: ${totalsText}`);
@@ -65,7 +65,7 @@ try {
   await page.goto("/spend?period=month");
   await totals.waitFor();
   const monthTurns = Number(/Turns (\d+)/.exec((await totals.innerText()).replace(/\s+/g, " "))?.[1]);
-  const monthStored = Number((await $`${db} rows ${"select count(*) from turns where started_at is not null and ended_at >= date_trunc('month', now() at time zone 'UTC') at time zone 'UTC'"}`.text()).trim());
+  const monthStored = Number((await $`${db} rows ${"select (select count(*) from turns where started_at is not null and ended_at >= date_trunc('month', now() at time zone 'UTC') at time zone 'UTC') + (select count(*) from pruned_turns where started_at is not null and ended_at >= date_trunc('month', now() at time zone 'UTC') at time zone 'UTC')"}`.text()).trim());
   note({ step: "this month", monthTurns, monthStored });
   assert(monthTurns === monthStored, `This month counts the turns since the first of the month: ${monthTurns} vs ${monthStored}`);
 

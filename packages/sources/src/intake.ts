@@ -1,5 +1,5 @@
 import { type ActorId, chooseHarness, type HarnessId, type RepoFullName, repoHarness, type Source, type TaskStarter, workspaceHarness, type WorkspaceSettings } from "@factory/core";
-import { type Claimed, claimJob, type Db, enabledRepo, kickJob, kickWaitingJobs, reviveTurn } from "@factory/db";
+import { type Claimed, claimJob, type Db, enabledRepo, JobPruned, kickJob, kickWaitingJobs, reviveTurn } from "@factory/db";
 
 export interface IntakeDeps {
   db: Db;
@@ -18,7 +18,9 @@ export interface IntakeRequest {
   model?: string | null;
 }
 
-export type IntakeResult = { kind: "claimed"; claimed: Claimed } | { kind: "refused"; reason: "repo_unavailable" };
+export type IntakeRefusal = "repo_unavailable" | "job_pruned";
+
+export type IntakeResult = { kind: "claimed"; claimed: Claimed } | { kind: "refused"; reason: IntakeRefusal };
 
 /** A failed dispatch is logged, never thrown: the claim stands, and the reconcile cron or the job's wake row recovers it. */
 export async function intake(deps: IntakeDeps, req: IntakeRequest): Promise<IntakeResult> {
@@ -26,7 +28,11 @@ export async function intake(deps: IntakeDeps, req: IntakeRequest): Promise<Inta
   if (!repo) return { kind: "refused", reason: "repo_unavailable" };
   const named = req.harness ? { harness: req.harness, model: req.model ?? null } : null;
   const { harness, model } = chooseHarness([named, null /* label, Batch 3 */, repoHarness(repo.policy), workspaceHarness(deps.settings)]);
-  const claimed = await claimJob(deps.db, { source: req.source, externalId: req.externalId, task: req.task, repo: req.repo, claimedBy: req.by, harness, model }, deps.settings.maxRunning);
+  const claimed = await claimJob(deps.db, { source: req.source, externalId: req.externalId, task: req.task, repo: req.repo, claimedBy: req.by, harness, model }, deps.settings.maxRunning).catch((error: unknown) => {
+    if (error instanceof JobPruned) return null;
+    throw error;
+  });
+  if (!claimed) return { kind: "refused", reason: "job_pruned" };
   try {
     const tasks = await deps.tasks();
     if (claimed.turn) await reviveTurn(deps.db, tasks, claimed.turn);

@@ -7,7 +7,7 @@ import { z } from "zod";
 import { jobPath } from "@factory/core";
 import { commandMessage, dismissMessage, driverMessage, NO_TEXT, retryJobMessage } from "./refusals";
 import { retryPr as retry } from "./retry-pr";
-import { NewJobForm, notConnected, startJob } from "./start-job";
+import { NewJobForm, notConnected, START_REFUSALS, startJob } from "./start-job";
 import { requirePrincipal } from "../principal";
 import { db, tasks } from "../services";
 
@@ -22,7 +22,7 @@ export async function createJob(_previous: ActionState, form: FormData): Promise
   const refused = await notConnected(db().db, draft.data);
   if (refused) return { error: refused };
   const started = await startJob({ db: db().db, tasks, settings: await loadSettings(db().db), log }, me, draft.data);
-  if (started.kind === "refused") return { error: `${draft.data.repo} is not a registered, enabled repository. Pick one from the list.` };
+  if (started.kind === "refused") return { error: START_REFUSALS[started.reason](draft.data) };
   redirect(jobPath(started.claimed.job));
 }
 

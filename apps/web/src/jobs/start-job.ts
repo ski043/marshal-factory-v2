@@ -1,7 +1,7 @@
 import { HARNESS_IDS, HARNESSES, isProviderId, offersModel, type Principal, RepoFullName } from "@factory/core";
 import { connectionMethod, type Db } from "@factory/db";
 import { TASK_MAX } from "@factory/events";
-import { intake, type IntakeDeps, type IntakeResult, uuidOf } from "@factory/sources";
+import { intake, type IntakeDeps, type IntakeRefusal, type IntakeResult, uuidOf } from "@factory/sources";
 import { z } from "zod";
 
 export const NewJobForm = z
@@ -22,6 +22,11 @@ export async function notConnected(db: Db, form: NewJobForm): Promise<string | n
   if (form.harness === undefined || !isProviderId(form.harness) || (await connectionMethod(db, form.harness))) return null;
   return `${HARNESSES[form.harness].label} is not connected. Connect it on the Connect page first.`;
 }
+
+export const START_REFUSALS: Readonly<Record<IntakeRefusal, (form: NewJobForm) => string>> = {
+  repo_unavailable: (form) => `${form.repo} is not a registered, enabled repository. Pick one from the list.`,
+  job_pruned: () => "This form already started a job, and that job's history has since been deleted. Reload the page to file a new job.",
+};
 
 export function startJob(deps: IntakeDeps, me: Principal, form: NewJobForm): Promise<IntakeResult> {
   return intake(deps, { source: "dashboard", externalId: uuidOf(form.submissionId, form.task), task: form.task, repo: form.repo, by: me.actor, harness: form.harness, model: form.model });

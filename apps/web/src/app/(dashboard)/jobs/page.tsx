@@ -6,6 +6,7 @@ import { FilterSelect, PeriodFields } from "@/components/list-filters";
 import { LocalTime } from "@/components/local-time";
 import { ComputeCell, ModelPriceCell, TokensCell } from "@/components/spend-cells";
 import { StageBadge } from "@/components/stage-badge";
+import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { NativeSelectOptGroup, NativeSelectOption } from "@/components/ui/native-select";
@@ -130,8 +131,9 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
                 </TableCell>
                 <TableCell className="text-muted-foreground">{row.repo}</TableCell>
                 <TableCell>{harnessLine(row)}</TableCell>
-                <TableCell>
+                <TableCell className="space-x-1">
                   <StageBadge stage={row.stage} />
+                  {row.archivedAt ? <Badge variant="outline">archived</Badge> : null}
                 </TableCell>
                 <ModelPriceCell model={row.spend.model} />
                 <ComputeCell seconds={awakeSeconds(row.spend.awake, now.getTime())} />
