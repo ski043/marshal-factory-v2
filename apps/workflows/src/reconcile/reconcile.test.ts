@@ -414,7 +414,7 @@ describeDb("reconcile against Postgres", () => {
     const beats = await readHeartbeats(pg.db);
     expect(beats.sweep, "the sweep's reading stays until the next sweep").toEqual({ at: tenth, reading: { listed: 3, group: { state: "counted", inGroup: 2, limit: 4 }, swept: {} } });
     expect(beats.tick?.at).toEqual(off);
-    expect(beats.tick?.steps.map((step) => `${step.name}:${step.state}`)).toEqual(["kicks:ran", "builds:ran", "recipes:ran", "warm:ran", "sweep:skipped", "prune:skipped", "poll:skipped"]);
+    expect(beats.tick?.steps.map((step) => `${step.name}:${step.state}`)).toEqual(["kicks:ran", "builds:ran", "recipes:ran", "warm:ran", "sweep:skipped", "prune:skipped", "poll:skipped", "retention:skipped"]);
   });
 
   test("a failing step is reported and the steps after it still run", async () => {
@@ -466,7 +466,7 @@ describeDb("reconcile against Postgres", () => {
     expect(w.api.calls).not.toContain("listGroups");
     const beats = await readHeartbeats(pg.db);
     expect(beats.sweep?.reading.group).toEqual({ state: "invalid_id" });
-    expect(beats.tick?.steps.every((step) => step.state === "ran")).toBe(true);
+    expect(beats.tick?.steps.filter((step) => step.state !== "ran").map((step) => step.name), "every step ran but retention, which starts at minute 2").toEqual(["retention"]);
   });
 
   test("a step that fails again on its next run keeps the time of its first failure, and stores a short message", async () => {
