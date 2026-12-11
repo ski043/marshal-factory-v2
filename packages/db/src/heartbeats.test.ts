@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { deliveriesBySource } from "./deliveries";
 import { readHeartbeats, recordHeartbeat } from "./heartbeats";
 import { migrate } from "./migrate";
+import { pruneDeliveries } from "./retention";
 import { createDatabase, type Database } from "./pool";
 import { heartbeats } from "./schema";
 import { append } from "./store";
@@ -68,5 +69,8 @@ describeDb("heartbeats and delivery summaries on Postgres", () => {
     await pg.db.execute(sql`update events set payload = '{"event": 42}'::jsonb where stream = ${deliveryStream("github", newest)}`);
     const [github] = await deliveriesBySource(pg.db, now);
     expect(github, "a payload that no longer parses still shows as the newest delivery").toMatchObject({ source: "github", lastDay: 2, last: { id: newest, event: "unreadable", jobs: 0 } });
+
+    expect(await pruneDeliveries(pg.db, new Date(now.getTime() - 40 * 3_600_000), 100), "retention prunes only the linear delivery").toBe(1);
+    expect((await deliveriesBySource(pg.db, now)).map(({ source, lastDay }) => ({ source, lastDay })), "a source whose deliveries were all pruned drops out, and the last day's count holds").toEqual([{ source: "github", lastDay: 2 }]);
   });
 });
