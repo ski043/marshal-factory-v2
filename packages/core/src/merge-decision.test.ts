@@ -158,6 +158,12 @@ describe("an onboarding PR", () => {
     expect(factBlockers(onboarding({}, { files: [{ path: RECIPE_PATH, additions: 12, deletions: 0 }] }))).toEqual([blocker]);
   });
 
+  test("a pull request that lists no recipe, or only deletes it, blocks it for the owner too", () => {
+    const blocker = `The onboarding pull request must add ${RECIPE_PATH}, and GitHub does not list it as added.`;
+    expect(mergeGate(onboarding({}, { files: [] }), "owner")).toEqual([blocker]);
+    expect(mergeGate(onboarding({}, { files: [{ path: RECIPE_PATH, status: "removed", additions: 0, deletions: 12 }] }), "owner")).toEqual([blocker]);
+  });
+
   test("a work PR that edits the recipe keeps the trust blocker, so the owner merges it on GitHub", () => {
     expect(mergeGate(input({}, recipeOnly), "owner")).toEqual(["The pull request edits what the checks trust: .factory/setup.json."]);
     expect(policyReasons(input({}, recipeOnly))).not.toContain(ONBOARDING_REVIEW);
