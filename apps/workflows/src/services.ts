@@ -330,6 +330,7 @@ export async function withReconcileDeps<T>(run: (deps: ReconcileDeps) => Promise
       tasks: renderTasks(apiKey, await workflowSlug(apiKey, env)),
       sandboxes,
       baseTarget: baseTargetOf(sandboxes, env),
+      unparsedGroupId: env.RENDER_SANDBOX_GROUP_ID,
       clock: () => new Date(),
       log: (msg, fields = {}) => console.error(JSON.stringify({ level: "info", component: "reconcile", msg, ...fields })),
     });

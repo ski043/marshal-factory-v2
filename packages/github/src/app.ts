@@ -109,7 +109,7 @@ export interface GitHubApp {
   /** PATCH /app/hook/config. GitHub answers the stored config with the secret masked. Active and the events stay in the App's settings UI. */
   setHook(hook: { url: string; secret: string }): Promise<HookConfig>;
   /** GET /app/hook/config; null when the App has no webhook yet. */
-  hook(): Promise<HookConfig | null>;
+  hook(signal?: AbortSignal): Promise<HookConfig | null>;
   installationId(repo: RepoFullName): Promise<number>;
   token(repo: RepoFullName, grant: Grant, installationId?: number): Promise<InstallationToken>;
   revoke(token: string): Promise<void>;
@@ -161,8 +161,8 @@ export function gitHubApp(credentials: AppCredentials, options: GitHubAppOptions
     },
     setHook: ({ url, secret }) =>
       missingAs404(gitHubCall(fetchFn, { method: "PATCH", path: "/app/hook/config", authorization: asApp(), body: { url, content_type: "json", secret, insecure_ssl: "0" } }, HookConfig)),
-    hook: () =>
-      missingAs404(gitHubCall(fetchFn, { method: "GET", path: "/app/hook/config", authorization: asApp() }, HookConfig)).catch((error: unknown) => {
+    hook: (signal) =>
+      missingAs404(gitHubCall(fetchFn, { method: "GET", path: "/app/hook/config", authorization: asApp(), ...(signal ? { signal } : {}) }, HookConfig)).catch((error: unknown) => {
         if (error instanceof HookMissing) return null;
         throw error;
       }),

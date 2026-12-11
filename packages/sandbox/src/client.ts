@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/sandbox/client.ts@21ce196
-import { SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
+import { type GroupLimit, SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
 import type { SandboxCreateInput, SandboxNetworkPolicy } from "@renderinc/sdk";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
@@ -50,7 +50,17 @@ export type SandboxInfo = z.output<typeof SandboxRecord>;
 const SandboxList = z.array(z.object({ sandbox: SandboxRecord, cursor: z.string() }));
 const LIST_PAGE = 100;
 
-const GroupList = z.array(z.object({ sandboxGroup: z.object({ id: SandboxGroupId, isDefault: z.boolean() }) }));
+const Limit = z.number().int().positive();
+const limitOf = (value: unknown): GroupLimit => (value === undefined || value === null ? "none" : (Limit.safeParse(value).data ?? "unreadable"));
+
+const SandboxGroupRecord = z
+  .object({ id: SandboxGroupId, isDefault: z.boolean(), concurrencyLimit: z.unknown().optional() })
+  .transform((g) => ({ id: g.id, isDefault: g.isDefault, concurrencyLimit: limitOf(g.concurrencyLimit) }));
+const GroupList = z.array(z.object({ sandboxGroup: SandboxGroupRecord }));
+export type SandboxGroup = z.output<typeof SandboxGroupRecord>;
+
+export const factoryGroupIn = (groups: readonly SandboxGroup[], wanted: SandboxGroupId | "default"): SandboxGroup | null =>
+  groups.find((group) => (wanted === "default" ? group.isDefault : group.id === wanted)) ?? null;
 
 const SnapshotRecord = z
   .object({
@@ -163,11 +173,16 @@ export class SandboxClient {
     }
   }
 
+  /** `concurrencyLimit` is the group's cap on active sandboxes after Render applies the workspace's own limit. */
+  async groups(): Promise<SandboxGroup[]> {
+    return GroupList.parse(await this.call(() => this.api.listGroups({ limit: 100 }), TRANSIENT)).map((entry) => entry.sandboxGroup);
+  }
+
   async defaultGroupId(): Promise<SandboxGroupId> {
-    const groups = GroupList.parse(await this.call(() => this.api.listGroups({ limit: 100 }), TRANSIENT));
-    const preset = groups.find((entry) => entry.sandboxGroup.isDefault);
+    const groups = await this.groups();
+    const preset = factoryGroupIn(groups, "default");
     if (!preset) throw new Error(`none of the workspace's ${groups.length} sandbox groups is the default`);
-    return preset.sandboxGroup.id;
+    return preset.id;
   }
 
   async waitUntilRunning(id: SandboxId): Promise<SandboxInfo> {

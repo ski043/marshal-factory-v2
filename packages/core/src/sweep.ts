@@ -25,7 +25,8 @@ export interface SweepCandidate {
   createdAt: Date;
 }
 
-export type SweepReason = "orphan" | "earlier_attempt" | "unrecorded" | "build_settled" | "login_over" | "checks_over";
+export const SWEEP_REASONS = ["orphan", "earlier_attempt", "unrecorded", "build_settled", "login_over", "checks_over"] as const;
+export type SweepReason = (typeof SWEEP_REASONS)[number];
 
 export type SweepDecision = { sweep: false } | { sweep: true; reason: SweepReason };
 

@@ -34,6 +34,7 @@ export const events = pgTable(
   },
   (t) => [unique("events_stream_version").on(t.stream, t.streamVersion), index("events_job_order").on(t.job, t.tx, t.seq).where(sql`${t.job} is not null`),
     index("events_deliveries").on(t.seq).where(sql`${t.type} = 'delivery.recorded'`),
+    index("events_deliveries_by_source").on(sql`split_part(${t.stream}, ':', 2)`, t.seq).where(sql`${t.type} = 'delivery.recorded'`),
     index("events_activity").on(t.seq).where(sql`${t.type} in (${HUMAN_TYPE_LIST})`),
     index("events_clock").on(t.createdAt).where(sql`${t.type} in (${CLOCK_TYPE_LIST})`),
   ],
@@ -527,6 +528,12 @@ export const taskAttempts = pgTable(
   },
   (t) => [index("task_attempts_last_at").on(t.lastAt)],
 );
+
+export const heartbeats = pgTable("heartbeats", {
+  name: text("name").primaryKey(),
+  at: timestamp("at", { withTimezone: true }).notNull(),
+  detail: jsonb("detail").notNull(),
+});
 
 export const jobWakes = pgTable("job_wakes", {
   job: text("job").primaryKey(),

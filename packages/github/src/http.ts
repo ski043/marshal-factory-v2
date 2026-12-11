@@ -56,6 +56,7 @@ export interface GitHubRequest {
   path: string;
   authorization?: string;
   body?: unknown;
+  signal?: AbortSignal;
 }
 
 export interface RetryPolicy {
@@ -103,7 +104,7 @@ export async function gitHubCall<S extends z.ZodType>(fetchFn: Fetch, request: G
         ...(request.body === undefined ? {} : { "content-type": "application/json" }),
       },
       ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: request.signal ? AbortSignal.any([request.signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS),
     });
     const text = await response.text();
     if (response.ok) return parsed(request, schema, text);

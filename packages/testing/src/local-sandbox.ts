@@ -180,7 +180,7 @@ export class LocalSandboxApi {
   }
 
   async listGroups() {
-    return [{ sandboxGroup: { id: LOCAL_GROUP, isDefault: true }, cursor: LOCAL_GROUP }];
+    return [{ sandboxGroup: { id: LOCAL_GROUP, isDefault: true, concurrencyLimit: 10 }, cursor: LOCAL_GROUP }];
   }
 
   readonly snapshots = {

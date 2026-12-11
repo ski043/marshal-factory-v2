@@ -8,7 +8,8 @@ export { dispatchFirstPr, dispatchTurn, isLatestTurn, type PrRetryBlock, prRetry
 export { controlIntent, type ControlIntent, type Intent, type IntentRefusal, type IntentResult, type IntentState, recordIntent, submitIntent } from "./intents";
 export { failEffect, finishEffect, startEffect } from "./effects";
 export { type JobFact, loadJobProgress, recordJobFact } from "./job-progress";
-export { recordDelivery, type RecentDelivery, recentDeliveries } from "./deliveries";
+export { deliveriesBySource, recordDelivery, type RecentDelivery, recentDeliveries, type SourceDeliveries } from "./deliveries";
+export { type Beat, type Heartbeats, readHeartbeats, recordHeartbeat } from "./heartbeats";
 export { dropWake, dueWakes, hintJob, kickJob, kickJobs, scheduleWake, wakeJob } from "./wakes";
 export { feedEventOf, type FeedEvent, type FeedPage, readJobFeed, type UnreadableEvent } from "./feed";
 export { BOARD_LIMIT, listBoard, loadBoardRow } from "./board";

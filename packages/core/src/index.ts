@@ -11,6 +11,7 @@ export * from "./dispatch";
 export * from "./evidence";
 export * from "./globs";
 export * from "./harness";
+export * from "./health";
 export * from "./inbox";
 export * from "./job-list";
 export * from "./ids";

@@ -29,7 +29,7 @@ const id = (prefix: string) => `${prefix}-${randomBytes(10).toString("hex")}`;
 const notFound = (what: string) => Object.assign(new Error(`${what} not found`), { statusCode: 404 });
 
 export class FakeSandboxApi {
-  readonly groups: { id: string; isDefault: boolean }[] = [{ id: FAKE_DEFAULT_GROUP, isDefault: true }];
+  readonly groups: { id: string; isDefault: boolean; concurrencyLimit: number }[] = [{ id: FAKE_DEFAULT_GROUP, isDefault: true, concurrencyLimit: 10 }];
   readonly sandboxes = new Map<string, FakeSandbox>();
   readonly snapshotList: { id: string; sandboxGroupId: string; sourceSandboxId: string; name: string | null; ttlSeconds: number | null; status: "available" | "failed" }[] = [];
   readonly calls: Method[] = [];
@@ -73,7 +73,7 @@ export class FakeSandboxApi {
 
   addGroup(): string {
     const group = id("sbg");
-    this.groups.push({ id: group, isDefault: false });
+    this.groups.push({ id: group, isDefault: false, concurrencyLimit: 10 });
     return group;
   }
 
@@ -145,7 +145,7 @@ export class FakeSandboxApi {
 
   async listGroups() {
     await this.enter("listGroups");
-    return this.groups.map((group) => ({ sandboxGroup: { ...group, ownerId: "tea-fake", name: group.id, region: "oregon", concurrencyLimit: 10, createdAt: new Date().toISOString() }, cursor: group.id }));
+    return this.groups.map((group) => ({ sandboxGroup: { ...group, ownerId: "tea-fake", name: group.id, region: "oregon", createdAt: new Date().toISOString() }, cursor: group.id }));
   }
 
   readonly snapshots = {
