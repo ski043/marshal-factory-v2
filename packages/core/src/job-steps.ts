@@ -362,7 +362,10 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
   const pushing = waitForInFlightPr(p, request.at, reads, now);
   if (pushing) return pushing;
   const refuse = (reason: RetryRefusal, detail: string): JobStep => ({ kind: "record", fact: { kind: "retry_refused", requestId: request.requestId, reason, detail: clipText(detail, RETRY_DETAIL_MAX) } });
-  const open = (closed: { number: number; by: "factory" | "human" } | null): JobStep => ({ kind: "record", fact: { kind: "attempt_opened", record: retryRecordOf(p, closed && { ...closed, url: pullUrl(p, closed.number) }) } });
+  const open = (closed: { number: number; by: "factory" | "human" } | null): JobStep =>
+    notesHold(p, reads, now)
+      ? wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect")
+      : { kind: "record", fact: { kind: "attempt_opened", record: retryRecordOf(p, closed && { ...closed, url: pullUrl(p, closed.number) }) } };
   const close = closeOf(p, request.requestId);
   let next: { attempt: number; fresh: boolean } = { attempt: 1, fresh: true };
   if (close) {
@@ -379,7 +382,7 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
     if (due.kind === "wait") return wait(due.until, "effect");
     if (due.kind === "settled") return null;
     next = due;
-  } else if (holdsJob(p)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
+  } else if (holdsJob(p, reads, now)) return wait(later(now, JOB_LIMITS.pendingTurnPollMs), "effect");
   if (!p.pr && p.attempt.turns.every((t) => t.pr === "none")) return open(null);
   if (reads.prUnreadable) return wait(later(now, reads.prUnreadable.retryMs), "pr");
   let read: PullHead | null;
@@ -401,15 +404,25 @@ export function decideRetry(p: JobProgress, reads: RunMemory, now: Date): JobSte
   return { kind: "perform_effect", effect, attempt: next.attempt, fresh: next.fresh, gate: null };
 }
 
+const holdsJob = (p: JobProgress, reads: RunMemory, now: Date) => [...p.effects.values()].some((v) => isOpenEffect(v) && v.effect.op !== "source_note") || notesHold(p, reads, now);
+
+const wantedNoteIds = (p: JobProgress) => new Set(wantedNotes(p).map((note) => noteEffectId(p.job.id, note)));
+
+/** A source note another run may be writing right now: in flight under its live lease. */
+const writingElsewhere = (v: EffectView, runId: string, now: Date) => v.effect.op === "source_note" && v.state.state === "in_flight" && v.state.runId !== runId && now < v.state.leaseUntil;
+
 /**
- * A note waiting to retry never holds the job up. A wanted one in flight does: its run may be between reading the thread
- * and writing it, and the next attempt's note would read the thread before that write lands. Past its lease
- * `decideSourceNotes` takes it over and finishes it. A note no longer wanted is never performed again, so it holds nothing.
- * A run that throws leaves its note in flight without failing it, so takeovers past the effect's retry budget hold nothing.
+ * Whether a source note holds the next attempt. A note waiting to retry never does. One in flight under a live lease does,
+ * wanted or not: its run may be between reading the thread and writing it, and the next attempt's note would read the thread
+ * before that write lands. Past its lease a wanted note still holds, because `decideSourceNotes` takes it over and finishes
+ * it, until the takeovers reach the effect's retry budget: a run that throws leaves its note in flight without failing it.
+ * A note no longer wanted is never performed again, so past its lease it holds nothing.
  */
-function holdsJob(p: JobProgress): boolean {
-  const wanted = new Set(wantedNotes(p).map((note) => noteEffectId(p.job.id, note)));
-  return [...p.effects.values()].some((v) => isOpenEffect(v) && (v.effect.op !== "source_note" || (v.state.state === "in_flight" && v.state.attempt < EFFECT_RETRY.attempts && wanted.has(v.effect.id))));
+function notesHold(p: JobProgress, reads: RunMemory, now: Date): boolean {
+  const wanted = wantedNoteIds(p);
+  return [...p.effects.values()].some(
+    (v) => v.effect.op === "source_note" && v.state.state === "in_flight" && (writingElsewhere(v, reads.runId, now) || (wanted.has(v.effect.id) && v.state.attempt < EFFECT_RETRY.attempts)),
+  );
 }
 
 const pullUrl = (p: JobProgress, number: number) => (p.pr?.number === number ? p.pr.url : `https://github.com/${p.job.repo}/pull/${number}`);
@@ -777,12 +790,16 @@ function wantedNotes(p: JobProgress): SourceNote[] {
  */
 export function decideSourceNotes(p: JobProgress, reads: RunMemory, now: Date): JobStep | null {
   if (!sourceRefOf(p.job.id)) return null;
+  const wanted = wantedNoteIds(p);
+  // A note no longer wanted, such as a failure note after a person merged, may still be writing: a later note waits for it.
+  const unwantedLeases = [...p.effects.values()].flatMap((v) => (!wanted.has(v.effect.id) && writingElsewhere(v, reads.runId, now) && v.state.state === "in_flight" ? [v.state.leaseUntil] : []));
   for (const note of wantedNotes(p)) {
     const id = noteEffectId(p.job.id, note);
     const planned = p.effects.get(id);
     const next = planned ? nextEffectAttempt(planned.state, reads.runId, now) : ({ kind: "perform", attempt: 1, fresh: true } as const);
     if (next.kind === "settled") continue;
     if (next.kind === "wait") return wait(next.until, "effect");
+    if (unwantedLeases.length > 0) return wait(new Date(Math.min(...unwantedLeases.map((d) => d.getTime()))), "effect");
     if (!affordableGets(reads, EFFECT_GETS.source_note)) return wait(later(now, JOB_LIMITS.busyPrPollMs), "effect");
     return { kind: "perform_effect", effect: planned?.effect ?? { op: "source_note", id, note }, attempt: next.attempt, fresh: next.fresh, gate: null };
   }
