@@ -1,3 +1,5 @@
+import { runLifetimeMs } from "./dispatch";
+
 export interface TurnTokens {
   input: number;
   output: number;
@@ -49,6 +51,10 @@ export function addModelSpend(a: ModelSpend, b: ModelSpend): ModelSpend {
 }
 
 export const SANDBOX_IDLE_TAIL_MS = 900_000;
+
+const CLOCK_SPAN_MAX_MS = Math.max(runLifetimeMs("runTurn"), runLifetimeMs("runCommand"), runLifetimeMs("runChecks"));
+
+export const earliestClockFactFor = (periodStart: Date): Date => new Date(periodStart.getTime() - SANDBOX_IDLE_TAIL_MS - CLOCK_SPAN_MAX_MS);
 
 export const SANDBOX_CPU_USD_PER_ACTIVE_HOUR = 0.12;
 export const SANDBOX_2GB_MEMORY_USD_PER_HOUR = 0.038;
@@ -108,7 +114,8 @@ export function awakeWindows(clock: SandboxClock): AwakeWindow[] {
   return [...merged, ...checks];
 }
 
-export const awakeSeconds = (windows: readonly AwakeWindow[], now: number): number => Math.round(windows.reduce((ms, w) => ms + Math.max(0, Math.min(w.to ?? now, now) - w.from), 0) / 1000);
+export const awakeSeconds = (windows: readonly AwakeWindow[], now: number, since = Number.NEGATIVE_INFINITY): number =>
+  Math.round(windows.reduce((ms, w) => ms + Math.max(0, Math.min(w.to ?? now, now) - Math.max(w.from, since)), 0) / 1000);
 
 export const computeSeconds = (clock: SandboxClock, now: number): number => awakeSeconds(awakeWindows(clock), now);
 

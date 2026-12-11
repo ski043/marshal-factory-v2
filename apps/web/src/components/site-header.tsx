@@ -1,5 +1,5 @@
 import { can, type Role } from "@factory/core";
-import { ActivityIcon, FolderGitIcon, KeyRoundIcon, ListChecksIcon, LogOutIcon, PlugIcon, SlidersHorizontalIcon, UserIcon, UsersIcon } from "lucide-react";
+import { ActivityIcon, FolderGitIcon, KeyRoundIcon, ListChecksIcon, ListIcon, LogOutIcon, PlugIcon, ReceiptIcon, SlidersHorizontalIcon, UserIcon, UsersIcon } from "lucide-react";
 import Link from "next/link";
 import { signOut } from "@/app/actions";
 import { InboxLink } from "@/components/inbox/inbox-link";
@@ -26,6 +26,14 @@ export function SiteHeader({ login, role }: { login: string; role: Role }) {
           <Link href="/activity" aria-label="Activity" className={navLink}>
             <ActivityIcon aria-hidden className="sm:hidden" />
             <span className={label}>Activity</span>
+          </Link>
+          <Link href="/jobs" aria-label="Jobs" className={navLink}>
+            <ListIcon aria-hidden className="sm:hidden" />
+            <span className={label}>Jobs</span>
+          </Link>
+          <Link href="/spend" aria-label="Spend" className={navLink}>
+            <ReceiptIcon aria-hidden className="sm:hidden" />
+            <span className={label}>Spend</span>
           </Link>
           {can(role, "change_settings") && (
             <>

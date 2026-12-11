@@ -15,7 +15,7 @@ export interface SpendText {
 
 const count = (n: number) => n.toLocaleString("en-US");
 
-const tokensTitle = (t: TurnTokens) => `${count(t.input)} in, ${count(t.output)} out, ${count(t.cacheRead)} cache read, ${count(t.cacheWrite)} cache write`;
+export const tokensTitle = (t: TurnTokens) => `${count(t.input)} in, ${count(t.output)} out, ${count(t.cacheRead)} cache read, ${count(t.cacheWrite)} cache write`;
 
 const tokensText = (t: TurnTokens) => `${formatTokens(totalTokens(t))} tokens`;
 
@@ -39,9 +39,11 @@ export function modelSpendText(spend: ModelSpend, empty = "No cost yet"): SpendT
   return { text: parts.join(" + "), title: notes.filter((n) => n !== null).join(". ") || null };
 }
 
+export const computePrice = (seconds: number) => (computeUsd(seconds) < 0.01 ? "<$0.01" : `~${formatUsd(computeUsd(seconds))}`);
+
 export function computeText(seconds: number): SpendText {
   return {
-    text: computeUsd(seconds) < 0.01 ? "<$0.01 compute" : `~${formatUsd(computeUsd(seconds))} compute`,
+    text: `${computePrice(seconds)} compute`,
     title: `Estimate: the sandbox was awake about ${formatElapsed(seconds * 1000)}, at up to $${SANDBOX_USD_PER_HOUR.toFixed(3)} an hour. Render records no suspend, so each piece of work counts until 15 minutes after it ends.`,
   };
 }

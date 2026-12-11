@@ -61,6 +61,7 @@ describeDb("jobs projection", () => {
       repo: "acme/web",
       stage: "queued",
       stageAt: claimed.createdAt,
+      claimedAt: claimed.createdAt,
       stageEventId: null,
       attempt: 1,
       task: null,
@@ -173,7 +174,7 @@ describeDb("jobs projection", () => {
     const { rows: counted } = await pg.pool.query<{ n: number }>("select count(*)::int as n from events");
 
     await pg.db.update(jobs).set({ stage: "merged", title: "drifted" });
-    await pg.db.insert(jobs).values({ id: "linear:STRAY-1", source: "linear", key: "STRAY-1", title: "no events", repo: "acme/web", stage: "queued", stageAt: new Date(), stageEventId: null, attempt: 0 });
+    await pg.db.insert(jobs).values({ id: "linear:STRAY-1", source: "linear", key: "STRAY-1", title: "no events", repo: "acme/web", stage: "queued", stageAt: new Date(), stageEventId: null, attempt: 0, claimedAt: new Date() });
 
     expect(await rebuild(pg.db), "every event is replayed").toBe(counted[0]!.n);
     expect(await pg.db.select().from(jobs).orderBy(asc(jobs.id))).toEqual(snapshot);

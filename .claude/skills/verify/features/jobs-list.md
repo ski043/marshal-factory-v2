@@ -1,0 +1,32 @@
+# Jobs list
+
+`/jobs` lists every job, newest claim first, 50 to a page. Each row shows the title (a link to the job page), the repository, the agent and model, the stage, the model spend, the compute estimate, the tokens and the last activity. Filters live in the URL query: stage group, repository, agent, model, source and a period on the last activity. Every signed-in member sees the page.
+
+## Sub-features
+
+- `list-order` sorts by `jobs.claimed_at`, then the job id, both descending. Local.
+- `list-spend` shows the same model spend, compute estimate and tokens as the board card, read by `jobSpends`. Local for a Claude job. The tokens and not metered paths need another harness and are covered by `packages/db/src/job-list.test.ts`.
+- `list-filters` reads `stage` (`active`, `waiting`, `merged`, `failed`), `repo`, `harness`, `model` (`default` for the agent's default, or a model id), `source`, `period` (`7d`, `30d`, `month`, `custom` with `from` and `to` as UTC days). A value the page cannot read counts as unset. Local.
+- `list-pages` shows `Older` while more jobs match, with the cursor in `after`, and `Newest` to go back. Not local in practice: a run rarely holds 50 jobs, so `packages/db/src/job-list.test.ts` walks the pages one job at a time.
+- `list-claimed` keeps `jobs.claimed_at`, the `job.claimed` time, which migration 0044 backfills. Local.
+
+## How to get to it (user POV)
+
+- Click `Jobs` in the header.
+- Pick filters and click `Apply`. `Clear` goes back to every job.
+- Click a title to open the job.
+
+## Driving it with Playwright
+
+Preconditions:
+
+- Baseline from the README.
+
+- **Check.** `bun .claude/skills/verify/checks/jobs-list.ts` files two jobs, waits for the first to end turn 1, opens `Jobs` from the header, and reads `getByRole("table", { name: "Jobs" })`. It asserts the order, the repository, `Claude Code · Default`, a model spend and a `~$` compute on the first job's row (`tr[data-job="<id>"]`). It then picks `Stage` `Waiting`, then `Source` `GitHub` (`No jobs match`), opens a 2020 custom range, opens unreadable parameters, and clicks the first title. It saves `01-jobs.png`, `02-waiting.png` and `03-no-match.png`.
+- **Proof.** `jobs.claimed_at` equals the `job.claimed` event's `created_at` at millisecond precision, and `db.sh rebuild-check` exits 0.
+
+## Gotchas
+
+- The projection writes JavaScript dates, so `claimed_at`, like `stage_at`, keeps milliseconds. Compare it with `date_trunc('milliseconds', created_at)`.
+- The filter form is a plain GET form, so empty selects appear in the URL as `repo=` and the like. They read as unset.
+- The last activity is the later of the last stage move and the latest turn request, start or end.

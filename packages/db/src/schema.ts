@@ -1,13 +1,15 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
 import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
 import { HARNESS_IDS, SEAT_STATES } from "@factory/core";
-import { HUMAN_TYPES } from "@factory/events";
+import { CLOCK_TYPES, HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
 import { bigint, bigserial, boolean, check, customType, doublePrecision, index, integer, jsonb, pgEnum, pgTable, primaryKey, text, timestamp, unique, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /** The human types as a SQL literal list. The partial index and listActivity share it, so the planner can prove the index covers the query. */
 export const HUMAN_TYPE_LIST = sql.raw(HUMAN_TYPES.map((type) => `'${type}'`).join(", "));
+
+export const CLOCK_TYPE_LIST = sql.raw(CLOCK_TYPES.map((type) => `'${type}'`).join(", "));
 
 const SEAT_STATE_LIST = sql.raw(SEAT_STATES.map((state) => `'${state}'`).join(", "));
 const HARNESS_LIST = sql.raw(HARNESS_IDS.map((harness) => `'${harness}'`).join(", "));
@@ -33,6 +35,7 @@ export const events = pgTable(
   (t) => [unique("events_stream_version").on(t.stream, t.streamVersion), index("events_job_order").on(t.job, t.tx, t.seq).where(sql`${t.job} is not null`),
     index("events_deliveries").on(t.seq).where(sql`${t.type} = 'delivery.recorded'`),
     index("events_activity").on(t.seq).where(sql`${t.type} in (${HUMAN_TYPE_LIST})`),
+    index("events_clock").on(t.createdAt).where(sql`${t.type} in (${CLOCK_TYPE_LIST})`),
   ],
 );
 
@@ -121,44 +124,49 @@ export const repoSecrets = pgTable(
 );
 
 /** Projection of the job streams; rebuilt from events by `bun run db:rebuild`. */
-export const jobs = pgTable("jobs", {
-  id: text("id").primaryKey(),
-  source: text("source").$type<Source>().notNull(),
-  key: text("key").notNull(),
-  title: text("title").notNull(),
-  repo: text("repo")
-    .notNull()
-    .references(() => repos.fullName),
-  stage: text("stage").$type<Stage>().notNull(),
-  stageAt: timestamp("stage_at", { withTimezone: true }).notNull(),
-  stageEventId: text("stage_event_id"),
-  /** 0 until the first attempt starts. */
-  attempt: integer("attempt").notNull(),
-  /** Null for jobs claimed before job.claimed carried the task. */
-  task: text("task"),
-  prNumber: integer("pr_number"),
-  prUrl: text("pr_url"),
-  prHead: text("pr_head"),
-  question: jsonb("question").$type<QuestionRow>(),
-  /** When the one stop of the job was recorded (control.requested kind stop); the board shows Stopping until the job is terminal. */
-  stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
-  prState: text("pr_state").$type<"open" | "closed" | "merged">(),
-  checks: jsonb("checks").$type<Readable<ChecksAtHead>>(),
-  /** The latest checks.finished of the attempt, summarized for cards. */
-  evidence: jsonb("evidence").$type<EvidenceSummary>(),
-  prHeadOwned: boolean("pr_head_owned"),
-  prMergeable: text("pr_mergeable").$type<"mergeable" | "conflicting" | "unknown">(),
-  rounds: jsonb("rounds").$type<LoopRounds>().notNull().default(sql`'{"ciFix":0,"conflict":0,"review":0}'::jsonb`),
-  decision: jsonb("decision").$type<DecisionRow>(),
-  merging: text("merging"),
-  retry: jsonb("retry").$type<RetryRow>(),
-  dismissedItem: text("dismissed_item").$type<ItemKey>(),
-  driver: text("driver"),
-  driverSince: timestamp("driver_since", { withTimezone: true }),
-  driverActiveAt: timestamp("driver_active_at", { withTimezone: true }),
-  harness: text("harness").$type<HarnessId>().notNull().default("claude"),
-  model: text("model"),
-});
+export const jobs = pgTable(
+  "jobs",
+  {
+    id: text("id").primaryKey(),
+    source: text("source").$type<Source>().notNull(),
+    key: text("key").notNull(),
+    title: text("title").notNull(),
+    repo: text("repo")
+      .notNull()
+      .references(() => repos.fullName),
+    stage: text("stage").$type<Stage>().notNull(),
+    stageAt: timestamp("stage_at", { withTimezone: true }).notNull(),
+    stageEventId: text("stage_event_id"),
+    /** 0 until the first attempt starts. */
+    attempt: integer("attempt").notNull(),
+    /** Null for jobs claimed before job.claimed carried the task. */
+    task: text("task"),
+    prNumber: integer("pr_number"),
+    prUrl: text("pr_url"),
+    prHead: text("pr_head"),
+    question: jsonb("question").$type<QuestionRow>(),
+    /** When the one stop of the job was recorded (control.requested kind stop); the board shows Stopping until the job is terminal. */
+    stopRequestedAt: timestamp("stop_requested_at", { withTimezone: true }),
+    prState: text("pr_state").$type<"open" | "closed" | "merged">(),
+    checks: jsonb("checks").$type<Readable<ChecksAtHead>>(),
+    /** The latest checks.finished of the attempt, summarized for cards. */
+    evidence: jsonb("evidence").$type<EvidenceSummary>(),
+    prHeadOwned: boolean("pr_head_owned"),
+    prMergeable: text("pr_mergeable").$type<"mergeable" | "conflicting" | "unknown">(),
+    rounds: jsonb("rounds").$type<LoopRounds>().notNull().default(sql`'{"ciFix":0,"conflict":0,"review":0}'::jsonb`),
+    decision: jsonb("decision").$type<DecisionRow>(),
+    merging: text("merging"),
+    retry: jsonb("retry").$type<RetryRow>(),
+    dismissedItem: text("dismissed_item").$type<ItemKey>(),
+    driver: text("driver"),
+    driverSince: timestamp("driver_since", { withTimezone: true }),
+    driverActiveAt: timestamp("driver_active_at", { withTimezone: true }),
+    harness: text("harness").$type<HarnessId>().notNull().default("claude"),
+    model: text("model"),
+    claimedAt: timestamp("claimed_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("jobs_claimed").on(t.claimedAt.desc().nullsFirst(), t.id.desc().nullsFirst())],
+);
 
 export const merges = pgTable(
   "merges",

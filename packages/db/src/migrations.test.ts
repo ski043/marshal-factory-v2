@@ -193,7 +193,8 @@ describeDb("migrations one deploy at a time", () => {
         { full_name: "acme/api", enabled: true, autonomy: "auto" },
         { full_name: "acme/web", enabled: true, autonomy: "auto" },
       ]);
-      await expect(project("four", "acme/unknown")).rejects.toMatchObject({ constraint: "jobs_repo_repos_full_name_fk" });
+      const four = client.query("insert into jobs (id, source, key, title, repo, stage, stage_at, attempt, claimed_at) values ('dashboard:four', 'dashboard', 'd-four', 'four', 'acme/unknown', 'queued', now(), 0, now())");
+      await expect(four).rejects.toMatchObject({ constraint: "jobs_repo_repos_full_name_fk" });
 
       const replayed = createDatabase(database.url, 1);
       try {
@@ -213,6 +214,48 @@ describeDb("migrations one deploy at a time", () => {
       await database.drop();
     }
   });
+  test("0044 backfills each job's claimed_at from its job.claimed, exactly as db:rebuild sets it", async () => {
+    const database = await freshDatabase({});
+    const source = fileURLToPath(new URL("../drizzle", import.meta.url));
+    const staged = mkdtempSync(join(tmpdir(), "factory-migrations-"));
+    mkdirSync(join(staged, "meta"));
+    const stage = (entries: typeof journal.entries) => {
+      for (const entry of entries) copyFileSync(join(source, `${entry.tag}.sql`), join(staged, `${entry.tag}.sql`));
+      writeFileSync(join(staged, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
+    };
+    const client = new pg.Client({ connectionString: database.url });
+    await client.connect();
+    try {
+      stage(journal.entries.slice(0, journal.entries.findIndex((entry) => entry.tag === "0044_jobs_claimed_at")));
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+      await client.query("insert into repos (full_name) values ('acme/web')");
+      const claims = { "dashboard:old": "2026-11-01T09:00:00.123456Z", "dashboard:new": "2026-12-07T17:30:00.456789Z" };
+      for (const [job, at] of Object.entries(claims)) {
+        await client.query("insert into events (stream, stream_version, job, type, version, source, payload, created_at) values ($1, 1, $2, 'job.claimed', 1, 'test', $3, $4)", [`job:${job}`, job, { key: job, title: job, repo: "acme/web" }, at]);
+        await client.query("insert into events (stream, stream_version, job, type, version, source, payload) values ($1, 2, $2, 'job.stage_changed', 1, 'test', $3)", [`job:${job}`, job, { from: "queued", to: "triage", cause: "report", move_id: `m-${job}`, at: new Date().toISOString() }]);
+        await client.query("insert into jobs (id, source, key, title, repo, stage, stage_at, attempt) values ($1, 'dashboard', $1, $1, 'acme/web', 'triage', now(), 0)", [job]);
+      }
+
+      stage(journal.entries);
+      await applyMigrations(drizzle({ client }), { migrationsFolder: staged });
+      const claimed = async () => Object.fromEntries((await client.query("select id, to_char(claimed_at at time zone 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as at from jobs order by id")).rows.map((r) => [r.id, r.at]));
+      const backfilled = await claimed();
+      expect(backfilled, "the projection keeps a JavaScript Date's milliseconds, so the backfill drops the microseconds").toEqual({ "dashboard:old": "2026-11-01T09:00:00.123000Z", "dashboard:new": "2026-12-07T17:30:00.456000Z" });
+
+      const replayed = createDatabase(database.url, 1);
+      try {
+        await rebuild(replayed.db);
+      } finally {
+        await replayed.end();
+      }
+      expect(await claimed(), "db:rebuild gives every job the claimed_at the backfill gave it").toEqual(backfilled);
+    } finally {
+      await client.end();
+      rmSync(staged, { recursive: true, force: true });
+      await database.drop();
+    }
+  });
+
   test("0043 backfills each turn's tokens from its last driver.finished, zeros as unknown, exactly as db:rebuild sets them", async () => {
     const database = await freshDatabase({});
     const source = fileURLToPath(new URL("../drizzle", import.meta.url));
