@@ -12,8 +12,9 @@ const control = (over: Partial<Extract<StoredEvent, { type: "control.requested" 
 });
 
 describe("activityOf", () => {
-  test("a pr_closed stop by factory is not activity", () => {
+  test("a pr_closed or recipe_landed stop by factory is not activity", () => {
     expect(activityOf([fact(control({ reason: "pr_closed", by: "factory", request_id: null }), "factory")])).toEqual([]);
+    expect(activityOf([fact(control({ reason: "recipe_landed", by: "factory" }), "workflows")])).toEqual([]);
     expect(activityOf([fact(control({}))]).map((a) => [a.actor, a.action])).toEqual([["user:u1", "stopped"]]);
   });
 

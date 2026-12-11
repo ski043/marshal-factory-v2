@@ -91,6 +91,8 @@ function pageOf(query: URLSearchParams): [number, number] {
   return [(page - 1) * perPage, page * perPage];
 }
 
+const REVERTED_STATUS: Readonly<Record<string, string>> = { added: "removed", removed: "added" };
+
 export class FakeGitHub {
   readonly appId = "424242";
   readonly slug = "marshal-factory-test";
@@ -122,7 +124,8 @@ export class FakeGitHub {
   readonly checkRuns = new Map<string, FakeCheckRun[]>();
   readonly statuses = new Map<string, { context: string; state: "error" | "failure" | "pending" | "success" }[]>();
   readonly reviews = new Map<number, FakeReview[]>();
-  readonly files = new Map<number, { filename: string; additions: number; deletions: number }[]>();
+  /** `status` defaults to modified, as GitHub always sends one. */
+  readonly files = new Map<number, { filename: string; status?: string; additions: number; deletions: number }[]>();
   readonly jobLogs = new Map<number, string>();
   readonly reviewComments = new Map<number, FakeReviewComment[]>();
   rules: { required: string[] } | { refused: string } = { required: [] };
@@ -600,7 +603,7 @@ export class FakeGitHub {
       this.refs.set(`${repo}#${head}`, this.storeCommit({ tree: restored, parents: [main], message: `Revert "${original.title}"`, author: this.bot, committer: WEB_FLOW, signer: "web-flow" }));
       const pull: Pull = { repo, number: this.pulls.length + 1, head, base: original.base, title: input.title ?? `Revert "${original.title}"`, body: input.body ?? "", state: "open", merged: null, draft: false, mergeable: true, author: this.bot.name };
       this.pulls.push(pull);
-      this.files.set(pull.number, (this.files.get(original.number) ?? []).map((f) => ({ filename: f.filename, additions: f.deletions, deletions: f.additions })));
+      this.files.set(pull.number, (this.files.get(original.number) ?? []).map((f) => ({ filename: f.filename, status: REVERTED_STATUS[f.status ?? "modified"] ?? "modified", additions: f.deletions, deletions: f.additions })));
       return [200, { data: { revertPullRequest: { revertPullRequest: { number: pull.number, url: `https://github.com/${repo}/pull/${pull.number}`, headRefName: head, headRefOid: this.refs.get(`${repo}#${head}`) ?? "" } } } }];
     }
     return refused("UNKNOWN", `the fake has no GraphQL operation ${operation}`);
@@ -811,7 +814,7 @@ export class FakeGitHub {
       this.authorize(authorization, repo, "pull_requests", "read");
       const perPage = Number(query.get("per_page") ?? 30);
       const page = Number(query.get("page") ?? 1);
-      return [200, (this.files.get(pullOf(parts[1] ?? "").number) ?? []).slice((page - 1) * perPage, page * perPage)];
+      return [200, (this.files.get(pullOf(parts[1] ?? "").number) ?? []).slice((page - 1) * perPage, page * perPage).map((f) => ({ status: "modified", ...f }))];
     }
     if (parts[0] === "commits" && parts[2] === "check-runs") {
       this.authorize(authorization, repo, "checks", "read");

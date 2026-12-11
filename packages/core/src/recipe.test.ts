@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { globToRegExp } from "./globs";
-import { buildScript, buildStepOf, canonicalRecipe, logExcerpt, missingEnv, missingSecretsStep, parseCheckResults, parseRecipe, recipeEgress, SETUP_EXCERPT_MAX, redactSecrets, SecretValue, secretsFile, setupExcerpt, setupSecretNames, UNMERGED_RECIPE_PATH } from "./recipe";
+import { buildScript, buildStepOf, canonicalRecipe, logExcerpt, missingEnv, missingSecretsStep, parseCheckResults, parseRecipe, recipeEgress, SETUP_EXCERPT_MAX, redactSecrets, SecretValue, secretsFile, setupExcerpt, setupSecretNames } from "./recipe";
 
 const valid = { system: ["libvips-dev"], runtimes: { node: "22", bun: "1.4.4" }, setup: ["bun install --frozen-lockfile"], checks: { test: "bun test", lint: "bun run lint" } };
 const parsed = parseRecipe(JSON.stringify(valid));
@@ -197,10 +197,6 @@ test("missingEnv lists required env names without a saved secret", () => {
   const withEnv = { ...recipe, env: [{ name: "STRIPE_KEY", purpose: "tests", required: true }, { name: "OPTIONAL", purpose: "", required: false }] };
   expect(missingEnv(withEnv, [])).toEqual(["STRIPE_KEY"]);
   expect(missingEnv(withEnv, ["STRIPE_KEY"])).toEqual([]);
-});
-
-test("the unmerged recipe lives under /factory in the sandbox", () => {
-  expect(UNMERGED_RECIPE_PATH).toBe("/factory/recipe.json");
 });
 
 describe("globs", () => {

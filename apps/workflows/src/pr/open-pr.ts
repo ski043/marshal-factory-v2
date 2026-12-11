@@ -1,4 +1,4 @@
-import { AttemptNumber, JobId, type TaskAttempt, type TaskStarter, TurnId } from "@factory/core";
+import { AttemptNumber, JobId, purposeOf, RECIPE_PATH, recipeChangeProblem, type RecipeChangeScope, type TaskAttempt, type TaskStarter, TurnId } from "@factory/core";
 import { type Db, kickJob, loadPrHandoff, type PrHandoff, type PrResult, type PrSettled, recordPrHead, recordPrResult, Superseded } from "@factory/db";
 import { driverHost, type DriverHostOptions, secretValuesOf } from "@factory/driver/host";
 import { GitHubError, type PrOutcome, type PrReader, type PullRequests } from "@factory/github";
@@ -86,6 +86,10 @@ async function attemptPr(deps: PrDeps, handoff: PrHandoff): Promise<PrResult> {
     return { kind: "failed", reason: "base_not_merged", detail: `the checkout's HEAD does not contain main at ${handoff.base.sha.slice(0, 12)}, which the factory fetched` };
   }
   if (changes.files.length === 0 && !changes.truncated) return { kind: "empty" };
+  const scope = await recipeChangeScope(deps, handoff);
+  if (!scope) return { kind: "failed", reason: "no_github_app", detail: "create the App from GitHub App setup" };
+  const recipeProblem = recipeChangeProblem(changes, scope);
+  if (recipeProblem) return { kind: "failed", reason: "invalid_recipe", detail: recipeProblem };
 
   const inputs = await Promise.all(handoff.attemptTurns.map((turn) => host.input(turn)));
   const pulls = await deps.pullRequests(handoff.turn, inputs.flatMap((input) => (input ? secretValuesOf(input) : [])));
@@ -103,4 +107,11 @@ async function attemptPr(deps: PrDeps, handoff: PrHandoff): Promise<PrResult> {
   if (outcome.kind === "refused") return outcome.reason === "empty" ? { kind: "empty" } : { kind: "failed", reason: outcome.reason, detail: outcome.detail };
   await deps.crash("after-push");
   return { kind: "opened", number: outcome.number, url: outcome.url, headSha: outcome.headSha };
+}
+
+/** An onboarding change must add the recipe, so the gate reads whether the base the change was made on already has one. */
+async function recipeChangeScope(deps: PrDeps, handoff: PrHandoff): Promise<RecipeChangeScope | null> {
+  if (purposeOf(handoff.job) === "work") return { purpose: "work" };
+  const reader = await deps.prReader();
+  return reader ? { purpose: "onboarding", baseHasRecipe: (await reader.readFile(handoff.repo, RECIPE_PATH, handoff.base.sha)) !== null } : null;
 }

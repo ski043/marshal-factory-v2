@@ -4,6 +4,7 @@ import type { ControlId, ControlKind } from "./controls";
 import { closeEffectId, commentEffectId, type Effect, EffectId, type EffectOf, type EffectView, isOpenEffect, mergedByFactory, mergeEffectId, nextEffectAttempt, NOTE_LIMITS, noteEffectId, revertEffectId, revertMergeEffectId, type SourceNote } from "./effects";
 import { AttemptNumber, type JobId, type RepoFullName, type SandboxId, type TurnId } from "./ids";
 import { type Autonomy, decideMerge, MERGE_METHOD, type MergeInput, type MergeMethod, type MergeVerdict, refusedReason } from "./merge-decision";
+import { purposeOf } from "./onboarding";
 import { clipText, type FailedCheck, fingerprintOf, hashOf, type PrObservation, type PrSnapshot } from "./pr-view";
 import { factoryEventId, type Stage, type StoredCause } from "./stages";
 import type { RunStatus } from "./dispatch";
@@ -85,11 +86,14 @@ export interface TurnView {
   outcome: TurnOutcome | null;
 }
 
-/** `source`: a person stopped the job from its source thread, by removing the label or closing the issue. */
-export type ControlReason = "owner" | "pr_closed" | "source";
+/**
+ * `source`: a person stopped the job from its source thread, by removing the label or closing the issue. `recipe_landed`:
+ * main got a recipe by other means while the onboarding job that writes one was live.
+ */
+export type ControlReason = "owner" | "pr_closed" | "source" | "recipe_landed";
 
 /** A person's stop (dashboard or source thread) cancels and settles as a stop; a PR closed on GitHub interrupts and settles as closed. */
-export const STOP_CAUSE: Readonly<Record<ControlReason, "stop" | "closed">> = { owner: "stop", source: "stop", pr_closed: "closed" };
+export const STOP_CAUSE: Readonly<Record<ControlReason, "stop" | "closed">> = { owner: "stop", source: "stop", recipe_landed: "stop", pr_closed: "closed" };
 export const stoppedTurnOutcome = (reason: ControlReason) => (STOP_CAUSE[reason] === "stop" ? "cancelled" : "interrupted");
 
 export interface ControlState {
@@ -604,6 +608,7 @@ export function mergeInputOf(p: JobProgress, read: PrObservation, now: Date): Me
     autonomy: p.policy.autonomy,
     requireBugbot: p.policy.requireBugbot,
     waitedMs: now.getTime() - seenAt.getTime(),
+    purpose: purposeOf(p.job.id),
   };
 }
 

@@ -70,6 +70,7 @@ bun .claude/skills/verify/checks/new-job.ts    # form → job page → live time
 bun .claude/skills/verify/checks/auth-gate.ts  # signed out: pages redirect to /sign-in, streams and Lens answer 401, /api/health is public
 bun .claude/skills/verify/checks/takeover.ts   # question → take over → command → hand back → answer resumes the session → interrupt → stop → activity
 bun .claude/skills/verify/checks/repositories.ts  # fake GitHub → add → disable → enable, one repo fact each → removal webhook disables, no fact → enable refused → /activity names the owner
+bun .claude/skills/verify/checks/onboarding.ts    # fake GitHub with no recipe → add → onboarding job writing → Refresh files no second job → Stop → failed → job page Retry job → attempt 2 → writing
 bun .claude/skills/verify/checks/recipe.ts        # fake GitHub with a recipe → add → recipe ok → broken edit → Refresh recipe → invalid, last good kept → push webhook → new recipe
 bun .claude/skills/verify/checks/recipe-setup.ts  # recipe repos → job runs setup before turn 1 (marker in the sandbox) → failing setup fails the job with step and log → Inbox → rebuild-check
 bun .claude/skills/verify/checks/recipe-checks.ts # recipe with checks + secret → turn ends → runChecks at the scratch head → Recipe checks panel, timeline row and board line, the printed value [redacted] → chk sandbox gone → rebuild-check

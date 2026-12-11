@@ -42,6 +42,11 @@ describe("the attempt rule", () => {
     expect(factory.controlRequested.payload.parse({ ...control, attempt: 2 }).attempt).toBe(2 as never);
   });
 
+  test("a control.requested stop for a recipe that landed parses beside every older reason", () => {
+    const control = { control_id: "1795000000000-stop-abcdefgh", kind: "stop", text: null, by: "factory", request_id: "3f1c2a8e-0000-4000-8000-000000000001" };
+    for (const reason of ["owner", "pr_closed", "source", "recipe_landed"]) expect(factory.controlRequested.payload.parse({ ...control, reason }).reason).toBe(reason as never);
+  });
+
   test("every job-stream type has an ATTEMPT_SCOPE row, and no other type has one", () => {
     const jobTypes = FACTORY_SPECS.filter((spec) => spec.stream === "job").map((spec) => spec.type);
     expect(Object.keys(ATTEMPT_SCOPE).sort()).toEqual([...jobTypes].sort());

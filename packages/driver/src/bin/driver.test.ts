@@ -1,10 +1,11 @@
 import { parseLine } from "@factory/events";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { RECIPE_PATH } from "@factory/core";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { basename, dirname } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { AgentPid, REPORT_SOCKET_ENV, type ReportReply, StartResult, TurnInput, type TurnPaths } from "../protocol";
+import { AgentPid, CHECKOUT_ENV, REPORT_SOCKET_ENV, type ReportReply, StartResult, TurnInput, type TurnPaths } from "../protocol";
 import { alive, CLAIMER, type DriverRoot, driverRoot, ENV_AGENT, FIXTURE_LLM_TOKEN, HOSTILE_AGENT, LEAKY_AGENT, runDriverCommand, STUBBORN_AGENT } from "./fixtures/root";
 import { TURN_LIMITS } from "./limits";
 import { LogWriter } from "./log";
@@ -277,8 +278,8 @@ describe("the report socket and report-mcp", () => {
     expect(logLines(turnPaths).at(-1)).toEqual({ kind: "event", seq: before + 1, event: { type: "stage.reported", payload: { stage: "implementing", summary: "on it" } } });
   });
 
-  async function mcp(socket: string, frames: object[]): Promise<Record<string, unknown>[]> {
-    const child = Bun.spawn(["node", root.bundle.reportMcp], { env: { ...process.env, [REPORT_SOCKET_ENV]: socket }, stdin: "pipe", stdout: "pipe" });
+  async function mcp(socket: string, frames: object[], env: Record<string, string> = {}): Promise<Record<string, unknown>[]> {
+    const child = Bun.spawn(["node", root.bundle.reportMcp], { env: { ...process.env, [REPORT_SOCKET_ENV]: socket, ...env }, stdin: "pipe", stdout: "pipe" });
     for (const frame of frames) child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...frame })}\n`);
     await child.stdin.flush();
     const replies: Record<string, unknown>[] = [];
@@ -321,6 +322,37 @@ describe("the report socket and report-mcp", () => {
     expect(tools.find((t) => t.name === "request_pr")?.inputSchema).toMatchObject({ required: ["title", "body", "assessment"] });
     expect(invalid?.result).toMatchObject({ isError: true });
     expect(text(invalid)).toMatch(/^Invalid arguments/);
+  });
+
+  test("report-mcp refuses request_pr while the checkout's recipe is broken by this work, and lets a broken recipe main already has pass", async () => {
+    const checkout = `${root.root}/recipe-checkout`;
+    rmSync(checkout, { recursive: true, force: true });
+    mkdirSync(`${checkout}/.factory`, { recursive: true });
+    const git = (...args: string[]) => Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: checkout, stderr: "pipe" });
+    const recipeFile = `${checkout}/${RECIPE_PATH}`;
+    writeFileSync(recipeFile, "{ broken on main");
+    git("init", "-q", "-b", "main");
+    git("add", "-A");
+    git("commit", "-q", "-m", "main");
+    git("update-ref", "refs/remotes/origin/main", "HEAD");
+    const assessment = { recommendation: "merge", interpretation: "Add the recipe.", assumptions: [], confidence: { confident: true } };
+    const requestPr = async () => {
+      const [, call] = await mcp(turnPaths.socket, [
+        { id: 1, method: "initialize", params: { protocolVersion: "2025-06-18" } },
+        { id: 2, method: "tools/call", params: { name: "request_pr", arguments: { title: "Add the recipe", body: "b", assessment } } },
+      ], { [CHECKOUT_ENV]: checkout });
+      return call?.result as { content: { type: string; text: string }[]; isError?: boolean };
+    };
+
+    expect((await requestPr()).isError, "main's own broken recipe does not block the work").toBeUndefined();
+
+    writeFileSync(recipeFile, JSON.stringify({ setup: [""], checks: {} }));
+    const before = logLines(turnPaths).length;
+    expect(await requestPr()).toEqual({ content: [{ type: "text", text: `request_pr refused: ${RECIPE_PATH}: setup.0: A command can't be empty. Fix ${RECIPE_PATH}, then call request_pr again.` }], isError: true });
+    expect(logLines(turnPaths), "a refused call records nothing").toHaveLength(before);
+
+    writeFileSync(recipeFile, JSON.stringify({ setup: ["bun install"], checks: { test: "bun test" } }));
+    expect((await requestPr()).content[0]?.text).toBe(`Recorded as event ${before + 1}.`);
   });
 
   test("report-mcp with no driver listening tells the agent to end its turn", async () => {

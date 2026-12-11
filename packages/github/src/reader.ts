@@ -1,4 +1,4 @@
-import { type BranchPr, type CheckRunFact, clipText, type ReviewComment, type CommitStatuses, type PrSnapshot, type Readable, type ReadGrant, type RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
+import { type BranchPr, type CheckRunFact, clipText, type ReviewComment, type CommitStatuses, PR_FILE_STATUSES, type PrSnapshot, type Readable, type ReadGrant, type RepoFullName, SNAPSHOT_LIMITS } from "@factory/core";
 import { z } from "zod";
 import { type AppCredentials, type Grant, gitHubApp, GrantMissing } from "./app";
 import { type CloseAnswer, type CloseHooks, closePull } from "./close";
@@ -91,7 +91,7 @@ const Rules = z.array(z.object({ type: z.string(), parameters: z.object({ requir
 const Reviews = z.array(
   z.object({ id: z.number(), user: z.object({ login: z.string(), type: z.string() }).nullable(), state: z.string(), body: z.string().nullable(), submitted_at: z.string().nullish() }),
 );
-const Files = z.array(z.object({ filename: z.string(), additions: z.number(), deletions: z.number() }));
+const Files = z.array(z.object({ filename: z.string(), status: z.enum(PR_FILE_STATUSES).catch("changed"), additions: z.number(), deletions: z.number() }));
 const CheckRunDetails = z.object({
   check_runs: z.array(
     z.object({
@@ -249,7 +249,7 @@ export function prReader(credentials: AppCredentials, fetchFn: Fetch = fetch, re
       const batch = await get(repo, "prRead", `/pulls/${number}/files?per_page=${SNAPSHOT_LIMITS.files}`, Files);
       return batch.flatMap((f) => {
         const path = clipText(f.filename, SNAPSHOT_LIMITS.path);
-        return path ? [{ path, additions: f.additions, deletions: f.deletions }] : [];
+        return path ? [{ path, status: f.status, additions: f.additions, deletions: f.deletions }] : [];
       });
     },
     checkRunDetails: (repo, sha) =>

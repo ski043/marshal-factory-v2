@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { MergeAssessment } from "./assessment";
-import { BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, CHECKS_TIMEOUT_MS, decideMerge, factBlockers, FOREIGN_HEAD, mergeGate, type MergeInput, NO_CI, policyReasons } from "./merge-decision";
+import { AUTONOMY_LEVELS, BUGBOT_LATE, BUGBOT_PENDING, BUGBOT_WAIT_MS, CHECKS_TIMEOUT_MS, decideMerge, factBlockers, FOREIGN_HEAD, mergeGate, type MergeInput, NO_CI, ONBOARDING_REVIEW, policyReasons } from "./merge-decision";
+import { RECIPE_PATH } from "./recipe";
 
 const HEAD = "a".repeat(40);
 const confident: MergeAssessment = { recommendation: "merge", interpretation: "Create hello.txt.", assumptions: [], confidence: { confident: true } };
@@ -15,6 +16,7 @@ const input = (over: Partial<MergeInput> = {}, pr: Partial<MergeInput["pr"]> = {
   autonomy: "auto",
   requireBugbot: false,
   waitedMs: 60_000,
+  purpose: "work",
   ...over,
 });
 
@@ -126,5 +128,44 @@ describe("a required Bugbot review", () => {
         }
       }
     }
+  });
+});
+
+describe("an onboarding PR", () => {
+  const recipeOnly = { files: [{ path: RECIPE_PATH, status: "added" as const, additions: 12, deletions: 0 }] };
+  const onboarding = (over: Partial<MergeInput> = {}, pr: Partial<MergeInput["pr"]> = recipeOnly) => input({ purpose: "onboarding", ...over }, pr);
+
+  test.each(AUTONOMY_LEVELS)("is handed to the owner, never merged by the factory, at autonomy %p", (autonomy) => {
+    expect(decideMerge(onboarding({ autonomy }))).toMatchObject({ outcome: "handover", blockers: [], reasons: expect.arrayContaining([ONBOARDING_REVIEW]) });
+    expect(mergeGate(onboarding({ autonomy }), "auto")).toContain(ONBOARDING_REVIEW);
+  });
+
+  test("the owner may merge it from the dashboard when it adds only the recipe", () => {
+    expect(mergeGate(onboarding(), "owner")).toEqual([]);
+  });
+
+  test("any file beside the recipe, or a file list GitHub cut short, blocks it for the owner too", () => {
+    const withReadme = { files: [...recipeOnly.files, { path: "README.md", additions: 1, deletions: 0 }] };
+    expect(mergeGate(onboarding({}, withReadme), "owner")).toEqual([`The onboarding pull request may only add ${RECIPE_PATH}, and it also changes README.md.`]);
+    const withCi = { files: [...recipeOnly.files, { path: ".github/workflows/ci.yml", additions: 1, deletions: 0 }] };
+    expect(factBlockers(onboarding({}, withCi))).toEqual([`The onboarding pull request may only add ${RECIPE_PATH}, and it also changes .github/workflows/ci.yml.`]);
+    expect(mergeGate(onboarding({}, { ...recipeOnly, filesTruncated: true }), "owner")).toEqual([`The onboarding pull request changes more files than the factory read, and it may only add ${RECIPE_PATH}.`]);
+  });
+
+  test("a recipe GitHub does not list as added, such as an edit of main's recipe or a snapshot read before statuses, blocks it for the owner too", () => {
+    const blocker = `The onboarding pull request must add ${RECIPE_PATH}, and GitHub does not list it as added.`;
+    expect(mergeGate(onboarding({}, { files: [{ path: RECIPE_PATH, status: "modified", additions: 1, deletions: 1 }] }), "owner")).toEqual([blocker]);
+    expect(factBlockers(onboarding({}, { files: [{ path: RECIPE_PATH, additions: 12, deletions: 0 }] }))).toEqual([blocker]);
+  });
+
+  test("a pull request that lists no recipe, or only deletes it, blocks it for the owner too", () => {
+    const blocker = `The onboarding pull request must add ${RECIPE_PATH}, and GitHub does not list it as added.`;
+    expect(mergeGate(onboarding({}, { files: [] }), "owner")).toEqual([blocker]);
+    expect(mergeGate(onboarding({}, { files: [{ path: RECIPE_PATH, status: "removed", additions: 0, deletions: 12 }] }), "owner")).toEqual([blocker]);
+  });
+
+  test("a work PR that edits the recipe keeps the trust blocker, so the owner merges it on GitHub", () => {
+    expect(mergeGate(input({}, recipeOnly), "owner")).toEqual(["The pull request edits what the checks trust: .factory/setup.json."]);
+    expect(policyReasons(input({}, recipeOnly))).not.toContain(ONBOARDING_REVIEW);
   });
 });

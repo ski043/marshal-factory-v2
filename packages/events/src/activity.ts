@@ -1,5 +1,5 @@
 import { type AttemptNumber, attemptOfMergeId, describeRepoPolicyChanges, describeSettingsChanges, sanitizeDisplay } from "@factory/core";
-import { attemptOf } from "./factory";
+import { attemptOf, FACTORY_CONTROL_REASONS } from "./factory";
 import { clip } from "./limits";
 import type { StoredEvent } from "./registry";
 
@@ -59,7 +59,7 @@ const DRIVER_ACTION = { take_over: "took_over", hand_back: "handed_back", force:
 export const ACTIVITY = {
   "job.claimed": (p, source) => ({ actor: source, action: "filed", attempt: ONE, detail: p.title }),
   "answer.recorded": (p) => ({ actor: p.by, action: "answered", attempt: null, detail: p.text.trim() || `Option ${(p.option ?? 0) + 1}` }),
-  "control.requested": (p) => (p.reason === "pr_closed" ? null : { actor: p.by, action: CONTROL_ACTION[p.kind], attempt: attemptOf(p.attempt), detail: p.text ?? "" }),
+  "control.requested": (p) => (FACTORY_CONTROL_REASONS.includes(p.reason) ? null : { actor: p.by, action: CONTROL_ACTION[p.kind], attempt: attemptOf(p.attempt), detail: p.text ?? "" }),
   "merge.approved": (p) => ({ actor: p.by, action: "approved_merge", attempt: p.attempt, detail: `at ${p.head_sha.slice(0, 7)}` }),
   "pr_retry.requested": (p) => ({ actor: p.by, action: "retried_pr", attempt: null, detail: "" }),
   "revert.retry_requested": (p) => ({ actor: p.by, action: "retried_revert", attempt: attemptOfMergeId(p.merge_id) as AttemptNumber, detail: "" }),

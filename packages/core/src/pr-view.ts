@@ -49,6 +49,8 @@ const sha = z.string().regex(/^[0-9a-f]{40}$/);
 export const SNAPSHOT_MAX_BYTES = 128 * 1024;
 const snapshotBytes = (snapshot: unknown) => new TextEncoder().encode(JSON.stringify(snapshot)).length;
 
+export const PR_FILE_STATUSES = ["added", "removed", "modified", "renamed", "copied", "changed", "unchanged"] as const;
+
 export const PrSnapshot = z.strictObject({
   number: z.number().int().positive(),
   state: z.enum(["open", "closed", "merged"]),
@@ -77,7 +79,10 @@ export const PrSnapshot = z.strictObject({
       }),
     )
     .max(SNAPSHOT_LIMITS.reviews),
-  files: z.array(z.strictObject({ path: z.string().min(1).max(SNAPSHOT_LIMITS.path), additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative() })).max(SNAPSHOT_LIMITS.files),
+  /** `status` is absent on snapshots read before the factory kept it. */
+  files: z
+    .array(z.strictObject({ path: z.string().min(1).max(SNAPSHOT_LIMITS.path), status: z.enum(PR_FILE_STATUSES).optional(), additions: z.number().int().nonnegative(), deletions: z.number().int().nonnegative() }))
+    .max(SNAPSHOT_LIMITS.files),
   filesTruncated: z.boolean(),
 }).refine((snapshot) => snapshotBytes(snapshot) <= SNAPSHOT_MAX_BYTES, `a PR snapshot is at most ${SNAPSHOT_MAX_BYTES} bytes of JSON`);
 export type PrSnapshot = z.infer<typeof PrSnapshot>;

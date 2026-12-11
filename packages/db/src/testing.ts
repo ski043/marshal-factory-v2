@@ -29,3 +29,4 @@ export async function seatMember(db: Db, actor: ActorId): Promise<void> {
   const seat = await seatFor(db, { id: githubId, login });
   if (!seat || (await joinMember(db, { login, githubId, githubLogin: login, atVersion: seat.version })) !== "joined") throw new Error(`${login} did not join`);
 }
+export { retryFailedJob } from "./retry-fixture";

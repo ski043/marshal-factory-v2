@@ -138,7 +138,7 @@ export const prDispatched = defineEvent(
   z.strictObject({ turn_id: TurnId, request_seq: z.number().int().positive().nullable(), run_id: runId, generation: z.number().int().min(2).optional() }),
 );
 
-export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed", "no_changes", "pr_gone", "base_not_merged", "unresolved_markers", "base_changes_workflows"] as const;
+export const PR_FAILURES = ["no_github_app", "not_installed", "scratch_workspace", "truncated", "github_files", "secret_in_changes", "head_unknown", "open_failed", "no_changes", "pr_gone", "base_not_merged", "unresolved_markers", "base_changes_workflows", "invalid_recipe"] as const;
 export type PrFailure = (typeof PR_FAILURES)[number];
 export const PR_FAILURE_RETRIABLE = {
   no_github_app: true,
@@ -154,6 +154,7 @@ export const PR_FAILURE_RETRIABLE = {
   base_not_merged: false,
   unresolved_markers: false,
   base_changes_workflows: false,
+  invalid_recipe: false,
 } as const satisfies Record<PrFailure, boolean>;
 /** Reasons no build writes any more, which stored rows still carry. */
 export const RETIRED_PR_FAILURES = ["workflow_files"] as const;
@@ -176,6 +177,7 @@ export const PR_FAILURE_TEXT: Record<StoredPrFailure, string> = {
   base_not_merged: "No push: the branch does not contain the main the factory fetched, so the push would undo main's new commits",
   unresolved_markers: "No push: the change still holds conflict markers",
   base_changes_workflows: "No push: main changed .github/workflows since this PR's base, and the App cannot push a merge of it",
+  invalid_recipe: "No push: the change's .factory/setup.json is not a valid recipe, or an onboarding change holds more than the recipe",
 };
 
 export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
@@ -193,6 +195,7 @@ export const PR_FAILURE_HINTS: Record<StoredPrFailure, string> = {
   base_not_merged: "Ask the agent to run git merge origin/main, resolve the conflicts and commit the merge.",
   unresolved_markers: "Ask the agent to resolve every conflict and remove the <<<<<<< and >>>>>>> lines.",
   base_changes_workflows: "Merge main into the branch yourself, or grant the App Workflows write.",
+  invalid_recipe: "Answer to send the problem back to the agent, which fixes the change set and asks for the PR again.",
 };
 
 export const prFailureQuestion = (reason: StoredPrFailure, detail: string): string | null =>
@@ -222,10 +225,14 @@ export const prRetryRequested = defineEvent("job", "pr_retry.requested", 1, z.st
 
 export const sandboxReleased = defineEvent("job", "sandbox.released", 1, z.strictObject({ attempt: AttemptNumber, sandbox_id: SandboxId }));
 
+export const CONTROL_REASONS = ["owner", "pr_closed", "source", "recipe_landed"] as const;
+/** Stops the factory makes on its own, which no person caused, so they are not activity. */
+export const FACTORY_CONTROL_REASONS: readonly (typeof CONTROL_REASONS)[number][] = ["pr_closed", "recipe_landed"];
+
 /**
- * An owner's steer, interrupt or stop, or the reactor's own stop for a PR closed on GitHub. Keys: steer and interrupt
- * `control:<job>:<request_id>`, stop `stopKey(job, attempt)` (one stop per attempt). A PR-closed stop carries an interrupt
- * id, because the driver takes a cancel only from an interrupt id and that turn must end interrupted, not cancelled.
+ * An owner's steer, interrupt or stop, the reactor's own stop for a PR closed on GitHub, or syncRepo's stop of an onboarding
+ * job once main has a recipe (`recipe_landed`). Keys: steer and interrupt `control:<job>:<request_id>`, stop
+ * `stopKey(job, attempt)` (one stop per attempt). A PR-closed stop carries an interrupt id, because the driver takes a cancel only from an interrupt id and that turn must end interrupted, not cancelled.
  */
 export const controlRequested = defineEvent(
   "job",
@@ -235,7 +242,7 @@ export const controlRequested = defineEvent(
     control_id: ControlId,
     kind: z.enum(CONTROL_KINDS),
     text: z.string().min(1).max(MESSAGE_TEXT_MAX).nullable(),
-    reason: z.enum(["owner", "pr_closed", "source"]),
+    reason: z.enum(CONTROL_REASONS),
     by: name,
     request_id: z.uuid().nullable(),
     attempt: AttemptNumber.optional(),

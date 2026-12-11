@@ -1,6 +1,6 @@
-import { actorOf, AttemptNumber, attemptBranch, type HarnessId, type JobId, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
+import { actorOf, AttemptNumber, attemptBranch, type HarnessId, type JobId, RECIPE_PATH, RepoFullName, reportMoveId, type RunStatus, SandboxGroupId, type TaskName, type TaskStarter, type TurnId } from "@factory/core";
 import { append, appendTurnLines, claimJob, saveConnection, seedRepo, unsealConnection, createDatabase, type Database, insertEvents, llmTurnToken, loadPrHandoff, moveStage, readStream, revivePr, schema, sealingKeysFrom, turnHead, turnIdOf, unsealRepoSecrets } from "@factory/db";
-import { type StageReport, turnDispatched, turnRequested } from "@factory/events";
+import { PR_FAILURE_TEXT, type StageReport, turnDispatched, turnRequested } from "@factory/events";
 import { migrate } from "@factory/db/migrate";
 import { type DriverBundle, loadDriverBundle } from "@factory/driver/host";
 import { gitHubApp, prReader, pullRequests } from "@factory/github";
@@ -68,7 +68,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     await database?.drop();
   });
 
-  async function openPrInputAfterTurn(edit: string | readonly string[], github = seededGitHub(), task = "Say hello louder", from = origin, { harness = "claude", fixture = FIXTURE }: { harness?: HarnessId; fixture?: string } = {}) {
+  async function openPrInputAfterTurn(edit: string | readonly string[], github = seededGitHub(), task = "Say hello louder", from = origin, { harness = "claude", fixture = FIXTURE, source = "dashboard" }: { harness?: HarnessId; fixture?: string; source?: "dashboard" | "onboarding" } = {}) {
     const edits = typeof edit === "string" ? [edit] : edit;
     const counter = `${api.root}/turns-${randomUUID()}`;
     const byTurn = `n=$(cat '${counter}' 2>/dev/null || echo 0); echo $((n + 1)) > '${counter}'; case $n in ${edits.map((e, i) => `${i}) ${e};;`).join(" ")} esac`;
@@ -108,7 +108,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       timings: { segmentMs: 30_000, reattachDelayMs: () => 10, batchLines: 50, batchMs: 20, setupMs: 60_000 },
       log: () => {},
     };
-    const claimed = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task, repo: REPO, claimedBy: "test", harness }, NO_LIMIT).then(started);
+    const claimed = await claimJob(pg.db, { source, externalId: randomUUID(), task, repo: REPO, claimedBy: "test", harness }, NO_LIMIT).then(started);
     const { outcome } = await runTurn(deps, claimed.turn, { runId: "trn-turn", last: false });
     expect(outcome).toBe(harness === "claude" ? "done" : "failed_start");
     const input = harness === "claude" ? OpenPrInput.parse(starts[0]?.[0]) : { job: claimed.job, attempt: claimed.attempt, turn_id: claimed.turn, request_seq: null };
@@ -392,6 +392,88 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
         { turn_id: claimed.turn, reason: "github_files", detail: "Files under .github: .github/workflows/test.yml" },
       ]);
       expect((await jobRow(claimed.job))?.stage).toBe("waiting");
+    },
+    TIMEOUT,
+  );
+
+  const writeRecipe = (text: string) => `mkdir -p .factory; printf '%s' '${text}' > ${RECIPE_PATH}`;
+  const onboarding = { source: "onboarding" } as const;
+  const validRecipe = JSON.stringify({ setup: ["bun install"], checks: { test: "bun test" } });
+
+  test(
+    "an onboarding change whose recipe does not parse is refused before GitHub is called: pr.failed invalid_recipe asks the owner",
+    async () => {
+      const { claimed, input, github, prDeps } = await openPrInputAfterTurn(writeRecipe('{"setup":[""],"checks":{}}'), seededGitHub(), "Add the recipe", origin, onboarding);
+      const detail = `${RECIPE_PATH}: setup.0: A command can't be empty.`;
+      expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail });
+      expect(github.writes(), "nothing pushed").toEqual([]);
+      const row = await jobRow(claimed.job);
+      expect(row?.stage).toBe("waiting");
+      expect(row?.question).toMatchObject({ source: "factory", text: expect.stringContaining(`${PR_FAILURE_TEXT.invalid_recipe} (${detail})`) });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an onboarding change that also edits another file is refused, and one that adds only a valid recipe opens the PR",
+    async () => {
+      const mixed = await openPrInputAfterTurn([`${writeRecipe(validRecipe)}; printf 'HELLO\\n' > README.md`], seededGitHub(), "Add the recipe", origin, onboarding);
+      expect(await openPr(mixed.prDeps(), mixed.input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail: `The onboarding change may only add ${RECIPE_PATH}, and it also changes README.md.` });
+      expect(mixed.github.writes()).toEqual([]);
+
+      const { input, github, prDeps } = await openPrInputAfterTurn(writeRecipe(validRecipe), seededGitHub(), "Add the recipe", origin, onboarding);
+      const result = await openPr(prDeps(), input, attempt);
+      expect(result).toMatchObject({ kind: "opened", number: 1 });
+      if (result.kind !== "opened") throw new Error("expected a PR");
+      expect(github.filesAt(result.headSha)[RECIPE_PATH]).toEqual({ mode: "100644", content: validRecipe });
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an onboarding change set past its limits is refused as an invalid recipe, since it may only add the recipe",
+    async () => {
+      const { input, github, prDeps } = await openPrInputAfterTurn(`${writeRecipe(validRecipe)}; mkdir many; for i in $(seq 2001); do : > many/f$i; done`, seededGitHub(), "Add the recipe", origin, onboarding);
+      expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail: `The onboarding change is larger than the factory reads, and it may only add ${RECIPE_PATH}.` });
+      expect(github.writes()).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an onboarding change that makes the recipe a symlink is refused",
+    async () => {
+      const { input, github, prDeps } = await openPrInputAfterTurn(`mkdir -p .factory; ln -s ../README.md ${RECIPE_PATH}`, seededGitHub(), "Add the recipe", origin, onboarding);
+      expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail: `${RECIPE_PATH} must be a regular file, and the change gives it mode 120000.` });
+      expect(github.writes()).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an onboarding change that rewrites a recipe the base already has is refused",
+    async () => {
+      const files = { ...FILES, [RECIPE_PATH]: JSON.stringify({ setup: [], checks: {} }) };
+      const withRecipe = new GitHttpRepo("marshal-factory-demo", files);
+      try {
+        const github = new FakeGitHub();
+        github.seedRepo(REPO, files, 1, withRecipe.head);
+        const { input, prDeps } = await openPrInputAfterTurn(writeRecipe(validRecipe), github, "Add the recipe", withRecipe, onboarding);
+        expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail: `The onboarding change must add ${RECIPE_PATH}, and the base already has one.` });
+        expect(github.writes()).toEqual([]);
+      } finally {
+        withRecipe.dispose();
+      }
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "a work change that writes an invalid recipe is refused too",
+    async () => {
+      const { input, github, prDeps } = await openPrInputAfterTurn(`printf 'HELLO\\n' > README.md; ${writeRecipe("{ nope")}`);
+      expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail: `${RECIPE_PATH} is not valid JSON.` });
+      expect(github.calls).toEqual([]);
     },
     TIMEOUT,
   );
