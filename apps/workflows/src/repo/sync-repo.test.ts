@@ -1,5 +1,5 @@
 import { actorOf, DEFAULT_SETTINGS, FACTORY_ACTOR, type JobId, onboardingJobId, ProvisionHash, RECIPE_PATH, RepoFullName, SandboxGroupId, settleMoveId, type TaskName, type TaskStarter } from "@factory/core";
-import { createDatabase, type Database, jobStream, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, readStream, recipeHashOf, recordIntent, schema, seedRepo, seedSettings, setRepoEnabled, warmKeyFor } from "@factory/db";
+import { createDatabase, type Database, jobStream, loadRepoRecipe, loadWarmTarget, newestOnboardingJob, newestOnboardingJobs, readStream, recipeHashOf, recordIntent, retainJob, schema, seedRepo, seedSettings, setRepoEnabled, warmKeyFor } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { moveStageNow, retryFailedJob, seatMember } from "@factory/db/testing";
 import { prReader } from "@factory/github";
@@ -243,6 +243,42 @@ describeDb("syncRepo", () => {
     now = new Date(mergedAt.getTime() + 60_000);
     expect(await syncRepo(deps, { repo })).toMatchObject({ read: "none", onboarding: onboardingJobId(repo, 2) });
     expect((await onboardingJobs()).map((j) => j.id).sort()).toEqual([onboardingJobId(repo, 1), onboardingJobId(repo, 2)].sort());
+  });
+
+  const DAY = 86_400_000;
+  const prune = async (job: JobId) => {
+    await pg.db.update(schema.jobWakes).set({ wakeAt: null }).where(eq(schema.jobWakes.job, job));
+    const policy = { archiveAfterMs: 7 * DAY, pruneAfterMs: 90 * DAY };
+    expect(await retainJob(pg.db, job, new Date(Date.now() + 8 * DAY), policy)).toBe("archived");
+    expect(await retainJob(pg.db, job, new Date(Date.now() + 99 * DAY), policy)).toBe("pruned");
+  };
+
+  test("a pruned failed onboarding job still reads as failed, and a later read files no duplicate", async () => {
+    github.seedRepo(repo, { "README.md": "no recipe" });
+    await seedRepo(pg.db, repo);
+    const job = onboardingJobId(repo, 1);
+    await syncRepo(deps, { repo });
+    await pg.db.transaction((tx) => moveStageNow(tx, job, { stage: "failed", eventId: settleMoveId("stop", job, 1) }));
+    await prune(job);
+    expect(await onboardingJobs(), "retention removed the job row").toEqual([]);
+
+    tick();
+    expect(await syncRepo(deps, { repo })).toMatchObject({ read: "none", onboarding: null });
+    expect(await onboardingJobs()).toEqual([]);
+    expect((await newestOnboardingJobs(pg.db)).get(repo)).toMatchObject({ id: job, stage: "failed", pruned: true });
+  });
+
+  test("a read after a merged generation was pruned and the recipe deleted files the next generation", async () => {
+    github.seedRepo(repo, { "README.md": "no recipe" });
+    await seedRepo(pg.db, repo);
+    await syncRepo(deps, { repo });
+    await merge(onboardingJobId(repo, 1));
+    const mergedAt = await mergedAtOf(onboardingJobId(repo, 1));
+    await prune(onboardingJobId(repo, 1));
+
+    now = new Date(mergedAt.getTime() + 60_000);
+    expect(await syncRepo(deps, { repo })).toMatchObject({ read: "none", onboarding: onboardingJobId(repo, 2) });
+    expect((await onboardingJobs()).map((j) => j.id)).toEqual([onboardingJobId(repo, 2)]);
   });
 
   test("after the recipe PR merges, the push's read finds the recipe, starts the warm build and files no job", async () => {

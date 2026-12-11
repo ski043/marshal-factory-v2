@@ -108,6 +108,7 @@ export interface OnboardingJobView {
   stageAt: Date;
   attempt: number;
   pr: { number: number; url: string } | null;
+  pruned: boolean;
 }
 
 export type OnboardingState =
@@ -119,7 +120,7 @@ export type OnboardingState =
   | { kind: "needs_answer"; job: JobId }
   | { kind: "pr_open"; job: JobId; pr: { number: number; url: string } }
   | { kind: "landing"; job: JobId }
-  | { kind: "failed"; job: JobId };
+  | { kind: "failed"; job: JobId; pruned: boolean };
 
 export function onboardingStateOf(read: RecipeReadView | null, job: OnboardingJobView | null): OnboardingState {
   if (!read) return { kind: "unread" };
@@ -127,7 +128,7 @@ export function onboardingStateOf(read: RecipeReadView | null, job: OnboardingJo
   if (read.hash !== null) return { kind: "ready", hash: read.hash };
   if (!job) return { kind: "needs_recipe" };
   if (job.stage === "merged") return resolvedBeforeMerge(read.readAt, job.stageAt) ? { kind: "landing", job: job.id } : { kind: "needs_recipe" };
-  if (job.stage === "failed") return { kind: "failed", job: job.id };
+  if (job.stage === "failed") return { kind: "failed", job: job.id, pruned: job.pruned };
   if (job.stage === "waiting") return { kind: "needs_answer", job: job.id };
   return job.pr ? { kind: "pr_open", job: job.id, pr: job.pr } : { kind: "writing", job: job.id };
 }

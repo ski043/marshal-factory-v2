@@ -40,7 +40,7 @@ describeDb("onboarding reads", () => {
     const first = await claim(web, 1);
     await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Other work", repo: web, claimedBy: "test" }, NO_LIMIT);
     expect([...(await newestOnboardingJobs(pg.db))], "work jobs are not onboarding").toEqual([[web, expect.objectContaining({ id: first, stage: "queued", pr: null })]]);
-    expect(await newestOnboardingJob(pg.db, web)).toEqual({ id: first, stage: "queued", stageAt: expect.any(Date), attempt: 1 });
+    expect(await newestOnboardingJob(pg.db, web)).toMatchObject({ id: first, stage: "queued", stageAt: expect.any(Date), attempt: 1 });
 
     await merge(first);
     expect(await newestOnboardingJob(pg.db, web)).toMatchObject({ id: first, stage: "merged" });

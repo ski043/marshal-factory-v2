@@ -291,7 +291,15 @@ function Onboarding({ repo, read, job }: { repo: RepoFullName; read: RepoRecipe 
       tone = "text-destructive";
       line = (
         <>
-          Onboarding failed. {jobLink(state.job)} to retry it, or commit <span className="font-mono">{RECIPE_PATH}</span> by hand.
+          {state.pruned ? (
+            <>
+              Onboarding failed and its job was pruned. Commit <span className="font-mono">{RECIPE_PATH}</span> by hand.
+            </>
+          ) : (
+            <>
+              Onboarding failed. {jobLink(state.job)} to retry it, or commit <span className="font-mono">{RECIPE_PATH}</span> by hand.
+            </>
+          )}
         </>
       );
       break;

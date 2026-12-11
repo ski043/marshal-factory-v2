@@ -116,7 +116,7 @@ describe("onboardingStateOf", () => {
   const readAt = new Date("2026-12-08T10:00:00Z");
   const none: RecipeReadView = { hash: null, error: null, readAt };
   const id = onboardingJobId(repo, 1);
-  const job = (over: Partial<OnboardingJobView> = {}): OnboardingJobView => ({ id, stage: "implementing", stageAt: new Date("2026-12-08T09:00:00Z"), attempt: 1, pr: null, ...over });
+  const job = (over: Partial<OnboardingJobView> = {}): OnboardingJobView => ({ id, stage: "implementing", stageAt: new Date("2026-12-08T09:00:00Z"), attempt: 1, pr: null, pruned: false, ...over });
   const pr = { number: 4, url: "https://github.com/acme/web/pull/4" };
 
   test.each<[string, RecipeReadView | null, OnboardingJobView | null, ReturnType<typeof onboardingStateOf>]>([
@@ -130,7 +130,8 @@ describe("onboardingStateOf", () => {
     ["the recipe PR is open", none, job({ stage: "pr", pr }), { kind: "pr_open", job: id, pr }],
     ["merged after main was last read", none, job({ stage: "merged", stageAt: new Date("2026-12-08T10:05:00Z"), pr }), { kind: "landing", job: id }],
     ["merged, then main was read without a recipe", none, job({ stage: "merged", pr }), { kind: "needs_recipe" }],
-    ["failed", none, job({ stage: "failed", attempt: 2 }), { kind: "failed", job: id }],
+    ["failed", none, job({ stage: "failed", attempt: 2 }), { kind: "failed", job: id, pruned: false }],
+    ["failed and pruned", none, job({ stage: "failed", pruned: true }), { kind: "failed", job: id, pruned: true }],
   ])("%s", (_name, read, onboarding, expected) => {
     expect(onboardingStateOf(read, onboarding)).toEqual(expected);
   });
