@@ -25,15 +25,19 @@ export interface OnboardingDraft {
 
 export type NewestOnboarding = Pick<OnboardingJobView, "id" | "stage" | "stageAt" | "attempt" | "stopReason">;
 
-/** A merged job, or one stopped because the recipe landed on main another way: either way main had a recipe at `stageAt`. */
+/** A merged job, or one stopped because the recipe landed on main another way: either way main had a recipe since. */
 const settled = (job: NewestOnboarding) => job.stage === "merged" || (job.stage === "failed" && job.stopReason === "recipe_landed");
 
-const resolvedBeforeSettled = (readAt: Date, settledAt: Date) => readAt.getTime() <= settledAt.getTime();
+/**
+ * Whether a read with no recipe may predate the recipe that settled the job. A merge settles at `stageAt`. A `recipe_landed`
+ * stop comes from a recorded read that found the recipe, so any later recorded read is newer than it, whenever the stop landed.
+ */
+const resolvedBeforeSettled = (readAt: Date, job: NewestOnboarding) => job.stage === "merged" && readAt.getTime() <= job.stageAt.getTime();
 
 /** The job a read that found no recipe files: generation 1, or the next one once the newest settled before main was read. */
 export function onboardingDraft(repo: RepoFullName, newest: NewestOnboarding | null, readAt: Date): OnboardingDraft | null {
   if (!newest) return { externalId: externalIdOf(repo, 1), task: onboardingTask(repo) };
-  if (!settled(newest) || resolvedBeforeSettled(readAt, newest.stageAt)) return null;
+  if (!settled(newest) || resolvedBeforeSettled(readAt, newest)) return null;
   return { externalId: externalIdOf(repo, generationOf(newest.id) + 1), task: onboardingTask(repo) };
 }
 
@@ -144,7 +148,7 @@ export function onboardingStateOf(read: RecipeReadView | null, job: OnboardingJo
   if (read.error !== null) return { kind: "invalid", error: read.error, kept: read.hash };
   if (read.hash !== null) return { kind: "ready", hash: read.hash };
   if (!job) return { kind: "needs_recipe" };
-  if (settled(job)) return resolvedBeforeSettled(read.readAt, job.stageAt) ? { kind: "landing", job: job.id } : { kind: "needs_recipe" };
+  if (settled(job)) return resolvedBeforeSettled(read.readAt, job) ? { kind: "landing", job: job.id } : { kind: "needs_recipe" };
   if (job.stage === "failed") return { kind: "failed", job: job.id, pruned: job.pruned };
   if (job.stage === "waiting") return { kind: "needs_answer", job: job.id };
   return job.pr ? { kind: "pr_open", job: job.id, pr: job.pr } : { kind: "writing", job: job.id };

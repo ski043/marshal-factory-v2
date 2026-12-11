@@ -47,7 +47,7 @@ describe("the onboarding job id", () => {
 
   test("a job stopped because the recipe landed another way settles like a merge, and any other failure does not", () => {
     const landed = (generation = 1) => newest("failed", generation, at, "recipe_landed");
-    expect(onboardingDraft(repo, landed(), new Date("2026-12-08T09:59:00Z")), "the read predates the stop").toBeNull();
+    expect(onboardingDraft(repo, landed(), new Date("2026-12-08T09:59:00Z"))?.externalId, "a recorded read after the stopping read, even one resolved before the stop landed").toBe("acme/web#2");
     expect(onboardingDraft(repo, landed(), new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#2");
     expect(onboardingDraft(repo, landed(2), new Date("2026-12-08T10:01:00Z"))?.externalId).toBe("acme/web#3");
     for (const reason of ["owner", "source", "pr_closed", null] as const) expect(onboardingDraft(repo, newest("failed", 1, at, reason), new Date("2026-12-08T10:01:00Z")), String(reason)).toBeNull();
@@ -162,6 +162,7 @@ describe("onboardingStateOf", () => {
     ["failed and pruned", none, job({ stage: "failed", pruned: true }), { kind: "failed", job: id, pruned: true }],
     ["stopped because the recipe landed, then main was read without a recipe", none, job({ stage: "failed", stopReason: "recipe_landed" }), { kind: "needs_recipe" }],
     ["stopped because the recipe landed, pruned, then main was read without a recipe", none, job({ stage: "failed", stopReason: "recipe_landed", pruned: true }), { kind: "needs_recipe" }],
+    ["stopped because the recipe landed, and main read without a recipe before the stop settled", none, job({ stage: "failed", stopReason: "recipe_landed", stageAt: new Date("2026-12-08T10:05:00Z") }), { kind: "needs_recipe" }],
     ["stopped by the owner", none, job({ stage: "failed", stopReason: "owner" }), { kind: "failed", job: id, pruned: false }],
   ])("%s", (_name, read, onboarding, expected) => {
     expect(onboardingStateOf(read, onboarding)).toEqual(expected);
