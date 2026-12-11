@@ -1,4 +1,4 @@
-import { ActorId, type BoardCard, INBOX_FAILED_MAX_AGE_MS, JobId, RepoFullName } from "@factory/core";
+import { ActorId, type BoardCard, INBOX_FAILED_MAX_AGE_MS, JobId, NO_JOB_SPEND, RepoFullName } from "@factory/core";
 import { expect, test } from "bun:test";
 import { renderToString } from "react-dom/server";
 import { ActorNamesProvider } from "@/components/activity/actor-names";
@@ -23,7 +23,7 @@ const failedAgo = (n: number, age: number): BoardCard => ({
   dismissedItem: null,
   driver: null,
   attempt: 1,
-  costUsd: null,
+  spend: NO_JOB_SPEND,
   pr: null,
   live: null,
   attention: null,

@@ -2,6 +2,8 @@
 import { agentQuestionId, supersededHead, type AttemptNumber, attemptOfMergeId, canTurnTransition, endsHold, mergeEffectId, type LoopRounds, NO_ROUNDS, factoryQuestionId, JobId, OUTCOMES, reportPlace, sourceOf, summarize, TurnId, type TurnState } from "@factory/core";
 import {
   agentUsage,
+  driverFinished,
+  driverTokens,
   answerRecorded,
   checksFinished,
   checksStarted,
@@ -350,6 +352,10 @@ const turnsProjection: Projection = {
         return update(turnOf(event), { sessionId: sessionReady.payload.parse(event.payload).session_id });
       case agentUsage.type:
         return update(turnOf(event), { sessionCostUsd: agentUsage.payload.parse(event.payload).session_cost_usd });
+      case driverFinished.type: {
+        const tokens = driverTokens(driverFinished.payload.parse(event.payload).tokens);
+        return update(turnOf(event), { inputTokens: tokens?.input ?? null, outputTokens: tokens?.output ?? null, cacheReadTokens: tokens?.cacheRead ?? null, cacheWriteTokens: tokens?.cacheWrite ?? null });
+      }
     }
   },
 };

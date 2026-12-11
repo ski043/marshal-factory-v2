@@ -16,6 +16,7 @@ export default async function JobPage({ params, searchParams }: { params: Promis
   await requirePrincipal();
   const job = JobId.safeParse(decodeURIComponent((await params).id));
   if (!job.success) notFound();
+  const readAt = new Date();
   const view = await loadJobView(db().db, job.data);
   if (!view) notFound();
   const names = await resolveActors(db().db, [...new Set(view.activity.map((a) => a.actor))]);
@@ -26,7 +27,7 @@ export default async function JobPage({ params, searchParams }: { params: Promis
         Jobs
       </Link>
       <ActorNamesProvider names={names}>
-        <JobLive job={job.data} initial={view} initialTab={jobTabOf((await searchParams).tab)} />
+        <JobLive job={job.data} initial={view} initialTab={jobTabOf((await searchParams).tab)} readAt={readAt.getTime()} />
       </ActorNamesProvider>
     </main>
   );

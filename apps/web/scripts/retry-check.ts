@@ -1,7 +1,7 @@
 import { boardCard, JobId, jobActions } from "@factory/core";
 import { loadBoardRow, ownerPrincipal } from "@factory/db";
 import { loadJobView } from "../src/live/job-view";
-import { actsOf, attemptsOf, jobCost, jobTotal } from "../src/live/timeline";
+import { actsOf, attemptsOf, jobModel } from "../src/live/timeline";
 import { db } from "../src/services";
 
 const jobs = process.argv.slice(2).map((job) => JobId.parse(job));
@@ -25,10 +25,10 @@ for (const job of jobs) {
         dividers: view.items.filter((item) => item.kind === "attempt"),
         refusals: view.items.filter((item) => item.kind === "notice" && item.text.startsWith("Retry job was refused")).map((item) => item.kind === "notice" && item.text),
         attempts: attemptsOf(view),
-        cost: { attempt: jobCost(view), total: jobTotal(view) },
+        spend: jobModel(view),
         offers: jobActions(actsOf(view), me),
       },
-      card: { stage: card.stage, attempt: card.attempt, costUsd: card.costUsd, pr: card.pr },
+      card: { stage: card.stage, attempt: card.attempt, spend: card.spend, pr: card.pr },
       intentGate: jobActions(boardCard(row).acts, me),
     }),
   );

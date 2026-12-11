@@ -80,6 +80,7 @@ bun .claude/skills/verify/checks/members.ts    # owner invites hubot → hubot j
 bun .claude/skills/verify/checks/settings.ts   # save model and cap → row and one settings.changed → no-op and refused saves write nothing → New job preset → activity → member 404 → defaults put back
 bun .claude/skills/verify/checks/repo-policy.ts  # add a repo → save autonomy, cap and default harness → row and one repo.policy_changed → no-op save → Require Bugbot review → row and require_bugbot fact → New job preset → activity → member 404 and refused action → defaults put back, repo disabled
 bun .claude/skills/verify/checks/passkey.ts    # virtual authenticator → add passkey on /account → sign out → passkey sign-in as octocat → remove → passkey refused
+bun .claude/skills/verify/checks/spend.ts         # turn ends → end row shows its price → header and board card show model spend and ~$ compute, labeled Estimate → turn row keeps tokens → board and page agree → rebuild-check
 ```
 
 A check waits on visible rows, so its run time follows `FACTORY_LOCAL_AGENT_DELAY_MS`. At the default 400 ms a turn takes about 30 s.

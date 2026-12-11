@@ -1,4 +1,4 @@
-import { type Actor, ActorId, type BoardCard, DRIVER_IDLE_MS, inboxItemOf, JobId, RepoFullName, TurnId } from "@factory/core";
+import { type Actor, ActorId, type BoardCard, DRIVER_IDLE_MS, inboxItemOf, JobId, NO_JOB_SPEND, RepoFullName, TurnId } from "@factory/core";
 import { describe, expect, test } from "bun:test";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -25,7 +25,7 @@ const card = (over: Partial<BoardCard> = {}): BoardCard => ({
   dismissedItem: null,
   driver: null,
   attempt: 1,
-  costUsd: null,
+  spend: NO_JOB_SPEND,
   pr: null,
   live: null,
   attention: null,
@@ -74,7 +74,7 @@ describe("the idle inbox row", () => {
 
 describe("the board card's hold chip", () => {
   test("reads Taken over by you for my hold and names another driver", () => {
-    expect(text(wrap(<Card card={heldBy(ME)} now={null} movedAt={undefined} />))).toContain("Taken over by you");
-    expect(text(wrap(<Card card={heldBy(OTHER)} now={null} movedAt={undefined} />))).toContain("Taken over by hubot");
+    expect(text(wrap(<Card card={heldBy(ME)} now={Date.now()} movedAt={undefined} />))).toContain("Taken over by you");
+    expect(text(wrap(<Card card={heldBy(OTHER)} now={Date.now()} movedAt={undefined} />))).toContain("Taken over by hubot");
   });
 });

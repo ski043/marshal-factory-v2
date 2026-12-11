@@ -249,11 +249,22 @@ describeDb("turn storage on Postgres", () => {
       expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_ended", outcome: "done", lastSeq: 3, costUsd: 0.0042 })).toBe("recorded");
 
       const before = { attempts: await pg.db.select().from(attempts).where(eq(attempts.job, c.job)), turns: await pg.db.select().from(turns).where(eq(turns.job, c.job)) };
-      expect(before.turns[0]).toMatchObject({ state: "done", sessionId: "sess-1", sessionCostUsd: 0.0042, outcome: "done", lastSeq: 3, costUsd: 0.0042, runId: "trn-3" });
+      expect(before.turns[0]).toMatchObject({ state: "done", sessionId: "sess-1", sessionCostUsd: 0.0042, outcome: "done", lastSeq: 3, costUsd: 0.0042, runId: "trn-3", inputTokens: 1, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 });
       expect(before.attempts[0]).toMatchObject({ sandboxName: "fx-y", sandboxId, snapshotId, workspacePath: "/workspace/y", sessionId: "sess-1" });
-      await pg.db.update(turns).set({ state: "failed", sessionId: null });
+      await pg.db.update(turns).set({ state: "failed", sessionId: null, inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null });
       await rebuild(pg.db);
       expect({ attempts: await pg.db.select().from(attempts).where(eq(attempts.job, c.job)), turns: await pg.db.select().from(turns).where(eq(turns.job, c.job)) }).toEqual(before);
+    });
+    test("a driver that reports zero tokens leaves the turn's tokens unknown, and its last report wins", async () => {
+      const c = await claim();
+      const finished = (input: number): AgentEvent => ({ type: "driver.finished", payload: { stop: "error", stopped_by: null, tokens: { input, output: input, cache_read: 0, cache_write: 0 }, error: null } });
+      const tokensOf = async () => (await pg.db.select({ input: turns.inputTokens, output: turns.outputTokens, cacheRead: turns.cacheReadTokens, cacheWrite: turns.cacheWriteTokens }).from(turns).where(eq(turns.id, c.turn)))[0];
+      await ingest(c, [line(1, finished(0))]);
+      expect(await tokensOf()).toEqual({ input: null, output: null, cacheRead: null, cacheWrite: null });
+      await ingest(c, [line(2, finished(7))]);
+      expect(await tokensOf()).toEqual({ input: 7, output: 7, cacheRead: 0, cacheWrite: 0 });
+      await ingest(c, [line(3, finished(0))]);
+      expect(await tokensOf()).toEqual({ input: null, output: null, cacheRead: null, cacheWrite: null });
     });
   });
 

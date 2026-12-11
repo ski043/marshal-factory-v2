@@ -14,6 +14,7 @@ export interface FeedEvent {
   cursor: string;
   at: string;
   stream: StreamKind;
+  attempt: number | null;
   turn: TurnId | null;
   streamVersion: number;
   source: string;
@@ -45,6 +46,7 @@ export function feedEventOf(row: LogEvent): FeedEvent {
     cursor: formatCursor(row),
     at: row.createdAt.toISOString(),
     stream: key.kind,
+    attempt: key.kind === "attempt" || key.kind === "command" ? key.attempt : null,
     turn: key.kind === "turn" ? key.turn : (named ?? null),
     streamVersion: row.streamVersion,
     source: row.source,

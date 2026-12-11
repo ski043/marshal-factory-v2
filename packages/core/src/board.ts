@@ -11,6 +11,7 @@ import type { Question } from "./questions";
 import { MAX_ATTEMPTS, type RetryRow } from "./retry";
 import { type Stage, STAGES, type StoredCause } from "./stages";
 import { OUTCOMES, type TurnKind, type TurnOutcome, type TurnState } from "./turns";
+import type { JobSpend } from "./usage";
 import { type WatchEnd, watchUntil } from "./watch";
 
 /** One column per stage, in stage order. */
@@ -41,7 +42,6 @@ export interface WatchRow {
   retried: boolean;
 }
 
-/** A job's row as `listBoard` reads it: the job, its cost over every turn, and the latest turn of its current attempt. */
 export interface BoardRow {
   id: JobId;
   key: string;
@@ -53,7 +53,7 @@ export interface BoardRow {
   stageEventId: string | null;
   attempt: number;
   harness: HarnessId;
-  costUsd: number | null;
+  spend: JobSpend;
   pr: { number: number; url: string } | null;
   turn: { id: TurnId; kind: TurnKind; state: TurnState; outcome: TurnOutcome | null; since: Date } | null;
   prFailure: string | null;

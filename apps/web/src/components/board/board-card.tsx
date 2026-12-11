@@ -1,6 +1,6 @@
 "use client";
 
-import type { BoardCard as Card } from "@factory/core";
+import { awakeSeconds, type BoardCard as Card } from "@factory/core";
 import { CircleCheckIcon, CircleDashedIcon, CircleMinusIcon, CircleXIcon, EyeIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestIcon, HandIcon, ListChecksIcon, MessageCircleQuestionIcon, TriangleAlertIcon, Undo2Icon } from "lucide-react";
 import { motion } from "motion/react";
 import Link from "next/link";
@@ -10,7 +10,8 @@ import { Spinner } from "@/components/ui/spinner";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { jobPath } from "@factory/core";
 import { PR_FAILURE_HINTS, StoredPrFailure } from "@factory/events";
-import { costText, formatElapsed, formatUsd, outcomeText } from "../../live/format";
+import { formatElapsed, outcomeText } from "../../live/format";
+import { Spend } from "../spend";
 
 /** How long a card that just changed stage stays highlighted. */
 const ARRIVAL_MS = 2_400;
@@ -158,8 +159,8 @@ function Evidence({ line }: { line: Card["evidence"] }) {
   );
 }
 
-export function BoardCard({ card, now, movedAt }: { card: Card; now: number | null; movedAt: number | undefined }) {
-  const arriving = movedAt !== undefined && now !== null && now - movedAt < ARRIVAL_MS;
+export function BoardCard({ card, now, movedAt }: { card: Card; now: number; movedAt: number | undefined }) {
+  const arriving = movedAt !== undefined && now - movedAt < ARRIVAL_MS;
   return (
     <motion.li
       layout
@@ -195,12 +196,10 @@ export function BoardCard({ card, now, movedAt }: { card: Card; now: number | nu
         {card.live?.state === "running" ? <Spinner className="size-3 shrink-0" aria-label="Working" /> : null}
         <span className="shrink-0 font-mono">{card.key}</span>
         <span className="shrink-0 tabular-nums" title="Time in this stage">
-          {now === null ? "" : formatElapsed(now - card.stageAt.getTime())}
+          {formatElapsed(now - card.stageAt.getTime())}
         </span>
         <span className="ms-auto flex shrink-0 items-center gap-2">
-          <span className="tabular-nums" title={card.attempt > 1 ? "Every attempt's turns" : undefined}>
-            {card.costUsd === null ? costText(null, card.harness) : `${formatUsd(card.costUsd)}${card.attempt > 1 ? " total" : ""}`}
-          </span>
+          <Spend model={card.spend.model} computeSeconds={awakeSeconds(card.spend.awake, now)} suffix={card.attempt > 1 && card.spend.model.usd !== null ? " total" : undefined} />
           {card.pr ? (
             <a
               href={card.pr.url}

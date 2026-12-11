@@ -5,7 +5,7 @@ The board on `/` shows every job as a card in its stage column and moves cards l
 ## Sub-features
 
 - `board-columns` shows the regions `Queued`, `Triage`, `Investigating`, `Implementing`, `Verifying`, `PR · CI`, `Waiting on you` and `Merged`, each with a count. Local.
-- `board-card` shows the title, repo, key, age and cost, and links to the job page. Local.
+- `board-card` shows the title, repo, key, age, model spend and compute estimate ([Spend](./spend.md)), and links to the job page. Local.
 - `board-evidence` shows the recipe's checks as one line on the card (`Verified at <sha> · n/n checks`, `Checks failed at <sha> · k/n checks`, `Checks did not run at <sha>`, or `Not verified at head` when the PR moved on). Local through `checks/recipe-checks.ts`, which starts the checks by hand, since no PR opens locally.
 - `board-live` moves a card between columns as the agent reports stages. Local.
 - `board-waiting` puts a job with an open question in `Waiting on you`. Local.

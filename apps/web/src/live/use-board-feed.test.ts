@@ -1,4 +1,4 @@
-import { ActorId, type BoardCard, DRIVER_IDLE_MS, inboxOf, JobId, QuestionId, RepoFullName } from "@factory/core";
+import { ActorId, type BoardCard, DRIVER_IDLE_MS, inboxOf, JobId, NO_JOB_SPEND, QuestionId, RepoFullName } from "@factory/core";
 import { expect, test } from "bun:test";
 import { badgeOf, type BoardState, foldBoard } from "./use-board-feed";
 
@@ -17,7 +17,7 @@ const card = (n: number, over: Partial<BoardCard> = {}): BoardCard => ({
   dismissedItem: null,
   driver: null,
   attempt: 1,
-  costUsd: null,
+  spend: NO_JOB_SPEND,
   pr: null,
   live: null,
   attention: null,
@@ -35,8 +35,8 @@ test("frames keep one card per job, newest stage move first, and mark only stage
   expect(state.cards.map((c) => c.id)).toEqual([b.id, a.id]);
   expect(state.cards[0]!.stageAt).toBeInstanceOf(Date);
 
-  state = foldBoard(state, { type: "upsert", cards: [wire({ ...a, costUsd: 0.2 })] }, 2);
-  expect(state.movedAt.size, "a cost tick is not a move").toBe(0);
+  state = foldBoard(state, { type: "upsert", cards: [wire({ ...a, spend: { ...NO_JOB_SPEND, awake: [{ from: 0, to: 60_000 }] } })] }, 2);
+  expect(state.movedAt.size, "a spend tick is not a move").toBe(0);
 
   const moved = { ...a, stage: "triage" as const, stageAt: new Date("2026-11-26T10:05:00Z") };
   state = foldBoard(state, { type: "upsert", cards: [wire(moved)] }, 3);

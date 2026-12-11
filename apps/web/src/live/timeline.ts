@@ -1,6 +1,18 @@
 import {
   type ActionState,
   ActorId,
+  addModelSpend,
+  clockWith,
+  awakeSeconds,
+  jobAwake,
+  isTerminalTurn,
+  meteringOf,
+  type ModelSpend,
+  modelSpendOf,
+  NO_SANDBOX_CLOCK,
+  type SandboxClock,
+  type TurnMetering,
+  type TurnTokens,
   agentQuestionId,
   type CommandFact,
   type CommandId,
@@ -42,11 +54,11 @@ import {
   supersededHead,
 } from "@factory/core";
 import type { FeedEvent } from "@factory/db";
-import { type Activity, activityOf, clip, isRetriablePrFailure, type PrRequest, prFailureQuestion, type StageReport, type StoredPrFailure } from "@factory/events";
+import { type Activity, activityOf, clip, clockEventOf, clockFactsOf, driverTokens, isRetriablePrFailure, type PrRequest, prFailureQuestion, type StageReport, type StoredPrFailure } from "@factory/events";
 import { type RetryClose, retryRefusedText, type RetryRefusal } from "../jobs/refusals";
 import { outcomeText } from "./format";
 
-export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started"; sandboxId: string } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; costUsd: number | null };
+export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started"; sandboxId: string } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; metering: TurnMetering };
 
 export type Diff = { path: string; added: number; removed: number };
 
@@ -93,7 +105,8 @@ export interface AttemptRow {
   cause: FailureCause | null;
   outcome: TurnOutcome | null;
   pr: { number: number; url: string; closedBy: "factory" | "human" | null } | null;
-  costUsd: number | null;
+  model: ModelSpend;
+  clock: SandboxClock;
   keepSandboxUntil: string | null;
 }
 
@@ -127,6 +140,8 @@ export interface TurnSummary {
   state: TurnState;
   outcome: TurnOutcome | null;
   costUsd: number | null;
+  tokens: TurnTokens | null;
+  started: boolean;
   pr: TurnPr | null;
   session: { id: string; reportedBeforeUsd: number; reportedUsd: number | null } | null;
 }
@@ -196,6 +211,7 @@ export interface JobView {
   commandFacts: CommandFact[];
   commands: CommandRun[];
   sandbox: SandboxFacts;
+  clock: SandboxClock;
   checks: ChecksView | null;
   /** The heads whose checks started this attempt, in log order: which result the panel shows. */
   checkHeads: string[];
@@ -218,9 +234,9 @@ export interface MergeView {
 
 const NO_MERGE: MergeView = { prState: null, decision: null, merging: null, watch: null };
 
-const attemptReset = (): Partial<JobView> => ({ driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, checks: null, checkHeads: [], prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
+const attemptReset = (): Partial<JobView> => ({ driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, clock: NO_SANDBOX_CLOCK, checks: null, checkHeads: [], prompt: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, retry: null, retryRefused: null, closing: null, failedBy: null });
 
-export const EMPTY_VIEW: JobView = { title: null, harness: DEFAULT_JOB_HARNESS, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, checks: null, checkHeads: [], activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
+export const EMPTY_VIEW: JobView = { title: null, harness: DEFAULT_JOB_HARNESS, repo: null, prompt: null, stage: "queued", attempt: 1, earlier: [], retry: null, retryRefused: null, closing: null, failedBy: null, question: null, reported: null, answers: {}, controls: {}, received: {}, turns: [], pr: null, merge: NO_MERGE, driver: null, commandFacts: [], commands: [], sandbox: NO_SANDBOX, clock: NO_SANDBOX_CLOCK, checks: null, checkHeads: [], activity: [], items: [], hasOlder: false, cursor: "0-0", events: 0, rowKeyBySlot: {}, unloadedUpdates: [] };
 
 export const retryAnswered = (view: JobView, requestId: string): boolean => view.retryRefused?.requestId === requestId;
 
@@ -298,19 +314,16 @@ export function messageRoute(view: JobView): MessageRoute | null {
 
 export const canInterrupt = (view: JobView): boolean => messageRoute(view) !== null && latestTurn(view)?.state === "running";
 
-const sum = (costs: readonly (number | null)[]): number | null => {
-  const known = costs.filter((c): c is number => c !== null);
-  return known.length === 0 ? null : Math.round(known.reduce((a, b) => a + b, 0) * 1e6) / 1e6;
-};
-
 const sessionReportBefore = (turns: readonly TurnSummary[], turn: TurnSummary, sessionId: string): number =>
   turns.findLast((t) => t.n < turn.n && t.session?.id === sessionId && t.session.reportedUsd !== null)?.session?.reportedUsd ?? 0;
 
-/** The current attempt's cost. */
-export const jobCost = (view: JobView): number | null => sum(view.turns.map((t) => t.costUsd));
+export const turnMetering = (turn: Pick<TurnSummary, "costUsd" | "tokens">): TurnMetering => meteringOf({ costUsd: turn.costUsd, tokens: turn.tokens, unmetered: false });
 
-/** Every attempt's cost, shown beside the current attempt's and never checked. */
-export const jobTotal = (view: JobView): number | null => sum([...view.earlier.map((a) => a.costUsd), jobCost(view)]);
+export const attemptModel = (view: JobView): ModelSpend => modelSpendOf(view.turns.map((t) => ({ metering: turnMetering(t), ran: t.started && isTerminalTurn(t.state) })));
+
+export const jobModel = (view: JobView): ModelSpend => view.earlier.reduce((total, row) => addModelSpend(total, row.model), attemptModel(view));
+
+export const jobComputeSeconds = (view: JobView, now: number): number => awakeSeconds(jobAwake([...view.earlier.map((row) => row.clock), view.clock]), now);
 
 export function attemptsOf(view: JobView): AttemptRow[] {
   const current: AttemptRow = {
@@ -318,20 +331,30 @@ export function attemptsOf(view: JobView): AttemptRow[] {
     cause: view.stage === "failed" ? view.failedBy : null,
     outcome: view.stage === "failed" ? (latestTurn(view)?.outcome ?? null) : null,
     pr: view.pr && { ...view.pr, closedBy: null },
-    costUsd: jobCost(view),
+    model: attemptModel(view),
+    clock: view.clock,
     keepSandboxUntil: null,
   };
   return [...view.earlier, current];
 }
 
-const earlierOf = (record: RetryRecord): AttemptRow => ({
+const earlierOf = (record: RetryRecord, model: ModelSpend, clock: SandboxClock): AttemptRow => ({
   n: record.of,
   cause: record.failure.cause,
   outcome: record.failure.outcome,
   pr: record.pr,
-  costUsd: record.spendUsd,
+  model,
+  clock,
   keepSandboxUntil: record.keepSandboxUntil,
 });
+
+function tickClock(view: JobView, feed: FeedEvent): void {
+  const event = clockEventOf(feed.event.type, feed.event.payload);
+  if (!event) return;
+  const { attempt, facts } = clockFactsOf(event, Date.parse(feed.at), feed.attempt);
+  if (attempt === view.attempt) view.clock = facts.reduce(clockWith, view.clock);
+  else view.earlier = view.earlier.map((row) => (row.n === attempt ? { ...row, clock: facts.reduce(clockWith, row.clock) } : row));
+}
 
 export function foldFeed(view: JobView, events: readonly FeedEvent[], window: FoldWindow = {}): JobView {
   let last = cursorOf(view.cursor);
@@ -413,6 +436,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
   const advance = (phase: "delivered" | "applied", appliedAs: ControlView["appliedAs"] = null) => (c: ControlView): ControlView =>
     c.phase === "applied" || (phase === "delivered" && c.phase !== "recorded") ? c : { ...c, phase, appliedAs };
 
+  tickClock(view, feed);
   switch (event.type) {
     case "job.claimed":
       view.title = event.payload.title;
@@ -438,7 +462,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       if (control) setControl(control, advance("applied", "turn"));
       view.prompt ??= event.payload.prompt;
       view.commandFacts.push({ kind: "turn_requested", turn: event.payload.turn_id });
-      view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, pr: null, session: null });
+      view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, tokens: null, started: false, pr: null, session: null });
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: event.payload.n, mark: { phase: "requested", prompt: event.payload.prompt } });
     }
     case "turn.dispatched":
@@ -446,14 +470,15 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: nOf(event.payload.turn_id), mark: { phase: "resumed", generation: event.payload.generation } });
     case "turn.started": {
       const t = summary(event.payload.turn_id);
-      if (t) t.state = "running";
+      if (t) Object.assign(t, { state: "running", started: true });
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: nOf(event.payload.turn_id), mark: { phase: "started", sandboxId: event.payload.sandbox_id } });
     }
     case "turn.ended": {
       const { turn_id, outcome, cost_usd } = event.payload;
       const t = summary(turn_id);
       if (t) Object.assign(t, { state: OUTCOMES[outcome].state, outcome, costUsd: cost_usd ?? t.costUsd });
-      return add({ key, at, kind: "turn", turn: turn_id, n: nOf(turn_id), mark: { phase: "ended", outcome, text: outcomeText(outcome, view.repo), costUsd: cost_usd } });
+      const metering = turnMetering(t ?? { costUsd: cost_usd, tokens: null });
+      return add({ key, at, kind: "turn", turn: turn_id, n: nOf(turn_id), mark: { phase: "ended", outcome, text: outcomeText(outcome, view.repo), metering } });
     }
     case "pr.dispatched": {
       const { turn_id, generation = 1 } = event.payload;
@@ -603,10 +628,13 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       return notice("info", `The driver received ${event.payload.control === "stop" ? "a stop" : event.payload.control === "cancel" ? "a cancel" : "a steer"} (${event.payload.control_id}).`);
     case "driver.notice":
       return notice(event.payload.level, event.payload.message || event.payload.code);
-    case "driver.finished":
+    case "driver.finished": {
+      const t = summary(turn);
+      if (t) t.tokens = driverTokens(event.payload.tokens);
       if (event.payload.stopped_by) setControl(event.payload.stopped_by, advance("applied"));
       if (event.payload.error) notice("error", event.payload.error);
       return;
+    }
     case "line.rejected":
       return notice("warn", `A ${event.payload.type} line was rejected (${event.payload.reason}): ${event.payload.detail}`);
     case "feed.unreadable":
@@ -624,7 +652,7 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
         view.merge = NO_MERGE;
         return;
       }
-      Object.assign(view, attemptReset(), { attempt: record.of + 1, earlier: [...view.earlier, earlierOf(record)] });
+      Object.assign(view, attemptReset(), { attempt: record.of + 1, earlier: [...view.earlier, earlierOf(record, attemptModel(view), view.clock)] });
       return add({ key, at, kind: "attempt", n: record.of + 1, by: record.by, note: record.note, failure: record.failure.cause, outcome: record.failure.outcome, pr: record.pr });
     }
     case "attempt.retry_requested": {

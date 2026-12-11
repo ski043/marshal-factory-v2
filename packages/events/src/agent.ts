@@ -1,4 +1,4 @@
-import { HARNESS_IDS, REPORTED_STAGES, StopReason } from "@factory/core";
+import { HARNESS_IDS, REPORTED_STAGES, reportedTokens, StopReason, type TurnTokens } from "@factory/core";
 import { z } from "zod";
 import { defineEvent } from "./define";
 import { ID_MAX, MESSAGE_PART_MAX, PATH_MAX, PREVIEW_MAX, SUMMARY_MAX, TEXT_MAX, TITLE_MAX } from "./limits";
@@ -110,6 +110,9 @@ export const driverFinished = defineEvent(
     error: z.string().max(SUMMARY_MAX).nullable(),
   }),
 );
+
+export const driverTokens = ({ input, output, cache_read, cache_write }: z.infer<typeof driverFinished.payload>["tokens"]): TurnTokens | null =>
+  reportedTokens({ input, output, cacheRead: cache_read, cacheWrite: cache_write });
 
 /** Keeps seq dense. */
 export const lineRejected = defineEvent(

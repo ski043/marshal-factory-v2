@@ -26,8 +26,8 @@ export function LiveDot({ status }: { status: FeedStatus }) {
 }
 
 export function Board() {
-  const { cards, movedAt, status } = useBoard();
-  const now = useNow();
+  const { cards, movedAt, status, readAt } = useBoard();
+  const now = useNow() ?? readAt;
   const columns = BOARD_COLUMNS.filter((stage) => stage !== "failed" || cards.some((card) => card.stage === "failed"));
   return (
     <section aria-labelledby="board" className="flex min-w-0 flex-col gap-3">

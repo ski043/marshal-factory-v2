@@ -16,10 +16,12 @@ import { StageBadge } from "@/components/stage-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
+import { Spend } from "@/components/spend";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { cn } from "@/lib/utils";
-import { costText, formatUsd, outcomeText, STATE_TEXT } from "../../../../live/format";
-import { actsOf, jobCost, jobTotal, type JobView, latestTurn, openQuestion, type TurnSummary } from "../../../../live/timeline";
+import { outcomeText, STATE_TEXT } from "../../../../live/format";
+import { useNow } from "../../../../live/use-now";
+import { actsOf, jobComputeSeconds, jobModel, type JobView, latestTurn, openQuestion, type TurnSummary } from "../../../../live/timeline";
 import type { FeedStatus } from "../../../../live/use-event-source";
 import { useJobFeed } from "../../../../live/use-job-feed";
 import { JobControls, MergePanel, PrControls, QuestionCard } from "./controls";
@@ -48,11 +50,11 @@ function Connection({ status }: { status: FeedStatus }) {
   );
 }
 
-function Header({ job, view, status }: { job: string; view: JobView; status: FeedStatus }) {
+function Header({ job, view, status, readAt }: { job: string; view: JobView; status: FeedStatus; readAt: number }) {
   const turn = latestTurn(view);
   const question = openQuestion(view);
-  const cost = jobCost(view);
-  const total = jobTotal(view);
+  const now = useNow() ?? readAt;
+  const total = jobModel(view);
   const answer = jobActions(actsOf(view), useMe()).answer;
   return (
     <header className="flex flex-col gap-4">
@@ -61,10 +63,7 @@ function Header({ job, view, status }: { job: string; view: JobView; status: Fee
         <StageBadge stage={view.stage} />
         {view.attempt > 1 ? <span className="font-medium text-foreground">Attempt {view.attempt}</span> : null}
         {!turn && view.stage === "queued" ? <WaitingForSlot /> : <TurnStatus turn={turn} repo={view.repo} />}
-        <span className="tabular-nums">
-          {costText(cost, view.harness.harness)}
-          {view.attempt > 1 && total !== null ? <span title="Every attempt's turns"> · {formatUsd(total)} in total</span> : null}
-        </span>
+        <Spend model={total} computeSeconds={jobComputeSeconds(view, now)} suffix={view.attempt > 1 && total.usd !== null ? " in total" : undefined} />
         <span className="font-medium text-foreground">{harnessLine(view.harness)}</span>
         {view.repo ? (
           <Badge variant="outline" className="font-mono">
@@ -87,7 +86,7 @@ function Header({ job, view, status }: { job: string; view: JobView; status: Fee
       <ChecksPanel checks={view.checks} />
       <MergePanel job={job} view={view} />
       <RetryPanel job={job} view={view} />
-      <Attempts view={view} />
+      <Attempts view={view} readAt={readAt} />
       <JobControls job={job} view={view} />
     </header>
   );
@@ -140,14 +139,14 @@ function useTab(initial: JobTab): [JobTab, (tab: JobTab) => void] {
   return [tab, choose];
 }
 
-export function JobLive({ job, initial, initialTab }: { job: string; initial: JobView; initialTab: JobTab }) {
+export function JobLive({ job, initial, initialTab, readAt }: { job: string; initial: JobView; initialTab: JobTab; readAt: number }) {
   const { view, status, lastInitialKey, loadOlder } = useJobFeed(job, initial);
   const [tab, setTab] = useTab(initialTab);
   useFollowBottom(view.items.at(-1)?.key ?? "", tab === "timeline");
 
   return (
     <div className="flex flex-col gap-8">
-      <Header job={job} view={view} status={status} />
+      <Header job={job} view={view} status={status} readAt={readAt} />
       <JobTabs
         job={job}
         pr={view.pr}

@@ -60,6 +60,7 @@ describeDb("the job feed on Postgres", () => {
     expect(turnRows.map((e) => e.streamVersion)).toEqual(TURN_LINES.map((l) => l.seq));
     const jobOrAttemptLevel = new Set(["job.claimed", "attempt.started", "sandbox.reserved", "job.stage_changed"]);
     for (const e of events) expect(e.turn, e.event.type).toBe(jobOrAttemptLevel.has(e.event.type) ? null : c.turn);
+    for (const e of events) expect(e.attempt, `${e.stream} ${e.event.type}`).toBe(e.stream === "attempt" ? c.attempt : null);
   });
 
   test("pages resume after their cursor with nothing twice and nothing skipped", async () => {

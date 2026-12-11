@@ -3,15 +3,22 @@
 import { GitPullRequestIcon } from "lucide-react";
 import { StageBadge } from "@/components/stage-badge";
 import { cn } from "@/lib/utils";
-import { costText, FAILURE_TEXT, outcomeText } from "../../live/format";
+import { computeSeconds } from "@factory/core";
+import { LocalTime } from "@/components/local-time";
+import { Spend } from "@/components/spend";
+import { FAILURE_TEXT, outcomeText } from "../../live/format";
 import { type AttemptRow, attemptsOf, type JobView } from "../../live/timeline";
 import { useNow } from "../../live/use-now";
 
-const day = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
-
-function Sandbox({ until, now }: { until: string | null; now: number | null }) {
-  if (until === null || now === null) return null;
-  return new Date(until).getTime() > now ? <span>Sandbox kept until {day.format(new Date(until))}</span> : <span className="text-muted-foreground/70">Sandbox expired</span>;
+function Sandbox({ until, now }: { until: string | null; now: number }) {
+  if (until === null) return null;
+  return new Date(until).getTime() > now ? (
+    <span>
+      Sandbox kept until <LocalTime iso={until} format="day" />
+    </span>
+  ) : (
+    <span className="text-muted-foreground/70">Sandbox expired</span>
+  );
 }
 
 function Ended({ row, repo }: { row: AttemptRow; repo: string | null }) {
@@ -20,8 +27,8 @@ function Ended({ row, repo }: { row: AttemptRow; repo: string | null }) {
   return <span className="text-destructive">{text}</span>;
 }
 
-export function Attempts({ view }: { view: JobView }) {
-  const now = useNow();
+export function Attempts({ view, readAt }: { view: JobView; readAt: number }) {
+  const now = useNow() ?? readAt;
   if (view.earlier.length === 0) return null;
   return (
     <section aria-label="Attempts" className="flex flex-col rounded-lg border text-sm">
@@ -41,7 +48,7 @@ export function Attempts({ view }: { view: JobView }) {
                 </a>
               ) : null}
               <span className="ms-auto flex items-center gap-3 text-muted-foreground tabular-nums">
-                <span>{costText(row.costUsd, view.harness.harness, "No cost")}</span>
+                <Spend model={row.model} computeSeconds={computeSeconds(row.clock, now)} empty="No cost" />
                 <Sandbox until={row.keepSandboxUntil} now={now} />
               </span>
             </li>
