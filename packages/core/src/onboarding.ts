@@ -80,18 +80,31 @@ export function onboardingTask(repo: RepoFullName): string {
   ].join("\n");
 }
 
-type ChangedFile = { path: string; contentBase64: string } | { path: string; deleted: true };
+type ChangedFile = { path: string; mode: string; contentBase64: string } | { path: string; deleted: true };
+
+/** What the recipe gate needs to know about a change: whose job made it and, for onboarding, whether its base already has a recipe. */
+export type RecipeChangeScope = { purpose: "work" } | { purpose: "onboarding"; baseHasRecipe: boolean };
+
+const REGULAR_FILE = "100644";
+const SYMLINK = "120000";
 
 const decoded = (base64: string) => new TextDecoder("utf-8", { ignoreBOM: true }).decode(Uint8Array.from(atob(base64), (char) => char.charCodeAt(0)));
 
-export function recipeChangeProblem(files: readonly ChangedFile[], purpose: JobPurpose): string | null {
+const modeProblem = (mode: string) => `${RECIPE_PATH} must be a regular file, and the change gives it mode ${mode}.`;
+
+/** A truncated work change set is left to the generic truncated refusal; an onboarding one may only add the recipe, so its size alone refuses it. */
+export function recipeChangeProblem({ files, truncated }: { files: readonly ChangedFile[]; truncated: boolean }, scope: RecipeChangeScope): string | null {
+  if (truncated) return scope.purpose === "onboarding" ? `The onboarding change is larger than the factory reads, and it may only add ${RECIPE_PATH}.` : null;
   const recipe = files.find((file) => file.path === RECIPE_PATH);
-  if (purpose === "onboarding") {
+  if (scope.purpose === "onboarding") {
     if (!recipe || "deleted" in recipe) return `The onboarding change does not add ${RECIPE_PATH}.`;
     const others = files.filter((file) => file !== recipe).map((file) => file.path);
     if (others.length > 0) return `The onboarding change may only add ${RECIPE_PATH}, and it also changes ${others.slice(0, 3).join(", ")}${others.length > 3 ? ` and ${others.length - 3} more` : ""}.`;
+    if (scope.baseHasRecipe) return `The onboarding change must add ${RECIPE_PATH}, and the base already has one.`;
+    if (recipe.mode !== REGULAR_FILE) return modeProblem(recipe.mode);
   }
   if (!recipe || "deleted" in recipe) return null;
+  if (recipe.mode === SYMLINK) return modeProblem(recipe.mode);
   const parsed = parseRecipe(decoded(recipe.contentBase64));
   return parsed.ok ? null : parsed.error;
 }

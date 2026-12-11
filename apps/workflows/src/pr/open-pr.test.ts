@@ -406,7 +406,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
       const { claimed, input, github, prDeps } = await openPrInputAfterTurn(writeRecipe('{"setup":[""],"checks":{}}'), seededGitHub(), "Add the recipe", origin, onboarding);
       const detail = `${RECIPE_PATH}: setup.0: A command can't be empty.`;
       expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail });
-      expect(github.calls, "nothing pushed").toEqual([]);
+      expect(github.writes(), "nothing pushed").toEqual([]);
       const row = await jobRow(claimed.job);
       expect(row?.stage).toBe("waiting");
       expect(row?.question).toMatchObject({ source: "factory", text: expect.stringContaining(`${PR_FAILURE_TEXT.invalid_recipe} (${detail})`) });
@@ -419,7 +419,7 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
     async () => {
       const mixed = await openPrInputAfterTurn([`${writeRecipe(validRecipe)}; printf 'HELLO\\n' > README.md`], seededGitHub(), "Add the recipe", origin, onboarding);
       expect(await openPr(mixed.prDeps(), mixed.input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail: `The onboarding change may only add ${RECIPE_PATH}, and it also changes README.md.` });
-      expect(mixed.github.calls).toEqual([]);
+      expect(mixed.github.writes()).toEqual([]);
 
       const { input, github, prDeps } = await openPrInputAfterTurn(writeRecipe(validRecipe), seededGitHub(), "Add the recipe", origin, onboarding);
       const result = await openPr(prDeps(), input, attempt);
@@ -431,11 +431,39 @@ describeDb("openPr against Postgres, a local sandbox, the real driver and a fake
   );
 
   test(
-    "an onboarding change set past its limits keeps the truncated refusal, which names the real problem",
+    "an onboarding change set past its limits is refused as an invalid recipe, since it may only add the recipe",
     async () => {
       const { input, github, prDeps } = await openPrInputAfterTurn(`${writeRecipe(validRecipe)}; mkdir many; for i in $(seq 2001); do : > many/f$i; done`, seededGitHub(), "Add the recipe", origin, onboarding);
-      expect(await openPr(prDeps(), input, attempt)).toMatchObject({ kind: "failed", reason: "truncated" });
-      expect(github.calls).toEqual([]);
+      expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail: `The onboarding change is larger than the factory reads, and it may only add ${RECIPE_PATH}.` });
+      expect(github.writes()).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an onboarding change that makes the recipe a symlink is refused",
+    async () => {
+      const { input, github, prDeps } = await openPrInputAfterTurn(`mkdir -p .factory; ln -s ../README.md ${RECIPE_PATH}`, seededGitHub(), "Add the recipe", origin, onboarding);
+      expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail: `${RECIPE_PATH} must be a regular file, and the change gives it mode 120000.` });
+      expect(github.writes()).toEqual([]);
+    },
+    TIMEOUT,
+  );
+
+  test(
+    "an onboarding change that rewrites a recipe the base already has is refused",
+    async () => {
+      const files = { ...FILES, [RECIPE_PATH]: JSON.stringify({ setup: [], checks: {} }) };
+      const withRecipe = new GitHttpRepo("marshal-factory-demo", files);
+      try {
+        const github = new FakeGitHub();
+        github.seedRepo(REPO, files, 1, withRecipe.head);
+        const { input, prDeps } = await openPrInputAfterTurn(writeRecipe(validRecipe), github, "Add the recipe", withRecipe, onboarding);
+        expect(await openPr(prDeps(), input, attempt)).toEqual({ kind: "failed", reason: "invalid_recipe", detail: `The onboarding change must add ${RECIPE_PATH}, and the base already has one.` });
+        expect(github.writes()).toEqual([]);
+      } finally {
+        withRecipe.dispose();
+      }
     },
     TIMEOUT,
   );

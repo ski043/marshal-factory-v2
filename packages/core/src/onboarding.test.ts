@@ -7,7 +7,10 @@ import type { Stage } from "./stages";
 
 const repo = RepoFullName.parse("acme/web");
 const b64 = (text: string) => btoa(Array.from(new TextEncoder().encode(text), (byte) => String.fromCharCode(byte)).join(""));
-const written = (path: string, text: string) => ({ path, contentBase64: b64(text) });
+const written = (path: string, text: string, mode = "100644") => ({ path, mode, contentBase64: b64(text) });
+const onboarding = { purpose: "onboarding", baseHasRecipe: false } as const;
+const work = { purpose: "work" } as const;
+const changed = (files: (ReturnType<typeof written> | { path: string; deleted: true })[], truncated = false) => ({ files, truncated });
 const valid = JSON.stringify({ setup: ["bun install"], checks: { test: "bun test" } });
 
 describe("the onboarding job id", () => {
@@ -86,28 +89,44 @@ describe("the onboarding prompt", () => {
 
 describe("recipeChangeProblem", () => {
   test("an onboarding change must be exactly a valid recipe", () => {
-    expect(recipeChangeProblem([written(RECIPE_PATH, valid)], "onboarding")).toBeNull();
-    expect(recipeChangeProblem([written(RECIPE_PATH, "{ nope")], "onboarding")).toBe(`${RECIPE_PATH} is not valid JSON.`);
-    expect(recipeChangeProblem([written(RECIPE_PATH, JSON.stringify({ setup: [""], checks: {} }))], "onboarding")).toBe(`${RECIPE_PATH}: setup.0: A command can't be empty.`);
-    expect(recipeChangeProblem([written("README.md", "hi")], "onboarding")).toBe(`The onboarding change does not add ${RECIPE_PATH}.`);
-    expect(recipeChangeProblem([{ path: RECIPE_PATH, deleted: true }], "onboarding")).toBe(`The onboarding change does not add ${RECIPE_PATH}.`);
-    expect(recipeChangeProblem([written(RECIPE_PATH, valid), written("README.md", "hi")], "onboarding")).toBe(`The onboarding change may only add ${RECIPE_PATH}, and it also changes README.md.`);
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, valid)]), onboarding)).toBeNull();
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, "{ nope")]), onboarding)).toBe(`${RECIPE_PATH} is not valid JSON.`);
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, JSON.stringify({ setup: [""], checks: {} }))]), onboarding)).toBe(`${RECIPE_PATH}: setup.0: A command can't be empty.`);
+    expect(recipeChangeProblem(changed([written("README.md", "hi")]), onboarding)).toBe(`The onboarding change does not add ${RECIPE_PATH}.`);
+    expect(recipeChangeProblem(changed([{ path: RECIPE_PATH, deleted: true }]), onboarding)).toBe(`The onboarding change does not add ${RECIPE_PATH}.`);
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, valid), written("README.md", "hi")]), onboarding)).toBe(`The onboarding change may only add ${RECIPE_PATH}, and it also changes README.md.`);
+  });
+
+  test("an onboarding change must add the recipe as a regular file to a base without one", () => {
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, valid)]), { purpose: "onboarding", baseHasRecipe: true })).toBe(`The onboarding change must add ${RECIPE_PATH}, and the base already has one.`);
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, valid, "120000")]), onboarding)).toBe(`${RECIPE_PATH} must be a regular file, and the change gives it mode 120000.`);
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, valid, "100755")]), onboarding)).toBe(`${RECIPE_PATH} must be a regular file, and the change gives it mode 100755.`);
+  });
+
+  test("an onboarding change set past the limits is refused, and a work one is left to the truncated refusal", () => {
+    expect(recipeChangeProblem(changed([], true), onboarding)).toBe(`The onboarding change is larger than the factory reads, and it may only add ${RECIPE_PATH}.`);
+    expect(recipeChangeProblem(changed([], true), work)).toBeNull();
+  });
+
+  test("a work change may not make the recipe a symlink", () => {
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, "setup.real.json", "120000")]), work)).toBe(`${RECIPE_PATH} must be a regular file, and the change gives it mode 120000.`);
+    expect(recipeChangeProblem(changed([written("docs/link", "../README.md", "120000")]), work)).toBeNull();
   });
 
   test("a work change that writes the recipe must write a valid one, and may leave it alone or delete it", () => {
-    expect(recipeChangeProblem([written("src/a.ts", "a")], "work")).toBeNull();
-    expect(recipeChangeProblem([written("src/a.ts", "a"), written(RECIPE_PATH, valid)], "work")).toBeNull();
-    expect(recipeChangeProblem([written(RECIPE_PATH, JSON.stringify({ setup: [] }))], "work")).toBe(`${RECIPE_PATH}: checks: Invalid input: expected object, received undefined`);
-    expect(recipeChangeProblem([{ path: RECIPE_PATH, deleted: true }], "work")).toBeNull();
+    expect(recipeChangeProblem(changed([written("src/a.ts", "a")]), work)).toBeNull();
+    expect(recipeChangeProblem(changed([written("src/a.ts", "a"), written(RECIPE_PATH, valid)]), work)).toBeNull();
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, JSON.stringify({ setup: [] }))]), work)).toBe(`${RECIPE_PATH}: checks: Invalid input: expected object, received undefined`);
+    expect(recipeChangeProblem(changed([{ path: RECIPE_PATH, deleted: true }]), work)).toBeNull();
   });
 
   test("decodes the file as UTF-8", () => {
     const recipe = JSON.stringify({ setup: [], checks: {}, env: [{ name: "API", purpose: "Zürich ✓", required: false }] });
-    expect(recipeChangeProblem([written(RECIPE_PATH, recipe)], "onboarding")).toBeNull();
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, recipe)]), onboarding)).toBeNull();
   });
 
   test("keeps a byte order mark, which the read on main keeps too and refuses", () => {
-    expect(recipeChangeProblem([written(RECIPE_PATH, `\uFEFF${valid}`)], "onboarding")).toBe(`${RECIPE_PATH} is not valid JSON.`);
+    expect(recipeChangeProblem(changed([written(RECIPE_PATH, `\uFEFF${valid}`)]), onboarding)).toBe(`${RECIPE_PATH} is not valid JSON.`);
   });
 });
 
