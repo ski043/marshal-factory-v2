@@ -40,8 +40,8 @@ describeDb("the jobs list and the spend summary", () => {
   async function run(job: Awaited<ReturnType<typeof claim>>, line: ParsedLine, costUsd: number | null) {
     const sandboxId = SandboxId.parse(`sbx-${job.turn.slice(-8)}`);
     const facts: TurnFact[] = [
-      { kind: "sandbox_attached", name: `fx-${job.turn.slice(-6)}`, sandboxId, snapshotId: SnapshotId.parse("snp-list1") },
-      { kind: "turn_started", runId: `trn-${job.turn.slice(-6)}`, sandboxId, deadline: new Date(Date.now() + HOUR) },
+      { kind: "sandbox_attached", name: `fx-${job.turn.slice(-6)}`, sandboxId, snapshotId: SnapshotId.parse("snp-list1"), credential: "proxy" },
+      { kind: "turn_started", runId: `trn-${job.turn.slice(-6)}`, sandboxId, deadline: new Date(Date.now() + HOUR), credential: "proxy" },
     ];
     for (const fact of facts) await recordTurnFact(pg.db, await loadTurnProgress(pg.db, job.turn), fact);
     await pg.db.transaction((tx) => appendTurnLines(tx, { job: job.job, turn: job.turn }, [line]));

@@ -48,13 +48,13 @@ describeDb("requestTurn on Postgres", () => {
   async function finish(turn: TurnId, sessionId: string, report: Report | null = WAITING) {
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-req", recipeHash: null },
-      { kind: "sandbox_attached", name: "fx-req", sandboxId, snapshotId: SnapshotId.parse("snp-req1") },
+      { kind: "sandbox_attached", name: "fx-req", sandboxId, snapshotId: SnapshotId.parse("snp-req1"), credential: "proxy" },
       { kind: "workspace_prepared", path: "/workspace/req", baseSha: "c".repeat(40), mode: "clone" },
     ] satisfies TurnFact[]) {
       await recordTurnFact(pg.db, await loadTurnProgress(pg.db, turn), fact);
     }
     const started = await loadTurnProgress(pg.db, turn);
-    await recordTurnFact(pg.db, started, { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date(Date.now() + 60_000) });
+    await recordTurnFact(pg.db, started, { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date(Date.now() + 60_000), credential: "proxy" });
     const job = started.job.id;
     const ready = { type: "session.ready", payload: { harness: "claude", harness_version: "1", session_id: sessionId, resumed: false, mode: "m" } } as const;
     const lines: ParsedLine[] = [{ kind: "event", seq: 1, event: ready }];

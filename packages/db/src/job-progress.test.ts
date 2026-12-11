@@ -40,7 +40,7 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
     const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Fail", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-prog", recipeHash: null },
-      { kind: "sandbox_attached", name: "fx-prog", sandboxId, snapshotId: SnapshotId.parse("snp-prog1") },
+      { kind: "sandbox_attached", name: "fx-prog", sandboxId, snapshotId: SnapshotId.parse("snp-prog1"), credential: "proxy" },
       { kind: "turn_ended", outcome: "failed_start", lastSeq: 0, costUsd: null },
     ] satisfies TurnFact[]) {
       expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
@@ -61,7 +61,7 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
     const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Stop", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-prog", recipeHash: null },
-      { kind: "sandbox_attached", name: "fx-prog", sandboxId, snapshotId: SnapshotId.parse("snp-prog1") },
+      { kind: "sandbox_attached", name: "fx-prog", sandboxId, snapshotId: SnapshotId.parse("snp-prog1"), credential: "proxy" },
     ] satisfies TurnFact[]) {
       await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact);
     }
@@ -79,9 +79,9 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
   test("a pr.dispatched recorded after its run's pr.opened leaves the turn opened", async () => {
     const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Open", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_reserved", name: "fx-prog", recipeHash: null });
-    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_attached", name: "fx-prog", sandboxId, snapshotId: SnapshotId.parse("snp-prog1") });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_attached", name: "fx-prog", sandboxId, snapshotId: SnapshotId.parse("snp-prog1"), credential: "proxy" });
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "workspace_prepared", path: "/workspace/p", baseSha: "c".repeat(40), mode: "clone" });
-    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_started", runId: "trn-t", sandboxId, deadline: new Date(Date.now() + 60_000) });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_started", runId: "trn-t", sandboxId, deadline: new Date(Date.now() + 60_000), credential: "proxy" });
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null });
     const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });
     await recordPrResult(pg.db, handoff, { kind: "opened", number: 7, url: "https://github.com/acme/web/pull/7", headSha: "d".repeat(40) }, "trn-pr-1");
@@ -96,9 +96,9 @@ describeDb("loadJobProgress and recordJobFact on Postgres", () => {
     expect(await requireBugbot(true)).toBe("changed");
     const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Gate", repo, claimedBy: "owner" }, NO_LIMIT).then(started);
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_reserved", name: "fx-bugbot", recipeHash: null });
-    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_attached", name: "fx-bugbot", sandboxId, snapshotId: SnapshotId.parse("snp-prog1") });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "sandbox_attached", name: "fx-bugbot", sandboxId, snapshotId: SnapshotId.parse("snp-prog1"), credential: "proxy" });
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "workspace_prepared", path: "/workspace/b", baseSha: "c".repeat(40), mode: "clone" });
-    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_started", runId: "trn-b", sandboxId, deadline: new Date(Date.now() + 60_000) });
+    await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_started", runId: "trn-b", sandboxId, deadline: new Date(Date.now() + 60_000), credential: "proxy" });
     await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), { kind: "turn_ended", outcome: "done", lastSeq: 0, costUsd: null });
     const head = "e".repeat(40);
     const handoff = await loadPrHandoff(pg.db, { job: c.job, attempt: c.attempt, turn: c.turn, requestSeq: null });

@@ -11,6 +11,7 @@ import { sealingKeysFrom, unseal } from "./sealed";
 const keys = sealingKeysFrom({ FACTORY_ENCRYPTION_KEY: randomBytes(32).toString("base64") });
 const owner = actorOf("owner-1");
 const CODEX_KEY = "sk-test-p4-codexkey000000004f2a";
+const CLAUDE_TOKEN = `sk-ant-oat01-${"T3st_".repeat(16)}9c0d`;
 const AUTH_FILE = JSON.stringify({ tokens: { refresh_token: "rt-test-0000000000000000000000" } });
 
 describeDb("connections on Postgres", () => {
@@ -56,7 +57,21 @@ describeDb("connections on Postgres", () => {
     expect((await unsealConnection(pg.db, keys, "codex"))?.secret).toEqual({ method: "subscription", authFile: AUTH_FILE });
   });
 
-  test("listConnections returns no secret field", async () => {
+  test("a Claude setup token is sealed under connections.secret:claude, opens back whole, and a key saved later replaces it", async () => {
+    const saved = await saveConnection(pg.db, keys, "claude", { method: "subscription", oauthToken: CLAUDE_TOKEN }, owner);
+    expect(saved).toMatchObject({ provider: "claude", method: "subscription", hint: `token ending ${CLAUDE_TOKEN.slice(-4)}` });
+    const sealed = (await pg.db.select().from(connections))[0]?.secret;
+    expect(sealed).not.toContain(CLAUDE_TOKEN);
+    expect(JSON.parse(unseal(keys, "connections.secret:claude", sealed!))).toEqual({ oauth_token: CLAUDE_TOKEN });
+    expect((await unsealConnection(pg.db, keys, "claude"))?.secret).toEqual({ method: "subscription", oauthToken: CLAUDE_TOKEN });
+
+    await saveConnection(pg.db, keys, "claude", { method: "api_key", apiKey: "sk-ant-api03-test-0000000000007a1c" }, owner);
+    expect((await unsealConnection(pg.db, keys, "claude"))?.secret).toEqual({ method: "api_key", apiKey: "sk-ant-api03-test-0000000000007a1c" });
+    expect(await pg.db.select({ provider: connections.provider }).from(connections)).toEqual([{ provider: "claude" }]);
+  });
+
+  test("listConnections returns no secret field, a Claude token included", async () => {
+    await saveConnection(pg.db, keys, "claude", { method: "subscription", oauthToken: CLAUDE_TOKEN }, owner);
     await saveConnection(pg.db, keys, "grok", { method: "api_key", apiKey: "xai-test-p4-grokkey9876" }, owner);
     await saveConnection(pg.db, keys, "codex", { method: "api_key", apiKey: CODEX_KEY }, owner);
 
@@ -64,12 +79,15 @@ describeDb("connections on Postgres", () => {
     expect(listed.map((row) => Object.keys(row).sort())).toEqual([
       ["hint", "method", "provider", "updatedAt"],
       ["hint", "method", "provider", "updatedAt"],
+      ["hint", "method", "provider", "updatedAt"],
     ]);
     expect(listed.map((row) => [row.provider, row.hint])).toEqual([
+      ["claude", `token ending ${CLAUDE_TOKEN.slice(-4)}`],
       ["codex", "key ending 4f2a"],
       ["grok", "key ending 9876"],
     ]);
     expect(JSON.stringify(listed)).not.toContain("sk-test-p4");
+    expect(JSON.stringify(listed)).not.toContain(CLAUDE_TOKEN.slice(0, -4));
   });
 
   test("delete removes the provider's row and reports whether there was one", async () => {

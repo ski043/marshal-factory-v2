@@ -57,9 +57,9 @@ describeDb("retention on Postgres", () => {
     const c = started(await claimJob(pg.db, draft, NO_LIMIT));
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-retain", recipeHash: null },
-      { kind: "sandbox_attached", name: "fx-retain", sandboxId, snapshotId: SnapshotId.parse("snp-retain1") },
+      { kind: "sandbox_attached", name: "fx-retain", sandboxId, snapshotId: SnapshotId.parse("snp-retain1"), credential: "proxy" },
       { kind: "workspace_prepared", path: "/workspace/retain", baseSha: "d".repeat(40), mode: "clone" },
-      { kind: "turn_started", runId: "trn-1", sandboxId, deadline: later(1) },
+      { kind: "turn_started", runId: "trn-1", sandboxId, deadline: later(1), credential: "proxy" },
     ] satisfies TurnFact[]) {
       await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact);
     }

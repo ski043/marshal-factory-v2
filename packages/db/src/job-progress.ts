@@ -1,5 +1,6 @@
 import {
   ActorId,
+  legacySandboxCredential,
   type Answer,
   AttemptNumber,
   type EffectId,
@@ -109,7 +110,7 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
   return db.transaction(
     async (tx) => {
       const [row] = await tx
-        .select({ key: jobs.key, title: jobs.title, repo: jobs.repo, autonomy: repos.autonomy, requireBugbot: repos.requireBugbot, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, stageEventId: jobs.stageEventId, attempt: jobs.attempt, question: jobs.question })
+        .select({ key: jobs.key, title: jobs.title, repo: jobs.repo, harness: jobs.harness, autonomy: repos.autonomy, requireBugbot: repos.requireBugbot, task: jobs.task, stage: jobs.stage, stageAt: jobs.stageAt, stageEventId: jobs.stageEventId, attempt: jobs.attempt, question: jobs.question })
         .from(jobs)
         .innerJoin(repos, eq(repos.fullName, jobs.repo))
         .where(eq(jobs.id, job));
@@ -247,8 +248,8 @@ export function loadJobProgress(db: Db, job: JobId, maxRunning: number, { keptSa
             break;
           }
           case sandboxAttached.type: {
-            const { name, sandbox_id } = sandboxAttached.payload.parse(fact.payload);
-            sandbox = { state: "attached", name, sandboxId: sandbox_id };
+            const { name, sandbox_id, credential = legacySandboxCredential(row.harness) } = sandboxAttached.payload.parse(fact.payload);
+            sandbox = { state: "attached", name, sandboxId: sandbox_id, credential };
             break;
           }
           case turnRequested.type: {

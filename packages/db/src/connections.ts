@@ -1,4 +1,4 @@
-import { type ActorId, apiKeyHint, type ConnectionMethod, LOGIN_TIMINGS, type LoginState, OPEN_LOGIN_STATES, type OpenLoginState, type ProviderId } from "@factory/core";
+import { type ActorId, apiKeyHint, type ConnectionMethod, LOGIN_TIMINGS, type LoginProviderId, type LoginState, OPEN_LOGIN_STATES, type OpenLoginState, type ProviderId, setupTokenHint } from "@factory/core";
 import { and, asc, desc, eq, inArray, isNull, lte, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { Db, Queryable } from "./pool";
@@ -7,7 +7,10 @@ import { needsReseal, type SealingKeys, seal, unseal } from "./sealed";
 
 const providerBoundPurpose = (provider: ProviderId) => `connections.secret:${provider}`;
 
-export type ConnectionCredential = { method: "api_key"; apiKey: string } | { method: "subscription"; authFile: string; signedInAt: Date };
+export type ConnectionCredential =
+  | { method: "api_key"; apiKey: string }
+  | { method: "subscription"; authFile: string; signedInAt: Date }
+  | { method: "subscription"; oauthToken: string };
 
 export interface ConnectionInfo {
   provider: ProviderId;
@@ -16,14 +19,22 @@ export interface ConnectionInfo {
   updatedAt: Date;
 }
 
-export type ConnectionSecret = { method: "api_key"; apiKey: string } | { method: "subscription"; authFile: string };
+export type ConnectionSecret = { method: "api_key"; apiKey: string } | { method: "subscription"; authFile: string } | { method: "subscription"; oauthToken: string };
 
-const Sealed = z.union([z.strictObject({ api_key: z.string() }), z.strictObject({ auth_file: z.string() })]);
+const Sealed = z.union([z.strictObject({ api_key: z.string() }), z.strictObject({ auth_file: z.string() }), z.strictObject({ oauth_token: z.string() })]);
 
-const sealedJson = (credential: ConnectionCredential) => JSON.stringify(credential.method === "api_key" ? { api_key: credential.apiKey } : { auth_file: credential.authFile });
+const sealedJson = (credential: ConnectionCredential) =>
+  JSON.stringify(credential.method === "api_key" ? { api_key: credential.apiKey } : "oauthToken" in credential ? { oauth_token: credential.oauthToken } : { auth_file: credential.authFile });
 
 const hintOf = (credential: ConnectionCredential) =>
-  credential.method === "api_key" ? apiKeyHint(credential.apiKey) : `signed in ${credential.signedInAt.toISOString().slice(0, 10)}`;
+  credential.method === "api_key"
+    ? apiKeyHint(credential.apiKey)
+    : "oauthToken" in credential
+      ? setupTokenHint(credential.oauthToken)
+      : `signed in ${credential.signedInAt.toISOString().slice(0, 10)}`;
+
+const secretOf = (opened: z.infer<typeof Sealed>): ConnectionSecret =>
+  "api_key" in opened ? { method: "api_key", apiKey: opened.api_key } : "oauth_token" in opened ? { method: "subscription", oauthToken: opened.oauth_token } : { method: "subscription", authFile: opened.auth_file };
 
 /** One row per provider: saving either method replaces whatever the provider had, since Grok prefers a stored login over a key and Codex reads both. */
 export async function saveConnection(db: Queryable, keys: SealingKeys, provider: ProviderId, credential: ConnectionCredential, actor: ActorId): Promise<ConnectionInfo> {
@@ -52,9 +63,7 @@ export async function deleteConnection(db: Queryable, provider: ProviderId): Pro
 export async function unsealConnection(db: Queryable, keys: SealingKeys, provider: ProviderId): Promise<{ secret: ConnectionSecret; updatedAt: Date } | null> {
   const [row] = await db.select({ secret: connections.secret, updatedAt: connections.updatedAt }).from(connections).where(eq(connections.provider, provider));
   if (!row) return null;
-  const opened = Sealed.parse(JSON.parse(unseal(keys, providerBoundPurpose(provider), row.secret)));
-  const secret: ConnectionSecret = "api_key" in opened ? { method: "api_key", apiKey: opened.api_key } : { method: "subscription", authFile: opened.auth_file };
-  return { secret, updatedAt: row.updatedAt };
+  return { secret: secretOf(Sealed.parse(JSON.parse(unseal(keys, providerBoundPurpose(provider), row.secret)))), updatedAt: row.updatedAt };
 }
 
 export async function connectionMethod(db: Queryable, provider: ProviderId): Promise<ConnectionMethod | null> {
@@ -62,7 +71,7 @@ export async function connectionMethod(db: Queryable, provider: ProviderId): Pro
   return row?.method ?? null;
 }
 
-export async function writeBackLogin(db: Queryable, keys: SealingKeys, provider: ProviderId, authFile: string, readAt: Date): Promise<"written" | "stale"> {
+export async function writeBackLogin(db: Queryable, keys: SealingKeys, provider: LoginProviderId, authFile: string, readAt: Date): Promise<"written" | "stale"> {
   const written = await db
     .update(connections)
     .set({ secret: seal(keys, providerBoundPurpose(provider), JSON.stringify({ auth_file: authFile })), updatedAt: new Date() })
@@ -93,7 +102,7 @@ export async function resealConnections(db: Queryable, keys: SealingKeys): Promi
 
 export interface LoginRow {
   id: string;
-  provider: ProviderId;
+  provider: LoginProviderId;
   state: LoginState;
   url: string | null;
   userCode: string | null;
@@ -122,7 +131,7 @@ const isOpen = inArray(connectionLogins.state, [...OPEN_LOGIN_STATES]);
 const STALE_LOGIN = "The sign-in stopped without finishing.";
 const EXPIRED_LOGIN = "The sign-in link expired.";
 
-export async function openLogin(db: Db, provider: ProviderId, id: string, now: Date): Promise<{ login: LoginRow; created: boolean }> {
+export async function openLogin(db: Db, provider: LoginProviderId, id: string, now: Date): Promise<{ login: LoginRow; created: boolean }> {
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`connection_logins:${provider}`}))`);
     await tx

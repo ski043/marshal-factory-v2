@@ -15,7 +15,7 @@ export const sessionShareUsd = (alias: string) => {
 ), 0)) end`;
 };
 
-export const turnSpendUsd = (alias: string) => sql`coalesce(${sql.identifier(alias)}.cost_usd, ${sessionShareUsd(alias)})`;
+export const turnSpendUsd = (alias: string) => sql`case when ${sql.identifier(alias)}.credential = 'subscription' then null else coalesce(${sql.identifier(alias)}.cost_usd, ${sessionShareUsd(alias)}) end`;
 
 const tokensOf = (t: typeof turns | typeof prunedTurns) =>
   sql<TurnTokens | null>`case when ${t.inputTokens} is null then null else json_build_object('input', ${t.inputTokens}, 'output', ${t.outputTokens}, 'cacheRead', ${t.cacheReadTokens}, 'cacheWrite', ${t.cacheWriteTokens}) end`;
