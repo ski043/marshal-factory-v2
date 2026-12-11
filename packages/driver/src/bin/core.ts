@@ -267,7 +267,7 @@ class Step {
     const { phase } = this.state;
     if (!("request" in phase) || phase.request !== request) return;
     const { message } = error;
-    if (phase.kind !== "cancelling" && this.turn.profile.credentials.kind === "own" && credentialRejected(error)) return this.credentialRejected(InternalErrorData.safeParse(error.data).data?.message ?? message);
+    if (phase.kind !== "cancelling" && this.turn.input.auth.kind !== "proxy" && credentialRejected(error)) return this.credentialRejected(InternalErrorData.safeParse(error.data).data?.message ?? message);
     switch (phase.kind) {
       case "loading":
         this.notice("warn", "load_failed", `session/load failed, starting a new session: ${message}`);
