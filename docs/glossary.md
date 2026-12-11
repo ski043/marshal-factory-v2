@@ -1,6 +1,6 @@
 # Glossary
 
-Status: living reference. Last verified against the code on 2026-12-07.
+Status: living reference. Last verified against the code on 2026-12-08.
 
 Each term below has one meaning in this repo. The third column names the file that defines it, so you can read the code instead of trusting this page. For rules, read [conventions.md](conventions.md). For the design, read [architecture.md](architecture.md).
 
@@ -20,7 +20,9 @@ Each term below has one meaning in this repo. The third column names the file th
 | reactor | `advanceJob`, the Workflow task that reads a job's progress, picks its next step, and performs it. It runs when the job is kicked. | `advanceJob` in `apps/workflows/src/job/advance-job.ts`, steps in `packages/core/src/job-steps.ts` |
 | effect | A write to GitHub that the reactor performs and records, with the ops `merge_pr`, `revert_pr`, `merge_revert`, `pr_comment`, `close_pr` and `source_note`. Each has an `EffectId`, so a retry does not repeat it. | `Effect` in `packages/core/src/effects.ts`, `EFFECTS` in `apps/workflows/src/job/effects.ts`, `startEffect` in `packages/db/src/effects.ts` |
 | harness | The coding agent CLI that a turn runs: `claude`, `codex`, `cursor` or `grok`. A job picks one when it is claimed. | `HARNESS_IDS` and `HARNESSES` in `packages/core/src/harness.ts` |
-| connection | The stored credential for one provider, either an API key or a subscription login file. Its secret is sealed. | `connections` in `packages/db/src/schema.ts`, `saveConnection` in `packages/db/src/connections.ts` |
+| connection | The stored credential for one provider: an API key, a subscription login file, or Claude's `claude setup-token` token. Its secret is sealed. | `connections` in `packages/db/src/schema.ts`, `saveConnection` in `packages/db/src/connections.ts` |
+| credential source | Where a turn's model access comes from: `subscription` or `api_key` (the stored connection) or `proxy` (the factory's server key through the model proxy, Claude only). `turn.started` and `sandbox.attached` record it as `credential`. | `CREDENTIAL_SOURCES` and `turnCredentialSource` in `packages/core/src/harness.ts` |
+| not metered | A turn with no price and no tokens shows as not metered. A turn that ran on a subscription never has a price: it records no cost, `turnSpendUsd` drops its estimate from every dollar sum, and it shows its tokens or not metered. | `meteringOf` and `modelSpendOf` in `packages/core/src/usage.ts`, `turnSpendUsd` in `packages/db/src/spend.ts`, `turnMetering` in `apps/web/src/live/timeline.ts` |
 | seal, unseal, reseal | `seal` encrypts a secret with `FACTORY_ENCRYPTION_KEY` and a purpose string. `unseal` decrypts with the current or the previous key. `db:reseal` re-encrypts every stored secret under the current key. | `seal`, `unseal` and `needsReseal` in `packages/db/src/sealed.ts`, `reseal` in `packages/db/src/cli.ts` |
 | lease | Only a base or warm snapshot build holds a lease. The run that claims a `building` row heartbeats it. A build whose heartbeat goes stale is abandoned, and its builder gets `LeaseLost`. Takeovers and connections take no lease. | `BuildLease` and `buildUnderLease` in `packages/sandbox/src/snapshot-build.ts`, `LeaseLost` in `packages/db/src/base-snapshots.ts` |
 | attempt | One try at a job, on its own branch and sandbox. A retry of a failed job opens attempt n + 1, up to `MAX_ATTEMPTS`. | `AttemptNumber` in `packages/core/src/ids.ts`, `openAttempt` in `packages/db/src/attempts.ts` |
