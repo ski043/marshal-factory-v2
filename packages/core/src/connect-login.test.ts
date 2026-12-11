@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isLiveLogin, LOGIN_SPECS, LOGIN_TIMINGS, type Login, loginPrompt, loginStateAt, scrubLine, stepLogin } from "./connect-login";
-import type { ProviderId } from "./harness";
+import type { LoginProviderId } from "./harness";
 
 const E = "\x1b";
 
@@ -34,7 +34,7 @@ const t0 = new Date("2026-11-30T17:00:00Z");
 const after = (ms: number) => new Date(t0.getTime() + ms);
 const starting: Login = { state: "starting", startedAt: t0 };
 
-const waitingFor = (provider: ProviderId, text: string) => stepLogin(provider, starting, { kind: "output", text, at: t0 });
+const waitingFor = (provider: LoginProviderId, text: string) => stepLogin(provider, starting, { kind: "output", text, at: t0 });
 
 describe("connect-login", () => {
   test("each provider's recorded stdout yields its URL and code", () => {
@@ -50,12 +50,12 @@ describe("connect-login", () => {
   });
 
   test("a link off the provider's sign-in host yields no prompt", () => {
-    const hostile: Record<ProviderId, (url: string) => string> = {
+    const hostile: Record<LoginProviderId, (url: string) => string> = {
       codex: (url) => CODEX_STDOUT.replace("https://auth.openai.com/codex/device", url),
       cursor: (url) => CURSOR_STDOUT.replace(CURSOR_URL, url),
       grok: (url) => GROK_OUTPUT.replace("https://accounts.x.ai/oauth2/device?user_code=KQ7M-W2PD", url),
     };
-    const links: Record<ProviderId, string[]> = {
+    const links: Record<LoginProviderId, string[]> = {
       codex: ["javascript:alert(1)//auth.openai.com/codex/device", "https://evil.example/codex/device", "https://auth.openai.com.evil.com/codex/device"],
       cursor: ["javascript:alert(1)//cursor.com/loginDeepControl?challenge=x", "https://evil.example/loginDeepControl?challenge=x", "https://cursor.com.evil.com/loginDeepControl?challenge=x"],
       grok: ["javascript:alert(1)//accounts.x.ai/oauth2/device?user_code=KQ7M-W2PD", "https://evil.example/oauth2/device?user_code=KQ7M-W2PD", "https://accounts.x.ai.evil.com/oauth2/device?user_code=KQ7M-W2PD"],

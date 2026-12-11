@@ -51,8 +51,8 @@ describeDb("the board read", () => {
   test("listBoard shows the tokens of a turn with no price, counts a silent one as not metered, and estimates the sandbox's awake time from its facts", async () => {
     const run = async (job: Awaited<ReturnType<typeof claim>>, lines: readonly ParsedLine[]) => {
       const facts: TurnFact[] = [
-        { kind: "sandbox_attached", name: `fx-${job.turn.slice(-6)}`, sandboxId: SandboxId.parse("sbx-board1"), snapshotId: SnapshotId.parse("snp-board1") },
-        { kind: "turn_started", runId: "trn-board", sandboxId: SandboxId.parse("sbx-board1"), deadline: new Date(Date.now() + 3_600_000) },
+        { kind: "sandbox_attached", name: `fx-${job.turn.slice(-6)}`, sandboxId: SandboxId.parse("sbx-board1"), snapshotId: SnapshotId.parse("snp-board1"), credential: "proxy" },
+        { kind: "turn_started", runId: "trn-board", sandboxId: SandboxId.parse("sbx-board1"), deadline: new Date(Date.now() + 3_600_000), credential: "proxy" },
       ];
       for (const fact of facts) await recordTurnFact(pg.db, await loadTurnProgress(pg.db, job.turn), fact);
       await pg.db.transaction((tx) => appendTurnLines(tx, { job: job.job, turn: job.turn }, lines));

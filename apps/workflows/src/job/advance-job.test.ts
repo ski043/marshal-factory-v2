@@ -82,9 +82,9 @@ describeDb("advanceJob against Postgres", () => {
 
   const attached: TurnFact[] = [
     { kind: "sandbox_reserved", name: "fx-reactor", recipeHash: null },
-    { kind: "sandbox_attached", name: "fx-reactor", sandboxId, snapshotId: SnapshotId.parse("snp-reactor1") },
+    { kind: "sandbox_attached", name: "fx-reactor", sandboxId, snapshotId: SnapshotId.parse("snp-reactor1"), credential: "proxy" },
     { kind: "workspace_prepared", path: "/workspace/reactor", baseSha: "e".repeat(40), mode: "clone" },
-    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000) },
+    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000), credential: "proxy" },
   ];
 
   const jobFacts = async (c: Started<Claimed>, type: string) => (await readStream(pg.db, `job:${c.job}`)).filter((e) => e.type === type);

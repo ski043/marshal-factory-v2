@@ -1,6 +1,6 @@
-import { HARNESS_IDS, HARNESSES, isLiveLogin, isProviderId } from "@factory/core";
+import { HARNESSES, isLiveLogin, isLoginProviderId, PROVIDER_IDS } from "@factory/core";
 import { latestLogins, listConnections } from "@factory/db";
-import { ProviderCard, ServerKeyCard } from "@/components/connect/harness-card";
+import { ProviderCard } from "@/components/connect/harness-card";
 import { LoginPoller } from "@/components/connect/login-panel";
 import { requireCan } from "../../../principal";
 import { db } from "../../../services";
@@ -29,11 +29,9 @@ export default async function ConnectPage({ searchParams }: { searchParams: Prom
       ) : null}
       <LoginPoller open={loginRows.some((login) => isLiveLogin(login, now))} />
       <div className="flex flex-col gap-4">
-        {HARNESS_IDS.map((id) =>
-          isProviderId(id) ? (
-            <ProviderCard key={id} spec={HARNESSES[id]} provider={id} connection={connections.get(id) ?? null} login={logins.get(id) ?? null} now={now} />
-          ) : <ServerKeyCard key={id} spec={HARNESSES[id]} />,
-        )}
+        {PROVIDER_IDS.map((id) => (
+          <ProviderCard key={id} spec={HARNESSES[id]} provider={id} connection={connections.get(id) ?? null} login={isLoginProviderId(id) ? (logins.get(id) ?? null) : null} now={now} />
+        ))}
       </div>
     </main>
   );

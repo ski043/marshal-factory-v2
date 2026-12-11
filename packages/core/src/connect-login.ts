@@ -1,4 +1,4 @@
-import type { ProviderId } from "./harness";
+import type { LoginProviderId } from "./harness";
 
 export const LOGIN_STATES = ["starting", "waiting", "approved", "failed", "expired", "cancelled"] as const;
 export type LoginState = (typeof LOGIN_STATES)[number];
@@ -67,7 +67,7 @@ const grokAuth = `${CREDS_ROOT}/grok/auth.json`;
 
 const firstMatch = (text: string, pattern: RegExp) => pattern.exec(text)?.[1] ?? null;
 
-export const LOGIN_SPECS: Record<ProviderId, LoginSpec> = {
+export const LOGIN_SPECS: Record<LoginProviderId, LoginSpec> = {
   codex: {
     command: asRunner(codexHome, `CODEX_HOME=${codexHome} NO_BROWSER=1`, "codex login --device-auth", [
       `printf 'cli_auth_credentials_store = "file"\\n' | runuser -u runner -- tee ${codexHome}/config.toml >/dev/null`,
@@ -112,7 +112,7 @@ const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
 
 export const stripAnsi = (text: string): string => text.replace(ANSI, "");
 
-export const loginPrompt = (provider: ProviderId, output: string): LoginPrompt | null => LOGIN_SPECS[provider].prompt(stripAnsi(output));
+export const loginPrompt = (provider: LoginProviderId, output: string): LoginPrompt | null => LOGIN_SPECS[provider].prompt(stripAnsi(output));
 
 const TOKENISH = /[A-Za-z0-9_\-+/=.]{32,}/g;
 
@@ -125,7 +125,7 @@ export const lastLineOf = (output: string): string =>
     .filter(Boolean)
     .at(-1) ?? "";
 
-export function stepLogin(provider: ProviderId, login: Login, event: LoginEvent): Login {
+export function stepLogin(provider: LoginProviderId, login: Login, event: LoginEvent): Login {
   if (login.state !== "starting" && login.state !== "waiting") return login;
   if (event.kind === "cancelled") return { state: "cancelled" };
   if (event.kind === "crashed") return { state: "failed", error: scrubLine(event.error) };
@@ -144,6 +144,6 @@ export function stepLogin(provider: ProviderId, login: Login, event: LoginEvent)
   return { state: "failed", error: scrubLine(event.lastLine) || `The sign-in exited ${event.code}.` };
 }
 
-export const loginSandboxName = (provider: ProviderId, loginId: string): string => `login_${provider}_${loginId}`;
+export const loginSandboxName = (provider: LoginProviderId, loginId: string): string => `login_${provider}_${loginId}`;
 
 export const connectLoginKey = (loginId: string): string => `connectLogin:${loginId}`;

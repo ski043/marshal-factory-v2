@@ -16,6 +16,7 @@ import {
   agentQuestionId,
   type CommandFact,
   type CommandId,
+  type CredentialSource,
   type CommandOutcome,
   commandsOf,
   endsHold,
@@ -58,7 +59,7 @@ import { type Activity, activityOf, clip, clockEventOf, clockFactsOf, driverToke
 import { type RetryClose, retryRefusedText, type RetryRefusal } from "../jobs/refusals";
 import { outcomeText } from "./format";
 
-export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started"; sandboxId: string } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; metering: TurnMetering };
+export type TurnMark = { phase: "requested"; prompt: string } | { phase: "started"; sandboxId: string; credential: CredentialSource | null } | { phase: "resumed"; generation: number } | { phase: "ended"; outcome: TurnOutcome; text: string; metering: TurnMetering };
 
 export type Diff = { path: string; added: number; removed: number };
 
@@ -139,6 +140,7 @@ export interface TurnSummary {
   n: number;
   state: TurnState;
   outcome: TurnOutcome | null;
+  credential: CredentialSource | null;
   costUsd: number | null;
   tokens: TurnTokens | null;
   started: boolean;
@@ -317,7 +319,7 @@ export const canInterrupt = (view: JobView): boolean => messageRoute(view) !== n
 const sessionReportBefore = (turns: readonly TurnSummary[], turn: TurnSummary, sessionId: string): number =>
   turns.findLast((t) => t.n < turn.n && t.session?.id === sessionId && t.session.reportedUsd !== null)?.session?.reportedUsd ?? 0;
 
-export const turnMetering = (turn: Pick<TurnSummary, "costUsd" | "tokens">): TurnMetering => meteringOf({ costUsd: turn.costUsd, tokens: turn.tokens, unmetered: false });
+export const turnMetering = (turn: Pick<TurnSummary, "credential" | "costUsd" | "tokens">): TurnMetering => meteringOf({ costUsd: turn.costUsd, tokens: turn.tokens, unmetered: turn.credential === "subscription" });
 
 export const attemptModel = (view: JobView): ModelSpend => modelSpendOf(view.turns.map((t) => ({ metering: turnMetering(t), ran: t.started && isTerminalTurn(t.state) })));
 
@@ -462,22 +464,23 @@ function applyEvent(view: JobView, feed: FeedEvent, add: Add, update: Update): v
       if (control) setControl(control, advance("applied", "turn"));
       view.prompt ??= event.payload.prompt;
       view.commandFacts.push({ kind: "turn_requested", turn: event.payload.turn_id });
-      view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, costUsd: null, tokens: null, started: false, pr: null, session: null });
+      view.turns.push({ id: event.payload.turn_id, n: event.payload.n, state: "pending", outcome: null, credential: null, costUsd: null, tokens: null, started: false, pr: null, session: null });
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: event.payload.n, mark: { phase: "requested", prompt: event.payload.prompt } });
     }
     case "turn.dispatched":
       if (event.payload.generation === 1) return;
       return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: nOf(event.payload.turn_id), mark: { phase: "resumed", generation: event.payload.generation } });
     case "turn.started": {
+      const credential = event.payload.credential ?? null;
       const t = summary(event.payload.turn_id);
-      if (t) Object.assign(t, { state: "running", started: true });
-      return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: nOf(event.payload.turn_id), mark: { phase: "started", sandboxId: event.payload.sandbox_id } });
+      if (t) Object.assign(t, { state: "running", started: true, credential });
+      return add({ key, at, kind: "turn", turn: event.payload.turn_id, n: nOf(event.payload.turn_id), mark: { phase: "started", sandboxId: event.payload.sandbox_id, credential } });
     }
     case "turn.ended": {
       const { turn_id, outcome, cost_usd } = event.payload;
       const t = summary(turn_id);
       if (t) Object.assign(t, { state: OUTCOMES[outcome].state, outcome, costUsd: cost_usd ?? t.costUsd });
-      const metering = turnMetering(t ?? { costUsd: cost_usd, tokens: null });
+      const metering = turnMetering(t ?? { credential: null, costUsd: cost_usd, tokens: null });
       return add({ key, at, kind: "turn", turn: turn_id, n: nOf(turn_id), mark: { phase: "ended", outcome, text: outcomeText(outcome, view.repo), metering } });
     }
     case "pr.dispatched": {

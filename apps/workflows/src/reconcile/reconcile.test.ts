@@ -84,9 +84,9 @@ describeDb("reconcile against Postgres", () => {
 
   const attached: TurnFact[] = [
     { kind: "sandbox_reserved", name: "fx-reconcile", recipeHash: null },
-    { kind: "sandbox_attached", name: "fx-reconcile", sandboxId, snapshotId: SnapshotId.parse("snp-reconcile1") },
+    { kind: "sandbox_attached", name: "fx-reconcile", sandboxId, snapshotId: SnapshotId.parse("snp-reconcile1"), credential: "proxy" },
     { kind: "workspace_prepared", path: "/workspace/reconcile", baseSha: "f".repeat(40), mode: "clone" },
-    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000) },
+    { kind: "turn_started", runId: "trn-turn", sandboxId, deadline: new Date(Date.now() + 3_600_000), credential: "proxy" },
   ];
 
   const facts = async (stream: string, type: string) => (await readStream(pg.db, stream)).filter((e) => e.type === type);

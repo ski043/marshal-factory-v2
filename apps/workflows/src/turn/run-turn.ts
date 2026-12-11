@@ -121,7 +121,7 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
           return writeBackAndEnd(deps, p, access.outcome);
         }
       }
-      const attached = await attachSandbox(deps, p, step.name, egress.policy);
+      const attached = await attachSandbox(deps, p, step.name, egress.policy, egress.credential);
       if (attached.kind === "no_snapshot") {
         deps.log("no base snapshot; run buildBaseSnapshot", { turn: p.turn.id, provisionHash: deps.provisionHash, groupId: deps.groupId });
         return writeBackAndEnd(deps, p, "failed_start");
@@ -166,11 +166,11 @@ async function performTurnStep(deps: TurnDeps, p: TurnProgress, step: ActiveStep
         return writeBackAndEnd(deps, p, "failed_start");
       }
       const { sha256 } = await driverHost(deps.sandboxes, step.sandboxId, deps.driver).putInput(p.turn.id, input);
-      if (credential.kind === "file") await recordSignIn(deps, p, step.sandboxId, credential.signedInAt);
-      deps.log("turn input", { turn: p.turn.id, run: runId, "input.sha256": sha256, resume: input.resume?.session_id ?? null });
+      if (credential.loginSignedInAt) await recordSignIn(deps, p, step.sandboxId, credential.loginSignedInAt);
+      deps.log("turn input", { turn: p.turn.id, run: runId, "input.sha256": sha256, resume: input.resume?.session_id ?? null, credential: credential.source });
       await crash("after-input");
       const deadline = new Date(deps.clock().getTime() + TURN_DEADLINE_MS);
-      if ((await recordTurnFact(db, p, { kind: "turn_started", runId, sandboxId: step.sandboxId, deadline })) === "recorded") await crash("after-turn-started");
+      if ((await recordTurnFact(db, p, { kind: "turn_started", runId, sandboxId: step.sandboxId, deadline, credential: credential.source })) === "recorded") await crash("after-turn-started");
       return;
     }
     case "follow": {

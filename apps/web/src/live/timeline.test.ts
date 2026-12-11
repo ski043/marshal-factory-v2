@@ -47,6 +47,22 @@ describe("spend", () => {
     expect(endedMark(view)).toMatchObject({ mark: { metering: { kind: "not_metered" } } });
   });
 
+  test("a subscription turn drops the harness's price estimate, shows its tokens or not metered, and names its credential", () => {
+    const subscription = (tokens: [number, number]) => [
+      ...claimed(),
+      when({ type: "turn.started", payload: { turn_id: TURN, run_id: "trn-1", sandbox_id: "sbx-a" as never, deadline: new Date(T0).toISOString(), credential: "subscription" } }, "attempt", MIN),
+      { ...when({ type: "agent.usage", payload: { session_cost_usd: 0.7, context_used: 1, context_size: 2 } }, "turn", 2 * MIN), turn: TURN },
+      finished(...tokens),
+      when({ type: "turn.ended", payload: { turn_id: TURN, outcome: "done", last_seq: 1, cost_usd: null } }, "attempt", 5 * MIN),
+    ];
+    const view = foldFeed(EMPTY_VIEW, subscription([1200, 40]));
+    const tokens = { input: 1200, output: 40, cacheRead: 0, cacheWrite: 0 };
+    expect(latestTurn(view)).toMatchObject({ credential: "subscription" });
+    expect(attemptModel(view), "the 0.7 estimate is not a price").toEqual({ usd: null, tokens, unpricedTokens: tokens, unmeteredTurns: 0 });
+    expect(view.items.find((i) => i.kind === "turn" && i.mark.phase === "started")).toMatchObject({ mark: { credential: "subscription" } });
+    expect(attemptModel(foldFeed(EMPTY_VIEW, subscription([0, 0])))).toEqual({ usd: null, tokens: null, unpricedTokens: null, unmeteredTurns: 1 });
+  });
+
   test("compute runs from the attach to the turn's end plus the idle tail, never past now", () => {
     const view = foldFeed(EMPTY_VIEW, run(null));
     expect(jobComputeSeconds(view, T0 + 60 * MIN)).toBe(20 * 60);

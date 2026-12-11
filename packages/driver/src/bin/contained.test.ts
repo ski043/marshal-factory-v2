@@ -1,4 +1,4 @@
-import { type ProviderId, TurnId } from "@factory/core";
+import { type LoginProviderId, TurnId } from "@factory/core";
 import { type AgentEvent, parseLine } from "@factory/events";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { removeTestContainer, runTestContainer } from "@factory/testing";
@@ -185,11 +185,11 @@ describe("the agent contained by Linux rlimits as its own user, with the driver 
   test("root reads a login file back as runner, so a link the agent plants never reaches a file only root can read", async () => {
     inContainer("echo root-only > /opt/secret && chmod 600 /opt/secret && install -d -m 0700 /opt/secret-dir && echo root-only > /opt/secret-dir/auth.json");
     const login = JSON.stringify({ tokens: { access_token: `at-${"z".repeat(40)}` } });
-    const readBack = (provider: ProviderId) => {
+    const readBack = (provider: LoginProviderId) => {
       const read = spawnSync("docker", ["exec", container, "sh", "-c", readLoginFileCommand(CREDS_ROOT, provider, "runner")], { encoding: "utf8" });
       return { status: read.status, stdout: read.stdout };
     };
-    const fileTurn = async (provider: ProviderId, file: string) => finished((await runHostile("creds", [], [], { harness: provider, auth: { kind: "file", text: login } }, [file])).events, 30_000);
+    const fileTurn = async (provider: LoginProviderId, file: string) => finished((await runHostile("creds", [], [], { harness: provider, auth: { kind: "file", text: login } }, [file])).events, 30_000);
 
     const codexFile = `${CREDS_ROOT}/codex/auth.json`;
     await fileTurn("codex", codexFile);

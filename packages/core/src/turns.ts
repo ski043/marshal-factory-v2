@@ -4,7 +4,7 @@ import { type AttemptNumber, type JobId, type RepoFullName, type SandboxId, Turn
 import { QuestionId } from "./questions";
 import type { RecipeHash } from "./recipe";
 import type { FactoryCause, Stage } from "./stages";
-import type { JobHarness } from "./harness";
+import type { CredentialSource, JobHarness } from "./harness";
 
 export const TURN_KINDS = ["start", "answer", "steer", "ci_fix", "conflict", "changes"] as const;
 export const TurnKind = z.enum(TURN_KINDS);
@@ -121,7 +121,7 @@ export function outcomeOf(finished: { stop: StopReason; stoppedBy: string | null
 export const TURN_DEADLINE_MS = 3 * 3_600_000;
 export const HARD_DEADLINE_GRACE_MS = 2 * 60_000;
 
-export type SandboxSlot = { state: "none"; name: string } | { state: "reserved"; name: string } | { state: "attached"; name: string; sandboxId: SandboxId };
+export type SandboxSlot = { state: "none"; name: string } | { state: "reserved"; name: string } | { state: "attached"; name: string; sandboxId: SandboxId; credential: CredentialSource | null };
 
 /**
  * The recipe an attempt pinned when it reserved its sandbox, and its setup in that sandbox. `none`: no recipe was pinned
@@ -148,6 +148,7 @@ export interface TurnProgress {
     model: string | null;
     resume: { sessionId: string } | null;
     life: TurnLife;
+    credential: CredentialSource | null;
     ingestedSeq: number;
     finished: { stop: StopReason; stoppedBy: string | null } | null;
     prRequestSeq: number | null;

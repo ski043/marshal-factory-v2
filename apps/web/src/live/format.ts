@@ -1,4 +1,4 @@
-import { computeUsd, type FailureCause, type ModelSpend, SANDBOX_USD_PER_HOUR, totalTokens, type TurnMetering, type TurnOutcome, type TurnState, type TurnTokens } from "@factory/core";
+import { computeUsd, type CredentialSource, type FailureCause, type ModelSpend, SANDBOX_USD_PER_HOUR, totalTokens, type TurnMetering, type TurnOutcome, type TurnState, type TurnTokens } from "@factory/core";
 
 export const formatUsd = (usd: number) => (usd < 0.01 ? `$${usd.toFixed(4)}` : `$${usd.toFixed(2)}`);
 
@@ -38,6 +38,8 @@ export function modelSpendText(spend: ModelSpend, empty = "No cost yet"): SpendT
   const notes = [spend.tokens && tokensTitle(spend.tokens), spend.unpricedTokens && (spend.usd === null ? "The harness reports no price" : `${formatTokens(totalTokens(spend.unpricedTokens))} of them came from turns with no price`), unmetered && `${unmetered}: the harness reported no cost and no tokens`];
   return { text: parts.join(" + "), title: notes.filter((n) => n !== null).join(". ") || null };
 }
+
+export const CREDENTIAL_TEXT: Record<CredentialSource, string> = { subscription: "Subscription", api_key: "API key", proxy: "Server key" };
 
 export const computePrice = (seconds: number) => (computeUsd(seconds) < 0.01 ? "<$0.01" : `~${formatUsd(computeUsd(seconds))}`);
 

@@ -72,6 +72,15 @@ describe("the attempt rule", () => {
     expect(() => factory.repoPolicyChanged.payload.parse({ by, request_id, changes: { require_bugbot: { from: "off", to: "on" } } })).toThrow();
   });
 
+  test("a sandbox.attached and a turn.started stored before credentials were recorded still parse, with none", () => {
+    expect(factory.sandboxAttached.payload.parse({ name: "fx-old", sandbox_id: "sbx-1", snapshot_id: "snp-1" }).credential ?? null).toBeNull();
+    expect(factory.sandboxAttached.payload.parse({ name: "fx-new", sandbox_id: "sbx-1", snapshot_id: "snp-1", credential: "subscription" }).credential).toBe("subscription");
+    const started = { turn_id: "turn_1", run_id: "trn-1", sandbox_id: "sbx-1", deadline: "2026-11-29T10:00:00.000Z" };
+    expect(factory.turnStarted.payload.parse(started).credential ?? null).toBeNull();
+    expect(factory.turnStarted.payload.parse({ ...started, credential: "proxy" }).credential).toBe("proxy");
+    expect(() => factory.turnStarted.payload.parse({ ...started, credential: "borrowed" })).toThrow();
+  });
+
   test("a writer stamps no attempt on attempt 1, so its rows parse on a build older than the attempt rule", () => {
     expect(factory.attemptIfLater(1 as never)).toBeUndefined();
     expect(factory.attemptIfLater(2 as never)).toBe(2 as never);

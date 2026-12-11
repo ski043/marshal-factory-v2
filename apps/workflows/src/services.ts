@@ -1,4 +1,4 @@
-import { HARNESSES, isProviderId, JOB_LIMITS, keptSandboxMs, LLM_TOKEN_PATTERN, type ProviderId, retentionPolicy, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
+import { HARNESSES, JOB_LIMITS, keptSandboxMs, LLM_TOKEN_PATTERN, type ProviderId, retentionPolicy, type RepoFullName, type TaskStarter, type TurnId } from "@factory/core";
 import {
   connectionMethod,
   createDatabase,
@@ -56,7 +56,6 @@ export const prSecrets = (keys: SealingKeys, turn: TurnId, credential: ProviderS
 
 export async function jobPrSecrets(db: Db, keys: SealingKeys, turn: TurnId, handed: readonly string[]): Promise<Secret[]> {
   const harness = await harnessOfTurn(db, turn);
-  if (!isProviderId(harness)) return prSecrets(keys, turn);
   const opened = await unsealConnection(db, keys, harness);
   return prSecrets(keys, turn, { provider: harness, values: [...handed, ...(opened ? authSecretValues(authOf(opened.secret)) : [])] });
 }

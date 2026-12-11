@@ -1,5 +1,5 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, JobId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
+import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, CredentialSource, HarnessId, JobId, LoginProviderId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
 import { HARNESS_IDS, SEAT_STATES } from "@factory/core";
 import { CLOCK_TYPES, HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
@@ -223,6 +223,7 @@ export const turns = pgTable(
     generation: integer("generation"),
     sandboxId: text("sandbox_id").$type<SandboxId>(),
     deadline: timestamp("deadline", { withTimezone: true }),
+    credential: text("credential").$type<CredentialSource>(),
     sessionId: text("session_id"),
     sessionCostUsd: doublePrecision("session_cost_usd"),
     outcome: text("outcome").$type<TurnOutcome>(),
@@ -388,14 +389,14 @@ export const connections = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
     updatedBy: text("updated_by").$type<ActorId>().notNull(),
   },
-  (t) => [check("connections_provider", sql`${t.provider} in ('codex', 'cursor', 'grok')`), check("connections_method", sql`${t.method} in ('api_key', 'subscription')`)],
+  (t) => [check("connections_provider", sql`${t.provider} in ('claude', 'codex', 'cursor', 'grok')`), check("connections_method", sql`${t.method} in ('api_key', 'subscription')`)],
 );
 
 export const connectionLogins = pgTable(
   "connection_logins",
   {
     id: uuid("id").primaryKey(),
-    provider: text("provider").$type<ProviderId>().notNull(),
+    provider: text("provider").$type<LoginProviderId>().notNull(),
     state: text("state").$type<LoginState>().notNull(),
     url: text("url"),
     userCode: text("user_code"),

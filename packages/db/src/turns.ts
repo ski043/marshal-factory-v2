@@ -1,9 +1,12 @@
 import {
   AttemptNumber,
   attemptBranch,
+  type CredentialSource,
   factoryEventId,
   type HarnessId,
   JobId,
+  legacySandboxCredential,
+  legacyTurnCredential,
   OUTCOMES,
   outcomeOf,
   type RecipeHash,
@@ -51,11 +54,11 @@ export type SetupResult = { ok: true } | { ok: false; exitCode: number | null; s
 
 export type TurnFact =
   | { kind: "sandbox_reserved"; name: string; recipeHash: RecipeHash | null }
-  | { kind: "sandbox_attached"; name: string; sandboxId: SandboxId; snapshotId: SnapshotId }
+  | { kind: "sandbox_attached"; name: string; sandboxId: SandboxId; snapshotId: SnapshotId; credential: CredentialSource }
   | { kind: "workspace_prepared"; path: string; baseSha: string; mode: "scratch" | "clone" }
   | { kind: "workspace_set_up"; result: SetupResult }
   | { kind: "base_refreshed"; baseSha: string }
-  | { kind: "turn_started"; runId: string; sandboxId: SandboxId; deadline: Date }
+  | { kind: "turn_started"; runId: string; sandboxId: SandboxId; deadline: Date; credential: CredentialSource }
   | { kind: "turn_ended"; outcome: TurnOutcome; lastSeq: number; costUsd: number | null }
   | { kind: "pr_dispatched"; requestSeq: number | null; runId: string; generation: number };
 
@@ -91,6 +94,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
       let setup: WorkspaceSetup = { state: "none" };
       let requested: Pick<TurnProgress["turn"], "n" | "kind" | "prompt" | "model" | "resume"> | null = null;
       let life: TurnLife = { phase: "pending" };
+      let credential: CredentialSource | null = null;
       let prSettled = false;
       let baseRefresh: TurnProgress["turn"]["baseRefresh"] = null;
       for (const fact of await readStream(tx, attemptStream(job, attempt), 0, 10_000)) {
@@ -103,8 +107,8 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
             break;
           }
           case sandboxAttached.type: {
-            const { name, sandbox_id } = sandboxAttached.payload.parse(fact.payload);
-            sandbox = { state: "attached", name, sandboxId: sandbox_id };
+            const { name, sandbox_id, credential = legacySandboxCredential(jobRow.harness) } = sandboxAttached.payload.parse(fact.payload);
+            sandbox = { state: "attached", name, sandboxId: sandbox_id, credential };
             break;
           }
           case workspacePrepared.type: {
@@ -126,8 +130,11 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
             break;
           }
           case turnStarted.type: {
-            const { turn_id, deadline } = turnStarted.payload.parse(fact.payload);
-            if (turn_id === turn) life = { phase: "running", deadline: new Date(deadline) };
+            const started = turnStarted.payload.parse(fact.payload);
+            if (started.turn_id === turn) {
+              life = { phase: "running", deadline: new Date(started.deadline) };
+              credential = started.credential ?? null;
+            }
             break;
           }
           case turnEnded.type: {
@@ -173,6 +180,7 @@ export function loadTurnProgress(db: Db, turn: TurnId): Promise<TurnProgress> {
           ...requested,
           model: requested.model ?? jobRow.model,
           life,
+          credential,
           ingestedSeq: await turnHead(tx, turn),
           finished,
           prRequestSeq,
@@ -194,7 +202,12 @@ function factEvent(p: TurnProgress, fact: TurnFact): NewEvent {
     case "sandbox_reserved":
       return { type: sandboxReserved, source, payload: { name: fact.name, ...(fact.recipeHash && { recipe_hash: fact.recipeHash }) }, idempotencyKey: `sandbox-reserved:${of}` };
     case "sandbox_attached":
-      return { type: sandboxAttached, source, payload: { name: fact.name, sandbox_id: fact.sandboxId, snapshot_id: fact.snapshotId }, idempotencyKey: `sandbox-attached:${of}` };
+      return {
+        type: sandboxAttached,
+        source,
+        payload: { name: fact.name, sandbox_id: fact.sandboxId, snapshot_id: fact.snapshotId, credential: fact.credential },
+        idempotencyKey: `sandbox-attached:${of}`,
+      };
     case "workspace_prepared":
       return { type: workspacePrepared, source, payload: { path: fact.path, base_sha: fact.baseSha, mode: fact.mode }, idempotencyKey: `workspace-prepared:${of}` };
     case "workspace_set_up": {
@@ -208,7 +221,7 @@ function factEvent(p: TurnProgress, fact: TurnFact): NewEvent {
       return {
         type: turnStarted,
         source,
-        payload: { turn_id, run_id: fact.runId, sandbox_id: fact.sandboxId, deadline: fact.deadline.toISOString() },
+        payload: { turn_id, run_id: fact.runId, sandbox_id: fact.sandboxId, deadline: fact.deadline.toISOString(), credential: fact.credential },
         idempotencyKey: `turn-started:${turn_id}`,
       };
     case "turn_ended":
@@ -247,7 +260,9 @@ export async function recordTurnFact(db: Db, p: TurnProgress, fact: TurnFact): P
 
 export async function turnCostUsd(db: Db, p: TurnProgress, settleMs: number): Promise<number | null> {
   if (p.turn.life.phase === "pending") return null;
-  if (p.job.harness === "claude") return closeLlmAccess(db, p.turn.id, { settleMs });
+  const credential = p.turn.credential ?? legacyTurnCredential(p.job.harness);
+  if (credential === "subscription") return null;
+  if (credential === "proxy") return closeLlmAccess(db, p.turn.id, { settleMs });
   const [row] = await db.select({ usd: sql<number | null>`${sessionShareUsd("turns")}` }).from(turns).where(eq(turns.id, p.turn.id));
   return row?.usd ?? null;
 }

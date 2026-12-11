@@ -32,9 +32,9 @@ describeDb("job_wakes on Postgres", () => {
     const c = await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Wake me", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT).then(started);
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-wake", recipeHash: null },
-      { kind: "sandbox_attached", name: "fx-wake", sandboxId, snapshotId: SnapshotId.parse("snp-wake1") },
+      { kind: "sandbox_attached", name: "fx-wake", sandboxId, snapshotId: SnapshotId.parse("snp-wake1"), credential: "proxy" },
       { kind: "workspace_prepared", path: "/workspace/wake", baseSha: "c".repeat(40), mode: "clone" },
-      { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date(Date.now() + 60_000) },
+      { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date(Date.now() + 60_000), credential: "proxy" },
     ] satisfies TurnFact[]) {
       expect(await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact)).toBe("recorded");
     }

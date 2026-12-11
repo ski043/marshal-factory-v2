@@ -349,8 +349,8 @@ const turnsProjection: Projection = {
         return update(turn_id, { generation, runId: run_id });
       }
       case turnStarted.type: {
-        const { turn_id, run_id, sandbox_id, deadline } = turnStarted.payload.parse(event.payload);
-        return update(turn_id, { runId: run_id, sandboxId: sandbox_id, deadline: new Date(deadline), startedAt: event.createdAt }, "running");
+        const { turn_id, run_id, sandbox_id, deadline, credential = null } = turnStarted.payload.parse(event.payload);
+        return update(turn_id, { runId: run_id, sandboxId: sandbox_id, deadline: new Date(deadline), credential, startedAt: event.createdAt }, "running");
       }
       case turnEnded.type: {
         const { turn_id, outcome, last_seq, cost_usd } = turnEnded.payload.parse(event.payload);

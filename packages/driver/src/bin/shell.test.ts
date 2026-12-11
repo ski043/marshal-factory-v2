@@ -1,8 +1,8 @@
-import { TurnId } from "@factory/core";
+import { HARNESS_IDS, TurnId } from "@factory/core";
 import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { DRIVER_PROTOCOL, type TurnInput } from "../protocol";
+import { AUTH_KINDS, DRIVER_PROTOCOL, type TurnInput } from "../protocol";
 import { HARNESS_PROFILES } from "./harness";
 import { agentEnv, writeCredentials } from "./shell";
 
@@ -31,6 +31,45 @@ describe("agentEnv", () => {
     const input: TurnInput = { ...base, model: "haiku", harness: "claude", auth: { kind: "proxy", base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` } };
     const env = agentEnv(HARNESS_PROFILES.claude, input, null, "/c");
     expect(env).toMatchObject({ IS_SANDBOX: "1", ANTHROPIC_BASE_URL: "https://factory.test/api/llm", ANTHROPIC_AUTH_TOKEN: `sft1.dHVybg.${"A".repeat(43)}`, ANTHROPIC_MODEL: "haiku" });
+  });
+});
+
+describe("agentEnv for Claude on its own credential", () => {
+  const TOKEN = `sk-ant-oat01-${"Tk_9-".repeat(16)}`;
+  const ANTHROPIC_KEY = "sk-ant-api03-not-a-real-key-0000";
+  const DIRECT = { CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", CLAUDE_CODE_DISABLE_FEATURE_FLAGS: "1" };
+
+  test("a setup token sets CLAUDE_CODE_OAUTH_TOKEN and nothing the CLI would prefer over it", () => {
+    const env = agentEnv(HARNESS_PROFILES.claude, { ...base, model: null, harness: "claude", auth: { kind: "oauth_token", value: TOKEN } }, null, "/c");
+    expect(env).toMatchObject({ IS_SANDBOX: "1", CLAUDE_CODE_OAUTH_TOKEN: TOKEN, ...DIRECT });
+    for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY"]) expect(env[name], name).toBeUndefined();
+  });
+
+  test("an Anthropic key sets ANTHROPIC_API_KEY and never the proxy's base URL or token", () => {
+    const env = agentEnv(HARNESS_PROFILES.claude, { ...base, model: null, harness: "claude", auth: { kind: "api_key", value: ANTHROPIC_KEY } }, null, "/c");
+    expect(env).toMatchObject({ ANTHROPIC_API_KEY: ANTHROPIC_KEY, ...DIRECT });
+    for (const name of ["ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]) expect(env[name], name).toBeUndefined();
+  });
+
+  test("a proxy turn sets none of the direct-credential variables", () => {
+    const env = agentEnv(HARNESS_PROFILES.claude, { ...base, harness: "claude", auth: { kind: "proxy", base_url: "https://factory.test/api/llm", token: `sft1.dHVybg.${"A".repeat(43)}` } }, null, "/c");
+    for (const name of ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", ...Object.keys(DIRECT)]) expect(env[name], name).toBeUndefined();
+  });
+
+  test("a Claude token turn creates no creds dir either", () => {
+    const root = mkdtempSync(`${tmpdir()}/creds-`);
+    writeCredentials(`${root}/claude`, HARNESS_PROFILES.claude, { ...base, harness: "claude", auth: { kind: "oauth_token", value: TOKEN } }, null);
+    expect(() => statSync(`${root}/claude`)).toThrow();
+  });
+});
+
+describe("the credential table", () => {
+  test("every credential kind a harness accepts sets its env or lands as a login file, and no kind is handled that it refuses", () => {
+    for (const harness of HARNESS_IDS) {
+      const { env, loginFile } = HARNESS_PROFILES[harness].credentials;
+      const handled = [...Object.keys(env), ...(loginFile === null ? [] : ["file"])].sort();
+      expect(handled, harness).toEqual([...AUTH_KINDS[harness]].sort());
+    }
   });
 });
 

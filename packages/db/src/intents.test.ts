@@ -45,9 +45,9 @@ describeDb("recordIntent answers on Postgres", () => {
     const c = started(await claimJob(pg.db, { source: "dashboard", externalId: randomUUID(), task: "Rename the key", repo: RepoFullName.parse("acme/web"), claimedBy: "owner" }, NO_LIMIT));
     for (const fact of [
       { kind: "sandbox_reserved", name: "fx-intent", recipeHash: null },
-      { kind: "sandbox_attached", name: "fx-intent", sandboxId, snapshotId: SnapshotId.parse("snp-intent1") },
+      { kind: "sandbox_attached", name: "fx-intent", sandboxId, snapshotId: SnapshotId.parse("snp-intent1"), credential: "proxy" },
       { kind: "workspace_prepared", path: "/workspace/intent", baseSha: "d".repeat(40), mode: "clone" },
-      { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date(Date.now() + 60_000) },
+      { kind: "turn_started", runId: "trn-1", sandboxId, deadline: new Date(Date.now() + 60_000), credential: "proxy" },
     ] satisfies TurnFact[]) {
       await recordTurnFact(pg.db, await loadTurnProgress(pg.db, c.turn), fact);
     }

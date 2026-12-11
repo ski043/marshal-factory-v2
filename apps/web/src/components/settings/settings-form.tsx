@@ -1,6 +1,6 @@
 "use client";
 
-import { HARNESS_IDS, HARNESSES, type HarnessId, isProviderId, MAX_RUNNING_LIMIT, type ProviderId, type WorkspaceSettings } from "@factory/core";
+import { type ConnectionMethod, HARNESS_IDS, HARNESSES, type HarnessId, MAX_RUNNING_LIMIT, type ProviderId, turnCredentialSource, type WorkspaceSettings } from "@factory/core";
 import { useActionState, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardFooter } from "@/components/ui/card";
@@ -12,7 +12,7 @@ import { saveSettings, type SettingsState } from "../../app/(dashboard)/settings
 
 const STATUS: Partial<Record<SettingsState["kind"], string>> = { saved: "Saved.", unchanged: "Nothing changed." };
 
-export function SettingsForm({ settings, connected }: { settings: WorkspaceSettings; connected: readonly ProviderId[] }) {
+export function SettingsForm({ settings, connected }: { settings: WorkspaceSettings; connected: Partial<Record<ProviderId, ConnectionMethod>> }) {
   const [requestId, setRequestId] = useState(() => crypto.randomUUID());
   const [harness, setHarness] = useState<HarnessId>(settings.defaultHarness);
   const [state, action, pending] = useActionState(async (previous: SettingsState, form: FormData) => {
@@ -32,7 +32,7 @@ export function SettingsForm({ settings, connected }: { settings: WorkspaceSetti
                 <NativeSelect id="defaultHarness" name="defaultHarness" className="w-full" value={harness} onChange={(event) => setHarness(event.target.value as HarnessId)}>
                   {HARNESS_IDS.map((id) => (
                     <NativeSelectOption key={id} value={id}>
-                      {!isProviderId(id) || connected.includes(id) ? HARNESSES[id].label : `${HARNESSES[id].label} (not connected)`}
+                      {turnCredentialSource(id, connected[id] ?? null, null) ? HARNESSES[id].label : `${HARNESSES[id].label} (not connected)`}
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>

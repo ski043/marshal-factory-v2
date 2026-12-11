@@ -1,4 +1,4 @@
-import { HARNESS_IDS, HARNESSES, isProviderId, offersModel, type Principal, RepoFullName } from "@factory/core";
+import { HARNESS_IDS, HARNESSES, offersModel, type Principal, RepoFullName, turnCredentialSource } from "@factory/core";
 import { connectionMethod, type Db } from "@factory/db";
 import { TASK_MAX } from "@factory/events";
 import { intake, type IntakeDeps, type IntakeRefusal, type IntakeResult, uuidOf } from "@factory/sources";
@@ -19,7 +19,7 @@ export const NewJobForm = z
 export type NewJobForm = z.infer<typeof NewJobForm>;
 
 export async function notConnected(db: Db, form: NewJobForm): Promise<string | null> {
-  if (form.harness === undefined || !isProviderId(form.harness) || (await connectionMethod(db, form.harness))) return null;
+  if (form.harness === undefined || turnCredentialSource(form.harness, await connectionMethod(db, form.harness), null)) return null;
   return `${HARNESSES[form.harness].label} is not connected. Connect it on the Connect page first.`;
 }
 

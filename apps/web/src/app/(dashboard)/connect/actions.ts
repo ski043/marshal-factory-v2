@@ -1,6 +1,6 @@
 "use server";
 
-import { actorOf, checkApiKey, connectLoginKey, isProviderId } from "@factory/core";
+import { actorOf, checkApiKey, checkSetupToken, connectLoginKey, HARNESSES, isLoginProviderId, isProviderId } from "@factory/core";
 import { cancelLogin, deleteConnection, endLogin, openLogin, saveConnection } from "@factory/db";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
@@ -19,6 +19,16 @@ export async function saveApiKey(_previous: KeyFormState, form: FormData): Promi
   redirect(`${CONNECT_PATH}?result=saved&provider=${provider}`);
 }
 
+export async function saveSetupToken(_previous: KeyFormState, form: FormData): Promise<KeyFormState> {
+  const owner = await requireCan("change_settings");
+  const provider = form.get("provider");
+  if (!isProviderId(provider) || HARNESSES[provider].signIn !== "setup_token") return { error: "Unknown provider." };
+  const token = checkSetupToken(String(form.get("token") ?? ""));
+  if (token.kind === "refused") return { error: token.reason };
+  await saveConnection(db().db, sealingKey(), provider, { method: "subscription", oauthToken: token.token }, actorOf(owner.id));
+  redirect(`${CONNECT_PATH}?result=token_saved&provider=${provider}`);
+}
+
 export async function disconnect(form: FormData): Promise<void> {
   await requireCan("change_settings");
   const provider = form.get("provider");
@@ -30,7 +40,7 @@ export async function disconnect(form: FormData): Promise<void> {
 export async function startLogin(form: FormData): Promise<void> {
   const owner = await requireCan("change_settings");
   const provider = form.get("provider");
-  if (!isProviderId(provider)) redirect(CONNECT_PATH);
+  if (!isLoginProviderId(provider)) redirect(CONNECT_PATH);
   const { login, created } = await openLogin(db().db, provider, randomUUID(), new Date());
   if (!created) redirect(CONNECT_PATH);
   try {

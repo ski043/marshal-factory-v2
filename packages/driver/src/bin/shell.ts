@@ -1,9 +1,9 @@
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, chmodSync, chownSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { type AgentPid, ControlMessage, REPORT_SOCKET_ENV, type ReportReply, type TurnInput, type TurnPaths } from "../protocol";
+import { type AgentPid, ControlMessage, REPORT_SOCKET_ENV, type ReportReply, type TurnAuth, type TurnInput, type TurnPaths } from "../protocol";
 import { AcpConnection } from "./acp";
-import type { HarnessProfile } from "./harness";
+import type { AuthOf, HarnessProfile } from "./harness";
 import { type DriverFinished, type DriverInput, type DriverOutput, type DriverState, driverStep, initialDriverState, type ReportConnectionId } from "./core";
 import type { LogWriter } from "./log";
 import { type AgentLimits, agentLimits, prlimitArgs, TURN_LIMITS } from "./limits";
@@ -190,22 +190,21 @@ export function agentEnv(profile: HarnessProfile, input: TurnInput, user: AgentU
     ...profile.env(creds),
   };
   if (user) Object.assign(env, { USER: user.name, LOGNAME: user.name, SHELL: "/bin/bash" });
-  const { auth } = input;
-  if (auth.kind === "proxy") Object.assign(env, { ANTHROPIC_BASE_URL: auth.base_url, ANTHROPIC_AUTH_TOKEN: auth.token });
-  else if (auth.kind === "api_key") Object.assign(env, ownCredentials(profile).keyEnv(auth.value));
+  Object.assign(env, credentialEnv(profile, input.auth));
   if (input.model && profile.model.via === "env") env[profile.model.name] = input.model;
   return env;
 }
 
 /** Codex refuses to start when CODEX_HOME is missing, so the dir exists for an api_key turn too. */
 export function writeCredentials(creds: string, profile: HarnessProfile, input: TurnInput, user: AgentUser | null): void {
-  if (profile.credentials.kind === "proxy") return;
+  const { loginFile } = profile.credentials;
+  if (loginFile === null) return;
   ensureDriverOnlyDir(dirname(creds));
   if (lstatSync(creds, { throwIfNoEntry: false })?.isDirectory() === false) unlinkSync(creds);
   mkdirSync(creds, { recursive: true, mode: 0o700 });
   chmodSync(creds, 0o700);
   if (user) chownSync(creds, user.uid, user.gid);
-  const login = input.auth.kind === "file" ? { file: profile.credentials.loginFile, text: input.auth.text } : null;
+  const login = input.auth.kind === "file" ? { file: loginFile, text: input.auth.text } : null;
   refillAsAgent(creds, login, user);
 }
 
@@ -233,9 +232,9 @@ mkdir -p "$(dirname "$1/$2")"
 set -C
 cat > "$1/$2"`;
 
-function ownCredentials(profile: HarnessProfile) {
-  if (profile.credentials.kind !== "own") throw new Error(`${profile.harness} takes no credential of its own`);
-  return profile.credentials;
+function credentialEnv<K extends TurnAuth["kind"]>(profile: HarnessProfile, auth: AuthOf<K>): Readonly<Record<string, string>> {
+  const envOf = profile.credentials.env[auth.kind] as ((auth: AuthOf<K>) => Readonly<Record<string, string>>) | undefined;
+  return envOf ? envOf(auth) : {};
 }
 
 /** A file that doesn't parse yet is retried until the grace runs out, then dropped. */

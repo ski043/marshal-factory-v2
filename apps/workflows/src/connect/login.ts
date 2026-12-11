@@ -1,11 +1,11 @@
-import { ActorId, HARNESSES, isOpenLoginState, lastLineOf, LOGIN_SPECS, type Login, type LoginEvent, loginSandboxName, PROVIDER_IDS, type ProviderId, type ProvisionHash, type SandboxGroupId, type SandboxId, stepLogin, SWEEP } from "@factory/core";
+import { ActorId, HARNESSES, isOpenLoginState, lastLineOf, LOGIN_SPECS, type Login, type LoginEvent, loginSandboxName, LOGIN_PROVIDER_IDS, type LoginProviderId, type ProvisionHash, type SandboxGroupId, type SandboxId, stepLogin, SWEEP } from "@factory/core";
 import { approveLogin, type Db, endLogin, getLogin, markLoginWaiting, recordLoginSandbox, type SealingKeys } from "@factory/db";
 import type { SandboxClient } from "@factory/sandbox";
 import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 import { createFromReadySnapshot } from "../snapshot-sandbox";
 
-export const ConnectLoginInput = z.strictObject({ login: z.uuid(), provider: z.enum(PROVIDER_IDS), actor: ActorId });
+export const ConnectLoginInput = z.strictObject({ login: z.uuid(), provider: z.enum(LOGIN_PROVIDER_IDS), actor: ActorId });
 export type ConnectLoginInput = z.infer<typeof ConnectLoginInput>;
 
 export interface LoginDeps {
@@ -100,7 +100,7 @@ async function holdLogin(deps: LoginDeps, { login: id, provider, actor }: Connec
   }
 }
 
-type At = { id: string; provider: ProviderId; actor: ActorId; sandboxId: SandboxId };
+type At = { id: string; provider: LoginProviderId; actor: ActorId; sandboxId: SandboxId };
 
 async function finish(deps: LoginDeps, at: At, login: Login, done: Exited, output: string): Promise<Login> {
   if (done.kind === "dropped") return login.state === "waiting" ? watchForLoginFile(deps, at, login, done.error) : settle(deps, at, login, droppedEvent(done.error), null);
@@ -152,7 +152,7 @@ async function sandboxStillUp(deps: LoginDeps, sandboxId: SandboxId): Promise<bo
   }
 }
 
-async function readLoginFile(deps: LoginDeps, sandboxId: SandboxId, provider: ProviderId): Promise<string | null> {
+async function readLoginFile(deps: LoginDeps, sandboxId: SandboxId, provider: LoginProviderId): Promise<string | null> {
   try {
     const text = new TextDecoder().decode(await deps.sandboxes.readFile(sandboxId, LOGIN_SPECS[provider].loginFile)).trim();
     return text.length > 0 ? text : null;

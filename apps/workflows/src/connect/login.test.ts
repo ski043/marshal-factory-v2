@@ -1,4 +1,4 @@
-import { actorOf, BaseSnapshotBuildId, LOGIN_SPECS, LOGIN_TIMINGS, type ProviderId, SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
+import { actorOf, BaseSnapshotBuildId, LOGIN_SPECS, LOGIN_TIMINGS, type LoginProviderId, SandboxGroupId, SandboxId, SnapshotId } from "@factory/core";
 import { cancelLogin, createDatabase, type Database, getBaseSnapshotBuild, getLogin, listConnections, openLogin, readyBaseSnapshot, schema, sealingKeysFrom, unsealConnection } from "@factory/db";
 import { migrate } from "@factory/db/migrate";
 import { baseProvision, type CreateSandbox, type ExecStreamOptions, type SandboxInfo } from "@factory/sandbox";
@@ -107,7 +107,7 @@ describeDb("connectLogin", () => {
     await pg?.drop();
   });
 
-  const start = async (fake: ReturnType<typeof fakeSandboxes>, provider: ProviderId = "grok", clock = () => new Date()) => {
+  const start = async (fake: ReturnType<typeof fakeSandboxes>, provider: LoginProviderId = "grok", clock = () => new Date()) => {
     const { login } = await openLogin(database.db, provider, randomUUID(), new Date());
     const deps: LoginDeps = { db: database.db, keys, sandboxes: fake.sandboxes, groupId: group, provisionHash: baseProvision().hash, clock, pollMs: 5, log: () => {} };
     return { id: login.id, run: connectLogin(deps, { login: login.id, provider, actor: actorOf("owner") }) };

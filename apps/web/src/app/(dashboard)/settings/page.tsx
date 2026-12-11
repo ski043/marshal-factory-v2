@@ -14,7 +14,7 @@ export default async function SettingsPage() {
         <h1 className="text-xl font-semibold tracking-tight">Settings</h1>
         <p className="text-sm text-muted-foreground">Defaults for every job in this factory. A job filed from an issue runs on the default harness and model; the New job form starts on them.</p>
       </header>
-      <SettingsForm settings={settings} connected={connections.map((row) => row.provider)} />
+      <SettingsForm settings={settings} connected={Object.fromEntries(connections.map((row) => [row.provider, row.method]))} />
     </main>
   );
 }

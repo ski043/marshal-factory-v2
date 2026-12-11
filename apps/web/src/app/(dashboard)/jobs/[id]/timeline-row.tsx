@@ -35,7 +35,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { PR_FAILURE_HINTS, PR_FAILURE_TEXT } from "@factory/events";
-import { FAILURE_TEXT, meteringText, outcomeText } from "../../../../live/format";
+import { CREDENTIAL_TEXT, FAILURE_TEXT, meteringText, outcomeText } from "../../../../live/format";
 import type { ControlPhase, TimelineItem, TurnMark } from "../../../../live/timeline";
 import { useNow } from "../../../../live/use-now";
 
@@ -240,6 +240,7 @@ function Turn({ item }: { item: Of<"turn"> }) {
         <Row icon={PlayIcon} at={item.at}>
           <span className="text-muted-foreground">
             Turn {item.n} started in sandbox <span className="font-mono text-xs">{mark.sandboxId}</span>
+            {mark.credential ? <span data-credential={mark.credential}> on {CREDENTIAL_TEXT[mark.credential].toLowerCase()}</span> : null}
           </span>
         </Row>
       );
