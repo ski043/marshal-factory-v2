@@ -4,6 +4,11 @@ export const SOURCES = ["dashboard", "github", "linear", "slack"] as const;
 export const Source = z.enum(SOURCES);
 export type Source = z.infer<typeof Source>;
 
+/** The sources the owner connects with credentials, and whose accounts a factory user can link. */
+export const CONNECTED_SOURCES = ["linear", "slack"] as const satisfies readonly Source[];
+export const ConnectedSource = z.enum(CONNECTED_SOURCES);
+export type ConnectedSource = z.infer<typeof ConnectedSource>;
+
 export const EXTERNAL_ID_MAX = 200;
 const JOB_ID = new RegExp(`^(?:${SOURCES.join("|")}):\\S{1,${EXTERNAL_ID_MAX}}$`);
 

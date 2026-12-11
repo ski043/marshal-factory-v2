@@ -1,44 +1,8 @@
-import { type Db, type GitHubAppInfo, type GitHubAppSecrets, type SavedGitHubApp, schema } from "@factory/db";
+import type { GitHubAppInfo, GitHubAppSecrets, SavedGitHubApp } from "@factory/db";
 import { type AppRegistration, GitHubError } from "@factory/github";
-import { and, eq, gt } from "drizzle-orm";
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import type { StateFlow } from "./oauth-state";
 
-const STATE_TTL_MS = 60 * 60 * 1000;
-const STATE_CONTEXT = "github-app-manifest";
-
-const stateMac = (secret: string, sessionId: string, expires: number, nonce: string) =>
-  createHmac("sha256", secret).update(`${STATE_CONTEXT}\0${sessionId}\0${expires}\0${nonce}`).digest("base64url");
-
-export const manifestState = (secret: string, sessionId: string, now: number, nonce: string) => {
-  const expires = now + STATE_TTL_MS;
-  return `${expires}.${nonce}.${stateMac(secret, sessionId, expires, nonce)}`;
-};
-
-export function manifestStateNonce(secret: string, sessionId: string, state: string | null, now: number): string | null {
-  const [expiresText, nonce, mac, ...rest] = state?.split(".") ?? [];
-  const expires = Number(expiresText);
-  if (!nonce || !mac || rest.length > 0 || !Number.isSafeInteger(expires) || expires < now) return null;
-  const expected = Buffer.from(stateMac(secret, sessionId, expires, nonce));
-  const given = Buffer.from(mac);
-  return given.length === expected.length && timingSafeEqual(given, expected) ? nonce : null;
-}
-
-const nonceIdentifier = (nonce: string) => `${STATE_CONTEXT}:${nonce}`;
-
-export async function issueStateNonce(db: Db, now: number): Promise<string> {
-  const nonce = randomBytes(16).toString("base64url");
-  await db.insert(schema.verifications).values({ id: randomUUID(), identifier: nonceIdentifier(nonce), value: "unused", expiresAt: new Date(now + STATE_TTL_MS) });
-  return nonce;
-}
-
-export async function consumeStateNonce(db: Db, nonce: string, now: number): Promise<boolean> {
-  const t = schema.verifications;
-  const consumed = await db
-    .delete(t)
-    .where(and(eq(t.identifier, nonceIdentifier(nonce)), gt(t.expiresAt, new Date(now))))
-    .returning({ id: t.id });
-  return consumed.length > 0;
-}
+export const MANIFEST_STATE_FLOW: StateFlow = { context: "github-app-manifest", ttlMs: 60 * 60 * 1000 };
 
 export type ManifestOutcome = SavedGitHubApp | { kind: "refused"; reason: "bad_state" | "missing_code" | "code_rejected" | "wrong_owner" };
 

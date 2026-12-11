@@ -8,3 +8,4 @@ export * from "./fake-acp";
 export * from "./github";
 export * from "./git-http";
 export * from "./claims";
+export * from "./identity-provider";

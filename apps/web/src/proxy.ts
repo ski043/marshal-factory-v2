@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { auth, deniedPath, type NotAdmitted } from "./auth";
+import { returnPath, signInPath } from "./lib/return-path";
 import { contentSecurityPolicy, NONCE_HEADER } from "./security";
 
 const PUBLIC_PATHS = [/^\/sign-in(\/|$)/, /^\/api\/auth\//, /^\/api\/health$/, /^\/api\/github\/webhook$/];
@@ -8,7 +9,8 @@ export const isPublicPath = (pathname: string) => PUBLIC_PATHS.some((path) => pa
 
 export function denied(url: URL, denial: NotAdmitted): Response {
   if (url.pathname.startsWith("/api/")) return new NextResponse("Sign in.", { status: 401 });
-  return NextResponse.redirect(new URL(deniedPath(denial), url));
+  const path = denial.kind === "signed_out" ? signInPath(returnPath(`${url.pathname}${url.search}`)) : deniedPath(denial);
+  return NextResponse.redirect(new URL(path, url));
 }
 
 export async function proxy(request: NextRequest) {

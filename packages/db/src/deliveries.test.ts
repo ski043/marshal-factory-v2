@@ -5,7 +5,7 @@ import { describeDb, freshDatabase, signWebhook, type TestDatabase } from "@fact
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { eq, inArray, sql } from "drizzle-orm";
-import { ATTEMPT_BRANCH, recentDeliveries, recordDelivery } from "./deliveries";
+import { ATTEMPT_BRANCH, type DeliverySource, recentDeliveries, recordDelivery, recordSourceDelivery } from "./deliveries";
 import { migrate } from "./migrate";
 import { createDatabase, type Database } from "./pool";
 import { readStream } from "./read";
@@ -122,7 +122,7 @@ describeDb("recordDelivery on Postgres", () => {
     expect(await recordDelivery(pg.db, ignored, received)).toEqual({ duplicate: false, jobs: [], watched: [] });
     const review = delivery("pull_request_review", { action: "submitted", pull_request: { number: 1, head: { sha: "a".repeat(40) } }, review: { state: "changes_requested" } }, r);
     await recordDelivery(pg.db, review, received);
-    const [newest, next] = await recentDeliveries(pg.db, 2);
+    const [newest, next] = await recentDeliveries(pg.db, "github", 2);
     expect(newest).toMatchObject({ id: review.id, event: "pull_request_review.submitted (changes_requested)", verdict: "no job", jobs: 0 });
     expect(next).toMatchObject({ id: ignored.id, event: "discussion.created", verdict: "ignored" });
     expect(next!.ms).toBeGreaterThanOrEqual(40);
@@ -161,7 +161,7 @@ describeDb("recordDelivery on Postgres", () => {
 
     expect(await recordDelivery(pg.db, removed, new Date())).toEqual({ duplicate: false, jobs: [], watched: [] });
     expect(await enabledOf([kept, lost, "acme/never-registered"]), "an unregistered repo is not registered by losing it").toEqual({ [kept]: true, [lost]: false });
-    const [newest] = await recentDeliveries(pg.db, 1);
+    const [newest] = await recentDeliveries(pg.db, "github", 1);
     expect(newest).toMatchObject({ id: removed.id, event: "installation_repositories.removed", verdict: "lost access to 2 repos", jobs: 0 });
 
     await pg.db.update(repos).set({ enabled: true }).where(eq(repos.fullName, RepoFullName.parse(lost)));
@@ -174,5 +174,23 @@ describeDb("recordDelivery on Postgres", () => {
     await seedRepo(pg.db, RepoFullName.parse(r));
     expect(await recordDelivery(pg.db, delivery("installation", { action: "deleted", repositories: [{ full_name: r }] }, r), new Date())).toEqual({ duplicate: false, jobs: [], watched: [] });
     expect(await enabledOf([r])).toEqual({ [r]: false });
+  });
+
+  test("recordSourceDelivery dedupes one source's delivery ids without touching another source's", async () => {
+    const id = randomUUID();
+    const issue = { event: "Issue", verdict: "file" };
+    expect(await recordSourceDelivery(pg.db, "linear", id, issue)).toEqual({ duplicate: false });
+    expect(await recordSourceDelivery(pg.db, "linear", id, { event: "Issue", verdict: "a redelivery says something else" })).toEqual({ duplicate: true });
+    expect(await recordSourceDelivery(pg.db, "slack", id, { event: "block_actions", verdict: "answer" }), "the same id from Slack is its own delivery").toEqual({ duplicate: false });
+    expect(await readStream(pg.db, deliveryStream("linear", DeliveryId.parse(id)))).toMatchObject([{ payload: issue }]);
+    expect((await recentDeliveries(pg.db, "linear", 5)).filter((d) => d.id === id)).toMatchObject([{ event: "Issue", verdict: "file", jobs: 0 }]);
+    expect((await recentDeliveries(pg.db, "github", 50)).some((d) => d.id === id), "GitHub's list shows only GitHub deliveries").toBe(false);
+  });
+
+  test("only a source that sends deliveries records one", () => {
+    const senders: DeliverySource[] = ["github", "linear", "slack"];
+    // @ts-expect-error the dashboard sends no deliveries
+    const dashboard: DeliverySource = "dashboard";
+    expect([...senders, dashboard]).toHaveLength(4);
   });
 });

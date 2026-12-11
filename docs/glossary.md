@@ -1,6 +1,6 @@
 # Glossary
 
-Status: living reference. Last verified against the code on 2026-12-07.
+Status: living reference. Last verified against the code on 2026-12-08.
 
 Each term below has one meaning in this repo. The third column names the file that defines it, so you can read the code instead of trusting this page. For rules, read [conventions.md](conventions.md). For the design, read [architecture.md](architecture.md).
 
@@ -30,6 +30,8 @@ Each term below has one meaning in this repo. The third column names the file th
 | recipe | The target repo's `.factory/setup.json`. It names the apt packages, the runtimes, the setup commands, the checks (`test`, `lint`, `typecheck`, `build`) and the files whose change makes a warm image stale. | `recipeSchema` and `parseRecipe` in `packages/core/src/recipe.ts` |
 | wake | A row in `job_wakes` that says when the reactor should next run for a job. The reconcile cron kicks every due wake. | `wakeJob`, `scheduleWake` and `dueWakes` in `packages/db/src/wakes.ts` |
 | seat | One invited GitHub login and its state: `invited`, `active` (a member, bound to a GitHub id) or `removed`. Its facts live on the `member:<login>` stream, and the `members` table is their projection. The owner has no seat. | `Seat` and `decideSeatChange` in `packages/core/src/seats.ts`, `packages/db/src/members.ts` |
+| identity link | A Slack or Linear account a factory user proved they control on `/account`. It names who acts from that tool, resolves through the user's seat on every read, and never signs anyone in. Not a `connection`. | `identity_links` in `packages/db/src/schema.ts`, `packages/db/src/identity-links.ts`, `apps/web/src/identity-links/` |
+| source connection | The factory's credentials for Linear or Slack, set by the owner. Its `inbound` secrets verify deliveries and exchange link codes, and web may read them. Its `outbound` token writes to the tool, and only workflows read it. Not a `connection`, which holds a harness credential. | `source_connections` in `packages/db/src/schema.ts`, `packages/db/src/source-connections.ts` |
 | invite, invite link | The owner's offer of a seat to a GitHub login. The link `/sign-in/invite/<token>` admits that login once, for 7 days; only the token's hash is stored. "New link" re-invites and replaces the token. | `inviteMember` in `packages/db/src/members.ts`, `apps/web/src/app/sign-in/invite/[token]/page.tsx` |
 | delivery | One received webhook, kept on a `delivery:<source>:<id>` stream so a redelivery is a duplicate. Recording it hints the jobs it names. | `recordDelivery` in `packages/db/src/deliveries.ts`, `DeliveryId` in `packages/db/src/streams.ts` |
 | note | A comment the factory writes on a job's source thread: that it took the job, a question, or why the job failed. Each is one `source_note` effect, found again by its marker. | `SourceNote` in `packages/core/src/effects.ts`, `decideSourceNotes` in `packages/core/src/job-steps.ts` |

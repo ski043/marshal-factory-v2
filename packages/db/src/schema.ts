@@ -1,6 +1,6 @@
 // Adapted from render-examples/software-factory (MIT, © 2026 Render Services, Inc.), app/db/migrations/001_event_log.sql@21ce196
-import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
-import { HARNESS_IDS, SEAT_STATES } from "@factory/core";
+import type { ActorId, Autonomy, BaseSnapshotBuildId, ConnectedSource, ConnectionMethod, HarnessId, LoginState, ProviderId, ChecksAtHead, DecisionRow, EvidenceSummary, ItemKey, LoopRounds, MergeMethod, MergeTrigger, ProvisionHash, Readable, Recipe, RecipeHash, RepoFullName, RetryRow, SandboxGroupId, SeatState, SandboxId, SnapshotId, Source, Stage, TurnId, TurnKind, TurnOutcome, TurnState, WarmKey, WarmSnapshotBuildId, WatchEnd } from "@factory/core";
+import { CONNECTED_SOURCES, HARNESS_IDS, SEAT_STATES } from "@factory/core";
 import { HUMAN_TYPES } from "@factory/events";
 import { sql } from "drizzle-orm";
 import type { QuestionRow } from "./question";
@@ -374,6 +374,49 @@ export const connections = pgTable(
   },
   (t) => [check("connections_provider", sql`${t.provider} in ('codex', 'cursor', 'grok')`), check("connections_method", sql`${t.method} in ('api_key', 'subscription')`)],
 );
+
+const CONNECTED_SOURCE_LIST = sql.raw(CONNECTED_SOURCES.map((source) => `'${source}'`).join(", "));
+
+/** A Slack or Linear account a factory user proved they control. It names who acts, and never admits anyone: admission reads only `accounts`. */
+export const identityLinks = pgTable(
+  "identity_links",
+  {
+    provider: text("provider").$type<ConnectedSource>().notNull(),
+    externalId: text("external_id").notNull(),
+    workspaceId: text("workspace_id").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    displayName: text("display_name").notNull(),
+    linkedAt: timestamp("linked_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.provider, t.externalId] }),
+    unique("identity_links_user_provider").on(t.userId, t.provider),
+    check("identity_links_provider", sql`${t.provider} in (${CONNECTED_SOURCE_LIST})`),
+  ],
+);
+
+/** The factory's connection to Linear or Slack. The web app may unseal `inbound` (verifying and linking); only Workflow tasks unseal `outbound` (writing). */
+export const sourceConnections = pgTable(
+  "source_connections",
+  {
+    source: text("source").$type<ConnectedSource>().primaryKey(),
+    config: jsonb("config").notNull(),
+    inbound: text("inbound").notNull(),
+    outbound: text("outbound").notNull(),
+    state: text("state").$type<SourceConnectionState>().notNull(),
+    detail: text("detail"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedBy: text("updated_by").$type<ActorId>().notNull(),
+  },
+  (t) => [
+    check("source_connections_source", sql`${t.source} in (${CONNECTED_SOURCE_LIST})`),
+    check("source_connections_state", sql`${t.state} in ('connecting', 'connected', 'failed')`),
+  ],
+);
+
+export type SourceConnectionState = "connecting" | "connected" | "failed";
 
 export const connectionLogins = pgTable(
   "connection_logins",

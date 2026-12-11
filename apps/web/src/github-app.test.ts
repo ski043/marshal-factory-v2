@@ -1,53 +1,10 @@
 import type { GitHubAppInfo, GitHubAppSecrets } from "@factory/db";
 import { convertManifest } from "@factory/github";
 import { FakeGitHub } from "@factory/testing";
-import { createDatabase, type Database } from "@factory/db";
-import { migrate } from "@factory/db/migrate";
-import { describeDb, freshDatabase, type TestDatabase } from "@factory/testing";
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { completeManifest, consumeStateNonce, issueStateNonce, type ManifestDeps, manifestState, manifestStateNonce } from "./github-app";
+import { beforeEach, expect, test } from "bun:test";
+import { completeManifest, type ManifestDeps } from "./github-app";
 
-const secret = "better-auth-secret-for-tests-0123456789";
 const now = 1_800_000_000_000;
-
-test("a manifest state is valid only for the session that issued it, unaltered and within the hour", () => {
-  const state = manifestState(secret, "session-a", now, "nonce-1");
-
-  expect(manifestStateNonce(secret, "session-a", state, now + 59 * 60_000)).toBe("nonce-1");
-  expect(manifestStateNonce(secret, "session-b", state, now)).toBeNull();
-  expect(manifestStateNonce(secret, "session-a", state, now + 61 * 60_000)).toBeNull();
-  expect(manifestStateNonce("another-secret-0123456789-0123456789", "session-a", state, now)).toBeNull();
-  expect(manifestStateNonce(secret, "session-a", state.replace(/.$/, (c) => (c === "A" ? "B" : "A")), now)).toBeNull();
-  expect(manifestStateNonce(secret, "session-a", state.replace("nonce-1", "nonce-2"), now)).toBeNull();
-  expect(manifestStateNonce(secret, "session-a", `${now + 3_600_000 * 24}.${state.split(".").slice(1).join(".")}`, now)).toBeNull();
-  expect(manifestStateNonce(secret, "session-a", null, now)).toBeNull();
-});
-
-describeDb("the manifest state nonce", () => {
-  let database: TestDatabase;
-  let pg: Database;
-  beforeAll(async () => {
-    database = await freshDatabase({ setup: migrate });
-    pg = createDatabase(database.url, 4);
-  });
-  afterAll(async () => {
-    await pg?.end();
-    await database?.drop();
-  });
-
-  test("is consumed by the first callback only, even when two arrive at once", async () => {
-    const nonce = await issueStateNonce(pg.db, now);
-    const results = await Promise.all([consumeStateNonce(pg.db, nonce, now), consumeStateNonce(pg.db, nonce, now)]);
-    expect(results.sort()).toEqual([false, true]);
-    expect(await consumeStateNonce(pg.db, nonce, now)).toBe(false);
-  });
-
-  test("is refused once its hour is over, and a nonce it never issued is refused", async () => {
-    const nonce = await issueStateNonce(pg.db, now);
-    expect(await consumeStateNonce(pg.db, nonce, now + 61 * 60_000)).toBe(false);
-    expect(await consumeStateNonce(pg.db, "never-issued", now)).toBe(false);
-  });
-});
 
 let github: FakeGitHub;
 let stored: GitHubAppInfo | null;
