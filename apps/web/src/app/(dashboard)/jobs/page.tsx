@@ -19,7 +19,7 @@ export const dynamic = "force-dynamic";
 
 const PAGE = 50;
 
-const SOURCE_LABEL: Record<(typeof SOURCES)[number], string> = { dashboard: "Dashboard", github: "GitHub", linear: "Linear", slack: "Slack" };
+const SOURCE_LABEL: Record<(typeof SOURCES)[number], string> = { dashboard: "Dashboard", github: "GitHub", linear: "Linear", slack: "Slack", onboarding: "Onboarding" };
 
 export default async function JobsPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   await requirePrincipal();
