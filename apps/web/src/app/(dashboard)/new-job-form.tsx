@@ -7,19 +7,21 @@ import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select";
 import { Spinner } from "@/components/ui/spinner";
 import { Textarea } from "@/components/ui/textarea";
-import { HARNESS_IDS, HARNESSES, type HarnessId, isProviderId, type JobHarness, type ProviderId } from "@factory/core";
+import { type ConnectionMethod, HARNESS_IDS, HARNESSES, type HarnessId, type JobHarness, type ProviderId, turnCredentialSource } from "@factory/core";
 import { TASK_MAX } from "@factory/events";
 import { type ActionState, createJob } from "../../jobs/actions";
 
 // Ids this tab has submitted. A soft Back remounts the form with the server's old id, so it must not reuse one.
 const spent = new Set<string>();
 
-const usable = (harness: HarnessId, connected: readonly ProviderId[]) => !isProviderId(harness) || connected.includes(harness);
+type Connected = Partial<Record<ProviderId, ConnectionMethod>>;
+
+const usable = (harness: HarnessId, connected: Connected) => turnCredentialSource(harness, connected[harness] ?? null, null) !== null;
 
 export type RepoOption = { fullName: string; preset: JobHarness };
 
 /** `preset` is the workspace default, and each repo's own preset already falls back to it. */
-export function NewJobForm({ submissionId: rendered, repos, connected, preset: workspace }: { submissionId: string; repos: readonly RepoOption[]; connected: readonly ProviderId[]; preset: JobHarness }) {
+export function NewJobForm({ submissionId: rendered, repos, connected, preset: workspace }: { submissionId: string; repos: readonly RepoOption[]; connected: Connected; preset: JobHarness }) {
   const [submissionId, setSubmissionId] = useState(() => (spent.has(rendered) ? crypto.randomUUID() : rendered));
   const presetOf = (fullName: string): JobHarness => {
     const chosen = repos.find((option) => option.fullName === fullName)?.preset ?? workspace;

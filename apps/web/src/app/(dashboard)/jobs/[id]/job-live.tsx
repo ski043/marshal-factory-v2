@@ -19,7 +19,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Spend } from "@/components/spend";
 import { WaitingForSlot } from "@/components/waiting-for-slot";
 import { cn } from "@/lib/utils";
-import { outcomeText, STATE_TEXT } from "../../../../live/format";
+import { CREDENTIAL_TEXT, outcomeText, STATE_TEXT } from "../../../../live/format";
 import { useNow } from "../../../../live/use-now";
 import { actsOf, jobComputeSeconds, jobModel, type JobView, latestTurn, openQuestion, type TurnSummary } from "../../../../live/timeline";
 import type { FeedStatus } from "../../../../live/use-event-source";
@@ -64,7 +64,10 @@ function Header({ job, view, status, readAt }: { job: string; view: JobView; sta
         {view.attempt > 1 ? <span className="font-medium text-foreground">Attempt {view.attempt}</span> : null}
         {!turn && view.stage === "queued" ? <WaitingForSlot /> : <TurnStatus turn={turn} repo={view.repo} />}
         <Spend model={total} computeSeconds={jobComputeSeconds(view, now)} suffix={view.attempt > 1 && total.usd !== null ? " in total" : undefined} />
-        <span className="font-medium text-foreground">{harnessLine(view.harness)}</span>
+        <span className="font-medium text-foreground" data-credential={turn?.credential ?? undefined}>
+          {harnessLine(view.harness)}
+          {turn?.credential ? ` · ${CREDENTIAL_TEXT[turn.credential]}` : null}
+        </span>
         {view.repo ? (
           <Badge variant="outline" className="font-mono">
             {view.repo}

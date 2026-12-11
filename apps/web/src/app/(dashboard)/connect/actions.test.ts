@@ -32,7 +32,7 @@ mock.module("../../../services", () => ({
   }),
 }));
 
-const { cancelSignIn, saveApiKey, startLogin } = await import("./actions");
+const { cancelSignIn, saveApiKey, saveSetupToken, startLogin } = await import("./actions");
 
 const keyForm = (apiKey: string, provider = "codex") => {
   const form = new FormData();
@@ -76,7 +76,8 @@ describeDb("the Connect screen's saveApiKey action", () => {
     signedIn = { id: "owner-1" };
     expect(await saveApiKey({ error: null }, keyForm("   "))).toEqual({ error: "Paste a key first." });
     expect(await saveApiKey({ error: null }, keyForm("k".repeat(4096)))).toEqual({ error: "A key is at most 512 characters." });
-    expect(await saveApiKey({ error: null }, keyForm("sk-test-p4-claude000000", "claude"))).toEqual({ error: "Unknown provider." });
+    expect(await saveApiKey({ error: null }, keyForm("sk-test-p4-claude000000", "claude"))).toEqual({ error: "A Claude Code key starts with sk-ant-api" });
+    expect(await saveApiKey({ error: null }, keyForm("sk-test-p4-other0000000", "gemini"))).toEqual({ error: "Unknown provider." });
 
     expect(await listConnections(database!.db)).toEqual([]);
   });
@@ -89,6 +90,39 @@ describeDb("the Connect screen's saveApiKey action", () => {
     expect(await listConnections(database!.db)).toEqual([{ provider: "codex", method: "api_key", hint: "key ending 4f2a", updatedAt: expect.any(Date) }]);
     const [row] = await database!.db.select().from(schema.connections);
     expect<string | undefined>(row?.updatedBy).toBe("user:owner-1");
+  });
+
+  const TOKEN = `sk-ant-oat01-${"Ok_4-".repeat(16)}8b2e`;
+  const tokenForm = (token: string, provider = "claude") => {
+    const form = new FormData();
+    form.set("provider", provider);
+    form.set("token", token);
+    return form;
+  };
+
+  test("saveSetupToken refuses a non-owner before reading the token, a provider without setup tokens, and a malformed token", async () => {
+    signedIn = null;
+    expect(await redirectOf(saveSetupToken({ error: null }, tokenForm(TOKEN)))).toBe("/sign-in");
+
+    signedIn = { id: "owner-1" };
+    expect(await saveSetupToken({ error: null }, tokenForm(TOKEN, "codex"))).toEqual({ error: "Unknown provider." });
+    expect(await saveSetupToken({ error: null }, tokenForm("sk-ant-api03-abcdefghijklmnopqrstuvwxyz"))).toEqual({
+      error: "That is an Anthropic API key. Save it as an API key, or run claude setup-token for a subscription token.",
+    });
+    expect(await listConnections(database!.db)).toEqual([]);
+  });
+
+  test("an owner's setup token is saved as Claude's subscription and only its hint comes back", async () => {
+    signedIn = { id: "owner-1" };
+    expect(await redirectOf(saveSetupToken({ error: null }, tokenForm(`  ${TOKEN}\n`)))).toBe("/connect?result=token_saved&provider=claude");
+    expect(await listConnections(database!.db)).toEqual([{ provider: "claude", method: "subscription", hint: "token ending 8b2e", updatedAt: expect.any(Date) }]);
+  });
+
+  test("startLogin starts no device sign-in for Claude", async () => {
+    signedIn = { id: "owner-1" };
+    expect(await redirectOf(startLogin(providerForm("claude")))).toBe("/connect");
+    expect(started).toEqual([]);
+    expect(await database!.db.select().from(schema.connectionLogins)).toEqual([]);
   });
 
   const providerForm = (provider: string) => {
