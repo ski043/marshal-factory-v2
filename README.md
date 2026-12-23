@@ -15,7 +15,7 @@
   <img alt="A job in the dashboard: the agent's plan, its live activity, the diff and the cost so far" src="docs/images/hero-light.png">
 </picture>
 
-You file a ticket from the dashboard, label a GitHub or Linear issue `factory`, or type `/factory` in Slack. Within a minute the factory starts a fresh [Render Sandbox](https://render.com/docs/sandboxes) for it, clones the repo on its own branch, and runs a coding agent there: Claude Code, Codex, Cursor or Grok Build. The agent plans, implements and verifies the change. Every step, tool call and dollar streams live to the dashboard. When the agent needs a decision, the question lands in your Inbox (and in Slack or on the Linear issue), and the agent continues once you answer. You can steer it mid-run, or take the job over yourself.
+You file a ticket from the dashboard, label a GitHub or Linear issue `factory`, or type `/factory` in Slack. Within a minute the factory starts a fresh [Render Sandbox](https://render.com/docs/sandboxes) for it, clones the repo on its own branch, and runs a coding agent there: Claude Code, Codex, Cursor, Grok Build or OpenCode. The agent plans, implements and verifies the change. Every step, tool call and dollar streams live to the dashboard. When the agent needs a decision, the question lands in your Inbox (and in Slack or on the Linear issue), and the agent continues once you answer. You can steer it mid-run, or take the job over yourself.
 
 When the work is done, the factory pushes the branch and opens a pull request. In a repo you set to **Auto**, it merges the PR once your required checks are green and the agent is confident it built what the ticket asked for, and reverts the merge if it turns `main` red. Everything else is handed to you to review and merge.
 
@@ -67,7 +67,7 @@ Everything runs on [Render](https://render.com). One Blueprint (`render.yaml`) c
 
 ## What you get
 
-- **Four agents, your logins.** Claude Code, Codex, Cursor and Grok Build, each with an API key or your own subscription sign-in. Pick a default per factory, per repo or per job.
+- **Five agents, your logins.** Claude Code, Codex, Cursor, Grok Build and OpenCode — an API key, or your own subscription sign-in where the provider offers one. Pick a default per factory, per repo or per job.
 - **Tickets from where your team already works.** The dashboard, GitHub issues, Linear issues and Slack.
 - **One sandbox per job.** Each job gets its own Render Sandbox built from a pinned base snapshot, with a warm snapshot per repo so setup runs once.
 - **Watch it live.** The plan, every tool call, the diff and the running cost, pushed to the page as they happen.

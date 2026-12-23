@@ -28,7 +28,7 @@ const CASES: Case[] = [
   { harness: "cursor", name: "fake-key", auth: { kind: "api_key", value: "key_not-a-real-key-p4-driver-0000" }, model: null },
   { harness: "grok", name: "fake-key", auth: { kind: "api_key", value: "xai-not-a-real-key-p4-driver-0000" }, model: null },
 ];
-const HARNESS_NUMBER: Record<Harness, number> = { codex: 2, cursor: 3, grok: 4 };
+const HARNESS_NUMBER: Record<Harness, number> = { codex: 2, cursor: 3, grok: 4, opencode: 5 };
 const FIXTURES = fileURLToPath(new URL("../../testing/fixtures/acp/", import.meta.url));
 const WORKSPACE = "/workspace/demo";
 

@@ -1,11 +1,11 @@
-export const HARNESS_IDS = ["claude", "codex", "cursor", "grok"] as const;
+export const HARNESS_IDS = ["claude", "codex", "cursor", "grok", "opencode"] as const;
 export type HarnessId = (typeof HARNESS_IDS)[number];
 export type ConnectionMethod = "api_key" | "subscription";
 
 export const CREDENTIAL_SOURCES = ["subscription", "api_key", "proxy"] as const satisfies readonly (ConnectionMethod | "proxy")[];
 export type CredentialSource = (typeof CREDENTIAL_SOURCES)[number];
 
-export const PROVIDER_IDS = ["claude", "codex", "cursor", "grok"] as const satisfies readonly HarnessId[];
+export const PROVIDER_IDS = ["claude", "codex", "cursor", "grok", "opencode"] as const satisfies readonly HarnessId[];
 export type ProviderId = (typeof PROVIDER_IDS)[number];
 
 export const LOGIN_PROVIDER_IDS = ["codex", "cursor", "grok"] as const satisfies readonly ProviderId[];
@@ -76,6 +76,20 @@ export const HARNESSES: Record<HarnessId, HarnessSpec> = {
     models: [model("grok-4.6", "Grok 4.6"), model("grok-4.5", "Grok 4.5")],
     egress: { proxy: [], api_key: ["api.x.ai"], subscription: ["cli-chat-proxy.grok.com", "auth.x.ai"] },
     loginEgress: ["auth.x.ai"],
+  },
+  opencode: {
+    id: "opencode",
+    label: "OpenCode",
+    methods: ["api_key"],
+    signIn: null,
+    serverKey: false,
+    models: [
+      model("opencode/muse-ember-1.1-free", "Muse Ember 1.1 Free"),
+      model("opencode/big-pickle", "Big Pickle"),
+      model("opencode/deepseek-v4.1-flash-free", "DeepSeek V4.1 Flash Free"),
+    ],
+    egress: { proxy: [], api_key: ["opencode.ai"], subscription: ["opencode.ai"] },
+    loginEgress: [],
   },
 };
 
@@ -154,7 +168,7 @@ export const API_KEY_LIMITS = { min: 8, max: 512 } as const;
 export type ApiKeyCheck = { kind: "ok"; key: string } | { kind: "refused"; reason: string };
 
 const ANTHROPIC_KEY_START = "sk-ant-api";
-const KEY_PREFIX: Record<ProviderId, string | null> = { claude: ANTHROPIC_KEY_START, codex: "sk-", cursor: null, grok: "xai-" };
+const KEY_PREFIX: Record<ProviderId, string | null> = { claude: ANTHROPIC_KEY_START, codex: "sk-", cursor: null, grok: "xai-", opencode: null };
 
 export const SETUP_TOKEN_PATTERN = /^sk-ant-oat\d{2}-[A-Za-z0-9_-]{20,}$/;
 const SETUP_TOKEN_START = "sk-ant-oat";

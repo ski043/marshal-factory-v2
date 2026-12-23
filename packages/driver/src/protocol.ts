@@ -92,6 +92,7 @@ export const AUTH_KINDS: { readonly [H in HarnessId]: readonly TurnAuth["kind"][
   codex: ["api_key", "file"],
   cursor: ["api_key", "file"],
   grok: ["api_key", "file"],
+  opencode: ["api_key", "file"],
 };
 
 const TurnInputFields = z.strictObject({

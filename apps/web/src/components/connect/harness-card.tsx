@@ -12,7 +12,7 @@ import { LoginPanel } from "./login-panel";
 /** The account each sign-in asks for, which for Codex is ChatGPT's. */
 const ACCOUNT: Record<LoginProviderId, string> = { codex: "ChatGPT", cursor: "Cursor", grok: "Grok" };
 
-const VENDOR: Record<ProviderId, string> = { claude: "Anthropic", codex: "OpenAI", cursor: "Cursor", grok: "xAI" };
+const VENDOR: Record<ProviderId, string> = { claude: "Anthropic", codex: "OpenAI", cursor: "Cursor", grok: "xAI", opencode: "OpenCode" };
 
 const SIGN_IN_NOTE: Partial<Record<LoginProviderId, string>> = { codex: "Device code sign-in must be turned on in ChatGPT under Settings, Security." };
 
@@ -59,7 +59,7 @@ function toneOf(spec: HarnessSpec, connection: ConnectionInfo | null): Connectio
 }
 
 /** Two letters, since three of the harnesses start with C. */
-const MARK: Record<ProviderId, string> = { claude: "Cl", codex: "Cx", cursor: "Cu", grok: "Gk" };
+const MARK: Record<ProviderId, string> = { claude: "Cl", codex: "Cx", cursor: "Cu", grok: "Gk", opencode: "Oc" };
 
 function statusOf(spec: HarnessSpec, connection: ConnectionInfo | null) {
   if (connection) {

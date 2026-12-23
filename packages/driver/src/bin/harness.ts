@@ -95,6 +95,7 @@ export const SESSION_META: { readonly [H in HarnessId]: (root: string, exists: (
   codex: () => null,
   cursor: () => null,
   grok: () => null,
+  opencode: () => null,
 };
 
 export const HARNESS_PROFILES: { readonly [H in HarnessId]: HarnessProfile & { harness: H } } = {
@@ -143,6 +144,21 @@ export const HARNESS_PROFILES: { readonly [H in HarnessId]: HarnessProfile & { h
     command: ["grok", "agent", "--always-approve", "stdio"],
     env: (credsDir) => ({ GROK_DISABLE_AUTOUPDATER: "1", DISABLE_TELEMETRY: "1", DISABLE_ERROR_REPORTING: "1", GROK_AUTH_PATH: `${credsDir}/auth.json` }),
     credentials: { env: { api_key: (auth) => ({ XAI_API_KEY: auth.value }) }, loginFile: LOGIN_FILES.grok },
+    model: { via: "config_option" },
+    modeAfterNew: null,
+    user: "runner",
+    cancelGraceMs: CANCEL_GRACE_MS,
+    sessionMeta: null,
+  },
+  // OpenCode reads auth from $XDG_DATA_HOME/opencode/auth.json, so the data
+  // home sits inside the creds dir the login file is written into. The dir is
+  // refilled each turn, so a stored session does not survive it: a resumed
+  // session that fails to load falls back to a new one with a resume summary.
+  opencode: {
+    harness: "opencode",
+    command: ["opencode", "acp"],
+    env: (credsDir) => ({ XDG_DATA_HOME: `${credsDir}/xdg`, OPENCODE_DISABLE_AUTOUPDATE: "1" }),
+    credentials: { env: { api_key: (auth) => ({ OPENCODE_API_KEY: auth.value }) }, loginFile: "xdg/opencode/auth.json" },
     model: { via: "config_option" },
     modeAfterNew: null,
     user: "runner",

@@ -504,6 +504,7 @@ const FAKE_AUTH: Record<Exclude<HarnessId, "claude">, TurnInput["auth"]> = {
   codex: { kind: "api_key", value: "sk-proj-not-a-real-key-p4-driver-0000" },
   cursor: { kind: "api_key", value: "key_not-a-real-key-p4-driver-0000" },
   grok: { kind: "api_key", value: "xai-not-a-real-key-p4-driver-0000" },
+  opencode: { kind: "api_key", value: "sk-not-a-real-key-p4-driver-0000" },
 };
 
 /** Replays a recording made by scripts/live-harnesses.ts with a fake credential. */
