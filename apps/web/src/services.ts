@@ -1,7 +1,7 @@
 import { type BoardCard, boardCard, localWorkflowsRequested, type TaskStarter } from "@factory/core";
 import { createDatabase, type Database, listBoard, type SealingKeys, sealingKeysFrom } from "@factory/db";
 import { createLens, LENS_LIMITS, type Lens, type LensOptions, loadLensScript } from "@factory/driver/lens";
-import { localSandboxRoot, renderSandboxApi, renderTasks, resolveWorkspaceId, workflowSlug } from "@factory/sandbox";
+import { localSandboxRoot, PodmanSandboxApi, renderSandboxApi, renderTasks, resolveWorkspaceId, workflowSlug } from "@factory/sandbox";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -74,7 +74,13 @@ async function renderLens(opts: LensOptions): Promise<Lens> {
 /** Locally the sandboxes are the local workflow server's directories, so the Lens reads them there instead of on Render. */
 export function lens(): Promise<Lens> {
   const opts: LensOptions = { clock: () => new Date(), script: () => loadLensScript(lensDist()) };
-  sandboxLens ??= localWorkflowsRequested(process.env) ? Promise.resolve(localLens(localSandboxRoot(process.env), opts)) : renderLens(opts);
+  // Podman sandboxes are containers the Lens execs into like Render's; only its backend differs.
+  sandboxLens ??=
+    process.env.FACTORY_SANDBOX_BACKEND === "podman"
+      ? Promise.resolve(createLens(new PodmanSandboxApi({ root: localSandboxRoot(process.env) }), opts))
+      : localWorkflowsRequested(process.env)
+        ? Promise.resolve(localLens(localSandboxRoot(process.env), opts))
+        : renderLens(opts);
   sandboxLens.catch(() => {
     sandboxLens = undefined;
   });

@@ -15,3 +15,7 @@ apps/web/AGENTS.md
 
 # Local verification runs (.claude/skills/verify)
 .verify/
+
+# Local Podman factory (local/up.sh); local/.env is covered by .env.* above
+local/.state/
+local/opencode-auth.json

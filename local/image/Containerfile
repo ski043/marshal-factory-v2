@@ -1,0 +1,21 @@
+# Local-real sandbox base image: the smallest image the driver can run a turn in.
+# The context must contain `opencode` and `bun` binaries copied from the host
+# (see build.sh). Production uses the Render base snapshot instead (base.sh).
+FROM docker.io/library/node:24-bookworm-slim
+
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends git ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+COPY opencode /usr/local/bin/opencode
+COPY bun /usr/local/bin/bun
+RUN chmod +x /usr/local/bin/opencode /usr/local/bin/bun \
+  && ln -s /usr/local/bin/bun /usr/local/bin/bunx \
+  && opencode --version \
+  && bun --version
+
+RUN useradd --create-home --user-group runner \
+  && install -d -m 0755 -o runner -g runner /workspace \
+  && install -d -m 0755 /opt/factory /factory /factory/creds
+
+CMD ["sleep", "infinity"]
