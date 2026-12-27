@@ -135,7 +135,7 @@ function useAnswer(card: BoardCard, question: CardQuestion, drafts: Drafts): Par
           {withOptions ? (
             <div className="flex flex-col gap-1.5">
               {question.options.map((option, i) => (
-                <Button key={i} type="submit" name="option" value={i} variant="outline" disabled={locked} className={cn(press, "h-auto min-h-8 justify-start py-1.5 text-left whitespace-normal")}>
+                <Button key={i} type="submit" name="option" value={i} variant="outline" disabled={locked} className={cn(press, "h-auto w-full min-h-8 items-start justify-start py-1.5 text-left whitespace-normal sm:h-auto")}>
                   {option}
                 </Button>
               ))}

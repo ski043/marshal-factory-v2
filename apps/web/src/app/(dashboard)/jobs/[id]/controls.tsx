@@ -148,9 +148,9 @@ export function QuestionCard({ job, question, answered, blocked = null, page }: 
         <input type="hidden" name="question" value={question.id} />
         <input type="hidden" name="requestId" value={requestId} />
         {question.options.length > 0 ? (
-          <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+          <div className="flex flex-col gap-2">
             {question.options.map((option, i) => (
-              <Button key={i} type="submit" name="option" value={i} variant="outline" disabled={locked || unreachable !== null} className="press h-auto min-h-8 justify-start bg-background py-1.5 text-left whitespace-normal">
+              <Button key={i} type="submit" name="option" value={i} variant="outline" disabled={locked || unreachable !== null} className="press h-auto w-full min-h-8 items-start justify-start bg-background py-1.5 text-left whitespace-normal sm:h-auto">
                 {option}
               </Button>
             ))}

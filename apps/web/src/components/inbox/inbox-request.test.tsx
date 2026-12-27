@@ -1,4 +1,4 @@
-import { type Actor, ActorId, type BoardCard, DRIVER_IDLE_MS, inboxItemOf, JobId, NO_JOB_SPEND, RepoFullName, TurnId } from "@factory/core";
+import { type Actor, ActorId, type BoardCard, DRIVER_IDLE_MS, inboxItemOf, JobId, NO_JOB_SPEND, QuestionId, RepoFullName, TurnId } from "@factory/core";
 import { describe, expect, test } from "bun:test";
 import type { ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -77,6 +77,22 @@ describe("the failed inbox card after Retry job", () => {
       card({ stage: "failed", stageAt: NOW, stageEventId: "evt-stop", attention: { kind: "failed", outcome: "cancelled", setup: null }, acts: { ...card().acts, stage: "failed", prState: null, retryOpen: true }, ...over });
     expect(text(row(retrying({ prDispatched: false })))).toContain("Starting attempt 2");
     expect(text(row(retrying({ prDispatched: true })))).toContain("Waiting on GitHub");
+  });
+});
+
+describe("a question with long answers", () => {
+  test("each option is a full-width button that can grow past one line", () => {
+    const option = "Recipe-only PR that keeps 'lint: bun run format:check' and reverts the formatted files. CI stays red until main is formatted separately.";
+    const asking = card({
+      stage: "waiting",
+      attention: { kind: "question", id: QuestionId.parse("q:t-1:1"), text: "How should I proceed?", options: [option] },
+      acts: { ...card().acts, stage: "waiting", question: true },
+    });
+    const html = row(asking);
+    expect(text(html)).toContain(option);
+    expect(html).toContain("sm:h-auto");
+    expect(html).toContain("whitespace-normal");
+    expect(html).toContain("w-full");
   });
 });
 
