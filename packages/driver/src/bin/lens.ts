@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, chownSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { asUser, readAsAgent, searchPath } from "./as-agent";
 import type { AgentUser } from "./shell";
@@ -58,24 +58,58 @@ interface Git {
   capped(args: string[], max: number): { bytes: Buffer; cut: boolean };
 }
 
+const STALE_LENS_MS = 60_000;
+
+function grant(path: string, mode: number) {
+  chmodSync(path, mode);
+}
+
+/** A failed dispose leaves the scratch dir behind. The next read removes ones old enough not to belong to a live inspect. */
+function sweepStaleLensDirs(now = Date.now()) {
+  const root = tmpdir();
+  let names: string[] = [];
+  try {
+    names = readdirSync(root);
+  } catch {
+    return;
+  }
+  for (const name of names) {
+    if (!name.startsWith("factory-lens-")) continue;
+    const path = `${root}/${name}`;
+    try {
+      if (now - statSync(path).mtimeMs < STALE_LENS_MS) continue;
+      rmSync(path, { recursive: true, force: true });
+    } catch {
+      // Another read may still hold this directory.
+    }
+  }
+}
+
 function scratchRepo(workspace: string, user: AgentUser | null) {
+  sweepStaleLensDirs();
   const dir = mkdtempSync(`${tmpdir()}/factory-lens-`);
-  mkdirSync(`${dir}/refs`, { mode: 0o755 });
-  mkdirSync(`${dir}/objects`, { mode: 0o755 });
+  mkdirSync(`${dir}/refs`);
+  grant(`${dir}/refs`, 0o755);
+  mkdirSync(`${dir}/objects`);
+  grant(`${dir}/objects`, 0o755);
   writeFileSync(`${dir}/HEAD`, "ref: refs/heads/lens\n", { mode: 0o644 });
+  grant(`${dir}/HEAD`, 0o644);
   writeFileSync(`${dir}/config`, "[core]\n\trepositoryformatversion = 0\n\tbare = false\n", { mode: 0o644 });
+  grant(`${dir}/config`, 0o644);
   const index = `${dir}/index.d`;
-  mkdirSync(index, { mode: 0o700 });
+  mkdirSync(index);
+  grant(index, 0o700);
   if (user) chownSync(index, user.uid, user.gid);
-  chmodSync(dir, 0o711);
+  grant(dir, 0o711);
   const env = { GIT_DIR: dir, GIT_WORK_TREE: workspace, GIT_INDEX_FILE: `${index}/index`, GIT_OBJECT_DIRECTORY: `${dir}/objects`, GIT_ALTERNATE_OBJECT_DIRECTORIES: `${workspace}/.git/objects` };
   const dispose = () => {
-    if (user) {
-      spawnSync("rm", ["-rf", "--", index], { env: { PATH: searchPath() }, timeout: GIT_TIMEOUT_MS, killSignal: "SIGKILL", stdio: "ignore", ...asUser(user) });
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (user) spawnSync("rm", ["-rf", "--", index], { env: { PATH: searchPath() }, timeout: GIT_TIMEOUT_MS, killSignal: "SIGKILL", stdio: "ignore", ...asUser(user) });
       try {
         rmdirSync(index);
+        break;
       } catch {
-        return;
+        // The agent can refill index.d between the empty and the rmdir.
       }
     }
     rmSync(dir, { recursive: true, force: true });

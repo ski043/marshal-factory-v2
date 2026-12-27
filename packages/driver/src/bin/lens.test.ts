@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { BUILD_SCRIPT, LENS } from "../../scripts/build";
 import { collectChanges } from "./changes";
@@ -316,6 +316,33 @@ describe("the inspector", () => {
     ok(inspect({ verb: "diff", workspace: dir, base, limits: LIMITS }, null));
     ok(inspect({ verb: "tree", workspace: dir, base, rev: "work", limits: LIMITS }, null));
     expect(existsSync(marker)).toBe(false);
+  });
+
+  test("an inspect still reads the work tree when the process umask hides the scratch modes", () => {
+    const { dir, base } = workspace();
+    edit(dir);
+    const run = spawnSync(
+      "bun",
+      [
+        "-e",
+        `process.umask(0o077);
+const { inspect } = await import(${JSON.stringify(`${import.meta.dir}/lens.ts`)});
+const reply = inspect({ verb: "diff", workspace: ${JSON.stringify(dir)}, base: ${JSON.stringify(base)}, limits: ${JSON.stringify(LIMITS)} }, null);
+if (!reply.ok) { console.error(JSON.stringify(reply)); process.exit(1); }`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(run.status, run.stderr).toBe(0);
+  });
+
+  test("an inspect removes a stale factory-lens directory left by an earlier read", () => {
+    const stale = `${tmpdir()}/factory-lens-stale-${counter++}`;
+    mkdirSync(stale);
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(stale, old, old);
+    const { dir, base } = workspace();
+    ok(inspect({ verb: "diff", workspace: dir, base, limits: LIMITS }, null));
+    expect(existsSync(stale)).toBe(false);
   });
 
   test("the built lens.mjs runs inline from stdin and answers one JSON line", () => {
