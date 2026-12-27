@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { missingPermissions, REQUIRED_APP_CONFIG } from "./config";
-import { appManifest, installUrl } from "./manifest";
+import { appManifest, installUrl, webhookIsPublic } from "./manifest";
 
 test("the manifest asks for exactly the permissions the factory uses and subscribes its webhook to the eight events", () => {
   const manifest = appManifest("https://factory-web.onrender.com/some/path", "a1b2c3");
@@ -21,6 +21,14 @@ test("the manifest asks for exactly the permissions the factory uses and subscri
 test("the manifest's permissions and events equal REQUIRED_APP_CONFIG", () => {
   const manifest = appManifest("https://factory-web.onrender.com", "a1b2c3");
   expect({ permissions: manifest.default_permissions, events: manifest.default_events }).toEqual(REQUIRED_APP_CONFIG);
+});
+
+test("a loopback dashboard cannot host the GitHub App webhook", () => {
+  expect(webhookIsPublic("https://factory-web.onrender.com")).toBe(true);
+  expect(webhookIsPublic("http://localhost:3000")).toBe(false);
+  expect(webhookIsPublic("http://127.0.0.1:3000")).toBe(false);
+  expect(webhookIsPublic("http://[::1]:3000")).toBe(false);
+  expect(webhookIsPublic("not a url")).toBe(false);
 });
 
 test("the install link goes to the App's own installation page", () => {

@@ -1,6 +1,6 @@
 import { type GitHubAppInfo, recentDeliveries, storedGitHubApp, webhookSecret } from "@factory/db";
 import { PERMISSION_LABELS } from "@factory/core";
-import { type AppConfig, appManifest, type Installations, installUrl, MANIFEST_FORM_URL, missingPermissions, REQUIRED_APP_CONFIG } from "@factory/github";
+import { type AppConfig, appManifest, type Installations, installUrl, MANIFEST_FORM_URL, missingPermissions, REQUIRED_APP_CONFIG, webhookIsPublic } from "@factory/github";
 import { randomBytes } from "node:crypto";
 import { authConfig } from "../../../../auth";
 import { MANIFEST_STATE_FLOW } from "../../../../github-app";
@@ -70,7 +70,19 @@ async function newManifestState(sessionId: string): Promise<string> {
 }
 
 function CreateApp({ state }: { state: string }) {
-  const manifest = appManifest(authConfig(process.env).baseURL, randomBytes(3).toString("hex"));
+  const baseURL = authConfig(process.env).baseURL;
+  if (!webhookIsPublic(baseURL)) {
+    return (
+      <ConnectionCard header={<ConnectionHeader heading="h2" label="Create the GitHub App" mark="GitHub" tone="off" status="Not connected" />} footer="Nothing is created until GitHub can reach this factory.">
+        <Alert variant="error">
+          <AlertDescription className="text-foreground">
+            GitHub refuses the App because this factory&apos;s public URL is {baseURL || "not set"}, and a webhook on localhost is not reachable from the internet. Set BETTER_AUTH_URL to the dashboard&apos;s public https address, then reload this page.
+          </AlertDescription>
+        </Alert>
+      </ConnectionCard>
+    );
+  }
+  const manifest = appManifest(baseURL, randomBytes(3).toString("hex"));
   return (
     <ConnectionCard
       header={<ConnectionHeader heading="h2" label="Create the GitHub App" mark="GitHub" tone="off" status="Not connected" />}

@@ -9,6 +9,18 @@ export const WEBHOOK_PATH = "/api/github/webhook";
 
 export const webhookUrl = (publicUrl: string) => new URL(WEBHOOK_PATH, publicUrl).toString();
 
+const LOOPBACK = new Set(["localhost", "127.0.0.1", "0.0.0.0", "::1"]);
+
+/** GitHub refuses a webhook whose host is not reachable on the public internet. */
+export function webhookIsPublic(publicUrl: string): boolean {
+  try {
+    const host = new URL(publicUrl).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    return host.length > 0 && !LOOPBACK.has(host) && !host.endsWith(".localhost");
+  } catch {
+    return false;
+  }
+}
+
 /** What the operator does first on an App created without a webhook: no API creates the hook. */
 export const noHookStep = (slug: string, publicUrl: string) =>
   `The App has no webhook yet. In the App's settings (https://github.com/settings/apps/${encodeURIComponent(slug)}) set the Webhook URL to ${webhookUrl(publicUrl)}, tick Active, save, then press Reset webhook on the GitHub App setup page.`;
