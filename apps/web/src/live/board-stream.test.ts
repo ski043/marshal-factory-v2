@@ -122,6 +122,26 @@ test("a burst of wakes reads the board at most once per coalesce window", async 
   }
 });
 
+test("a board stream aborted during a read closes without waiting out pollMs", async () => {
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const source = {
+    read: () => gate.then(() => [card(1)]),
+    subscribe: () => () => {},
+    allowed: async () => true,
+  };
+  const stop = new AbortController();
+  const reader = boardStream(source, stop.signal, { ...BOARD_TIMING, pollMs: 30_000 }).getReader();
+  await reader.read();
+  stop.abort();
+  release?.();
+  const started = Date.now();
+  while (!(await reader.read()).done) {}
+  expect(Date.now() - started).toBeLessThan(1_000);
+});
+
 test("a request without the owner gets a 401 and no stream", async () => {
   const response = await streamBoard(new Request("http://factory.test/api/board/stream"), { isAdmitted: async () => false, board: { read: async () => [], subscribe: () => () => {} } });
   expect(response.status).toBe(401);

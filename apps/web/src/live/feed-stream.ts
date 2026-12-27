@@ -34,6 +34,10 @@ export function jobFeedStream(source: FeedSource, after: JobCursor, signal: Abor
 
   const pause = (ms: number) =>
     new Promise<void>((resolve) => {
+      if (stop.signal.aborted) {
+        resolve();
+        return;
+      }
       const done = () => {
         clearTimeout(timer);
         interrupt = null;

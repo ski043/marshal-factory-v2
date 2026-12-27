@@ -61,6 +61,10 @@ export function liveStream<T, F>(source: LiveSource<T>, signal: AbortSignal, tim
 
   const pause = (ms: number, { wakeable }: { wakeable: boolean }) =>
     new Promise<void>((resolve) => {
+      if (stop.signal.aborted) {
+        resolve();
+        return;
+      }
       const done = () => {
         clearTimeout(timer);
         interrupt = null;

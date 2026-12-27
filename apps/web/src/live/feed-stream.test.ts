@@ -59,6 +59,26 @@ test("a stream closes after its maximum lifetime, for EventSource to reconnect f
   }
 });
 
+test("a stream aborted during a read closes without waiting out pollMs", async () => {
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const source = {
+    read: () => gate.then(() => ({ events: [], cursor: JOB_START })),
+    subscribe: () => () => {},
+    allowed: async () => true,
+  };
+  const stop = new AbortController();
+  const reader = jobFeedStream(source, JOB_START, stop.signal, { ...FEED_TIMING, pollMs: 30_000 }).getReader();
+  await reader.read();
+  stop.abort();
+  release?.();
+  const started = Date.now();
+  while (!(await reader.read()).done) {}
+  expect(Date.now() - started).toBeLessThan(1_000);
+});
+
 test("a stream closes once the owner check says no", async () => {
   let allowed = true;
   const source = {
