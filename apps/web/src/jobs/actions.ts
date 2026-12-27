@@ -1,10 +1,11 @@
 "use server";
 
 import { ActorId, ANSWER_TEXT_MAX, type Answer, AttemptNumber, COMMAND_LIMITS, ControlRequest, ItemKey, JobId, MESSAGE_TEXT_MAX, NOTE_MAX, QuestionId, type Stage, TurnId } from "@factory/core";
-import { controlIntent, type IntentRefusal, loadSettings, resolveActors, submitIntent } from "@factory/db";
+import { controlIntent, loadSettings, submitIntent } from "@factory/db";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import { jobPath } from "@factory/core";
+import { driverName } from "./driver-name";
 import { commandMessage, dismissMessage, driverMessage, NO_TEXT, retryJobMessage } from "./refusals";
 import { retryPr as retry } from "./retry-pr";
 import { NewJobForm, notConnected, START_REFUSALS, startJob } from "./start-job";
@@ -100,7 +101,7 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
       case "secret_in_command":
         return { kind: "error", message: "This job has no open question." };
       case "held_by":
-        return { kind: "error", message: driverMessage(result, await driverName(result)) };
+        return { kind: "error", message: driverMessage(result, await driverName(db().db, result)) };
       case "already_stopped":
         return { kind: "error", message: "This job is being stopped." };
     }
@@ -108,12 +109,6 @@ export async function answerQuestion(_previous: AnswerState, form: FormData): Pr
     log("answerQuestion failed", { job, question, error: error instanceof Error ? error.message : String(error) });
     return { kind: "error", message: "The answer could not reach the database. Try again in a minute." };
   }
-}
-
-async function driverName(refusal: IntentRefusal): Promise<string | null> {
-  if (refusal.refusal !== "held_by" || refusal.by === null) return null;
-  const name = (await resolveActors(db().db, [refusal.by]))[refusal.by];
-  return name && name !== refusal.by ? name : null;
 }
 
 export type DriverFormState = { kind: "idle" } | { kind: "recorded"; requestId: string } | { kind: "error"; message: string };
@@ -127,7 +122,7 @@ export async function takeOver(_previous: DriverFormState, form: FormData): Prom
   const { job, displaces, requestId } = input.data;
   try {
     const result = await submitIntent(db().db, tasks, me, job, { kind: "take_over", displaces, requestId });
-    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: driverMessage(result, await driverName(result)) };
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: driverMessage(result, await driverName(db().db, result)) };
   } catch (error) {
     log("takeOver failed", { job, error: error instanceof Error ? error.message : String(error) });
     return { kind: "error", message: "The take over could not reach the database. Try again in a minute." };
@@ -143,7 +138,7 @@ export async function handBack(_previous: DriverFormState, form: FormData): Prom
   const { job, note, requestId } = input.data;
   try {
     const result = await submitIntent(db().db, tasks, me, job, { kind: "hand_back", note: note.trim() || null, requestId });
-    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: driverMessage(result, await driverName(result)) };
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: driverMessage(result, await driverName(db().db, result)) };
   } catch (error) {
     log("handBack failed", { job, error: error instanceof Error ? error.message : String(error) });
     return { kind: "error", message: "The hand back could not reach the database. Try again in a minute." };
@@ -173,7 +168,7 @@ export async function controlJob(_previous: ControlFormState, form: FormData): P
         return { kind: "error", message: NO_CONTROL_TEXT[result.stage] ?? "The job cannot take that now." };
       case "held_by":
       case "role":
-        return { kind: "error", message: driverMessage(result, await driverName(result)) };
+        return { kind: "error", message: driverMessage(result, await driverName(db().db, result)) };
       default:
         return { kind: "error", message: "The job cannot take that now." };
     }
@@ -196,7 +191,7 @@ export async function approveMerge(_previous: MergeFormState, form: FormData): P
     const result = await submitIntent(db().db, tasks, me, job, { kind: "approve_merge", headSha, requestId });
     if (result.ok) return { kind: "recorded" };
     if (result.refusal === "already_stopped") return { kind: "error", message: "The job is being stopped." };
-    if (result.refusal === "held_by") return { kind: "error", message: driverMessage(result, await driverName(result)) };
+    if (result.refusal === "held_by") return { kind: "error", message: driverMessage(result, await driverName(db().db, result)) };
     if (result.refusal === "not_allowed" && "merge" in result && result.merge === "head_moved") return { kind: "error", message: "The PR's head moved. Merge is offered again once the factory decides at the new head." };
     return { kind: "error", message: "Merge is not offered now: something blocks it, or a merge is already under way." };
   } catch (error) {
@@ -282,7 +277,7 @@ export async function runCommand(_previous: CommandFormState, form: FormData): P
   const { job, text, requestId } = input.data;
   try {
     const result = await submitIntent(db().db, tasks, me, job, { kind: "run_command", text, requestId });
-    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: commandMessage(result, await driverName(result)) };
+    return result.ok ? { kind: "recorded", requestId } : { kind: "error", message: commandMessage(result, await driverName(db().db, result)) };
   } catch (error) {
     log("runCommand failed", { job, error: error instanceof Error ? error.message : String(error) });
     return { kind: "error", message: "The command could not reach the database. Try again in a minute." };

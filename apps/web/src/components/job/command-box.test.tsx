@@ -3,9 +3,10 @@ import type { FeedEvent } from "@factory/db";
 import { describe, expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ActorNamesProvider } from "@/components/activity/actor-names";
+import { MeProvider } from "@/components/me";
 import type { CommandFormState } from "../../jobs/actions";
 import { actsOf, EMPTY_VIEW, foldFeed, type JobView } from "../../live/timeline";
-import { CommandBoxView } from "./command-box";
+import { CommandBox, CommandBoxView } from "./command-box";
 
 const ME = ActorId.parse("user:me");
 const OTHER = ActorId.parse("user:other");
@@ -116,7 +117,13 @@ describe("the Command box", () => {
 
   test("a merged job's Command tab keeps the box, disabled, with the reason", () => {
     const merged = foldFeed(EMPTY_VIEW, [...base(), at({ type: "job.stage_changed", payload: { from: "pr", to: "merged", cause: "merged", move_id: "merged:x", at: new Date().toISOString() } }, "job")]);
-    const html = render(merged);
+    const html = renderToStaticMarkup(
+      <MeProvider me={{ actor: ME, role: "owner" }}>
+        <ActorNamesProvider names={{ [ME]: "octocat", [OTHER]: "hubot" }}>
+          <CommandBox job="dashboard:abc" view={merged} />
+        </ActorNamesProvider>
+      </MeProvider>,
+    );
     expect(disabledInput(html)).toBe(true);
     expect(text(html)).toContain("The job is merged, so its sandbox takes no more commands.");
   });
