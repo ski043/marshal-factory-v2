@@ -19,6 +19,7 @@ import type { EventSpec } from "./define";
 import {
   answerRecorded,
   attemptRetryRefused,
+  prRetried,
   attemptRetryRequested,
   attemptStarted,
   attentionDismissed,
@@ -119,6 +120,7 @@ export const FACTORY_SPECS = [
   prOpened,
   prFailed,
   prRetryRequested,
+  prRetried,
   answerRecorded,
   sandboxReleased,
   sandboxReleaseRequested,
@@ -172,6 +174,7 @@ export const ATTEMPT_SCOPE: Readonly<Record<JobStreamType, "payload" | "by_id" |
   "job.stage_refused": "job",
   "job.archived": "job",
   "pr_retry.requested": "by_id",
+  "pr.retried": "by_id",
   "answer.recorded": "by_id",
   "sandbox.released": "payload",
   "sandbox.release_requested": "payload",

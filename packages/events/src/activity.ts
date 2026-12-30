@@ -69,6 +69,7 @@ export const ACTIVITY = {
   "control.requested": (p) => (FACTORY_CONTROL_REASONS.includes(p.reason) ? null : { actor: p.by, action: CONTROL_ACTION[p.kind], attempt: attemptOf(p.attempt), detail: p.text ?? "" }),
   "merge.approved": (p) => ({ actor: p.by, action: "approved_merge", attempt: p.attempt, detail: `at ${p.head_sha.slice(0, 7)}` }),
   "pr_retry.requested": (p) => ({ actor: p.by, action: "retried_pr", attempt: null, detail: "" }),
+  "pr.retried": (p) => ({ actor: p.by, action: "retried_pr", attempt: null, detail: "" }),
   "revert.retry_requested": (p) => ({ actor: p.by, action: "retried_revert", attempt: attemptOfMergeId(p.merge_id) as AttemptNumber, detail: "" }),
   "attempt.retry_requested": (p) => ({ actor: p.by, action: "retried_job", attempt: p.from, detail: p.note ?? "" }),
   "driver.changed": (p) => ({ actor: p.by, action: p.how === "force" && p.driver !== null ? "took_over" : DRIVER_ACTION[p.how], attempt: p.attempt, detail: p.note ?? "" }),

@@ -262,6 +262,8 @@ export const answerRecorded = defineEvent(
 
 export const prRetryRequested = defineEvent("job", "pr_retry.requested", 1, z.strictObject({ turn_id: TurnId, by: name, request_id: id }));
 
+export const prRetried = defineEvent("job", "pr.retried", 1, z.strictObject({ turn_id: TurnId, by: name, request_id: id }));
+
 export const sandboxReleased = defineEvent("job", "sandbox.released", 1, z.strictObject({ attempt: AttemptNumber, sandbox_id: SandboxId }));
 
 /**
